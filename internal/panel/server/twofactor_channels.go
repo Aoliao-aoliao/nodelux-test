@@ -141,6 +141,7 @@ func (s *Server) rememberBrowser(w http.ResponseWriter, r *http.Request) {
 
 // sendLoginCodes 登录要求两步验证时，给开着的 Telegram / 邮件发同一个验证码。返回发出去的渠道。
 func (s *Server) sendLoginCodes(p *pending2FA, a *AdminAuth, only string) []string {
+	defer guard(s.log, "发送验证码")
 	var chs []string
 	if a.TGEnabled && (only == "" || only == "telegram") {
 		chs = append(chs, "telegram")

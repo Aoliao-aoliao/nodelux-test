@@ -70,7 +70,8 @@ function useIpProfile(sid, admin, c = fetchJSON, d = true) {
       method,
       cache: "no-store",
     });
-    if (!I.success || !I.data || I.data.success === false) {
+    // data 为空表示还没有结果，不是出错
+    if (!I.success || I.data === undefined || I.data?.success === false) {
       throw new Error("服务响应异常");
     }
     return I.data;
@@ -179,13 +180,14 @@ function useIpProfile(sid, admin, c = fetchJSON, d = true) {
         locationError: "",
       });
       return {
-        message: location.historyWarning || "IP 信息已更新",
-        tone: location.historyWarning ? "warning" : "success",
+        message: location?.historyWarning || "IP 信息已更新",
+        tone: location?.historyWarning ? "warning" : "success",
       };
-    } catch {
+    } catch (error) {
       if (m === s) {
         return {
-          message: "IP 信息更新失败，已保留上次结果",
+          message:
+            error?.payload?.message || "IP 信息更新失败，已保留上次结果",
           tone: "error",
         };
       }

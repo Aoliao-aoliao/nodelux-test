@@ -174,7 +174,11 @@ func (s *Server) apiWallpaperProxy(w http.ResponseWriter, r *http.Request) {
 	if c == nil {
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
-		req, _ := http.NewRequestWithContext(ctx, "GET", u, nil)
+		req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
+		if err != nil {
+			http.Error(w, "upstream", http.StatusBadGateway)
+			return
+		}
 		req.Header.Set("User-Agent", "Mozilla/5.0 Nodelux")
 		resp, err := client.Do(req)
 		if err != nil {

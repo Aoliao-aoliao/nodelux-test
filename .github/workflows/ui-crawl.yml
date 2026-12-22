@@ -36,7 +36,7 @@ jobs:
         with: { name: ui-bin, path: bin }
       - run: |
           chmod +x bin/*; npm i -s --no-save playwright-core@1.49 >/dev/null
-          bash scripts/ui-crawl/seed.sh "$PWD/bin"
+          AGENT_SUDO=sudo bash scripts/ui-crawl/seed.sh "$PWD/bin" # 路由检测要 root
       - name: 点一遍
         env: { MODE: "${{ matrix.j.mode }}", VIEW: "${{ matrix.j.view }}", AS: "${{ matrix.j.as }}", PAGES: "${{ matrix.j.pages }}", LIMIT_MS: "1680000", DEBUG: "${{ inputs.only }}" }
         run: |
@@ -45,4 +45,4 @@ jobs:
           elif [ "$MODE" = func ]; then bash scripts/ui-crawl/func-env.sh; timeout 900 node scripts/ui-crawl/front-func.js http://127.0.0.1:18140 Test-Pass-123 || echo "FOUND [脚本] 退出码 $?"
           else timeout 1900 node scripts/ui-crawl/crawl.js http://127.0.0.1:18140 Test-Pass-123 "$PAGES" || echo "FOUND [脚本] 退出码 $?"; fi
           echo "== 前端发了、后端没读的字段"; grep -E "字段没有被读取|空值被当成没填" /tmp/nlx-ui/panel.log | sed -E 's/^time=[^ ]+ //; s/^/FIELD /' | sort | uniq -c || true
-          echo "== 面板日志里的错误"; grep -E "panic|level=ERROR" /tmp/nlx-ui/panel.log | sort | uniq -c | head -20 || true
+          echo "== 面板日志里的错误"; grep -E "panic|level=ERROR" /tmp/nlx-ui/panel.log | sort | uniq -c | head -20 || true; grep -A30 -m1 -E "^panic" /tmp/nlx-ui/panel.log | sed "s/^/STACK /" || true

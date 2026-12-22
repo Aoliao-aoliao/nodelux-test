@@ -553,6 +553,7 @@ func (p *plugMgr) writeWorker(path string) error {
 
 // boot 握手 → 数据迁移 → start(ctx)
 func (p *plugMgr) boot(r *plugRec, pp *plugProc) {
+	defer guard(p.s.log, "插件 boot")
 	fail := func(msg string) {
 		p.setState(pp.id, "failed", "start", msg)
 		p.kill(pp)
@@ -617,6 +618,7 @@ func (p *plugMgr) hasData(id string) bool {
 }
 
 func (p *plugMgr) readLoop(pp *plugProc, rd io.ReadCloser) {
+	defer guard(p.s.log, "插件 readLoop")
 	defer rd.Close()
 	sc := bufio.NewScanner(rd)
 	sc.Buffer(make([]byte, 64<<10), 2<<20)
@@ -668,6 +670,7 @@ func (p *plugMgr) readLoop(pp *plugProc, rd io.ReadCloser) {
 
 // serveReq 插件→面板的能力调用
 func (p *plugMgr) serveReq(pp *plugProc, m plugMsg) {
+	defer guard(p.s.log, "插件 serveReq")
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	pp.pmu.Lock()
 	pp.cancels[m.ID] = cancel
@@ -705,6 +708,7 @@ func (p *plugMgr) serveReq(pp *plugProc, m plugMsg) {
 }
 
 func (p *plugMgr) pipeLog(id string, rd io.ReadCloser, level string) {
+	defer guard(p.s.log, "插件 pipeLog")
 	sc := bufio.NewScanner(rd)
 	sc.Buffer(make([]byte, 16<<10), 256<<10)
 	for sc.Scan() {
@@ -725,6 +729,7 @@ func (p *plugMgr) pipeLog(id string, rd io.ReadCloser, level string) {
 
 // watch 内存、卡死与 CPU 监控
 func (p *plugMgr) watch(pp *plugProc) {
+	defer guard(p.s.log, "插件 watch")
 	t := time.NewTicker(2 * time.Second)
 	defer t.Stop()
 	extCap := int64(max(64, 2*pp.memMb)) << 20

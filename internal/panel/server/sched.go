@@ -255,8 +255,7 @@ func validateTask(typ, name, cronExpr string, params map[string]any) (map[string
 	return nil, errors.New("不支持的任务类型")
 }
 
-// runTask 执行一次任务并记录。
-func (s *Server) runTask(t schedTask, trigger string, run *schedRun) {
+func (s *Server) doTask(t schedTask, run *schedRun) (map[string]any, error) {
 	res, err := map[string]any{}, error(nil)
 	switch t.Type {
 	case "database_backup":
@@ -280,6 +279,19 @@ func (s *Server) runTask(t schedTask, trigger string, run *schedRun) {
 		}
 	default:
 		err = errors.New("不支持的任务类型")
+	}
+	return res, err
+}
+
+// runTask 执行一次任务并记录。
+func (s *Server) runTask(t schedTask, trigger string, run *schedRun) {
+	res, err := map[string]any{}, errors.New("任务执行时内部出错，详情见系统日志")
+	func() {
+		defer guard(s.log, "定时任务")
+		res, err = s.doTask(t, run)
+	}()
+	if res == nil {
+		res = map[string]any{}
 	}
 	now := time.Now().Unix()
 	schedMu.Lock()

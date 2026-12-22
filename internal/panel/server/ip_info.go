@@ -28,7 +28,10 @@ var hostingWords = []string{"cloud", "host", "server", "data center", "datacente
 func (s *Server) ipLookup(ctx context.Context, ip string) (map[string]any, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, "GET", "https://ipwho.is/"+ip+"?lang=zh-CN", nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", "https://ipwho.is/"+ip+"?lang=zh-CN", nil)
+	if err != nil {
+		return nil, err
+	}
 	req.Header.Set("User-Agent", "Nodelux-Panel")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -233,7 +236,10 @@ func callingCode(c string) any {
 
 // ipAPIFlags 第二数据源：是否代理/VPN/Tor 出口、是否机房 IP。
 func ipAPIFlags(ctx context.Context, ip string) (proxy, hosting bool, err error) {
-	req, _ := http.NewRequestWithContext(ctx, "GET", "http://ip-api.com/json/"+ip+"?fields=status,message,proxy,hosting", nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", "http://ip-api.com/json/"+ip+"?fields=status,message,proxy,hosting", nil)
+	if err != nil {
+		return false, false, err
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return false, false, err

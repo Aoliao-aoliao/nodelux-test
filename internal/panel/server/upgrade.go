@@ -191,6 +191,7 @@ func (s *Server) autoUpgrade(sid, ver string, capable bool) {
 	upLast[sid] = time.Now()
 	upMu.Unlock()
 	go func() {
+		defer guard(s.log, "自动升级")
 		time.Sleep(3 * time.Second) // 等连接稳定
 		v, err := s.store.Server(sid)
 		if err != nil {

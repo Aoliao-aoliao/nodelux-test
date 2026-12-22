@@ -59,7 +59,10 @@ func upgradeSelf(ctx context.Context, panel string, u protocol.Upgrade, log *slo
 	log.Info("开始升级", "from", version, "to", u.Version)
 	dctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(dctx, http.MethodGet, strings.TrimRight(panel, "/")+"/nodelux/agent/"+u.File, nil)
+	req, err := http.NewRequestWithContext(dctx, http.MethodGet, strings.TrimRight(panel, "/")+"/nodelux/agent/"+u.File, nil)
+	if err != nil {
+		return "", fmt.Errorf("下载失败：%w", err)
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("下载失败：%w", err)
@@ -107,7 +110,10 @@ func upgradeSelf(ctx context.Context, panel string, u protocol.Upgrade, log *slo
 
 // verifyAgentSig 下载 <文件>.sig 并用内置公钥验签
 func verifyAgentSig(ctx context.Context, panel, file, sum string) error {
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(panel, "/")+"/nodelux/agent/"+file+".sig", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(panel, "/")+"/nodelux/agent/"+file+".sig", nil)
+	if err != nil {
+		return fmt.Errorf("下载签名失败：%w", err)
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("下载签名失败：%w", err)

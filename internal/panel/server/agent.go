@@ -357,6 +357,7 @@ func parseDevices(raw string) []string {
 
 // pushAgentConfig 编辑节点后把新配置推给在线探针。
 func (s *Server) pushAgentConfig(sid string) {
+	defer guard(s.log, "下发探针设置")
 	if ac := s.agent(sid); ac != nil {
 		_ = ac.Send("config", s.agentConfigFor(sid, ac))
 	}

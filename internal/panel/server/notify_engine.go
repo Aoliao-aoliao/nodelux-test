@@ -901,6 +901,7 @@ var securityDefaultOn = map[string]bool{"mcpCredentialCreated": true, "mcpTokenN
 
 // securityEvent 登录与安全类通知。kind 对应内置规则里的事件开关。
 func (s *Server) securityEvent(kind, title, body string) {
+	defer guard(s.log, "安全通知")
 	for _, r := range s.rulesCached() {
 		if builtinKey(r) != "security" || !ruleEnabled(r) {
 			continue
@@ -1154,6 +1155,7 @@ func (s *Server) sendOne(d delivery, msg outMsg) error {
 
 // deliver 发送一条投递，失败自动重试 2 次（5 秒、30 秒后）。
 func (s *Server) deliver(d delivery, msg outMsg) {
+	defer guard(s.log, "发送通知")
 	waits := []time.Duration{0, 5 * time.Second, 30 * time.Second}
 	for _, w := range s.webhooks() { // Webhook 按各自设置的重试次数
 		if "webhook:"+w.ID == d.RecipientKey {

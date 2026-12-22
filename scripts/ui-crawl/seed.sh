@@ -20,7 +20,7 @@ rm -f $J; curl -s -o /dev/null -c $J -b $J -H "Content-Type: application/json" -
 TOK=$(p /api/admin/v1/node-enrollments '{"validityMinutes":60}' | grep -oE '"token":"[^"]+"' | cut -d'"' -f4)
 A=$D/data/agents/nodelux-agent-linux-amd64; $A register --panel $B --key "$TOK" --config $D/agent.json >/dev/null 2>&1
 SID=$(grep -oE '"sid": "[a-z0-9]+"' $D/agent.json | cut -d'"' -f4)
-(while :; do $A run --config $D/agent.json >> $D/agent.log 2>&1; sleep 1; done) &
+(while :; do ${AGENT_SUDO:-} $A run --config $D/agent.json >> $D/agent.log 2>&1; sleep 1; done) &
 for n in 香港机 东京机 离线机; do p /admin/servers/add "{\"name\":\"$n\",\"status\":1,\"data\":{\"ssh\":{\"host\":\"127.0.0.9\"}}}" >/dev/null; done
 p /admin/groups/add '{"name":"亚太"}' >/dev/null
 p /admin/servers/$SID/edit '{"traffic_limit":1000000000000,"traffic_alert_percent":80,"expire_time":1803340799,"data":{"billing":{"price":12,"currency":"USD","cycle":"monthly"}}}' >/dev/null

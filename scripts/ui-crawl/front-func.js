@@ -35,14 +35,14 @@ const painted = () => p.evaluate(() => [...document.querySelectorAll('canvas')].
   console.log('== 概况');
   await tab('status', /处理器/); await p.waitForTimeout(6000);
   for (const r of ['1h', '24h', '7天', '30天', '60天', '实时']) await step(`时间范围「${r}」`, async () => {
-    const x = p.locator('button[aria-pressed]:visible').filter({ hasText: new RegExp(`^${r}$`) }).first(); await x.scrollIntoViewIfNeeded(); await x.click(); await p.waitForTimeout(2500);
-    must(await x.getAttribute('aria-pressed') === 'true', '没有选中'); const t = await text(); must(!/加载失败|读取失败/.test(t), t.match(/.{20}(加载失败|读取失败).{20}/)?.[0]); const g = await painted(); must(g.length && g.some(Boolean), '没有图表'); return `${g.filter(Boolean).length}/${g.length} 张图有内容`;
+    const g0 = p.locator('[role=group][aria-label="图表时段"]').first(), x = g0.locator('button:visible').filter({ hasText: new RegExp(`^${r}$`) }).first(), sel = g0.locator('select[aria-label="历史时段"]'); await g0.scrollIntoViewIfNeeded();
+    if (await x.count()) { await x.click(); await p.waitForTimeout(2500); must(await x.getAttribute('aria-pressed') === 'true', '没有选中'); } else { await sel.selectOption({ label: r }); await p.waitForTimeout(2500); must((await g0.innerText()).includes(r), '没有选中'); } const t = await text(); must(!/加载失败|读取失败/.test(t), t.match(/.{20}(加载失败|读取失败).{20}/)?.[0]); const g = await painted(); must(g.length && g.some(Boolean), '没有图表'); return `${g.filter(Boolean).length}/${g.length} 张图有内容`;
   });
-  for (const r of ['日', '月', '小时', '柱形图', '折线图']) await step(`流量统计「${r}」`, async () => { const x = p.locator('button[aria-pressed]:visible').filter({ hasText: new RegExp(`^${r}$`) }).first(); await x.scrollIntoViewIfNeeded(); await x.click(); await p.waitForTimeout(1200); must(await x.getAttribute('aria-pressed') === 'true', '没有选中'); });
+  for (const r of ['日', '月', '小时', '柱形图', '折线图']) await step(`流量统计「${r}」`, async () => { const x = p.locator(`button[aria-pressed][aria-label="${r}"]:visible`).or(p.locator('button[aria-pressed]:visible').filter({ hasText: new RegExp(`^${r}$`) })).first(); await x.scrollIntoViewIfNeeded(); await x.click(); await p.waitForTimeout(1200); must(await x.getAttribute('aria-pressed') === 'true', '没有选中'); });
 
   console.log('== IP 信息');
   await step('还没有公网 IP 的节点不报错', async () => { await p.goto('about:blank'); await p.goto(`${BASE}/stats/${SID}/#ip-info`); await p.waitForTimeout(6000); const t = await text(); must(!/失败/.test(t), t.match(/.{30}失败.{30}/)?.[0]); return t.match(/.{10}(暂无 IP|尚未|公网 IP|AS\d+).{30}/)?.[0]; });
-  await step('有公网 IP 的节点查得到归属', async () => { await p.goto('about:blank'); await p.goto(`${BASE}/stats/${IPSID}/#ip-info`); await p.waitForTimeout(5000); if (!/AS\d+/.test(await text())) { const x = btn(/立即查询|更新 IP 信息/); if (await x.count()) await x.click(); } const m = await until(/AS\d+.{0,60}/i, 25000); const t = await text(); must(/1\.1\.1\.1/.test(t), '没显示 IP'); return m[0]; });
+  await step('有公网 IP 的节点查得到归属', async () => { await p.goto('about:blank'); await p.goto(`${BASE}/stats/${IPSID}/#ip-info`); await p.waitForTimeout(5000); if (!/AS\d+/.test(await text())) { const x = btn(/立即查询|更新 IP 信息/); if (await x.count()) await x.click(); } const m = await until(/AS\d+.{0,60}/i, 25000); if (!/1\.1\.1\.1/.test(await text())) await p.locator('button[aria-label="显示 IP"]:visible').first().click(); await until(/1\.1\.1\.1/, 5000); return m[0]; });
 
   console.log('== 网络质量');
   await step('打开并有曲线', async () => { await tab('network-quality', /上海电信/); await p.waitForTimeout(4000); const g = await painted(); must(g.some(Boolean), '没有图表'); return g.length + ' 张图'; });

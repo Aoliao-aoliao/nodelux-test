@@ -815,6 +815,7 @@ var nodeSums = map[string]string{
 }
 
 func (p *plugMgr) downloadNode() {
+	defer guard(p.s.log, "插件 downloadNode")
 	err := p.fetchNode()
 	p.nodeMu.Lock()
 	p.nodeBusy = false

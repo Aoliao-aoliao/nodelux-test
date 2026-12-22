@@ -2340,6 +2340,7 @@ tr:hover .nqb-pick,
   .nqb-right {
     margin-left: 0;
     width: 100%;
+    flex-wrap: wrap;
     justify-content: space-between;
   }
   .nqb-search.open {

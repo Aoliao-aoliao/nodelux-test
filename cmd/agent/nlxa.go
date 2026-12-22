@@ -366,7 +366,11 @@ func dsaUpgrade() int {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
 	url := fmt.Sprintf("%s/nodelux/agent-latest?os=%s&arch=%s", strings.TrimRight(c.Panel, "/"), runtime.GOOS, runtime.GOARCH)
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "面板地址不正确：", err)
+		return 1
+	}
 	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "连不上面板：", err)

@@ -362,7 +362,10 @@ func (s *Server) sendWebhook(w webhookConfig, vars map[string]string) (int, erro
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), to)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, method, w.URL, strings.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, method, w.URL, strings.NewReader(body))
+	if err != nil {
+		return 0, &sendErr{"WEBHOOK_NOT_CONFIGURED", "Webhook 地址无效"}
+	}
 	req.Header.Set("Content-Type", ct)
 	req.Header.Set("User-Agent", "Nodelux-Notify/1.0")
 	for k, v := range w.Headers {

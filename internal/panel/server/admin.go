@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -354,7 +355,7 @@ type serverForm struct {
 
 	MerchantID json.RawMessage `json:"merchant_id"`
 
-	sshErr, confErr string
+	sshErr, confErr, hostErr string
 	newURL          string // 改过的上报地址
 }
 
@@ -398,10 +399,16 @@ func (s *Server) applyForm(v *store.Server, f *serverForm) {
 				f.sshErr = err.Error()
 			}
 			if h, okH := ssh["host"].(string); okH {
-				v.Host = strings.TrimSpace(h)
+				if h = strings.TrimSpace(h); h != v.Host && !validHost(h) {
+					f.hostErr = "主机地址只填 IP 或域名，不要带 http://、端口和路径"
+				}
+				v.Host = h
 			}
 			if h, okH := ssh["ipv6"].(string); okH {
-				v.IPv6 = strings.TrimSpace(h)
+				if h = strings.TrimSpace(h); h != v.IPv6 && !validHost(h) {
+					f.hostErr = "IPv6 地址格式不正确"
+				}
+				v.IPv6 = h
 			}
 		}
 		if loc, okL := f.Data["location"].(map[string]any); okL {
@@ -427,6 +434,11 @@ func (s *Server) applyForm(v *store.Server, f *serverForm) {
 		if old, okO := (v.Data2("agentConfig")); okO {
 			f.Data["agentConfig"] = old
 		}
+		if api, okP := f.Data["api"].(map[string]any); okP {
+			if h, _ := api["host"].(string); strings.TrimSpace(h) != apiData(v)["host"] && !validHost(strings.TrimSpace(h)) {
+				f.hostErr = "Agent API 地址只填 IP 或域名，不要带 http:// 和路径"
+			}
+		}
 		v.Data = mustJSON(f.Data)
 		if okA {
 			f.newURL, f.confErr = s.applyAgentConf(v, ac)
@@ -434,7 +446,21 @@ func (s *Server) applyForm(v *store.Server, f *serverForm) {
 		if msg := s.takeAPIKey(v); msg != "" {
 			f.confErr = msg
 		}
+		if f.hostErr != "" {
+			f.confErr = f.hostErr
+		}
 	}
+}
+
+// validHost 空、IP 或域名；带协议、路径、空格的都不算。
+func validHost(h string) bool {
+	if h == "" || net.ParseIP(strings.Trim(h, "[]")) != nil {
+		return true
+	}
+	if a, err := netip.ParseAddr(strings.Trim(h, "[]")); err == nil && a.IsValid() {
+		return true
+	}
+	return len(h) <= 253 && !strings.ContainsAny(h, "/\\:?#@%\"'<>[] \t\r\n")
 }
 
 func mustJSON(v any) json.RawMessage { b, _ := json.Marshal(v); return b }

@@ -1295,6 +1295,14 @@ html[data-skel-tab="tool"]
 .ds-skel-svcd-panel {
   overflow: hidden;
 }
+/* 手机上占位条放不下就换行，不撑宽页面 */
+@media (max-width: 760px) {
+  .ds-skel-box,
+  .ds-skel-nqtools {
+    flex-wrap: wrap;
+    overflow: hidden;
+  }
+}
 .ds-skel-svc-body > .ds-skel-pill {
   margin-bottom: 5px;
 }

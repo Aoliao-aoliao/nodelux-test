@@ -9,6 +9,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -162,6 +163,7 @@ func (s *Server) agentSupportsPassive(v *store.Server) bool {
 
 // syncMode 期望模式和实际模式不一致时，通知在线的探针切换
 func (s *Server) syncMode(sid string) {
+	defer guard(s.log, "切换通信模式")
 	v, err := s.store.Server(sid)
 	if err != nil {
 		return
@@ -210,7 +212,10 @@ func (s *Server) passiveDial(ctx context.Context, v *store.Server, host string, 
 	base := "http://" + net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port))
 	cctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(cctx, http.MethodGet, base+"/nodelux/challenge", nil)
+	req, err := http.NewRequestWithContext(cctx, http.MethodGet, base+"/nodelux/challenge", nil)
+	if err != nil {
+		return fmt.Errorf("节点地址不正确：只填 IP 或域名，不要带 http:// 和路径")
+	}
 	resp, err := passiveHTTP.Do(req)
 	if err != nil {
 		return fmt.Errorf("连接 %s 失败", net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port)))
@@ -274,12 +279,15 @@ func (s *Server) RunPassive(ctx context.Context) {
 			dialing[v.SID] = true
 			dialMu.Unlock()
 			go func(v *store.Server) {
-				var last error
-				for _, p := range ports {
-					if last = s.passiveDial(ctx, v, host, p); last == nil {
-						break
+				last := errors.New("连接时内部出错，详情见系统日志")
+				func() {
+					defer guard(s.log, "连接被动节点")
+					for _, p := range ports {
+						if last = s.passiveDial(ctx, v, host, p); last == nil {
+							break
+						}
 					}
-				}
+				}()
 				dialMu.Lock()
 				dialing[v.SID] = false
 				if last != nil {

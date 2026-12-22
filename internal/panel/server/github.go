@@ -386,7 +386,10 @@ func githubUser(g githubConf, code, redirect string) (string, string, error) {
 	o, api := githubBase()
 	c := &http.Client{Timeout: 10 * time.Second}
 	form := url.Values{"client_id": {g.ClientID}, "client_secret": {g.ClientSecret}, "code": {code}, "redirect_uri": {redirect}}
-	req, _ := http.NewRequest(http.MethodPost, o+"/login/oauth/access_token", strings.NewReader(form.Encode()))
+	req, err := http.NewRequest(http.MethodPost, o+"/login/oauth/access_token", strings.NewReader(form.Encode()))
+	if err != nil {
+		return "", "", err
+	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 	res, err := c.Do(req)
@@ -402,7 +405,10 @@ func githubUser(g githubConf, code, redirect string) (string, string, error) {
 	if json.Unmarshal(b, &t) != nil || t.AccessToken == "" {
 		return "", "", fmt.Errorf("换令牌失败：%s %s", res.Status, t.Error)
 	}
-	req, _ = http.NewRequest(http.MethodGet, api+"/user", nil)
+	req, err = http.NewRequest(http.MethodGet, api+"/user", nil)
+	if err != nil {
+		return "", "", err
+	}
 	req.Header.Set("Authorization", "Bearer "+t.AccessToken)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "nodelux-panel")
