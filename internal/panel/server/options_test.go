@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"strings"
@@ -311,5 +312,23 @@ func TestHopTrends(t *testing.T) {
 	}
 	if x := got["hop:2"]; len(x) != 1 || x[0] != 9 {
 		t.Errorf("没有延迟的不算：%v", x)
+	}
+}
+
+func TestCapResult(t *testing.T) {
+	for _, c := range []struct {
+		r    protocol.ProbeResult
+		err  error
+		want bool
+	}{
+		{protocol.ProbeResult{Sent: 1, Recv: 1}, nil, true},
+		{protocol.ProbeResult{FailureKind: "refused", Error: "连接被拒绝"}, nil, true},
+		{protocol.ProbeResult{FailureKind: "error", Error: "目标无响应"}, nil, true},
+		{protocol.ProbeResult{FailureKind: "error", Error: "Ping 失败：permission denied"}, nil, false},
+		{protocol.ProbeResult{}, context.DeadlineExceeded, false},
+	} {
+		if got := capResult(c.r, c.err)["available"]; got != c.want {
+			t.Errorf("%+v %v: got %v", c.r, c.err, got)
+		}
 	}
 }

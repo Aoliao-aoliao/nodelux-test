@@ -173,7 +173,7 @@ func classify(err error) (string, string) {
 	switch {
 	case errors.As(err, &ne) && ne.Timeout():
 		return "timeout", "连接超时"
-	case errors.Is(err, syscall.ECONNREFUSED):
+	case errors.Is(err, syscall.ECONNREFUSED), errors.Is(err, syscall.Errno(10061)): // 10061 是 Windows 的「拒绝连接」
 		return "refused", "连接被拒绝"
 	case errors.Is(err, syscall.ENETUNREACH), errors.Is(err, syscall.EHOSTUNREACH):
 		return "unreachable", "网络不可达"

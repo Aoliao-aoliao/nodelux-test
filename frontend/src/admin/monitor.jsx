@@ -643,28 +643,6 @@ const PROBE_FIELDS = [
     fallback: 15,
     group: "concurrency",
   },
-  {
-    id: "mon-sc-exp-base",
-    key: "expireBaseSec",
-    label: "基础过期时间（秒）",
-    hint: "首个排队任务的过期窗口，范围 60–300 秒",
-    min: 60,
-    max: 300,
-    step: 10,
-    fallback: 90,
-    group: "concurrency",
-  },
-  {
-    id: "mon-sc-exp-task",
-    key: "expirePerTaskSec",
-    label: "每任务追加时间（秒）",
-    hint: "同节点每多 1 个排队任务顺延的秒数，范围 5–60 秒",
-    min: 5,
-    max: 60,
-    step: 5,
-    fallback: 20,
-    group: "concurrency",
-  },
 ];
 const DEFAULT_STATUS_PAGE = {
   service_status_page_mode: "site",
@@ -681,8 +659,6 @@ const DEFAULT_PROBE_SETTINGS = {
   probeCount: 8,
   probeTimeoutSec: 5,
   probeIntervalMs: 200,
-  expireBaseSec: 90,
-  expirePerTaskSec: 20,
 };
 const DEFAULT_CONCURRENCY = {
   max_concurrent_tests: 200,
@@ -713,8 +689,6 @@ function parseMtrForm(a) {
     probeCount: d("probeCount", 8),
     probeTimeoutSec: d("probeTimeoutSec", 5),
     probeIntervalMs: d("probeIntervalMs", 200),
-    expireBaseSec: d("expireBaseSec", 90),
-    expirePerTaskSec: d("expirePerTaskSec", 20),
   };
 }
 function saveResultMessage(a) {
@@ -919,12 +893,6 @@ function SettingsTab({ active, regions, targets, onRegionsChange, onReloadRegion
                     schedule.probeIntervalMs != null
                       ? String(schedule.probeIntervalMs)
                       : String(DEFAULT_PROBE_SETTINGS.probeIntervalMs),
-                  expireBaseSec:
-                    schedule.expireBaseSec != null ? String(schedule.expireBaseSec) : Ye.expireBaseSec,
-                  expirePerTaskSec:
-                    schedule.expirePerTaskSec != null
-                      ? String(schedule.expirePerTaskSec)
-                      : Ye.expirePerTaskSec,
                 }
               : {}),
             ...(concurrency
@@ -1112,10 +1080,6 @@ function SettingsTab({ active, regions, targets, onRegionsChange, onReloadRegion
       }
       g[N.key] = ie;
     }
-    if (g.expireBaseSec < R.activeMinExpireSec) {
-      n_2(`基础过期窗口需至少 ${R.activeMinExpireSec} 秒`, "warning");
-      return;
-    }
     Te(true);
     Me(null);
     try {
@@ -1125,8 +1089,6 @@ function SettingsTab({ active, regions, targets, onRegionsChange, onReloadRegion
           probeCount: g.probeCount,
           probeTimeoutSec: g.probeTimeoutSec,
           probeIntervalMs: g.probeIntervalMs,
-          expireBaseSec: g.expireBaseSec,
-          expirePerTaskSec: g.expirePerTaskSec,
         }),
         saveConcurrencySettings({
           max_concurrent_tests: g.max_concurrent_tests,
@@ -1623,7 +1585,7 @@ function SettingsTab({ active, regions, targets, onRegionsChange, onReloadRegion
               },
               {
                 key: "budget",
-                label: "单轮理论耗时 / 过期窗口",
+                label: "单轮理论耗时",
                 fullWidth: true,
                 value: we ? (
                   <span
@@ -1633,7 +1595,7 @@ function SettingsTab({ active, regions, targets, onRegionsChange, onReloadRegion
                 ) : (
                   <span className={nt ? "block ds-value-emerge" : undefined}>
                     {Ae
-                      ? `约 ${x.estimatedSec} 秒 / 基础 ${q.expireBaseSec} 秒 (+${q.expirePerTaskSec} 秒)`
+                      ? `约 ${x.estimatedSec} 秒`
                       : "—"}
                   </span>
                 ),
@@ -2019,12 +1981,6 @@ function SettingsTab({ active, regions, targets, onRegionsChange, onReloadRegion
                 key: "passive",
                 label: "被动请求等待窗口",
                 value: xt ? `${R.passiveTimeoutSec} 秒` : "—",
-              },
-              {
-                key: "active",
-                label: "主动任务最小过期",
-                value: xt ? `${R.activeMinExpireSec} 秒` : "—",
-                fullWidth: true,
               },
             ]}
           />

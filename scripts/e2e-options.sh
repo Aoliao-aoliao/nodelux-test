@@ -107,7 +107,8 @@ post -d '{"defaultChannels":["webhook"]}' $N/policy >/dev/null
 R=$(get $B/admin/db/backup-lite); check "太久没验证身份时要重新验证" '[[ $R == *REAUTH_REQUIRED* ]]' "${R:0:200}"
 post -d '{"newPassword":"Test-Pass-123"}' $B/admin/change-password >/dev/null
 rm -f $J; curl -s -o /dev/null -c $J -b $J -H "Content-Type: application/json" -d '{"originalPassword":"Test-Pass-123"}' $B/login; CSRF=$(get $B/admin/servers | grep -oE '"csrfToken":"[0-9a-f]{64}"' | cut -d'"' -f4)
-C=$(get -o $D/dl.gz -w %{http_code} $B/admin/db/backup-lite); check "登录后可以下载" '[[ $C == 200 && $(gzip -t $D/dl.gz && echo ok) == ok ]]' "$C"
+post -d '{"secret":"Test-Pass-123"}' $B/api/admin/v1/auth/reauth >/dev/null
+C=$(get -o $D/dl.gz -w %{http_code} $B/admin/db/backup-lite); check "验证身份后可以下载" '[[ $C == 200 && $(gzip -t $D/dl.gz && echo ok) == ok ]]' "$C"
 check "下载数据库会发安全通知" 'waitfor 数据库已被下载 15' "$(tail -1 $D/hook.log)"
 
 echo "== 9 金额可见范围"
@@ -127,12 +128,17 @@ R=$(post -d '{"channel":"webhook","mode":"full","ttlSeconds":600}' $N/logs/mode)
 get -o /dev/null $B/admin/db/backup-lite; for i in $(seq 1 15); do grep -q "通知全文" $D/panel.log && break; sleep 1; done
 check "全文写进面板日志" 'grep "通知全文" $D/panel.log | grep -q body=' "$(tail -3 $D/panel.log)"
 
-echo "== 11 关闭动态登录入口"
+echo "== 11 Agent 能力检测"
+R=$(post -d '{}' $B/admin/servers/$SA/capabilities); check "正常的探针：上报、Ping、TCPing 都可用" '[[ $(echo "$R" | J1 "[(d.get(\"data\") or d)[k][\"available\"] for k in (\"stat\",\"ping\",\"tcping\")]") == "[True, True, True]" ]]' "$R"
+SO=$(post -d '{"name":"没接探针","status":1,"data":{}}' $B/admin/servers/add | grep -oE '"sid":"[a-z0-9]+"' | head -1 | cut -d'"' -f4)
+R=$(post -d '{}' $B/admin/servers/$SO/capabilities); check "没接探针的节点：说明探针不在线" '[[ $R == *探针不在线* ]]' "$SO $R"
+
+echo "== 12 关闭动态登录入口"
 /opt/nodelux/nodelux-panel login-path --data $D/data random >/dev/null
 post -d '{"allowRandomize":false}' $B/admin/login-path/config >/dev/null
 R=$(post -d '{"newPath":"/login","reason":"disabled"}' $B/admin/login-path); check "关闭不再报错" '[[ $R == *success*true* && $R == *'"'"'"currentPath":"/login"'"'"'* ]]' "$R"
 
-echo "== 12 统计数字是真的"
+echo "== 13 统计数字是真的"
 R=$(get $B/api/admin/security/stats); check "今日登录次数" '[[ $(echo "$R" | J1 "d[\"todayLogins\"]") -ge 1 ]]' "$R"
 curl -s -o /dev/null -H "Content-Type: application/json" -d '{"originalPassword":"wrong-pass"}' $B/login
 R=$(get $B/api/admin/security/stats); check "登录失败次数" '[[ $(echo "$R" | J1 "d[\"failedAttempts\"]") -ge 1 ]]' "$R"

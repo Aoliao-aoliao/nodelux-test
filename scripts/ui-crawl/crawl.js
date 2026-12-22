@@ -16,7 +16,7 @@ let ctx = { page: '', path: '' }, p;
 
 // 页面里执行：给当前最上层弹窗（没有就整页）里的可点元素编号
 const scan = () => {
-  const vis = (e) => { const r = e.getBoundingClientRect(), c = getComputedStyle(e); return r.width > 2 && r.height > 2 && c.visibility !== 'hidden' && c.display !== 'none' && c.pointerEvents !== 'none'; };
+  const vis = (e) => { const r = e.getBoundingClientRect(), c = getComputedStyle(e); return e.checkVisibility() && r.width > 2 && r.height > 2 && c.visibility !== 'hidden' && c.display !== 'none' && c.pointerEvents !== 'none'; };
   const ds = [...document.querySelectorAll('[role=dialog],dialog[open]')].filter(vis);
   const pops = [...document.querySelectorAll('[role=menu],[role=listbox]')].filter(vis);
   const scope = pops.at(-1) || ds.at(-1) || document.querySelector('main') || document.body;
@@ -33,7 +33,7 @@ const scan = () => {
 };
 // 点第 nth 个同名元素
 const clickBy = async (it) => p.evaluate(({ it, scanSrc }) => {
-  const vis = (e) => { const r = e.getBoundingClientRect(), c = getComputedStyle(e); return r.width > 2 && r.height > 2 && c.visibility !== 'hidden' && c.display !== 'none' && c.pointerEvents !== 'none'; };
+  const vis = (e) => { const r = e.getBoundingClientRect(), c = getComputedStyle(e); return e.checkVisibility() && r.width > 2 && r.height > 2 && c.visibility !== 'hidden' && c.display !== 'none' && c.pointerEvents !== 'none'; };
   const ds = [...document.querySelectorAll('[role=dialog],dialog[open]')].filter(vis);
   const pops = [...document.querySelectorAll('[role=menu],[role=listbox]')].filter(vis);
   const scope = pops.at(-1) || ds.at(-1) || document.querySelector('main') || document.body;
@@ -116,7 +116,7 @@ async function explore(u, visit, clickAll) {
 
 // ---------- 改完、保存、刷新，看有没有存下来 ----------
 const snap = () => {
-  const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 2 && r.height > 2; };
+  const vis = (e) => { const r = e.getBoundingClientRect(); return e.checkVisibility() && r.width > 2 && r.height > 2; };
   const ds = [...document.querySelectorAll('[role=dialog],dialog[open]')].filter(vis);
   const scope = ds.at(-1) || document.querySelector('main') || document.body, cnt = {}, out = {};
   const lab = (e) => { const l = e.getAttribute('aria-label') || (e.id && document.querySelector(`label[for="${CSS.escape(e.id)}"]`)?.innerText) || e.closest('label')?.innerText || e.placeholder || e.name || ''; return l.trim().replace(/\s+/g, ' ').slice(0, 50); };
@@ -137,11 +137,12 @@ async function change(k, v) {
   if (!num) return; // 文字内容含义太多，只试数字和开关
   const n = Number(v || info.min || 1), st = Number(info.step) || 1, max = info.max === '' ? Infinity : Number(info.max);
   await e.fill(String(n + st <= max ? n + st : n - st), { timeout: 1500 }).catch(() => {});
+  await e.blur({ timeout: 1500 }).catch(() => {}); // 有的输入框离开时才保存
 }
 let checked = 0, unsaved = 0;
 async function roundtrip(u, path) {
   const where = nameOf(path);
-  if (path.some((x) => CREATE.test(x.name))) return; // 新建表单本来就不保留
+  if (path.some((x) => CREATE.test(x.name) || /恢复默认|重置|快捷模板|批量/.test(x.name)) || (await look()).pops) return; // 新建、批量表单本来就不保留；重走一遍会再次恢复默认；下拉菜单开着时点不到保存
   const before = await p.evaluate(snap).catch(() => ({}));
   for (const k of Object.keys(before)) { // 一项一项来：互相影响的项才分得清
     if (left() < 45000) { notes.push(`${u} ${where}：时间到，保存检查没做完`); return; }
@@ -180,7 +181,7 @@ async function roundtrip(u, path) {
   await p.goto(BASE + '/login'); await p.fill('input[type=password]', PASS); await p.click('button[type=submit]');
   await p.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 20000 });
   await p.goto(BASE + '/admin/servers'); await p.waitForTimeout(4000); // 登录后第一次进后台才弹的提示，先让它弹掉
-  const list = PAGES.split(',');
+  const list = PAGES.replace(/@sid/g, () => JSON.parse(fs.readFileSync('/tmp/nlx-ui/agent.json', 'utf8')).sid).split(',');
   for (const u of list) {
     ctx = { page: u, path: '打开页面' };
     if (process.env.MODE !== 'save') await explore(u, null, true).catch((e) => note(u, ctx.path, '点击脚本出错', e.message));

@@ -20,12 +20,12 @@ jobs:
   crawl:
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         mode: [click, save]
-        pages: ${{ fromJSON(inputs.only != '' && format('["{0}"]', inputs.only) || '["/admin/dashboard,/admin/autodiscovery", "/admin/servers", "/admin/servers#active-probes", "/admin/groups,/admin/merchants", "/admin/monitor#monitor-targets,/admin/monitor#monitor-nodes", "/admin/monitor#monitor-settings,/admin/monitor#monitor-observability,/admin/monitor#monitor-route-detection", "/admin/notification#tasks", "/admin/notification#inbound,/admin/notification#events", "/admin/settings#basic,/admin/settings#tab-storage", "/admin/settings#tab-database,/admin/settings#tab-maintenance", "/admin/security-settings", "/admin/personalization", "/admin/plugins,/admin/scheduled-tasks,/admin/file-management", "/admin/log-management,/admin/audit,/admin/analytics,/admin/billing-report,/admin/ssh-scripts"]') }}
+        pages: ${{ fromJSON(inputs.only != '' && format('["{0}"]', inputs.only) || '["/admin/dashboard,/admin/autodiscovery", "/admin/servers", "/admin/servers#active-probes,/admin/servers/add", "/admin/servers/@sid", "/admin/servers/@sid#connection", "/admin/servers/@sid#billing", "/admin/servers/@sid#advanced", "/admin/groups,/admin/merchants", "/admin/monitor#monitor-targets", "/admin/monitor#monitor-nodes", "/admin/monitor#monitor-settings", "/admin/monitor#monitor-observability", "/admin/monitor#monitor-route-detection", "/admin/notification#tasks", "/admin/notification#inbound,/admin/notification#events", "/admin/settings#basic,/admin/settings#tab-storage", "/admin/settings#tab-database,/admin/settings#tab-maintenance", "/admin/security-settings", "/admin/access-control,/admin/stats-share-tokens,/admin/change-password", "/admin/personalization", "/admin/plugins,/admin/scheduled-tasks,/admin/file-management", "/admin/log-management,/admin/audit,/admin/analytics,/admin/billing-report,/admin/ssh_scripts"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -35,6 +35,6 @@ jobs:
           bash scripts/ui-crawl/seed.sh "$PWD/bin"
       - name: 点一遍
         run: |
-          export NODE_PATH="$PWD/node_modules" MODE=${{ matrix.mode }} LIMIT_MS=1020000 DEBUG=${{ inputs.only }}
-          timeout 1300 node scripts/ui-crawl/crawl.js http://127.0.0.1:18140 Test-Pass-123 "${{ matrix.pages }}" || echo "FOUND [脚本] 退出码 $?"
+          export NODE_PATH="$PWD/node_modules" MODE=${{ matrix.mode }} LIMIT_MS=1680000 DEBUG=${{ inputs.only }}
+          timeout 1900 node scripts/ui-crawl/crawl.js http://127.0.0.1:18140 Test-Pass-123 "${{ matrix.pages }}" || echo "FOUND [脚本] 退出码 $?"
           echo "== 面板日志里的错误"; grep -E "panic|level=ERROR" /tmp/nlx-ui/panel.log | sort | uniq -c | head -20 || true

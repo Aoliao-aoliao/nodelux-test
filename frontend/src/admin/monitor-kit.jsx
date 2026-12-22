@@ -1438,7 +1438,6 @@ function normalizeMtrOptions(e) {
   return {
     estimatedSec,
     passiveTimeoutSec: Math.min(180, Math.max(15, estimatedSec + 10)),
-    activeMinExpireSec: Math.max(60, estimatedSec + 15),
     overInterval: estimatedSec >= i,
   };
 }

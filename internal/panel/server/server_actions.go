@@ -429,16 +429,7 @@ func (s *Server) trafficRoutes(m *http.ServeMux) {
 		if v == nil {
 			return
 		}
-		out := map[string]any{"online": false, "agentVersion": nullStr(v.AgentVersion), "capabilities": []any{}}
-		if l, okL := s.hub.Snapshot()[v.SID]; okL && l.Online(time.Now()) {
-			out["online"] = true
-			if l.Stat.Version != "" {
-				out["agentVersion"] = l.Stat.Version
-			}
-			if l.Stat.Capabilities != nil {
-				out["capabilities"] = l.Stat.Capabilities
-			}
-		}
+		out := s.detectCaps(r.Context(), v)
 		legacyOK(w, out)
 	})
 }

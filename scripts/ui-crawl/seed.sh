@@ -30,6 +30,7 @@ p /api/admin/monitor/targets '{"name":"本机网页","test_type":"http","mode":"
 p /admin/merchants/add '{"name":"示例商家","admin_url":"https://example.com/admin","aff_url":"https://example.com/?aff=1"}' >/dev/null
 p /api/admin/v1/stats-share-tokens "{\"sid\":\"$SID\",\"expiresInSec\":86400,\"remark\":\"测试分享\"}" >/dev/null
 p /api/admin/scheduled-tasks "{\"type\":\"agent_script\",\"name\":\"脚本任务\",\"enabled\":false,\"cronExpr\":\"0 3 * * *\",\"params\":{\"sid\":\"$SID\",\"script\":\"echo hi\",\"timeoutSec\":30}}" >/dev/null
+p /api/admin/v1/notification/email/config '{"enabled":false,"host":"127.0.0.1","port":2525,"secure":false,"auth_user":"","from_name":"","from_address":"a@example.com","default_to":["b@example.com"],"default_cc":[],"default_bcc":[],"rate_limit_per_min":60}' >/dev/null
 p /api/admin/v1/notification/webhook/config '{"name":"本地","enabled":true,"url":"http://127.0.0.1:18141/hook","method":"POST","headers":{},"body_template":"{\"t\":\"{{title}}\"}","timeout":5000}' >/dev/null
 p /api/admin/v1/notification/alert-rules '{"name":"CPU 测试","type":"stats","scope":{"mode":"all","excludeSids":[]},"signal":{"metric":"cpu"},"condition":{"thresholds":[0]},"suppression":{"consecutiveHits":1},"actions":{"channelMode":"only","channels":["webhook"]}}' >/dev/null
 p /admin/ssh_scripts/add '{"id":"","name":"我的脚本","category":"deploy","tags":"a,b","content":"echo ${NAME}","variables":[{"name":"NAME","description":"名字","default":"x"}],"examples":[]}' >/dev/null

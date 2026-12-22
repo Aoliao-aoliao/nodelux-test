@@ -306,8 +306,8 @@ func (s *Server) scheduleJSON() map[string]any {
 	c := s.nq.Schedule()
 	probeMs := c.ProbeCount*(c.ProbeTimeoutSec*1000+c.ProbeIntervalMs) + 1650 + 10000
 	return map[string]any{"intervalSec": c.IntervalSec, "probeCount": c.ProbeCount, "probeTimeoutSec": c.ProbeTimeoutSec,
-		"probeIntervalMs": c.ProbeIntervalMs, "expireBaseSec": 90, "expirePerTaskSec": 20, "estimatedProbeDurationMs": probeMs,
-		"passiveRequestTimeoutMs": probeMs + 5000, "passiveRoundTimeoutMs": probeMs + 7000, "activeMinExpireSec": c.IntervalSec - 3}
+		"probeIntervalMs": c.ProbeIntervalMs, "estimatedProbeDurationMs": probeMs,
+		"passiveRequestTimeoutMs": probeMs + 5000, "passiveRoundTimeoutMs": probeMs + 7000}
 }
 
 type statusPageCfg struct {
