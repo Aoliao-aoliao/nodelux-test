@@ -506,8 +506,8 @@ function MerchantDrawer({ open, merchant, saving, onSave, onClose }) {
     const c = validateUrl(l.draft.affUrl, "推广地址");
     const k = {};
     if (h) {
-      if (h.length > 200) {
-        k.name = "商家名称不能超过 200 个字符";
+      if (h.length > 50) {
+        k.name = "商家名称不能超过 50 个字符";
       }
     } else {
       k.name = "输入商家名称";
@@ -546,7 +546,7 @@ function MerchantDrawer({ open, merchant, saving, onSave, onClose }) {
           <Input
             id="mch-name-input"
             data-dialog-autofocus
-            maxLength={200}
+            maxLength={50}
             placeholder="输入商家名称"
             value={l.draft.name}
             disabled={saving}

@@ -182,9 +182,10 @@ func (s *Server) retargetCred(v *store.Server) {
 	dropSFTPNode(v.SID)
 }
 
-// saveCredFromForm 编辑页保存时调用：新填的密码/私钥加密保存，留空保持不变；
+// credFromForm 编辑页保存时调用：新填的密码/私钥加密保存，留空保持不变；
 // 地址/端口/用户名变了，旧密码不能自动发给新地址，要求重新输入。
-func (s *Server) saveCredFromForm(v *store.Server, ssh map[string]any) error {
+// 这里只校验，返回的函数才写库（没有要写的为 nil）：别的项没通过时认证保持原样。
+func (s *Server) credFromForm(v *store.Server, ssh map[string]any) (func() error, error) {
 	str := func(k string) string { x, _ := ssh[k].(string); return x }
 	pw, key, pp, src := str("password"), strings.TrimSpace(str("privateKey")), str("passphrase"), str("sshKeySourceSid")
 	delete(ssh, "password")
@@ -203,18 +204,18 @@ func (s *Server) saveCredFromForm(v *store.Server, ssh map[string]any) error {
 	if src != "" && src != v.SID { // 复用其他节点的私钥：服务端复制，不经过浏览器
 		sv, err := s.store.Server(src)
 		if err != nil {
-			return errors.New("复用私钥的节点不存在")
+			return nil, errors.New("复用私钥的节点不存在")
 		}
 		sa, okA := s.savedAuth(sv)
 		if !okA || sa.PrivateKey == "" {
-			return errors.New("所选节点没有可用的私钥")
+			return nil, errors.New("所选节点没有可用的私钥")
 		}
 		key, pp = sa.PrivateKey, sa.Passphrase
 		sa.wipe()
 	}
 	if key != "" {
 		if err := checkKey(key, pp); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	// 只用于计算 target：表单里没带的项沿用节点现有的
@@ -226,41 +227,53 @@ func (s *Server) saveCredFromForm(v *store.Server, ssh map[string]any) error {
 	tk := targetKey(t.Host, t.Port, t.Username)
 	old, had := s.loadCred(v.SID)
 	if !had && pw == "" && key == "" {
-		return nil
+		return nil, nil
 	}
 	encPw, encKey, encPP := old.password, old.key, old.passphrase
-	if had && encPw != "" && old.target != "" && old.target != tk && pw == "" {
-		return errSSHPasswordRequired
-	}
-	if !had || old.target != tk || pw != "" || key != "" || pp != "" {
-		defer dropSFTPNode(v.SID) // 文件管理按新的认证重新连
+	noHost := old.target == targetKey("", t.Port, t.Username) // 存密码时还没有主机地址，后来由探针上报补上的，不算换了地址
+	if had && encPw != "" && old.target != "" && old.target != tk && !noHost && pw == "" {
+		return nil, errSSHPasswordRequired
 	}
 	var err error
 	if pw != "" {
 		if encPw, err = s.seal(pw); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if key != "" {
 		if encKey, err = s.seal(key); err != nil {
-			return err
+			return nil, err
 		}
 		if encPP, err = s.seal(pp); err != nil {
-			return err
+			return nil, err
 		}
 	} else if pp != "" && encKey != "" {
 		if encPP, err = s.seal(pp); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	if encPw == "" && encKey == "" {
-		_, err = s.store.DB.Exec(`DELETE FROM ssh_credentials WHERE sid=?`, v.SID)
-		return err
-	}
-	_, err = s.store.DB.Exec(`INSERT INTO ssh_credentials(sid,password,private_key,passphrase,target,updated_at) VALUES(?,?,?,?,?,?)
+	return func() error {
+		if !had || old.target != tk || pw != "" || key != "" || pp != "" {
+			defer dropSFTPNode(v.SID) // 文件管理按新的认证重新连
+		}
+		if encPw == "" && encKey == "" {
+			_, err := s.store.DB.Exec(`DELETE FROM ssh_credentials WHERE sid=?`, v.SID)
+			return err
+		}
+		_, err := s.store.DB.Exec(`INSERT INTO ssh_credentials(sid,password,private_key,passphrase,target,updated_at) VALUES(?,?,?,?,?,?)
 		ON CONFLICT(sid) DO UPDATE SET password=excluded.password, private_key=excluded.private_key, passphrase=excluded.passphrase,
 		target=excluded.target, updated_at=excluded.updated_at`, v.SID, encPw, encKey, encPP, tk, time.Now().Unix())
-	return err
+		return err
+	}, nil
+}
+
+// saveCredFromForm 校验通过就直接写库。
+func (s *Server) saveCredFromForm(v *store.Server, ssh map[string]any) error {
+	save, err := s.credFromForm(v, ssh)
+	if err != nil || save == nil {
+		return err
+	}
+	return save()
 }
 
 const (

@@ -72,6 +72,12 @@ func (s *Server) dropExecInfo(sid string) {
 		delete(m, sid)
 		_ = s.store.SetSetting(settingAgentExec, m)
 	}
+	up := map[string]bool{}
+	_, _ = s.store.GetSetting(settingAgentAutoUp, &up)
+	if _, ok := up[sid]; ok {
+		delete(up, sid)
+		_ = s.store.SetSetting(settingAgentAutoUp, up)
+	}
 }
 
 // agentExecHello 探针连上时：记下开关状态；有待生效的关闭要求就下发。

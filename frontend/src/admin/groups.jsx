@@ -142,7 +142,7 @@ function GroupDrawer({ open, group, saving, onSave, onClose }) {
           <Input
             id="grp-name-input"
             data-dialog-autofocus
-            maxLength={100}
+            maxLength={50}
             placeholder="输入分组名称"
             value={w}
             disabled={saving}
@@ -621,7 +621,7 @@ function GroupsPage(t) {
                   id="grp-quick-name-input"
                   size="sm"
                   className="grp-quick-input"
-                  maxLength={100}
+                  maxLength={50}
                   placeholder="输入分组名称，回车新增"
                   aria-label="快速新增分组名称"
                   value={q}

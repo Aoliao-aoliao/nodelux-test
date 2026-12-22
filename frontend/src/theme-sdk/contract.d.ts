@@ -882,9 +882,9 @@ export interface NetworkIspCurrent {
     isp: string;
     /** 这一网的测量状态，含义同节点综合（获取中、刷新失败时三格同节点一起变）。 */
     state: NetworkState;
-    /** 当前延迟 ms；无成功样本或过期为 null。 */
+    /** 近 1 小时平均延迟 ms，刚开始监测时是最新一轮；无成功样本或过期为 null。 */
     latencyMs: number | null;
-    /** 最近一个完整小时的丢包百分数（与 trend24h 最后一格一致）；无样本或过期为 null。 */
+    /** 最近一个完整小时的丢包百分数（与 trend24h 最后一格一致；刚接入、还没有完整小时的，用这一小时到现在的）；无样本或过期为 null。 */
     lossPct: number | null;
     /** 最新探测周期全部失败（无可用延迟样本）；用于区分「无响应」与「暂无」。 */
     unresponsive?: boolean;
@@ -924,9 +924,9 @@ export interface NetworkBucket extends TimeWindow {
 export interface NetworkView extends ReadValue {
     /** 本节点的实时状态。 */
     state: NetworkState;
-    /** 当前延迟 ms；过期/无有效样本 null。 */
+    /** 近 1 小时平均延迟 ms，刚开始监测时是最新一轮；过期/无有效样本 null。 */
     latencyMs: number | null;
-    /** 最近一个完整小时的丢包百分数（与 trend24h 最后一格一致）；过期/无有效样本 null。 */
+    /** 最近一个完整小时的丢包百分数（与 trend24h 最后一格一致；刚接入、还没有完整小时的，用这一小时到现在的）；过期/无有效样本 null。 */
     lossPct: number | null;
     /** 最新探测周期全部失败（无可用延迟样本）。 */
     unresponsive?: boolean;
@@ -1859,17 +1859,17 @@ export interface PublicServiceValue {
     statusReason: 'normal' | 'partial-failure' | 'confirming-failure' | 'recovering' | 'unreachable' | 'awaiting-data';
     /** 服务详情公开地址，与 router.href('service-status', { key }) 相同；主题未接管时是官方页面。 */
     href: string;
-    /** 90 天可用率百分数；无有效统计 null。 */
+    /** 90 天可用率百分数；无有效统计 null。详情里恒为 null，用详情的 summary。 */
     availabilityPct: number | null;
-    /** 90 天覆盖率百分数；未知 null。 */
+    /** 90 天覆盖率百分数；未知 null。详情里恒为 null，用详情的 summary。 */
     coveragePct: number | null;
     /** 最近一次检测秒时间戳；未知 null。 */
     checkedAt?: number | null;
     /** 最近一次成功响应延迟 ms；无样本 null。 */
     latencyMs?: number | null;
-    /** 90 天平均响应延迟 ms；无样本 null。 */
+    /** 90 天平均响应延迟 ms；无样本 null。详情里恒为 null，用详情的 summary。 */
     avgLatency90d?: number | null;
-    /** 90 天历史健康条，保留质量和状态。 */
+    /** 90 天历史健康条，保留质量和状态。详情里恒为空，用详情自己的 history。 */
     history: ServiceHistoryBucket[];
 }
 /** 总体可用率由服务端统计分子/分母汇总，不能平均各服务百分比。 */

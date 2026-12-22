@@ -135,7 +135,7 @@ X /admin/groups/$G1/del '{}' >/dev/null; R=$(curl -s -b $J $B/api/admin/v1/serve
 GI() { echo "$R" | python3 -c "import json,sys; print(','.join(next(x['group_ids'] for x in json.load(sys.stdin)['data']['servers'] if x['sid']=='$1')))"; }
 check "删除分组后只属于它的服务器回到默认分组" '[[ $(GI $S1) == default ]]' "$(GI $S1)"
 check "删除分组后其他服务器保留其余分组" '[[ $(GI $S2) == $G2 ]]' "$(GI $S2)"
-R=$(X /admin/merchants/add '{"name":"青岚云","admin_url":"https://qinglan.example/admin","aff_url":""}'); check "添加商家" '[[ $R == *'"'"'"id":'"'"'* ]]' "$R"
+R=$(X /admin/merchants/add '{"name":"青岚云","admin_url":"https://qinglan.example/admin","aff_url":"https://qinglan.example/aff"}'); check "添加商家" '[[ $R == *'"'"'"id":'"'"'* ]]' "$R"
 R=$(X /admin/merchants/add '{"name":"坏链接","admin_url":"https://u:p@x.example","aff_url":""}'); check "带账号密码的链接被拒" '[[ $R == *INVALID_URL* ]]' "$R"
 R=$(X /admin/merchants/add '{"name":"坏链接","admin_url":"javascript:alert(1)","aff_url":""}'); check "javascript: 链接被拒" '[[ $R == *INVALID_URL* ]]' "$R"
 M1=$(curl -s -b $J $B/api/admin/v1/merchants | grep -oE '"id":[0-9]+' | head -1 | cut -d: -f2)

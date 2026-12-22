@@ -1033,7 +1033,7 @@ func jsonEqual(a, b any) bool {
 }
 
 var hostnameRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)
-var hexColorRe = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
+var hexColorRe = regexp.MustCompile(`^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$`)
 
 func formatOK(f, s string) bool {
 	switch f {

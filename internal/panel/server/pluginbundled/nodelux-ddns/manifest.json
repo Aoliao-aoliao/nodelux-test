@@ -4,7 +4,7 @@
   "id": "nodelux-ddns",
   "name": "域名解析（DDNS）",
   "description": "节点公网 IP 变更时自动同步 Cloudflare A/AAAA 解析记录",
-  "version": "2.0.4",
+  "version": "2.0.5",
   "protocol": 2,
   "main": "index.js",
   "group": "网络与检测",
@@ -83,7 +83,7 @@
         "title": "立即同步 DDNS 记录",
         "category": "write",
         "dryRun": true,
-        "description": "立即核对一条 DDNS 并按需更新（不用等下一轮）；dryRun 只返回将做什么（none 已一致 / update 将更新 / waiting 节点还没有可用地址 / paused 已暂停）",
+        "description": "立即核对一条 DDNS 并按需更新（不用等下一轮）；dryRun 只返回将做什么（none 已一致 / update 将更新 / waiting 节点还没有可用地址 / paused 已暂停）；没有同步成功时返回 ok=false 和原因",
         "inputSchema": { "type": "object", "properties": { "id": { "type": "string", "minLength": 1, "maxLength": 64, "description": "绑定 id" } }, "required": ["id"], "additionalProperties": false }
       }
     ]

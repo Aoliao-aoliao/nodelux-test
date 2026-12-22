@@ -182,6 +182,7 @@ function buildContext(e, u, dark, matches, origin) {
     ["home", "node", "network-quality", "service-status"].includes(t),
   );
   let footer = e.site.footer;
+  let denied = (page) => e.app.denied?.page === page || !!e.app.deniedPages?.includes(page);
   return {
     site: {
       name: e.site.name,
@@ -325,16 +326,17 @@ function buildContext(e, u, dark, matches, origin) {
         reason: null,
       },
       node: {
-        availability: e.app.denied?.page === "stat" || e.stat.guestDetailEnabled === false ? "denied" : "ok",
+        availability:
+          e.app.denied?.page === "stat" || (e.stat.guestDetailEnabled === false && !e.viewer.admin) ? "denied" : "ok",
         reason: null,
       },
       "network-quality": {
-        availability: e.app.denied?.page === "network-quality" ? "denied" : "ok",
-        reason: e.app.denied?.page === "network-quality" ? "NAV_ADMIN_ONLY" : null,
+        availability: denied("network-quality") ? "denied" : "ok",
+        reason: denied("network-quality") ? "NAV_ADMIN_ONLY" : null,
       },
       "service-status": {
-        availability: e.app.denied?.page === "service-status" ? "denied" : "ok",
-        reason: null,
+        availability: denied("service-status") ? "denied" : "ok",
+        reason: denied("service-status") ? "NAV_ADMIN_ONLY" : null,
       },
     },
     preview: e.preview ?? {

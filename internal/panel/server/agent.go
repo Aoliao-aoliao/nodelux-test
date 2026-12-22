@@ -48,6 +48,13 @@ func (s *Server) agentRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.loginLimit.refund(limKey)
+	srcIP := clientIP(r)
+	if req.Hello.PublicIPOff { // 节点设了不上报公网 IP：来源地址也不记
+		req.Hello.IPv4, req.Hello.IPv6, srcIP = "", "", ""
+	}
+	if _, okG := s.groupNames()[e.GroupID]; !okG { // 生成授权后分组被删了
+		e.GroupID = "default"
+	}
 	var v *store.Server
 	isNew := false
 	if e.TargetSID != "" {
@@ -68,7 +75,7 @@ func (s *Server) agentRegister(w http.ResponseWriter, r *http.Request) {
 		if req.Hello.OS == "windows" {
 			v.Platform = "windows"
 		}
-		s.markDiscovered(v, req.Hello.Hostname, strings.TrimSpace(req.Hello.Platform+" "+req.Hello.PlatformVersion), req.Hello.Version, clientIP(r))
+		s.markDiscovered(v, req.Hello.Hostname, strings.TrimSpace(req.Hello.Platform+" "+req.Hello.PlatformVersion), req.Hello.Version, srcIP)
 		if g := s.discoveryConfig().DefaultGroup; e.GroupID == "default" && g != "" {
 			v.GroupIDs = []string{g}
 		}
@@ -84,7 +91,7 @@ func (s *Server) agentRegister(w http.ResponseWriter, r *http.Request) {
 		v.Host = req.Hello.IPv4
 	}
 	if v.Host == "" { // 云服务器内网地址时，用面板看到的来源地址
-		if ip := net.ParseIP(clientIP(r)); ip != nil && ip.To4() != nil && !ip.IsPrivate() && !ip.IsLoopback() {
+		if ip := net.ParseIP(srcIP); ip != nil && ip.To4() != nil && !ip.IsPrivate() && !ip.IsLoopback() {
 			v.Host = ip.String()
 		}
 	}
@@ -233,14 +240,16 @@ func (s *Server) agentSession(ctx context.Context, c *websocket.Conn, v *store.S
 				ac.hostname.Store(h.Hostname)
 				oldNoV6 = !verGE(h.Version, "0.3.7") && h.IPv6 == ""
 				hi, _ := json.Marshal(map[string]any{"platform": h.Platform, "platformVersion": h.PlatformVersion, "hostname": h.Hostname,
-					"os": h.OS, "arch": h.Arch, "features": h.Features, "kernel": h.Kernel, "virtualization": h.Virtualization, "cpuModel": h.CPUModel, "cpuCores": h.CPUCores})
+					"os": h.OS, "arch": h.Arch, "features": h.Features, "kernel": h.Kernel, "virtualization": h.Virtualization, "cpuModel": h.CPUModel, "cpuCores": h.CPUCores,
+					"autoUpgrade": h.AutoUpgrade}) // 节点上用 nlxa 设过才有，见 autoUpLocked
 				_ = s.store.SetAgentInfo(sid, h.Version, hi, h.IPv4, h.IPv6)
 				s.recordHelloIP(sid, h, ip)
 				s.rolloutHello(sid, h, ac)
-				s.autoUpgrade(sid, h.Version, slices.Contains(h.Features, protocol.FeatureUpgrade))
 				s.setAgentFeatures(sid, h.Features)
 				s.agentExecHello(sid, h, ac)
 				go s.syncMode(sid) // 后台改过通信模式而探针当时不在线：现在补发
+				// 放在 agentExecHello 之后：先记下节点上设的自动升级，再判断要不要升级
+				s.autoUpgrade(sid, h.Version, slices.Contains(h.Features, protocol.FeatureUpgrade))
 			}
 		case "stat":
 			var st protocol.Stat
@@ -351,7 +360,8 @@ func machineKey(id string) string {
 
 // reinstalled 按机器 ID 找回重装前的节点。
 // 克隆出来的服务器、同一宿主机上的容器会有相同的机器 ID：安装时探针会先停掉，
-// 所以原节点如果还连着、而且来源地址或主机名不同，就是另一台机器，不能顶掉它。
+// 所以原节点如果还连着、而且来源地址或主机名不同，就是另一台机器，不能顶掉它；
+// 原节点不在线时，两样都不同才算另一台：重装常常会换主机名，或者换地址，很少一起换。
 func (s *Server) reinstalled(h protocol.Hello, ip string) *store.Server {
 	olds, err := s.store.ServersByMachine(machineKey(h.MachineID))
 	if err != nil {
@@ -360,6 +370,9 @@ func (s *Server) reinstalled(h protocol.Hello, ip string) *store.Server {
 	for _, v := range olds {
 		ac := s.agent(v.SID)
 		if ac == nil {
+			if s.otherMachine(v, h, ip) {
+				continue
+			}
 			return v
 		}
 		if name, _ := ac.hostname.Load().(string); ac.ip == ip && (name == "" || name == h.Hostname) {
@@ -367,6 +380,22 @@ func (s *Server) reinstalled(h protocol.Hello, ip string) *store.Server {
 		}
 	}
 	return nil
+}
+
+// otherMachine 主机名和公网地址都和这个节点上次报的不一样；没记过的当作同一台。
+func (s *Server) otherMachine(v *store.Server, h protocol.Hello, ip string) bool {
+	var hi hostInfo
+	_ = json.Unmarshal(v.HostInfo, &hi)
+	p, known := s.nodePublicIP(v.SID)
+	if !known || hi.Hostname == "" || hi.Hostname == h.Hostname {
+		return false
+	}
+	for _, a := range []string{ip, h.IPv4, h.IPv6} {
+		if a != "" && (a == p.V4 || a == p.V6 || a == v.Host || a == v.IPv6) {
+			return false
+		}
+	}
+	return true
 }
 
 // agentConfigFor 下发给探针的配置：上报间隔 + 手动指定的统计网卡（后台"统计网卡"，存在 data.device）。

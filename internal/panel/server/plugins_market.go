@@ -8,6 +8,8 @@ import (
 	"embed"
 	"encoding/json"
 	"io/fs"
+	"maps"
+	"slices"
 	"strings"
 )
 
@@ -103,7 +105,9 @@ func (s *Server) pluginMarket(refresh bool) map[string]any {
 			p.mu.Unlock()
 		}
 	}
-	for id, files := range bundledPkgs() {
+	bundled := bundledPkgs()
+	for _, id := range slices.Sorted(maps.Keys(bundled)) {
+		files := bundled[id]
 		m, err := parseManifest(files, "", true)
 		if err != nil {
 			s.log.Error("随附插件包有问题", "plugin", id, "err", err)

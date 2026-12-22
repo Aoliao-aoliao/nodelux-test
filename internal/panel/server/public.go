@@ -10,6 +10,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -35,6 +36,30 @@ func protocolBadge(host, ipv6 string) string {
 		return "ipv6"
 	}
 	return "none"
+}
+
+// nodeBadge 节点的协议徽标：编辑页手动选的优先；主机是域名且勾了「按 IPv6 单栈标记」的算 v6；其余按地址判断。
+func nodeBadge(v *store.Server) string {
+	var d struct {
+		Badge struct {
+			Mode  string `json:"mode"`
+			Value string `json:"manualValue"`
+		} `json:"protocolBadge"`
+		SSH struct {
+			DomainIPv6 bool `json:"domainIpv6"`
+		} `json:"ssh"`
+	}
+	_ = json.Unmarshal(v.Data, &d)
+	if d.Badge.Mode == "manual" {
+		switch d.Badge.Value {
+		case "none", "ipv4", "ipv6", "dual":
+			return d.Badge.Value
+		}
+	}
+	if d.SSH.DomainIPv6 && v.Host != "" && net.ParseIP(strings.Trim(v.Host, "[]")) == nil {
+		return "ipv6"
+	}
+	return protocolBadge(v.Host, v.IPv6)
 }
 
 func offlineStat() map[string]any {
@@ -118,7 +143,7 @@ func nodeView(v *store.Server, live *hub.Live, groups map[string]string, tr metr
 		"top": v.Top, "traffic_used": ts["used"], "traffic_limit": v.TrafficLimit, "traffic_reset_day": v.TrafficReset,
 		"traffic_calibration_date": v.CreatedAt / 1000, "traffic_calibration_value": 0, "calibration_base_traffic": nil,
 		"last_online": lastOnline, "data": map[string]any{"location": loc, "tags": safeTags(v.Tags)},
-		"protocolBadge": protocolBadge(v.Host, v.IPv6), "group_name": gname, "groups": gs,
+		"protocolBadge": nodeBadge(v), "group_name": gname, "groups": gs,
 		"traffic_stats": ts, "days_until_expiry": days, "expire": expire,
 	}
 }
@@ -381,6 +406,10 @@ func (s *Server) wsStats(w http.ResponseWriter, r *http.Request) {
 			if send(f) != nil {
 				return
 			}
+		case f := <-sub.Events:
+			if send(f) != nil {
+				return
+			}
 		}
 	}
 }
@@ -416,6 +445,14 @@ func (s *Server) wsStatsNode(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}()
+	send := func(raw []byte) error {
+		wctx, wc := context.WithTimeout(ctx, 10*time.Second)
+		defer wc()
+		if compress {
+			return c.Write(wctx, websocket.MessageBinary, deflate(raw))
+		}
+		return c.Write(wctx, websocket.MessageText, raw)
+	}
 	push := func() error {
 		v, okV := s.statVisible(r, sid)
 		if !okV {
@@ -424,12 +461,7 @@ func (s *Server) wsStatsNode(w http.ResponseWriter, r *http.Request) {
 		node := s.liveNode(v, admin)
 		raw, _ := json.Marshal(map[string]any{"type": "stats", "timestamp": time.Now().Unix(), "pushIntervalMs": s.pushMs.Load(),
 			"data": map[string]any{sid: node}, "node_id": sid})
-		wctx, wc := context.WithTimeout(ctx, 10*time.Second)
-		defer wc()
-		if compress {
-			return c.Write(wctx, websocket.MessageBinary, deflate(raw))
-		}
-		return c.Write(wctx, websocket.MessageText, raw)
+		return send(raw)
 	}
 	if push() != nil {
 		return
@@ -443,6 +475,10 @@ func (s *Server) wsStatsNode(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-sub.C:
 			if push() != nil {
+				return
+			}
+		case f := <-sub.Events:
+			if send(f) != nil {
 				return
 			}
 		}
@@ -630,6 +666,10 @@ func decorate(n map[string]any, v *store.Server, mm map[int64]store.Merchant, ad
 	aff, merchant := affFields(v, mm, admin)
 	if aff != nil {
 		n["aff"] = aff
+	} else if d, _ := n["data"].(map[string]any); d != nil { // 购买入口打不开：指向它的「购买同款」标签也不显示
+		if ts, _ := d["tags"].([]store.Tag); len(ts) > 0 {
+			d["tags"] = slices.DeleteFunc(ts, func(t store.Tag) bool { return t.Kind == "purchase" || t.Href == "/go/"+v.SID })
+		}
 	}
 	if merchant != nil {
 		n["merchant"] = merchant

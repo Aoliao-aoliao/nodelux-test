@@ -77,6 +77,12 @@ func (s *Server) pluginFlags() map[string]any {
 	return out
 }
 
+// pushPluginFlags 内置插件的开关变了：已经打开的页面跟着显示或隐藏入口，不用刷新。
+func (s *Server) pushPluginFlags() {
+	raw, _ := json.Marshal(map[string]any{"type": "plugins_change", "data": s.pluginFlags()})
+	s.hub.Notify(raw)
+}
+
 func (s *Server) pluginView(p map[string]any) map[string]any {
 	id := p["id"].(string)
 	on := s.pluginEnabled(id)
@@ -147,6 +153,12 @@ func (s *Server) themeList() ([]themeMeta, []any) {
 		}
 		out = append(out, m)
 	}
+	if id := s.chosenTheme(); id != "" {
+		if _, err := os.Stat(filepath.Join(s.themeDir(), id)); os.IsNotExist(err) {
+			broken = append(broken, map[string]any{"id": id, "dir": id, "error": map[string]any{"code": "THEME_MISSING",
+				"message": "正在用的主题文件不在了（备份里没有主题文件），访客现在看到的是官方页面。重新上传这个主题就能恢复，它的设置还在"}})
+		}
+	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, broken
 }
@@ -156,11 +168,19 @@ func (s *Server) themeExists(id string) bool {
 	return ok
 }
 
-func (s *Server) activeTheme() string {
+// chosenTheme 站长启用的主题；文件可能已经不在了，访客页面用 activeTheme
+func (s *Server) chosenTheme() string {
 	var f frontTheme
 	_, _ = s.store.GetSetting(settingFrontTheme, &f)
-	if f.Active != "" && s.themeExists(f.Active) {
-		return f.Active
+	if !themeIDRe.MatchString(f.Active) {
+		return ""
+	}
+	return f.Active
+}
+
+func (s *Server) activeTheme() string {
+	if id := s.chosenTheme(); id != "" && s.themeExists(id) {
+		return id
 	}
 	return ""
 }
@@ -193,30 +213,22 @@ func (s *Server) installTheme(data []byte, replaceActive string) (themeMeta, str
 	if err != nil {
 		return themeMeta{}, "", errors.New("不是有效的 zip 文件")
 	}
-	if _, legacy := zipRootOf(zr, "theme.json"); !legacy { // 没有 theme.json：按主题 SDK v1 包（manifest.json）处理
-		root, okR := zipRootOf(zr, "manifest.json")
-		if !okR {
-			return themeMeta{}, "", errors.New("主题包里找不到 manifest.json（主题 SDK v1）或 theme.json（简单主题）")
-		}
+	root, legacy := zipRootOf(zr, "theme.json")
+	sdkRoot, sdk := zipRootOf(zr, "manifest.json")
+	if legacy < 0 && sdk < 0 {
+		return themeMeta{}, "", errors.New("主题包里找不到 manifest.json（主题 SDK v1）或 theme.json（简单主题）")
+	}
+	if legacy < 0 || sdk >= 0 && sdk < legacy { // 没有 theme.json，或者它在更里层：按主题 SDK v1 包（manifest.json）处理
 		if len(zr.File) > themeSDKMaxFiles {
 			return themeMeta{}, "", errors.New("主题包文件太多（最多 5000 个）")
 		}
-		return s.installSDKTheme(zr, root, data, replaceActive)
+		return s.installSDKTheme(zr, sdkRoot, data, replaceActive)
 	}
 	if len(data) > themeMaxZip {
 		return themeMeta{}, "", errors.New("旧格式主题包不能超过 20MB")
 	}
 	if len(zr.File) > themeMaxFiles {
 		return themeMeta{}, "", errors.New("主题包文件太多（最多 2000 个）")
-	}
-	// 主题包可能多包了一层目录：找到 theme.json 所在目录作为根
-	root := ""
-	for _, f := range zr.File {
-		n := strings.ReplaceAll(f.Name, "\\", "/")
-		if path.Base(n) == "theme.json" && strings.Count(strings.Trim(n, "/"), "/") <= 1 {
-			root = strings.TrimSuffix(n, "theme.json")
-			break
-		}
 	}
 	var meta themeMeta
 	var total int64
@@ -300,19 +312,9 @@ func (s *Server) installTheme(data []byte, replaceActive string) (themeMeta, str
 			return themeMeta{}, "", errors.New("写入主题失败")
 		}
 	}
-	dst := filepath.Join(s.themeDir(), meta.ID)
-	action := "installed"
-	if _, err := os.Stat(dst); err == nil {
-		action = "updated"
-		old := dst + ".old"
-		_ = os.RemoveAll(old)
-		if err := os.Rename(dst, old); err != nil {
-			return themeMeta{}, "", errors.New("替换旧主题失败")
-		}
-		defer os.RemoveAll(old)
-	}
-	if err := os.Rename(tmp, dst); err != nil {
-		return themeMeta{}, "", errors.New("安装主题失败")
+	action, err := s.swapThemeDir(tmp, meta.ID)
+	if err != nil {
+		return themeMeta{}, "", err
 	}
 	return meta, action, nil
 }
@@ -321,6 +323,9 @@ var errActiveTheme = errors.New("active")
 
 func (s *Server) pluginThemeRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)) {
 	_ = os.MkdirAll(s.themeDir(), 0o755)
+	if id := s.chosenTheme(); id != "" && !s.themeExists(id) {
+		s.log.Warn("正在用的前台主题缺少文件，访客暂时看到官方页面，请到「插件」页重新上传", "theme", id)
+	}
 	s.pluginExtRoutes(m, a)
 
 	// 主题
@@ -459,15 +464,17 @@ func (s *Server) pluginThemeRoutes(m *http.ServeMux, a func(string, http.Handler
 	})
 }
 
-// deleteThemeHandler 卸载前台主题（使用中的不能删）
+// deleteThemeHandler 卸载前台主题；正在使用的先换回官方页面再删
 func (s *Server) deleteThemeHandler(w http.ResponseWriter, r *http.Request, id string) {
 	if !themeIDRe.MatchString(id) {
 		fail(w, 404, "THEME_NOT_FOUND", "主题不存在")
 		return
 	}
-	if s.activeTheme() == id {
-		fail(w, 400, "THEME_ACTIVE", "主题正在使用，先停用再删除")
-		return
+	if s.chosenTheme() == id {
+		if err := s.store.SetSetting(settingFrontTheme, frontTheme{}); err != nil {
+			fail(w, 500, "INTERNAL", "没能换回官方页面，主题没有删除")
+			return
+		}
 	}
 	themeMu.Lock()
 	err := os.RemoveAll(filepath.Join(s.themeDir(), id))

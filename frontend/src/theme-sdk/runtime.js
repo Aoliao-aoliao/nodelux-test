@@ -3695,12 +3695,6 @@ function parseWindow(e, t) {
 function parseServiceItem(e) {
   let t = normalizeOverall(e.state);
   let r = textOr(e.public_key);
-  if (t === "degraded" && !e.state_reason) {
-    throw {
-      code: "SERVICE_REASON_UNAVAILABLE",
-      message: "",
-    };
-  }
   return {
     key: r,
     name: textOr(e.name, "未命名服务"),
@@ -3769,7 +3763,7 @@ function parseServiceSummary(e) {
 function parseServiceHistory(e, t) {
   let r = normalizeRange(e.range ?? t);
   let n = toNumber(e.generated_at) ?? 0;
-  let o = r === "90d" ? 86400 : 3600;
+  let o = (e.granularity ? e.granularity === "day" : r === "90d") ? 86400 : 3600;
   let i = (e.history ?? []).map((f) => parseWindow(f, o));
   let a = i[0]?.startAt ?? n - RANGE_SECONDS[r];
   let l = i.at(-1)?.endAt ?? n;
@@ -10805,8 +10799,8 @@ const BUCKET_SECONDS = {
   "30d": 86400,
   "60d": 86400,
 };
-function bucketRange(e, t, r) {
-  let n = Math.ceil(e / r) * r;
+function bucketRange(e, t, r, offset = 0) {
+  let n = Math.ceil((e + offset) / r) * r - offset;
   let o = Math.max(0, Math.min(10000, Math.ceil((t - n) / r)));
   return {
     startAt: n,
@@ -10823,12 +10817,20 @@ function bucketRange(e, t, r) {
 function loadWindow(e, t, r, n, sampleIntervalMs = null) {
   let i = BUCKET_SECONDS[t];
   let windowSeconds = WINDOW_SECONDS[t];
-  let l = bucketRange(Math.floor(n / i) * i - windowSeconds + i, Math.floor(n / i) * i + i, i);
+  let offset = i === 86400 ? 28800 : 0; // 按天的格子从北京时间零点开始
+  let slotOf = (m) => Math.floor((m + offset) / i) * i - offset;
+  let l = bucketRange(slotOf(n) - windowSeconds + i, slotOf(n) + i, i, offset);
   let map = new Map();
   for (let m of e) {
-    map.set(Math.floor(m.time / 1000 / i) * i * 1000, m);
+    let c = slotOf(m.time / 1000) * 1000;
+    map.set(c, [...(map.get(c) ?? []), m.values]);
   }
-  let s = (m) => l.t.map((c) => map.get(c)?.values[m] ?? null);
+  // 一格里有多个采样时取平均
+  let s = (m) =>
+    l.t.map((c) => {
+      let d = (map.get(c) ?? []).map((f) => f[m]).filter((f) => f != null);
+      return d.length ? d.reduce((f, h) => f + h, 0) / d.length : null;
+    });
   return {
     ...l,
     range: t,
@@ -11503,7 +11505,7 @@ function buildBoard(
     range: e_board.range,
     startAt: e_board.start,
     endAt: e_board.end,
-    generatedAt: e_board.at,
+    generatedAt: e_board.at / 1000,
     slotSeconds: e_board.slotSec,
     refreshSec: finiteOrNull(e_board.refreshSec),
     dataAsOf: finiteOrNull(e_board.dataAsOf),

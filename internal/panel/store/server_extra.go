@@ -1,6 +1,12 @@
 package store
 
-import "encoding/json"
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"reflect"
+	"strings"
+)
 
 // 流量相关设置存在 servers.data 里（不加列，免迁移）。
 
@@ -89,4 +95,100 @@ func (v *Server) Data2Raw(k string) (json.RawMessage, bool) {
 	}
 	b, err := json.Marshal(x)
 	return b, err == nil
+}
+
+// updateServer 只写改过的列。data 也只套用这次改过的项：读出来之后别处改的（自动续期、点击计数、排序、IP 同步等）不会被旧值盖掉。
+func (s *Store) updateServer(v *Server, gids, tags string) error {
+	was := v.was
+	var set []string
+	var args []any
+	col := func(name string, old, val any) {
+		if old != val {
+			set, args = append(set, name+"=?"), append(args, val)
+		}
+	}
+	col("name", was.v.Name, v.Name)
+	col("status", was.v.Status, v.Status)
+	col("top", was.v.Top, v.Top)
+	col("expire_time", was.v.ExpireTime, v.ExpireTime)
+	col("group_ids", was.groups, gids)
+	col("tags", was.tags, tags)
+	col("location_code", was.v.LocationCode, v.LocationCode)
+	col("api_key", was.v.APIKey, v.APIKey)
+	col("platform", was.v.Platform, v.Platform)
+	col("notes", was.v.Notes, v.Notes)
+	col("host", was.v.Host, v.Host)
+	col("ipv6", was.v.IPv6, v.IPv6)
+	col("traffic_limit", was.v.TrafficLimit, v.TrafficLimit)
+	col("traffic_reset_day", was.v.TrafficReset, v.TrafficReset)
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if string(v.Data) != was.data {
+		var cur string
+		if err := tx.QueryRow(`SELECT data FROM servers WHERE sid=?`, v.SID).Scan(&cur); errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		} else if err != nil {
+			return err
+		}
+		if cur != was.data {
+			v.Data = mergeData(was.data, cur, v.Data)
+		}
+		col("data", cur, string(v.Data))
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	r, err := tx.Exec(`UPDATE servers SET `+strings.Join(set, ",")+` WHERE sid=?`, append(args, v.SID)...)
+	if err != nil {
+		return err
+	}
+	if n, err := r.RowsAffected(); err == nil && n == 0 {
+		return ErrNotFound
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	v.was = nil
+	v.was = &loaded{v: *v, groups: gids, tags: tags, data: string(v.Data)}
+	return nil
+}
+
+// mergeData 在库里现在的 data 上，只套用 old → next 之间改过的项。
+func mergeData(old, cur string, next json.RawMessage) json.RawMessage {
+	var o, c, n map[string]any
+	if json.Unmarshal([]byte(cur), &c) != nil || json.Unmarshal(next, &n) != nil || c == nil || n == nil {
+		return next
+	}
+	_ = json.Unmarshal([]byte(old), &o)
+	mergeChanged(o, c, n)
+	b, err := json.Marshal(c)
+	if err != nil {
+		return next
+	}
+	return b
+}
+
+func mergeChanged(old, cur, next map[string]any) {
+	for k, nv := range next {
+		ov, had := old[k]
+		if had && reflect.DeepEqual(ov, nv) {
+			continue
+		}
+		om, ok1 := ov.(map[string]any)
+		cm, ok2 := cur[k].(map[string]any)
+		nm, ok3 := nv.(map[string]any)
+		if ok1 && ok2 && ok3 {
+			mergeChanged(om, cm, nm)
+		} else {
+			cur[k] = nv
+		}
+	}
+	for k := range old {
+		if _, still := next[k]; !still {
+			delete(cur, k)
+		}
+	}
 }

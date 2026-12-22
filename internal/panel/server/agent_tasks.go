@@ -132,9 +132,7 @@ func (s *Server) taskResult(sid string, raw json.RawMessage) {
 	if r.Status != "done" {
 		st = "failed"
 	}
-	if len(r.Error) > 300 {
-		r.Error = r.Error[:300]
-	}
+	r.Error = cutUTF8(r.Error, 300)
 	if st == "done" { // 先存结果再标记完成：页面一看到完成就会来取
 		switch t.Kind {
 		case "unlock":

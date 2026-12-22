@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -284,47 +285,58 @@ const (
 	tagMerchantName = "aff-merchant"
 )
 
-// addMerchantTags 给服务器补上"购买同款"/"商家名称"标签，返回是否有改动。
+// addMerchantTags 给服务器补上"购买同款"/"商家名称"标签，返回是否有改动。商家没填推广地址就不加"购买同款"，点了也打不开。
 func (s *Server) addMerchantTags(v *store.Server, m store.Merchant, c affTagCfg) bool {
-	has := map[string]int{}
-	for i, t := range v.Tags {
-		has[t.ID] = i
-	}
+	const name = "购买同款"
+	has := slices.ContainsFunc(v.Tags, func(t store.Tag) bool { return t.ID == tagPurchase || t.Name == name })
 	changed := false
-	if c.Purchase && len(v.Tags) < maxTags {
-		if _, okT := has[tagPurchase]; !okT {
-			v.Tags = append(v.Tags, store.Tag{ID: tagPurchase, Name: "购买同款", Color: "#f59e0b", Icon: "shopping-cart", Href: "/go/" + v.SID, Kind: "purchase"})
-			changed = true
-		}
+	if c.Purchase && m.AffURL != "" && !has && len(v.Tags) < maxTags {
+		v.Tags = append(v.Tags, store.Tag{ID: tagPurchase, Name: name, Color: "#f59e0b", Icon: "shopping-cart", Href: "/go/" + v.SID, Kind: "purchase"})
+		changed = true
 	}
-	if len(v.Tags) >= maxTags {
-		return changed
-	}
-	if c.MerchantName {
-		if i, okT := has[tagMerchantName]; !okT {
-			v.Tags = append(v.Tags, store.Tag{ID: tagMerchantName, Name: m.Name, Color: "#6366f1", Icon: "building-store"})
-			changed = true
-		} else if v.Tags[i].Name != m.Name {
-			v.Tags[i].Name = m.Name
-			changed = true
-		}
+	if c.MerchantName && setMerchantNameTag(v, m.Name, true) {
+		changed = true
 	}
 	return changed
+}
+
+// setMerchantNameTag 更新"商家名称"标签，add = 没有时加上。名称截到标签的长度上限；和别的标签重名就不留，否则标签管理里什么都保存不了。
+func setMerchantNameTag(v *store.Server, name string, add bool) bool {
+	name = cutTagName(name)
+	at, dup := -1, false
+	for i, t := range v.Tags {
+		if t.ID == tagMerchantName {
+			at = i
+		} else if t.Name == name {
+			dup = true
+		}
+	}
+	switch {
+	case at >= 0 && dup:
+		v.Tags = slices.Delete(v.Tags, at, at+1)
+	case at >= 0 && v.Tags[at].Name != name:
+		v.Tags[at].Name = name
+	case at < 0 && add && !dup && len(v.Tags) < maxTags:
+		v.Tags = append(v.Tags, store.Tag{ID: tagMerchantName, Name: name, Color: "#6366f1", Icon: "building-store"})
+	default:
+		return false
+	}
+	return true
+}
+
+func cutTagName(n string) string {
+	if r := []rune(n); len(r) > maxTagName {
+		return string(r[:maxTagName])
+	}
+	return n
 }
 
 // syncMerchantNameTags 商家改名后，同步已绑定服务器上的商家名称标签。
 func (s *Server) syncMerchantNameTags(m store.Merchant) {
 	servers, _ := s.store.Servers()
 	for _, v := range servers {
-		if v.MerchantID() != m.ID {
-			continue
-		}
-		for i, t := range v.Tags {
-			if t.ID == tagMerchantName && t.Name != m.Name {
-				v.Tags[i].Name = m.Name
-				_ = s.store.SaveServer(v)
-				break
-			}
+		if v.MerchantID() == m.ID && setMerchantNameTag(v, m.Name, false) {
+			_ = s.store.SaveServer(v)
 		}
 	}
 }
@@ -351,10 +363,10 @@ func (s *Server) backfillMerchantTags() map[string]any {
 	return map[string]any{"updated": updated, "skipped": skipped, "failed": len(errs), "errors": errs}
 }
 
-// applyMerchant 服务器表单里的 merchant_id：null 解绑；首次绑定时按设置自动加标签。
-func (s *Server) applyMerchant(v *store.Server, raw json.RawMessage) {
+// applyMerchant 服务器表单里的 merchant_id：null 解绑；首次绑定时按设置自动加标签。商家不存在返回 false。
+func (s *Server) applyMerchant(v *store.Server, raw json.RawMessage) bool {
 	if raw == nil {
-		return
+		return true
 	}
 	var id int64
 	if string(raw) != "null" {
@@ -369,18 +381,25 @@ func (s *Server) applyMerchant(v *store.Server, raw json.RawMessage) {
 	old := v.MerchantID()
 	if id <= 0 {
 		v.SetData("merchant_id", nil)
-		return
+		if old > 0 { // 解绑：自动加的标签一并去掉
+			dropMerchantTags(v)
+		}
+		return true
 	}
 	m, okM := s.merchantMap()[id]
 	if !okM {
-		return
+		return id == old // 没改过的旧绑定照常保存
 	}
 	v.SetData("merchant_id", id)
 	if old != id {
+		if old > 0 { // 换了商家：名称标签跟着换
+			setMerchantNameTag(v, m.Name, false)
+		}
 		if c := s.affTagConfig(); c.Inject {
 			s.addMerchantTags(v, m, c)
 		}
 	}
+	return true
 }
 
 // merchantFields 服务器列表/详情里展示的商家信息。

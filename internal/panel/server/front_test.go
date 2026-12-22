@@ -17,6 +17,7 @@ import (
 func TestServiceStatusPage(t *testing.T) {
 	s := fullServer(t)
 	saveNode(t, s, &store.Server{SID: "a", Status: 1})
+	s.hub.Update("a", protocol.Stat{}, 2000) // 节点在线，才判断得出服务现在的状态
 	web := &nq.Target{Name: "官网", TestType: "http", Mode: "all", ProbeConfig: map[string]any{"publicStatusEnabled": true, "url": "https://example.com"}}
 	if err := s.nq.SaveTarget(web, nil); err != nil {
 		t.Fatal(err)

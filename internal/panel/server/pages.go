@@ -50,6 +50,26 @@ func (s *Server) renderStatus(w http.ResponseWriter, status int, tpl, title stri
 	_, _ = w.Write([]byte(out))
 }
 
+// sharedOnly 节点详情没对访客开放、或要口令才能进站时，访客凭分享链接能看的那台节点（没有就是空）；主题据此放行它的详情页。
+func (s *Server) sharedOnly(r *http.Request) string {
+	sid := firstNonEmpty(detailSID(r.URL.Path), r.URL.Query().Get("sid"))
+	if s.guestVisible("nodeDetail") && s.accessOpen(r, s.accessConf()) || !s.sharedNode(r, sid) {
+		return ""
+	}
+	return sid
+}
+
+// deniedPages 设为「仅管理员」、访客打不开的前台页面。
+func (s *Server) deniedPages(admin bool) []string {
+	out := []string{}
+	for _, p := range []string{"network-quality", "service-status"} {
+		if !admin && s.adminOnly("/"+p) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 // publicBootstrap 前台启动配置（#ds-bootstrap），与演示站结构相同。
 func (s *Server) publicBootstrap(r *http.Request) map[string]any {
 	b := clone(s.bootPublic)
@@ -74,8 +94,11 @@ func (s *Server) publicBootstrap(r *http.Request) map[string]any {
 		"csrfToken": "", "canLogin": !s.adminHidden(r)}
 	if sess != nil {
 		viewer["csrfToken"] = sess.CSRF
+	} else if sid := s.sharedOnly(r); sid != "" {
+		viewer["access"] = map[string]any{"kind": "share", "sid": sid}
 	}
 	b["viewer"] = viewer
+	sub(b, "app")["deniedPages"] = s.deniedPages(sess != nil)
 	b["preferences"] = s.bootstrapPrefs(sess != nil && !sess.Demo)
 	pl := sub(b, "plugins")
 	for k, v := range s.pluginFlags() {

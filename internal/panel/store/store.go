@@ -336,6 +336,14 @@ type Server struct {
 	LastOnline   int64
 	CreatedAt    int64
 	Data         json.RawMessage // 后台表单里的其余设置（SSH、计费、备注等），原样保存
+
+	was *loaded // 从库里读出来时的值；新建的为 nil
+}
+
+// loaded 记下读出来时各列的值，保存时只写改过的列。
+type loaded struct {
+	v                  Server
+	groups, tags, data string
 }
 
 const serverCols = `sid,name,status,top,expire_time,group_ids,tags,location_code,api_key,platform,notes,host,ipv6,traffic_limit,traffic_reset_day,agent_version,host_info,last_online,created_at,data`
@@ -357,6 +365,7 @@ func scanServer(sc interface{ Scan(...any) error }) (*Server, error) {
 	}
 	v.HostInfo = json.RawMessage(hi)
 	v.Data = json.RawMessage(data)
+	v.was = &loaded{v: v, groups: gids, tags: tags, data: data}
 	return &v, nil
 }
 
@@ -397,6 +406,7 @@ func (s *Store) ServerByKey(key string) (*Server, error) {
 	return v, err
 }
 
+// SaveServer 新节点整行写入；从库里读出来的只更新改过的列（探针版本、主机信息、最后在线各有自己的写入），节点已被删除时返回 ErrNotFound。
 func (s *Store) SaveServer(v *Server) error {
 	if v.CreatedAt == 0 {
 		v.CreatedAt = time.Now().UnixMilli()
@@ -415,6 +425,9 @@ func (s *Store) SaveServer(v *Server) error {
 	}
 	gids, _ := json.Marshal(v.GroupIDs)
 	tags, _ := json.Marshal(v.Tags)
+	if v.was != nil {
+		return s.updateServer(v, string(gids), string(tags))
+	}
 	_, err := s.DB.Exec(`INSERT INTO servers (`+serverCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 	ON CONFLICT(sid) DO UPDATE SET name=excluded.name,status=excluded.status,top=excluded.top,expire_time=excluded.expire_time,
 	group_ids=excluded.group_ids,tags=excluded.tags,location_code=excluded.location_code,api_key=excluded.api_key,

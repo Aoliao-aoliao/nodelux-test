@@ -740,7 +740,7 @@ func (s *Server) nodeSummary(sid string, mine []*nq.Target, now, from int64, wan
 	recent := s.nq.HourStats(sid, now)
 	for _, t := range mine {
 		l := s.nq.LatestFor(t.ID)[sid]
-		st := map[string]any{"targetId": t.ID, "targetName": targetName(t), "selected": false, "latencyMs": nil, "packetLossPct": nil,
+		st := map[string]any{"targetId": t.ID, "targetName": targetName(t), "isp": ispOf(t), "selected": false, "latencyMs": nil, "packetLossPct": nil,
 			"sampledAt": nil, "ageSec": nil, "statusAgeSec": nil, "state": "no_data", "failureKind": nil}
 		if l != nil {
 			age := now - l.At

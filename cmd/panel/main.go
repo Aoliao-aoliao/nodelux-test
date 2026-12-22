@@ -252,7 +252,11 @@ func main() {
 	go server.KeepRunning(ctx, log, "定时任务", srv.RunScheduler)
 	go server.KeepRunning(ctx, log, "流媒体检测", srv.RunUnlockScheduler)
 	go server.KeepRunning(ctx, log, "路由监控", srv.RunMTRScheduler)
-	go server.KeepRunning(ctx, log, "插件", srv.RunPlugins) // 第三方插件：每个插件一个 Node 进程
+	plugins := make(chan struct{})
+	go func() {
+		defer close(plugins)
+		server.KeepRunning(ctx, log, "插件", srv.RunPlugins) // 第三方插件：每个插件一个 Node 进程
+	}()
 	go logStore.Run(ctx.Done())
 	go g.Run(ctx.Done())
 	go rec.Run(ctx.Done())
@@ -270,5 +274,9 @@ func main() {
 	if err := hs.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Error("listen", "err", err)
 		os.Exit(1)
+	}
+	select { // 等插件收完尾再退出
+	case <-plugins:
+	case <-time.After(8 * time.Second):
 	}
 }

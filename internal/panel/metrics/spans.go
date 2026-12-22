@@ -82,6 +82,9 @@ func (r *Recorder) Spans(sid string, from, to, createdAt int64, online bool) (of
 			}
 		}
 	}
+	if len(off) > 0 {
+		off, unk = skipPanelDown(off, unk, r.panelDown(from, to))
+	}
 	return
 }
 

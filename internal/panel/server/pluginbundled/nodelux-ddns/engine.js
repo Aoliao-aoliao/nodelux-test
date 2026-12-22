@@ -31,6 +31,12 @@ function statusOf(b, desired) {
   return b.active === "standby" ? "standby" : "ok";
 }
 
+// 没更新成功的原因；没问题返回 null
+function troubleOf(b) {
+  if (!b) return null;
+  return b.attention ? b.attention.reason : b.failures > 0 ? b.lastError || "写入 Cloudflare 失败" : null;
+}
+
 function createEngine({ bindings, client, getNode, nodeName, notify, logger, timers }) {
   let chain = Promise.resolve();
   let running = false;
@@ -44,18 +50,18 @@ function createEngine({ bindings, client, getNode, nodeName, notify, logger, tim
   const nodeLabel = (sid) => nodeName(sid) || sid;
   const say = (event, text) => notify(event, text).catch((e) => logger.warn("DDNS 通知发送失败", { message: e && e.message }));
 
-  // 主备切换；返回这条绑定当前应写的地址（没有可用地址返回 null）
-  function evaluate(b, now) {
+  // 主备切换；返回这条绑定当前应写的地址（没有可用地址返回 null）。tell 发切换通知，只看状态时不传
+  function evaluate(b, now, tell) {
     const primary = addressOf(getNode(b.sid), b.recordType);
     const standby = b.standbySid ? addressOf(getNode(b.standbySid), b.recordType) : null;
     if (primary) { b.downSince = null; b.upSince = b.upSince || now; } else { b.upSince = null; b.downSince = b.downSince || now; }
     if (!b.standbySid && b.active === "standby") b.active = "primary";
     if (b.active !== "standby" && !primary && standby && now - b.downSince >= FAILOVER_MS) {
       b.active = "standby";
-      say("ddnsSwitched", `${label(b)} 的主节点 ${nodeLabel(b.sid)} 不可用已满 3 分钟，已切到备用节点 ${nodeLabel(b.standbySid)}（${standby}）。主节点恢复稳定 10 分钟后自动切回。`);
+      if (tell) tell("ddnsSwitched", `${label(b)} 的主节点 ${nodeLabel(b.sid)} 不可用已满 3 分钟，已切到备用节点 ${nodeLabel(b.standbySid)}（${standby}）。主节点恢复稳定 10 分钟后自动切回。`);
     } else if (b.active === "standby" && primary && (now - b.upSince >= FAILBACK_MS || !standby)) {
       b.active = "primary";
-      say("ddnsSwitched", `${label(b)} 的主节点 ${nodeLabel(b.sid)} 已恢复，切回主节点（${primary}）。`);
+      if (tell) tell("ddnsSwitched", `${label(b)} 的主节点 ${nodeLabel(b.sid)} 已恢复，切回主节点（${primary}）。`);
     }
     return b.active === "standby" ? standby : primary;
   }
@@ -134,7 +140,7 @@ function createEngine({ bindings, client, getNode, nodeName, notify, logger, tim
   async function scanOne(b, now, force) {
     if (b.paused || b.attention) return b;
     const before = JSON.stringify(b);
-    const desired = evaluate(b, now);
+    const desired = evaluate(b, now, say);
     const due = !b.nextRetryAt || now >= b.nextRetryAt;
     const needWrite = desired && desired !== b.confirmed;
     const needVerify = !b.lastCheckedAt || now - b.lastCheckedAt >= VERIFY_MS;
@@ -160,17 +166,21 @@ function createEngine({ bindings, client, getNode, nodeName, notify, logger, tim
     }
   }
 
+  // 后台扫一遍，不等结果；出错只记日志，下一轮定时扫描再试
+  const kick = () => { serial(scan).catch((e) => logger.warn("DDNS 扫描失败", { message: e && e.message })); };
+
   return {
     async start() {
       running = true;
       await timers.every("ddns-scan", 60 * 1000, () => (running ? serial(scan) : undefined));
-      void serial(scan).catch((e) => logger.warn("DDNS 首次扫描失败", { message: e && e.message }));
+      kick();
     },
     async stop() {
       running = false;
       await timers.clear("ddns-scan");
     },
     refresh: () => serial(scan),
+    kick,
     references: (sid) => refs.has(sid),
     // 页面 / 工具用：当前状态与应写地址（不写）
     view(b) {
@@ -194,8 +204,9 @@ function createEngine({ bindings, client, getNode, nodeName, notify, logger, tim
         const prev = b.confirmed;
         await scanOne(b, Date.now(), true);
         const after = await bindings.get(id);
-        const desiredAfter = after && !after.paused && !after.attention ? evaluate(JSON.parse(JSON.stringify(after)), Date.now()) : null;
-        return { action: !desired ? "waiting" : desired === prev ? "none" : "update", binding: after, status: after ? statusOf(after, desiredAfter) : null };
+        const error = troubleOf(after);
+        if (error) return { action: "failed", error, binding: after };
+        return { action: !desired ? "waiting" : desired === prev ? "none" : "update", binding: after };
       });
     },
     serial,
@@ -203,4 +214,4 @@ function createEngine({ bindings, client, getNode, nodeName, notify, logger, tim
   };
 }
 
-module.exports = { createEngine, addressOf, statusOf };
+module.exports = { createEngine, addressOf, statusOf, troubleOf };

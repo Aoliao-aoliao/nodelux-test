@@ -108,6 +108,9 @@ func register(panel, key, path string, listen int, allowExec bool) error {
 	}
 	h := collector.Hello(version)
 	h.AllowExec = &allowExec
+	if old, err := loadConfig(path); err == nil && old.NoPublicIP { // 设过不上报公网 IP 的，重装注册时也不带
+		h.IPv4, h.IPv6, h.PublicIPOff = "", "", true
+	}
 	body, _ := json.Marshal(map[string]any{"registrationKey": key, "hello": h, "listen": listen})
 	cl := &http.Client{Timeout: 20 * time.Second}
 	resp, err := cl.Post(panel+"/api/agent/register", "application/json", bytes.NewReader(body))

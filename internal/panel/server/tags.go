@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -32,6 +33,9 @@ func tagKey(t store.Tag) string {
 func cleanTag(in store.Tag, sid string) (store.Tag, string) {
 	t := store.Tag{ID: strings.TrimSpace(in.ID), Name: strings.TrimSpace(in.Name), Color: strings.ToLower(strings.TrimSpace(in.Color)),
 		Icon: strings.TrimSpace(in.Icon), Href: strings.TrimSpace(in.Href)}
+	if t.ID == tagMerchantName { // 旧版自动加的商家名称标签可能超长
+		t.Name = cutTagName(t.Name)
+	}
 	if t.Name == "" || utf8.RuneCountInString(t.Name) > maxTagName {
 		return t, "标签名称需为 1–20 个字符"
 	}
@@ -165,8 +169,15 @@ func (s *Server) tagRoutes(m *http.ServeMux) {
 				return
 			}
 			if names[t.Name] {
-				fail(w, 400, "TAG_EXISTS", "标签名称重复")
-				return
+				if t.ID == tagMerchantName { // 旧版自动加的商家名称标签可能和自己加的重名：留自己加的
+					continue
+				}
+				i := slices.IndexFunc(out, func(x store.Tag) bool { return x.ID == tagMerchantName && x.Name == t.Name })
+				if i < 0 {
+					fail(w, 400, "TAG_EXISTS", "标签名称重复")
+					return
+				}
+				out = slices.Delete(out, i, i+1)
 			}
 			if ids[t.ID] {
 				t.ID = "t-" + randHex(5)

@@ -28,8 +28,9 @@ func (l *Live) Online(now time.Time) bool {
 
 // Subscriber 是一条浏览器长连接。
 type Subscriber struct {
-	Admin bool
-	C     chan []byte // 已编码好的帧
+	Admin  bool
+	C      chan []byte // 已编码好的帧
+	Events chan []byte // 不定时的通知（插件开关变了等），单独排队，不会被数据帧挤掉
 }
 
 // AgentHandle 用来在删除节点、重置密钥时踢掉探针连接。
@@ -110,7 +111,7 @@ func (h *Hub) Snapshot() map[string]Live {
 }
 
 func (h *Hub) Subscribe(admin bool) *Subscriber {
-	s := &Subscriber{Admin: admin, C: make(chan []byte, 4)}
+	s := &Subscriber{Admin: admin, C: make(chan []byte, 4), Events: make(chan []byte, 4)}
 	h.mu.Lock()
 	h.subs[s] = struct{}{}
 	h.mu.Unlock()
@@ -150,6 +151,18 @@ func (h *Hub) Broadcast(publicFrame, adminFrame []byte) {
 		}
 		select {
 		case s.C <- f:
+		default:
+		}
+	}
+}
+
+// Notify 给所有打开着的页面发一条通知。
+func (h *Hub) Notify(frame []byte) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for s := range h.subs {
+		select {
+		case s.Events <- frame:
 		default:
 		}
 	}

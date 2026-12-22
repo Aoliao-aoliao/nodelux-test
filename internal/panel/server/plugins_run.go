@@ -100,13 +100,14 @@ type plugMgr struct {
 	nodeBusy    bool
 	devSeen     map[string]string // 开发包目录指纹（热更新）
 	devErrs     map[string]string // 开发目录的加载错误
+	retries     map[string]*plugRetry
 	stopAll     atomic.Bool
 }
 
 func (s *Server) plugins() *plugMgr {
 	s.plugOnce.Do(func() {
 		s.plug = &plugMgr{s: s, recs: map[string]*plugRec{}, broken: map[string]string{}, procs: map[string]*plugProc{}, launching: map[string]bool{},
-			preApproved: map[string][]string{}, usage: map[string]*plugUsage{}, devSeen: map[string]string{}, devErrs: map[string]string{}}
+			preApproved: map[string][]string{}, usage: map[string]*plugUsage{}, devSeen: map[string]string{}, devErrs: map[string]string{}, retries: map[string]*plugRetry{}}
 	})
 	return s.plug
 }
@@ -141,11 +142,23 @@ func (p *plugMgr) load() {
 		}
 	}
 	rows.Close()
+	have := map[string]bool{}
+	var lost []*plugRec
 	p.mu.Lock()
 	for _, r := range list {
+		have[r.ID] = true
 		m, err := p.readInstalled(r.ID, r.Source)
+		if err != nil && r.Source == "bundled" {
+			if m, err = p.restoreBundled(r); err == nil {
+				p.s.log.Info("随附插件的文件不在了，已重新解压", "source", "plugin:"+r.ID, "version", r.Version)
+			}
+		}
 		if err != nil {
-			p.broken[r.ID] = err.Error()
+			r.Err = err.Error()
+			p.broken[r.ID] = r.Err
+			if r.Enabled {
+				lost = append(lost, r)
+			}
 			continue
 		}
 		r.m = m
@@ -153,6 +166,11 @@ func (p *plugMgr) load() {
 		p.recs[r.ID] = r
 	}
 	p.mu.Unlock()
+	for _, r := range lost {
+		p.s.log.Warn("插件无法加载："+r.Err, "source", "plugin:"+r.ID)
+		p.s.pluginStatusAlert(r.ID, r.ID, "插件「"+r.ID+"」没有运行："+r.Err)
+	}
+	p.s.dropPluginRules(func(id string) bool { return !have[id] && p.get(id) == nil })
 	// 中途升级失败留下的临时目录
 	ents, _ := os.ReadDir(p.dataDir())
 	for _, e := range ents {
@@ -164,11 +182,34 @@ func (p *plugMgr) load() {
 
 func (p *plugMgr) readInstalled(id, source string) (*pmManifest, error) {
 	dir := p.pkgDir(id)
+	if _, err := os.Stat(dir); os.IsNotExist(err) {
+		return nil, errors.New("插件文件不在了（备份里只有设置和数据，没有插件文件）。重新安装这个插件就能恢复，设置和数据都还在")
+	}
 	files, err := readDirPkg(dir)
 	if err != nil {
 		return nil, fmt.Errorf("插件目录缺失或损坏：%v", err)
 	}
 	return parseManifest(files, "", source != "dev")
+}
+
+// restoreBundled 随附插件的文件没了（换机器、只恢复了数据库）：从面板里重新解压，开关、批准和数据照旧
+func (p *plugMgr) restoreBundled(r *plugRec) (*pmManifest, error) {
+	files := bundledPkgs()[r.ID]
+	if files == nil {
+		return nil, errors.New("插件文件不在了，面板里也没有附带这个插件")
+	}
+	m, err := parseManifest(files, "", true)
+	if err != nil {
+		return nil, err
+	}
+	dir := p.pkgDir(r.ID)
+	_ = os.RemoveAll(dir)
+	if err := writePkg(dir, files); err != nil {
+		_ = os.RemoveAll(dir)
+		return nil, fmt.Errorf("重新解压插件失败：%w", err)
+	}
+	r.Version, r.Digest = m.Version, files.digest()
+	return m, p.save(r)
 }
 
 func (p *plugMgr) save(r *plugRec) error {
@@ -329,6 +370,11 @@ func (p *plugMgr) nodePath() (string, string) {
 
 // ---------- 进程 ----------
 
+var monoBase = time.Now()
+
+// monoMs 面板启动以来的毫秒数，改系统时间不受影响
+func monoMs() int64 { return time.Since(monoBase).Milliseconds() }
+
 type plugProc struct {
 	id       string
 	gen      int
@@ -341,6 +387,7 @@ type plugProc struct {
 	nextID   int
 	ready    chan struct{}
 	done     chan struct{}
+	born     int64 // monoMs，下同
 	lastBeat atomic.Int64
 	heap     atomic.Int64
 	external atomic.Int64
@@ -448,7 +495,7 @@ func (pp *plugProc) emit(name string, data any) {
 func (p *plugMgr) start(id string) {
 	p.mu.Lock()
 	r := p.recs[id]
-	if r == nil || p.procs[id] != nil || p.launching[id] {
+	if r == nil || p.procs[id] != nil || p.launching[id] || p.stopAll.Load() {
 		p.mu.Unlock()
 		return
 	}
@@ -507,8 +554,8 @@ func (p *plugMgr) start(id string) {
 	hr.Close()
 	pw.Close()
 	pp := &plugProc{id: id, gen: gen, cmd: cmd, w: hw, pending: map[int]chan plugRes{}, cancels: map[int]context.CancelFunc{},
-		ready: make(chan struct{}), done: make(chan struct{}), timers: map[string]*plugTimer{}, memMb: mem}
-	pp.lastBeat.Store(time.Now().UnixMilli())
+		ready: make(chan struct{}), done: make(chan struct{}), timers: map[string]*plugTimer{}, memMb: mem, born: monoMs()}
+	pp.lastBeat.Store(pp.born)
 	p.mu.Lock()
 	p.procs[id] = pp
 	p.mu.Unlock()
@@ -629,7 +676,7 @@ func (p *plugMgr) readLoop(pp *plugProc, rd io.ReadCloser) {
 		if json.Unmarshal(line, &m) != nil {
 			continue
 		}
-		pp.lastBeat.Store(time.Now().UnixMilli())
+		pp.lastBeat.Store(monoMs())
 		switch m.T {
 		case "__ready__":
 			readyOnce.Do(func() { close(pp.ready) })
@@ -733,16 +780,22 @@ func (p *plugMgr) watch(pp *plugProc) {
 	t := time.NewTicker(2 * time.Second)
 	defer t.Stop()
 	extCap := int64(max(64, 2*pp.memMb)) << 20
+	last := monoMs()
 	for {
 		select {
 		case <-pp.done:
 			return
 		case <-t.C:
 		}
+		now := monoMs()
+		if now-last > 10_000 { // 整台机器停过（虚拟机暂停、休眠）：不算插件卡死，重新计时
+			pp.lastBeat.Store(now)
+		}
+		last = now
 		if pp.exiting.Load() {
 			continue
 		}
-		if time.Now().UnixMilli()-pp.lastBeat.Load() > 60_000 {
+		if now-pp.lastBeat.Load() > 60_000 {
 			pp.limitMsg.Store("同步代码连续 60 秒不让出，已被停止")
 			p.kill(pp)
 			continue
@@ -846,13 +899,76 @@ func (p *plugMgr) onExit(pp *plugProc, err error) {
 		r.State, r.Failure = "failed", "exit"
 		r.Err = firstNonEmpty(fm, exitText(err))
 	}
-	st, msg := r.State, r.Err
+	st := r.State
 	p.mu.Unlock()
 	if st == "failed" {
+		again := p.retryLater(pp, r)
+		p.mu.Lock()
+		msg := r.Err
+		p.mu.Unlock()
 		p.s.log.Warn("插件运行失败："+msg, "source", "plugin:"+pp.id)
-		p.s.pluginStatusAlert(r)
+		if !again {
+			p.s.pluginStatusAlert(r.ID, r.m.Name, p.unavailable(r))
+		}
 	}
 	p.s.rulesChanged()
+}
+
+// plugRetry 插件异常退出后的自动重启
+type plugRetry struct {
+	n int // 连着重启了几次
+	t *time.Timer
+}
+
+// plugRetryWaits 每次自动重启前等多久；都试过还不行就停下，等人来处理
+var plugRetryWaits = []time.Duration{10 * time.Second, time.Minute, 5 * time.Minute}
+
+// retryLater 运行中异常退出的插件，过一会儿自动重启。返回 false 表示不会再自动重启
+func (p *plugMgr) retryLater(pp *plugProc, r *plugRec) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.stopAll.Load() {
+		return true // 面板正在关停
+	}
+	rt := p.retries[pp.id]
+	if !r.Enabled || rt == nil && r.Failure == "start" { // 刚开启就起不来，多半是插件或设置有问题，重启没用
+		return false
+	}
+	if rt == nil || monoMs()-pp.born > 10*60_000 { // 好好跑过十分钟的，重新从头数
+		rt = &plugRetry{}
+		p.retries[pp.id] = rt
+	}
+	if rt.n >= len(plugRetryWaits) {
+		delete(p.retries, pp.id)
+		r.Err += fmt.Sprintf("（自动重启 %d 次仍失败）", rt.n)
+		return false
+	}
+	wait := plugRetryWaits[rt.n]
+	rt.n++
+	txt := fmt.Sprintf("%d 秒", int(wait.Seconds()))
+	if wait >= time.Minute {
+		txt = fmt.Sprintf("%d 分钟", int(wait.Minutes()))
+	}
+	r.Err += "，" + txt + "后自动重启"
+	rt.t = time.AfterFunc(wait, func() {
+		defer guard(p.s.log, "插件自动重启")
+		p.mu.Lock()
+		cur := p.recs[pp.id]
+		due := p.retries[pp.id] == rt && cur != nil && cur.State == "failed"
+		p.mu.Unlock()
+		if due {
+			p.apply(pp.id)
+		}
+	})
+	return true
+}
+
+// dropRetry 有人来处理了（开关、升级、卸载）：取消等着的自动重启。调用时已持有 p.mu
+func (p *plugMgr) dropRetry(id string) {
+	if rt := p.retries[id]; rt != nil {
+		rt.t.Stop()
+		delete(p.retries, id)
+	}
 }
 
 func exitText(err error) string {
@@ -872,6 +988,7 @@ func exitText(err error) string {
 // stop 调 stop(ctx) 后结束进程；reason：disabled / shutdown / upgrade / retry
 func (p *plugMgr) stop(id, reason string) {
 	p.mu.Lock()
+	p.dropRetry(id)
 	pp := p.procs[id]
 	r := p.recs[id]
 	if pp != nil && r != nil {
@@ -888,9 +1005,13 @@ func (p *plugMgr) stop(id, reason string) {
 	pp.timers = map[string]*plugTimer{}
 	pp.tmu.Unlock()
 	stopErr := ""
+	wait := 10 * time.Second
+	if reason == "shutdown" {
+		wait = 4 * time.Second // 面板要退出了：容器一般只等 10 秒
+	}
 	select {
 	case <-pp.ready:
-		if _, err := pp.request(context.Background(), "plugin.stop", map[string]any{"reason": reason}, 10*time.Second); err != nil {
+		if _, err := pp.request(context.Background(), "plugin.stop", map[string]any{"reason": reason}, wait); err != nil {
 			stopErr = err.Error()
 		}
 	default:

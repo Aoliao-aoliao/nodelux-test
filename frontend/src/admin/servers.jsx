@@ -310,6 +310,8 @@ function cacheAddContext(t) {
       merchants: Array.isArray(t.merchants) ? t.merchants : [],
       pageDefaultReportServer: t.pageDefaultReportServer || "",
       installScriptUrl: t.installScriptUrl || "",
+      defaultReportInterval: t.defaultReportInterval,
+      defaultAutoUpgrade: t.defaultAutoUpgrade,
       installContext: t.installContext,
     });
   }
@@ -1122,12 +1124,15 @@ const movesModule = {
     return {
       host: o,
       port: Number(s?.port) || 22,
+      username: String(s?.username || "").trim() || "root",
     };
   }
   function isSame(s, o) {
     const f = of(s);
     const c = of(o);
-    return f.host === c.host && f.port === c.port;
+    return (
+      f.host === c.host && f.port === c.port && f.username === c.username
+    );
   }
   return Object.freeze({
     of,
@@ -4107,6 +4112,8 @@ function BillingFields({
       if (Ce) {
         X.expire_time = Ce;
       }
+    } else {
+      X.expire_time = 0;
     }
     if (
       values.trafficRule === "monthly" ||
@@ -7115,7 +7122,7 @@ function DeleteServersDialog({
                     历史账单与费用记录：
                     {o ? "保留在费用报表中" : "随节点一并永久删除"}
                   </li>
-                  <li>状态事件与通知观测历史：保留</li>
+                  <li>通知记录：保留，到期后自动清理</li>
                 </ul>
               )}
             </div>
@@ -8408,8 +8415,8 @@ function useSshAuthPrompt(t) {
         title: z.oneTimeTitle || "一次性 SSH 认证",
         subtitle: passwordInvalidated
           ? purpose === "test"
-            ? "地址已修改，请重新输入密码。本次仅用于测试连接，不会保存到服务器"
-            : "地址已修改，请重新输入密码。本次仅用于当前 SSH 安装，不会保存到服务器"
+            ? "地址、端口或用户名已修改，请重新输入密码。本次仅用于测试连接，不会保存到服务器"
+            : "地址、端口或用户名已修改，请重新输入密码。本次仅用于当前 SSH 安装，不会保存到服务器"
           : z.oneTimeSubtitle ||
             (purpose === "test"
               ? "本次凭据仅用于测试连接，不会保存到服务器。"
@@ -8715,6 +8722,7 @@ function SshSection({
     {
       host: values.host,
       port: values.port,
+      username: values.username,
     },
   );
   const nt = !!saved?.hasSavedPassword;
@@ -9252,7 +9260,7 @@ function SshSection({
                   role="status"
                   data-ssh-password-moved
                 >
-                  地址已修改，请重新输入密码
+                  地址、端口或用户名已修改，请重新输入密码
                 </span>
               ) : M && nt ? (
                 "已脱敏保存，留空保持不变"
@@ -9781,10 +9789,11 @@ function TagsDrawer({ server = null, batchServers = [], onClose, onChanged }) {
             },
           );
           if (T.ok) {
-            c((se) => [...se, T.value]);
+            const se = [...f, T.value];
+            c(se);
             S("");
             n_2(`已添加标签「${T.value.name}」`, "success");
-            onChanged();
+            onChanged(se);
           }
           return;
         }
@@ -9873,15 +9882,14 @@ function TagsDrawer({ server = null, batchServers = [], onClose, onChanged }) {
             })
           ).ok
         ) {
-          c(($) =>
-            $.filter((F) => {
-              if (A.id) {
-                return F.id !== A.id;
-              }
-              return F.name !== A.name;
-            }),
-          );
-          onChanged();
+          const $ = f.filter((F) => {
+            if (A.id) {
+              return F.id !== A.id;
+            }
+            return F.name !== A.name;
+          });
+          c($);
+          onChanged($);
         }
       } finally {
         B(false);
@@ -10101,22 +10109,6 @@ function isLeaveSnoozed() {
     return false;
   }
 }
-function randomKey() {
-  const t = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-  if (
-    typeof crypto !== "undefined" &&
-    typeof crypto.getRandomValues === "function"
-  ) {
-    const s = new Uint8Array(32);
-    crypto.getRandomValues(s);
-    return Array.from(s, (o) => t[o % t.length]).join("");
-  }
-  let n = "";
-  for (let s = 0; s < 32; s += 1) {
-    n += t[Math.floor(Math.random() * t.length)];
-  }
-  return n;
-}
 const PROTOCOL_OPTIONS = [
   {
     value: "none",
@@ -10235,7 +10227,7 @@ function changedFields(t, a) {
   }
   return n;
 }
-function emptyServerForm(reportServer = "") {
+function emptyServerForm(reportServer = "", ctx = null) {
   return {
     name: "",
     status: 1,
@@ -10261,8 +10253,8 @@ function emptyServerForm(reportServer = "") {
     autoUpdateHostOnReport: false,
     autoUpdateIpv6OnReport: true,
     reportServer,
-    reportInterval: "2",
-    autoUpgradeEnabled: false,
+    reportInterval: String(ctx?.defaultReportInterval || 2),
+    autoUpgradeEnabled: ctx?.defaultAutoUpgrade === true,
     allowRemoteExec: false,
     ssh: {
       host: "",
@@ -10511,8 +10503,7 @@ function serverToForm(t) {
       expireDate: dateKeyOf(t_server.expire_time ?? null),
       autoRenew: c.autoRenew === true,
       graceDays: c.graceDays != null ? String(c.graceDays) : "3",
-      offlineAsNoRenew:
-        c.offlineAsNoRenew !== undefined ? !!c.offlineAsNoRenew : true,
+      offlineAsNoRenew: c.offlineAsNoRenew === true,
       overagePrice: centsToPrice(Ae),
       paygoPrice: centsToPrice(we),
       tieredRows: tierRows(c, trafficUnitBase),
@@ -10604,7 +10595,7 @@ function ServerFormPage({ mode, sid = "" }) {
     return null;
   });
   const A = z?.ctx ?? null;
-  const [J] = useState(() => emptyServerForm());
+  const [J] = useState(() => emptyServerForm("", A));
   const [$, F] = useState(() => {
     if (isEdit) {
       return true;
@@ -10649,12 +10640,9 @@ function ServerFormPage({ mode, sid = "" }) {
   const agentOutdated = agentStatus.key === "upgradeable";
   const [Ye, it] = useState(null);
   const [Je, Yt] = useState(null);
-  const [E, ae] = useState(false);
   const [pe, Ue] = useState("");
   const [Ie, pt] = useState(false);
   const [nt, vn] = useState(false);
-  const [ut, Ke] = useState(() => randomKey());
-  const [Xe, vt] = useState(false);
   const [mt, kt] = useState(false);
   const [Ge, bn] = useState(null);
   const [O, ve] = useState("");
@@ -10729,6 +10717,7 @@ function ServerFormPage({ mode, sid = "" }) {
       return {
         host: K.ssh.host,
         port: K.ssh.port,
+        username: K.ssh.username,
       };
     }
     return null;
@@ -10879,7 +10868,6 @@ function ServerFormPage({ mode, sid = "" }) {
           autoUpgradeEnabled: L ? me : Te.autoUpgradeEnabled,
         },
     );
-    ae(true);
   }, []);
   const Jn = useCallback(async () => {
     const i = ++Ln.current;
@@ -10888,7 +10876,6 @@ function ServerFormPage({ mode, sid = "" }) {
     const w = ++Xa.current;
     Ha.current.clear();
     Yt(null);
-    ae(false);
     fn.current = "";
     ga("");
     kn.current.clear();
@@ -11032,7 +11019,7 @@ function ServerFormPage({ mode, sid = "" }) {
         if (!et.current || i !== Ln.current) {
           return;
         }
-        const re = emptyServerForm("");
+        const re = emptyServerForm("", C);
         de(C);
         _e(C.groups || []);
         T(C.merchants || []);
@@ -11184,7 +11171,8 @@ function ServerFormPage({ mode, sid = "" }) {
       return null;
     }
     const d = l.ssh.host.trim();
-    const hostOptional = isEdit && (l.apiMode || !!l.apiHost.trim()); // 探针会主动连上来，不需要主机地址
+    const hostOptional =
+      isEdit && (l.apiMode || !!l.apiHost.trim() || !!l.ipv6.trim()); // 主动模式不需要地址；被动模式有 API 地址或 IPv6 就能连
     if (!l.recordOnlyMode && l.installPlatform !== "windows" && !d && !hostOptional) {
       n_2("填写主机地址，或开启仅记录模式", "warning");
       Z("basic");
@@ -11230,11 +11218,7 @@ function ServerFormPage({ mode, sid = "" }) {
     const api = {
       mode: l.apiMode,
       port: w,
-      ...(me
-        ? {
-            host: me,
-          }
-        : {}),
+      host: me,
       autoUpdateHostOnReport: l.autoUpdateHostOnReport,
       autoUpdateIpv6OnReport: l.autoUpdateIpv6OnReport,
     };
@@ -11256,8 +11240,8 @@ function ServerFormPage({ mode, sid = "" }) {
       const Er = wt.trim();
       if (!Er) {
         return {
-          ok: true,
-          value: null,
+          ok: false,
+          message: `请填写${en}`,
         };
       }
       const Mn = Number(Er);
@@ -11279,10 +11263,9 @@ function ServerFormPage({ mode, sid = "" }) {
         value: _i,
       };
     };
-    const Ha_current = Ha.current;
-    const Xt = !isEdit || E;
+    const Ha_current = Ha.current; // 改过的探针参数；没改过的不提交，继续跟随全局
     const ca =
-      Xt || Ha_current.has("reportInterval")
+      Ha_current.has("reportInterval")
         ? In(l.reportInterval, "上报间隔")
         : {
             ok: true,
@@ -11297,12 +11280,12 @@ function ServerFormPage({ mode, sid = "" }) {
       desiredMode: l.apiMode ? "active" : "passive",
       reportEnabled: l.apiMode,
       taskPollEnabled: l.apiMode,
-      autoUpgradeEnabled: l.autoUpgradeEnabled,
+      autoUpgradeEnabled: Ha_current.has("autoUpgradeEnabled")
+        ? l.autoUpgradeEnabled
+        : undefined,
     };
     if (ca.value !== null) {
       On.reportInterval = ca.value;
-    } else if (!isEdit) {
-      On.reportInterval = 2;
     }
     if (Be || tt) {
       On.reportServer = Be;
@@ -11481,7 +11464,7 @@ function ServerFormPage({ mode, sid = "" }) {
       }
     }
     let agentConfig;
-    if (Xt) {
+    if (!isEdit) {
       agentConfig = On;
     } else {
       const wt = !!(K && l.apiMode !== K.apiMode);
@@ -11579,7 +11562,13 @@ function ServerFormPage({ mode, sid = "" }) {
           Math.trunc(Number(l.billing.periodDays) || 30),
         );
       }
-      _r.expire_time = wt;
+      // 编辑时没改过的到期日、排序不提交：页面开着期间自动续期、拖动排序的结果不会被旧值盖回去；清空到期日传 0
+      if (!isEdit || l.billing.expireDate !== K?.billing.expireDate) {
+        _r.expire_time = wt ?? 0;
+      }
+      if (isEdit && l.top === K?.top) {
+        delete _r.top;
+      }
       if (isEdit) {
         _r.merchant_id = l.billing.merchantId
           ? Number(l.billing.merchantId)
@@ -11677,7 +11666,8 @@ function ServerFormPage({ mode, sid = "" }) {
             ...C,
             desiredMode: i.apiMode ? "active" : "passive",
             port: Number(i.apiPort) || C.port,
-            reportServer: i.reportServer.trim() || C.reportServer,
+            reportServer:
+              i.reportServer.trim() || C.defaultReportServer || C.reportServer,
             reportInterval: Number(i.reportInterval) || C.reportInterval,
             autoUpgradeEnabled: i.autoUpgradeEnabled,
           },
@@ -11777,7 +11767,11 @@ function ServerFormPage({ mode, sid = "" }) {
       }
       if (i.pendingNotice) {
         if (/上报地址切换/.test(i.pendingNotice) || !!(u && u !== d)) {
-          Pn(u || l.reportServer.trim(), C, i.pendingNotice);
+          Pn(
+            u || l.reportServer.trim() || Je?.defaultReportServer || P,
+            C,
+            i.pendingNotice,
+          );
           return {
             blocked: true,
             kind: "online",
@@ -11794,7 +11788,7 @@ function ServerFormPage({ mode, sid = "" }) {
       }
       return null;
     },
-    [P, Pr, Pn, l.reportServer],
+    [P, Je, Pr, Pn, l.reportServer],
   );
   const sr = useCallback(
     (i = Je, d = false) => {
@@ -11918,20 +11912,23 @@ function ServerFormPage({ mode, sid = "" }) {
       port: Number(l.apiPort) || 9999,
       reportEnabled: true,
       taskPollEnabled: true,
-      ...(ut
-        ? {
-            key: ut,
-          }
-        : {}),
       ...(i
         ? {
             reportServer: i,
           }
         : {}),
-      reportInterval: Math.max(1, Math.trunc(Number(l.reportInterval) || 2)),
-      autoUpgradeEnabled: l.autoUpgradeEnabled,
+      ...(Ha.current.has("reportInterval")
+        ? {
+            reportInterval: Math.trunc(Number(l.reportInterval)),
+          }
+        : {}),
+      ...(Ha.current.has("autoUpgradeEnabled")
+        ? {
+            autoUpgradeEnabled: l.autoUpgradeEnabled,
+          }
+        : {}),
     };
-  }, [ut, l.apiPort, l.reportServer, l.reportInterval, l.autoUpgradeEnabled]);
+  }, [l.apiPort, l.reportServer, l.reportInterval, l.autoUpgradeEnabled]);
   const ir = useCallback(
     async (i) => {
       const d = Number.parseInt(l.initialMuteMinutes.trim(), 10);
@@ -13214,7 +13211,7 @@ function ServerFormPage({ mode, sid = "" }) {
               w === "done" ||
               w === "completed" ||
               w === "failed" ||
-              (!!me && C === me && re === me)
+              (!!me && (!C || C === me) && re === me)
             ) {
               _t(null);
               Tt(null);
@@ -14740,7 +14737,10 @@ ${tt.message}`
                     credentialPresence={He}
                     credentialWarning={H?.sshCredentialWarning}
                     localVaultEnabled={localVaultEnabled}
-                    hostOptional={isEdit && (l.apiMode || !!l.apiHost.trim())}
+                    hostOptional={
+                      isEdit &&
+                      (l.apiMode || !!l.apiHost.trim() || !!l.ipv6.trim())
+                    }
                     onChange={(i) =>
                       Ve((d) => ({
                         ...d,
@@ -15013,56 +15013,14 @@ ${tt.message}`
                             </Button>
                           </div>
                         </FormField>
-                      ) : l.apiMode ? (
-                        <FormField
-                          label="预设通信密钥"
-                          htmlFor="srv-api-key"
-                          hint="主动模式建档后将自动写入生效；若后续主动配置步骤失败可在本页重试"
-                        >
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <Input
-                              id="srv-api-key"
-                              type={Xe ? "text" : "password"}
-                              readOnly
-                              className="srv-mono-text"
-                              value={ut}
-                            />
-                            <IconButton
-                              icon={Xe ? "hide-password" : "show-password"}
-                              label={Xe ? "隐藏通信密钥" : "显示通信密钥"}
-                              onClick={() => vt((i) => !i)}
-                            />
-                            <IconButton
-                              icon="copy"
-                              label="复制通信密钥"
-                              onClick={async () => {
-                                const i = await copyText(ut);
-                                n_2(
-                                  i ? "已复制预设通信密钥" : "复制失败",
-                                  i ? "success" : "warning",
-                                );
-                              }}
-                            />
-                            <Button
-                              size="sm"
-                              icon="rotate-key"
-                              data-tooltip="重新生成预设通信密钥"
-                              onClick={() => {
-                                Ke(randomKey());
-                                n_2("已重新生成预设通信密钥", "success");
-                              }}
-                            >
-                              重生成
-                            </Button>
-                          </div>
-                        </FormField>
                       ) : (
                         <FormField label="通信密钥">
                           <div
                             className="srv-panel srv-muted-note"
                             data-add-api-key-note
                           >
-                            被动模式保存服务器后由面板自动签发通信密钥；建档完成后可在编辑页轮换新密钥。
+                            安装 Agent
+                            时由面板自动签发通信密钥，不用填写；以后可在编辑页轮换。
                           </div>
                         </FormField>
                       )}
@@ -15210,13 +15168,14 @@ ${tt.message}`
                             label="自动升级 Agent"
                             layout="inline"
                             hint={
-                              isEdit && !l.apiMode
-                                ? "仅主动模式生效；开启后接受面板自动下发的升级任务，关闭则只执行手动升级"
+                              isEdit && Je?.autoUpgradeByNode
+                                ? "这台节点在本机用 nlxa 设过，以节点为准：到节点上运行 sudo nlxa auto-upgrade on 或 off 修改"
                                 : "开启后接受面板自动下发的升级任务，关闭则只执行手动升级"
                             }
                           >
                             <Switch
                               checked={l.autoUpgradeEnabled}
+                              disabled={isEdit && !!Je?.autoUpgradeByNode}
                               label="启用自动升级 Agent"
                               onChange={(i) => Qn("autoUpgradeEnabled", i)}
                             />
@@ -16276,7 +16235,22 @@ ${tt.message}`
       <TagsDrawer
         server={va ? xo : null}
         onClose={() => Pa(false)}
-        onChanged={() => void Jn()}
+        onChanged={(tags) =>
+          // 只换标签，表单里还没保存的修改保留
+          ke(
+            (i) =>
+              i && {
+                ...i,
+                server: {
+                  ...i.server,
+                  data: {
+                    ...i.server.data,
+                    tags,
+                  },
+                },
+              },
+          )
+        }
       />
       <CapabilityDialog
         open={Fn.open}
@@ -16619,26 +16593,26 @@ function ActiveProbesTab({ onMutated, onRowsLoaded }) {
       !(await confirm({
         title: `切换「${E.name}」为被动模式？`,
         message:
-          "被动模式需面板能直连节点 Agent 端口；切换任务下发后，节点将在下次轮询确认后生效。",
+          "面板不能远程让节点开端口：保存后还要登录这台服务器运行 sudo nlxa mode passive <端口>，并在防火墙放行这个端口（建议只放行面板的 IP）。没运行之前，节点仍按主动模式上报。",
         confirmLabel: "切换为被动模式",
       }))
     )) {
       we(E.sid);
       try {
-        if (
-          (
-            await runWithToast(
-              () =>
-                saveAgentConfig(E.sid, {
-                  desiredMode: "passive",
-                }),
-              {
-                action: "切换被动模式",
-                successMessage: `已将「${E.name}」切换为被动模式，等待 Agent 确认`,
-              },
-            )
-          ).ok
-        ) {
+        const ae = await runWithToast(
+          () =>
+            saveAgentConfig(E.sid, {
+              desiredMode: "passive",
+            }),
+          {
+            action: "切换被动模式",
+          },
+        );
+        if (ae.ok) {
+          n_2(
+            `已保存。请到「${E.name}」上运行 sudo nlxa mode passive ${Number(ae.value?.port) || 9999}，运行后才会切换`,
+            "warning",
+          );
           onMutated?.();
           await n_reload();
         }
@@ -17109,7 +17083,10 @@ const UPGRADE_STATE_TONES = {
   running: "neutral",
 };
 function hasSshAuth(t) {
-  if (!String(t.host || "").trim() || !String(t.username || "").trim()) {
+  if (
+    !String(t.host || t.ipv6 || "").trim() ||
+    !String(t.username || "").trim()
+  ) {
     return false;
   }
   const t_sshAuthState = t.sshAuthState;
@@ -18109,7 +18086,7 @@ function BulkEditDrawer({ open, targets, groups, onClose, onSaved }) {
       } else {
         const Pe = [];
         if (H.config) {
-          Pe.push(`已更新 ${H.config.successCount} 个节点`);
+          Pe.push(H.config.message);
         }
         if (H.notify) {
           Pe.push(H.notify.message);

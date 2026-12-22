@@ -325,9 +325,12 @@ async function deleteServer(n) {
   });
   unwrapResponse(a, "删除节点失败", "POST");
 }
-async function clearAllPending() {
+async function clearAllPending(sids) {
   const n = await a_1("/admin/autodiscovery/clear-all-pending", {
     method: "POST",
+    body: JSON.stringify({
+      sids,
+    }),
   });
   if (!isOkResponse(n)) {
     throw new H(n?.message || "拒绝全部节点失败", 200, n, "POST");
@@ -336,9 +339,12 @@ async function clearAllPending() {
     count: Number(n.count ?? 0),
   };
 }
-async function clearOfflineDiscovered() {
+async function clearOfflineDiscovered(sids) {
   const n = await a_1("/admin/autodiscovery/clear-offline-discovered", {
     method: "POST",
+    body: JSON.stringify({
+      sids,
+    }),
   });
   if (!isOkResponse(n)) {
     throw new H(n?.message || "删除离线节点失败", 200, n, "POST");
@@ -1226,8 +1232,6 @@ function ServerDetailDrawer({
   onClose,
 }) {
   const [T, M] = useState("");
-  const [G, ee] = useState("");
-  const [q, H] = useState("");
   const [te, S] = useState("");
   useEffect(() => {
     if (!server) {
@@ -1236,10 +1240,6 @@ function ServerDetailDrawer({
     const k = String(server.group_id || "").trim();
     const oe = groups.some((ze) => ze.id === k) ? k : "";
     M(oe);
-    const Ce = server.data?.api?.mode;
-    ee(Ce === true ? "active" : Ce === false ? "passive" : "");
-    const O = apiPort(server);
-    H(O !== null ? String(O) : "");
     S("");
   }, [server, groups]);
   function onClick() {
@@ -1247,20 +1247,13 @@ function ServerDetailDrawer({
       S("分组列表加载失败，重试加载后再批准");
       return;
     }
-    if (!T || (G !== "active" && G !== "passive")) {
-      S("选择通讯模式与分组");
-      return;
-    }
-    const api_port = Number(q);
-    if (!Number.isInteger(api_port) || api_port < 1 || api_port > 65535) {
-      S("API 端口需为 1 到 65535 之间的整数");
+    if (!T) {
+      S("选择分组");
       return;
     }
     S("");
     onApprove({
       group_id: T,
-      api_mode: G === "active",
-      api_port,
     });
   }
   const title = server ? serverName(server) : "节点详情";
@@ -1282,7 +1275,7 @@ function ServerDetailDrawer({
     }
     return "默认";
   })();
-  const se = server?.data?.api?.key || server?.api_key || "未知";
+  const se = server?.communicationMode === "passive";
   const ge = apiPort(server ?? {});
   return (
     <Drawer
@@ -1345,16 +1338,12 @@ function ServerDetailDrawer({
               <dd className="aud-mono">{serverIp(server)}</dd>
             </div>
             <div className="aud-detail-item">
-              <dt>API 端口</dt>
-              <dd className="aud-mono">{ge !== null ? ge : "未知"}</dd>
+              <dt>通讯模式</dt>
+              <dd>{se ? `被动模式（端口 ${ge ?? 9999}）` : "主动模式"}</dd>
             </div>
             <div className="aud-detail-item">
               <dt>系统</dt>
               <dd>{serverSystem(server)}</dd>
-            </div>
-            <div className="aud-detail-item">
-              <dt>网络设备</dt>
-              <dd>{server.data?.device || server.device || "未知"}</dd>
             </div>
             <div className="aud-detail-item">
               <dt>版本</dt>
@@ -1397,7 +1386,12 @@ function ServerDetailDrawer({
                     ) : null}
                   </div>
                 ) : null}
-                <FormField label="加入分组" htmlFor="aud-detail-group">
+                <FormField
+                  label="加入分组"
+                  htmlFor="aud-detail-group"
+                  hint="通讯模式沿用安装命令的设置，批准后可在服务器编辑页修改"
+                  error={te || undefined}
+                >
                   <Select
                     id="aud-detail-group"
                     value={T}
@@ -1413,69 +1407,8 @@ function ServerDetailDrawer({
                   />
                 </FormField>
               </div>
-              <div className="aud-detail-panel">
-                <div className="aud-detail-panel-head">
-                  <I name="arrows-left-right" size="sm" tone="muted" />
-                  <span>通讯模式与 API 端口</span>
-                </div>
-                <div className="aud-detail-mode-block">
-                  <div className="ds-segmented" role="radiogroup" aria-label="通讯模式">
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={G === "active"}
-                      onClick={() => {
-                        ee("active");
-                        S("");
-                      }}
-                    >
-                      主动模式
-                    </button>
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={G === "passive"}
-                      onClick={() => {
-                        ee("passive");
-                        S("");
-                      }}
-                    >
-                      被动模式
-                    </button>
-                  </div>
-                  <p className="aud-detail-hint">
-                    主动模式由 Agent 上报，无需放行入站端口；被动模式由面板直连节点 API 端口取数
-                  </p>
-                  <FormField
-                    label="API 端口"
-                    htmlFor="aud-detail-port"
-                    hint="被动模式下面板连接的 Agent 端口，默认 9999"
-                    error={te || undefined}
-                  >
-                    <input
-                      id="aud-detail-port"
-                      type="number"
-                      min={1}
-                      max={65535}
-                      className="aud-input aud-input-short"
-                      value={q}
-                      onChange={(k) => {
-                        H(k.target.value);
-                        S("");
-                      }}
-                    />
-                  </FormField>
-                </div>
-              </div>
             </>
           ) : null}
-          <div className="aud-detail-panel">
-            <div className="aud-detail-panel-head">
-              <I name="key" size="sm" tone="muted" />
-              <span>通讯密钥</span>
-            </div>
-            <div className="aud-key-box">{se}</div>
-          </div>
         </div>
       )}
     </Drawer>
@@ -2165,20 +2098,16 @@ function AutodiscoveryPage(n) {
     async (t) => {
       $(true);
       try {
-        const r = await clearAllPending();
+        const r = await clearAllPending(t);
         if (!f.current) {
           return;
         }
-        for (const s of F.current) {
-          const d = serverId(s);
-          const c = P.current.get(d)?.kind;
-          if (!c || c === "failed" || c === "rejecting") {
-            I(d, {
-              kind: "rejected",
-            });
-          }
+        for (const s of t) {
+          I(s, {
+            kind: "rejected",
+          });
         }
-        n_1(`已拒绝 ${r.count || t} 台`, "success");
+        n_1(`已拒绝 ${r.count} 台`, "success");
         await ce({
           silent: true,
         });
@@ -2240,14 +2169,20 @@ function AutodiscoveryPage(n) {
       }
     }
   }, []);
-  const Wt = useCallback(async () => {
+  const Wt = useCallback(async (r) => {
     $(true);
     try {
-      const t = await clearOfflineDiscovered();
+      const t = await clearOfflineDiscovered(r);
       if (!f.current) {
         return;
       }
-      n_1(t.message || `已删除 ${t.count} 个离线节点`, t.notDeletedCount > 0 ? "warning" : "success");
+      const left = r.length - t.count;
+      n_1(
+        left > 0
+          ? `已删除 ${t.count} 个节点，${left} 个状态变了，没有删`
+          : `已删除 ${t.count} 个离线节点`,
+        left > 0 ? "warning" : "success",
+      );
       await R({
         silent: true,
       });
@@ -2357,18 +2292,26 @@ function AutodiscoveryPage(n) {
     if (!(!t.length || j.current)) {
       A({
         kind: "clear-all-pending",
+        ids: t,
         count: t.length,
       });
     }
   }, []);
   const onClearOfflineDiscovered = useCallback(() => {
-    const t = Ge.filter((r) => isOffline(r));
+    // 能不能删由面板判断：离线满 24 小时、没有停用
+    const t = Ge.filter((r) => r.clearable === true);
     if (!t.length) {
-      n_1("当前没有离线节点", "info");
+      n_1(
+        Ge.some((r) => isOffline(r))
+          ? "没有离线满 24 小时的节点；刚离线的和停用的不会被批量删除"
+          : "当前没有离线节点",
+        "info",
+      );
       return;
     }
     A({
       kind: "clear-offline",
+      servers: t,
       count: t.length,
     });
   }, [Ge]);
@@ -2538,11 +2481,11 @@ function AutodiscoveryPage(n) {
                   } else if (m.kind === "reject-batch") {
                     Yt(m.ids);
                   } else if (m.kind === "clear-all-pending") {
-                    Jt(m.count);
+                    Jt(m.ids);
                   } else if (m.kind === "delete-discovered") {
                     Zt(m.server);
                   } else if (m.kind === "clear-offline") {
-                    Wt();
+                    Wt(m.servers.map((t) => serverId(t)));
                   }
                 }}
               >
@@ -2564,7 +2507,7 @@ function AutodiscoveryPage(n) {
               <FormField
                 label="加入分组"
                 htmlFor="aud-batch-group"
-                hint="通讯方式和端口沿用安装命令设置。超出授权节点上限的节点会留在待审核"
+                hint="通讯方式和端口沿用安装命令设置"
               >
                 <Select
                   id="aud-batch-group"
@@ -2589,19 +2532,32 @@ function AutodiscoveryPage(n) {
             </p>
           ) : m.kind === "clear-all-pending" ? (
             <p className="aud-confirm-text">
-              全部待审核节点都会被移除。需要时在节点上重新运行安装命令，即可再次出现
+              这 {m.count} 台待审核节点都会被移除。需要时在节点上重新运行安装命令，即可再次出现
             </p>
           ) : m.kind === "delete-discovered" ? (
             <p className="aud-confirm-text">
-              将删除节点「{serverName(m.server)}」及其全部监控数据，无法恢复。节点上的 Agent 不会被卸载
+              将删除节点「{serverName(m.server)}」及其全部监控数据，无法恢复；历史账单保留。节点上的 Agent
+              不会被卸载
             </p>
           ) : (
-            <p className="aud-confirm-text">
-              {"将删除 "}
-              {m.count}{" "}
-              个离线节点及其全部监控数据，无法恢复。执行时会再次核对状态，已恢复在线的节点会保留，节点上的
-              Agent 不会被卸载
-            </p>
+            <div className="aud-confirm-body">
+              <p className="aud-confirm-text">
+                将删除下面 {m.count}{" "}
+                个离线满 24 小时的节点及其全部监控数据，无法恢复；历史账单保留。执行时会再次核对，已恢复在线的不删。节点上的
+                Agent 不会被卸载
+              </p>
+              <ul className="aud-confirm-text">
+                {m.servers.map((t) => (
+                  <li key={serverId(t)}>
+                    {serverName(t)}（
+                    {t.last_online_time
+                      ? `最后在线 ${formatLastCheck(t.last_online_time)}`
+                      : "从未上线"}
+                    ）
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
         </D_1>
       ) : null}

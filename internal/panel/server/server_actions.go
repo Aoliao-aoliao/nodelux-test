@@ -2,10 +2,12 @@ package server
 
 import (
 	"context"
+	"errors"
 	"math"
 	"net"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -31,9 +33,14 @@ func (s *Server) serverActionRoutes(m *http.ServeMux) {
 		ids := uniqIDs(body.Servers, 5000)
 		n := int64(len(ids))
 		for i, sid := range ids {
-			if v, err := s.store.Server(sid); err == nil {
+			v, err := s.store.Server(sid)
+			if err == nil {
 				v.Top = n - int64(i)
-				_ = s.store.SaveServer(v)
+				err = s.store.SaveServer(v)
+			}
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				fail(w, 500, "INTERNAL", "排序没有全部保存，请刷新后重试")
+				return
 			}
 		}
 		legacyOK(w, "排序已更新")
@@ -128,6 +135,8 @@ func (s *Server) apiBulkEdit(w http.ResponseWriter, r *http.Request) {
 	p := body.Patch
 	results := []map[string]any{}
 	okN := 0
+	portKept := 0 // 存了 SSH 密码、端口没改的
+	_, hasPort := num(p["sshPort"])
 	for _, sid := range uniqIDs(body.SIDs, 1000) {
 		res := map[string]any{"sid": sid, "success": false}
 		v, err := s.store.Server(sid)
@@ -136,20 +145,26 @@ func (s *Server) apiBulkEdit(w http.ResponseWriter, r *http.Request) {
 			results = append(results, res)
 			continue
 		}
+		keepPort := hasPort && s.credState(sid)["hasSavedPassword"] == true
+		if keepPort && len(p) == 1 {
+			res["message"], res["errorCode"] = "存了 SSH 密码，端口没改，请到编辑页修改并重新填写密码", "SSH_PASSWORD_SAVED"
+			results = append(results, res)
+			continue
+		}
 		if msg := s.applyBulkPatch(v, p); msg != "" {
 			res["message"], res["errorCode"] = msg, "INVALID"
 			results = append(results, res)
 			continue
 		}
-		prevURL := s.reportURL(r, v)
+		prevURL, prevOwn := s.reportURL(r, v), ownReport(v)
 		ac := map[string]any{}
 		for from, to := range map[string]string{"agentReportServer": "reportServer", "agentReportInterval": "reportInterval", "agentAutoUpgradeEnabled": "autoUpgradeEnabled"} {
 			if x, has := p[from]; has {
 				ac[to] = x
 			}
 		}
-		newURL, msg := s.applyAgentConf(v, ac)
-		if msg == "" && newURL != "" && s.agent(sid) != nil && !hasFeature(v, protocol.FeaturePanelSwitch) {
+		urlChanged, msg := s.applyAgentConf(v, ac)
+		if msg == "" && urlChanged && s.reportURL(r, v) != prevURL && s.agent(sid) != nil && !hasFeature(v, protocol.FeaturePanelSwitch) {
 			msg = agentTooOldMsg
 		}
 		if msg != "" {
@@ -162,18 +177,30 @@ func (s *Server) apiBulkEdit(w http.ResponseWriter, r *http.Request) {
 			results = append(results, res)
 			continue
 		}
-		if newURL != "" {
-			s.startRollout(sid, newURL, prevURL)
+		if err := s.saveAutoUpgrade(sid, ac); err != nil {
+			res["message"], res["errorCode"] = "自动升级开关保存失败", "INTERNAL"
+			results = append(results, res)
+			continue
+		}
+		if urlChanged {
+			s.startRollout(v, s.reportURL(r, v), prevURL, prevOwn)
 		}
 		if len(ac) > 0 {
 			s.pushAgentConfig(sid)
 		}
 		res["success"] = true
 		okN++
+		if keepPort {
+			portKept++
+		}
 		results = append(results, res)
 	}
-	writeJSON(w, 200, map[string]any{"success": true, "status": 1, "data": map[string]any{
-		"total": len(results), "successCount": okN, "failedCount": len(results) - okN, "results": results}})
+	out := map[string]any{"success": true, "status": 1, "data": map[string]any{
+		"total": len(results), "successCount": okN, "failedCount": len(results) - okN, "results": results}}
+	if portKept > 0 {
+		out["message"] = "已更新 " + strconv.Itoa(okN) + " 个节点；其中 " + strconv.Itoa(portKept) + " 个存了 SSH 密码，端口没改，请到编辑页修改"
+	}
+	writeJSON(w, 200, out)
 }
 
 func num(v any) (float64, bool) {

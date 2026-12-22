@@ -106,16 +106,26 @@ func (s *Server) setEffMode(sid, mode string, port int) {
 	effMu.Lock()
 	effModes[sid] = effState{mode: mode, port: port, conn: s.agent(sid)}
 	effMu.Unlock()
-	if mode == "passive" {
-		m := s.passiveListen()
-		if m[sid] != port {
-			m[sid] = port
-			_ = s.store.SetSetting(settingPassiveListen, m)
-		}
-	} else if m := s.passiveListen(); m[sid] != 0 {
-		delete(m, sid)
-		_ = s.store.SetSetting(settingPassiveListen, m)
+	if mode != "passive" {
+		port = 0
 	}
+	s.setPassiveListen(sid, port)
+}
+
+var passiveListenMu sync.Mutex
+
+// setPassiveListen 记下探针实际监听的端口；0 = 去掉（改成主动、节点已删除）。
+func (s *Server) setPassiveListen(sid string, port int) {
+	passiveListenMu.Lock()
+	defer passiveListenMu.Unlock()
+	m := s.passiveListen()
+	if m[sid] == port {
+		return
+	}
+	if m[sid] = port; port == 0 {
+		delete(m, sid)
+	}
+	_ = s.store.SetSetting(settingPassiveListen, m)
 }
 
 func (s *Server) clearEffMode(sid string, ac *agentConn) {

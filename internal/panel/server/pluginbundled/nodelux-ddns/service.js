@@ -2,7 +2,7 @@
 
 // 服务层：页面接口与 AI 工具共用。写操作都排进引擎的串行队列，免得和定时扫描互相覆盖。
 const { DdnsError } = require("./errors");
-const { addressOf } = require("./engine");
+const { addressOf, troubleOf } = require("./engine");
 
 const NAME_RE = /^(?=.{3,253}$)(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 const ZONE_RE = /^[a-f0-9]{32}$/;
@@ -84,7 +84,7 @@ function createDdnsService({ bindings, credentials, makeClient, engine, getNode,
       }
       return n;
     });
-    if (resumed) void engine.refresh();
+    if (resumed) engine.kick();
     return { configured: true, last4: token.slice(-4), zones, resumed };
   }
 
@@ -185,7 +185,7 @@ function createDdnsService({ bindings, credentials, makeClient, engine, getNode,
       recordName: p.recordName, recordType: p.recordType, zoneId: p.zoneId, zoneName: p.zoneName, recordId,
       sid: p.sid, standbySid: p.standbySid, confirmed, lastCheckedAt: Date.now()
     }));
-    void engine.refresh();
+    engine.kick();
     return { ok: true, created: !p.exists, binding: view(b), message: p.exists ? "已绑定" : "已新建并绑定" };
   }
 
@@ -205,7 +205,7 @@ function createDdnsService({ bindings, credentials, makeClient, engine, getNode,
     const after = await engine.serial(() => bindings.update(b.id, (x) => {
       x.sid = sid; x.standbySid = standbySid; x.active = "primary"; x.downSince = null; x.upSince = null;
     }));
-    void engine.refresh();
+    engine.kick();
     return { ok: true, binding: view(after), message: "已修改节点" };
   }
 
@@ -244,7 +244,9 @@ function createDdnsService({ bindings, credentials, makeClient, engine, getNode,
     }));
     if (b.attention) void engine.notify("ddnsRecovered", `${b.recordName}（${b.recordType}）已恢复自动更新。`);
     await engine.refresh();
-    return { ok: true, message: overwrite ? "已恢复并更新" : "已恢复", binding: view(await bindings.get(id)) };
+    const after = await bindings.get(id);
+    const error = troubleOf(after);
+    return { ok: !error, message: error ? `已恢复，但没有更新成功：${error}` : overwrite ? "已恢复并更新" : "已恢复", binding: after ? view(after) : null };
   }
 
   async function sync(id, dryRun) {
@@ -252,9 +254,9 @@ function createDdnsService({ bindings, credentials, makeClient, engine, getNode,
     if (!res) throw new DdnsError("DDNS_NOT_FOUND", "没有这条绑定", 404);
     const b = res.binding;
     const name = b ? `${b.recordName}（${b.recordType}）` : "";
-    const text = { none: `${name} 已一致，不用改`, update: `${name} 将更新：${res.from || "-"} → ${res.to}`, waiting: `${name} 的节点还没有可用地址`, paused: `${name} 已暂停，先恢复` }[res.action];
+    const text = { none: `${name} 已一致，不用改`, update: `${name} 将更新：${res.from || "-"} → ${res.to}`, waiting: `${name} 的节点还没有可用地址`, paused: `${name} 已暂停，先恢复`, failed: `${name} 没有同步成功：${res.error}` }[res.action];
     if (dryRun) return { ok: true, dryRun: true, action: res.action, preview: text };
-    return { ok: true, action: res.action, binding: b ? view(b) : null, message: res.action === "update" ? "已同步" : text };
+    return { ok: res.action !== "failed", action: res.action, binding: b ? view(b) : null, message: res.action === "update" ? "已同步" : text };
   }
 
   return { overview, nodes, setToken, testToken, clearToken, plan, upsert, remove, setPaused, sync, view };

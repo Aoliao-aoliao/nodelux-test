@@ -23,7 +23,12 @@ async function collect(ctx, window) {
   const traffic = await allPages((page) => ctx.metrics.traffic({ page, limit: PAGE }));
   const from = Math.max(window.from, window.to - 31 * DAY_MS + 1000);
   const uptime = await allPages((page) => ctx.metrics.uptime({ from, to: window.to, page, limit: PAGE }));
-  return { nodes: nodes.items, traffic: traffic.items, uptime: uptime.items, uptimeTotals: uptime.first.totals || {}, uptimeState: uptime.first.state || "complete" };
+  let on = 0, known = 0;
+  for (const u of uptime.items) { // 自己合计：接口给的合计只算那一页的 100 台
+    on += u.onlineSeconds;
+    known += u.onlineSeconds + u.offlineSeconds;
+  }
+  return { nodes: nodes.items.filter((n) => !n.disabled), traffic: traffic.items, uptime: uptime.items, uptimeTotals: { availability: known ? on / known : null }, uptimeState: uptime.first.state || "complete" };
 }
 
 // base：这台机器的流量单位进制（1000 或 1024）

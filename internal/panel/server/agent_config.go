@@ -31,12 +31,19 @@ func (s *Server) reportSec(v *store.Server) int {
 	return min(max(s.agentStrategy().ReportInterval, 1), maxReportSec)
 }
 
-// applyAgentConf 保存表单 / 批量编辑里的探针参数；返回要切换到的新上报地址（没变为空）。
-func (s *Server) applyAgentConf(v *store.Server, p map[string]any) (newURL, errMsg string) {
+// ownReport 单台自己设的上报地址；空 = 跟随全局。
+func ownReport(v *store.Server) string {
+	u, _ := nodeAgentConf(v)["reportServer"].(string)
+	return u
+}
+
+// applyAgentConf 把表单 / 批量编辑里的探针参数写进 v；urlChanged = 上报地址改过（清空也算，改回跟随全局）。
+// 自动升级开关不在 v 里，节点保存成功后再调用 saveAutoUpgrade。
+func (s *Server) applyAgentConf(v *store.Server, p map[string]any) (urlChanged bool, errMsg string) {
 	c := nodeAgentConf(v)
 	if f, ok := num(p["reportInterval"]); ok {
 		if f < 1 || f > maxReportSec {
-			return "", "上报间隔需在 1 到 60 秒之间"
+			return false, "上报间隔需在 1 到 60 秒之间"
 		}
 		if int(f) == s.agentStrategy().ReportInterval {
 			delete(c, "reportInterval") // 和全局一样就继续跟随全局
@@ -47,29 +54,52 @@ func (s *Server) applyAgentConf(v *store.Server, p map[string]any) (newURL, errM
 	if u, ok := p["reportServer"].(string); ok {
 		u = strings.TrimRight(strings.TrimSpace(u), "/")
 		if u != "" && !validHTTPURL(u) {
-			return "", "上报地址需为完整的 http:// 或 https:// 地址"
+			return false, "上报地址需为完整的 http:// 或 https:// 地址"
 		}
-		if old, _ := c["reportServer"].(string); old != u {
-			c["reportServer"], newURL = u, u
+		if u != "" && u == s.globalReport() {
+			u = "" // 和全局一样就继续跟随全局
+		}
+		if ownReport(v) != u {
+			c["reportServer"], urlChanged = u, true
 			if u == "" {
 				delete(c, "reportServer")
 			}
 		}
+	}
+	if b, ok := p["autoUpgradeEnabled"].(bool); ok && b != s.nodeAutoUpgrade(v.SID) && autoUpLocked(v) {
+		return false, autoUpLockedMsg
 	}
 	if len(c) == 0 {
 		v.SetData("agentConfig", nil)
 	} else {
 		v.SetData("agentConfig", c)
 	}
-	if b, ok := p["autoUpgradeEnabled"].(bool); ok && b != s.nodeAutoUpgrade(v.SID) {
-		execInfoMu.Lock()
-		m := map[string]bool{}
-		_, _ = s.store.GetSetting(settingAgentAutoUp, &m)
-		m[v.SID] = b
-		_ = s.store.SetSetting(settingAgentAutoUp, m)
-		execInfoMu.Unlock()
+	return urlChanged, ""
+}
+
+const autoUpLockedMsg = "这台节点在本机用 nlxa 设过自动升级，请到节点上运行 sudo nlxa auto-upgrade on 或 off 修改"
+
+// autoUpLocked 节点上用 nlxa 设过自动升级：以节点为准，面板改了也会被改回去。
+func autoUpLocked(v *store.Server) bool {
+	var hi struct {
+		AutoUpgrade *bool `json:"autoUpgrade"`
 	}
-	return newURL, ""
+	_ = json.Unmarshal(v.HostInfo, &hi)
+	return hi.AutoUpgrade != nil
+}
+
+// saveAutoUpgrade 保存表单里的单台自动升级开关。
+func (s *Server) saveAutoUpgrade(sid string, p map[string]any) error {
+	b, ok := p["autoUpgradeEnabled"].(bool)
+	if !ok || b == s.nodeAutoUpgrade(sid) {
+		return nil
+	}
+	execInfoMu.Lock()
+	defer execInfoMu.Unlock()
+	m := map[string]bool{}
+	_, _ = s.store.GetSetting(settingAgentAutoUp, &m)
+	m[sid] = b
+	return s.store.SetSetting(settingAgentAutoUp, m)
 }
 
 var apiKeyRe = regexp.MustCompile(`^[A-Za-z0-9_-]{16,128}$`)
@@ -107,6 +137,9 @@ type rollout struct {
 	Status   string `json:"status"` // pending / failed
 	Reason   string `json:"reason,omitempty"`
 	At       int64  `json:"at"`
+	// 单台设置里切换后 / 切换前填的地址，空 = 跟随全局；失败时按 PrevOwn 恢复，不把全局地址写死
+	Own     *string `json:"own,omitempty"`
+	PrevOwn *string `json:"prevOwn,omitempty"`
 }
 
 const settingRollout = "agents.report_rollout"
@@ -139,13 +172,29 @@ func (s *Server) setRollout(sid string, x *rollout) {
 
 const agentTooOldMsg = "这台节点的 Agent 版本太旧，请先升级 Agent 再改上报地址"
 
-// startRollout 记下切换任务；节点在线就马上下发。返回是否已下发。
-func (s *Server) startRollout(sid, target, previous string) bool {
-	s.setRollout(sid, &rollout{Target: target, Previous: previous, Status: "pending", At: time.Now().Unix()})
-	if ac := s.agent(sid); ac != nil {
-		return ac.Send("panel", protocol.PanelSwitch{URL: target}) == nil
+// startRollout 单台上报地址改过之后调用（v 是改好的节点，previous / prevOwn 是改之前的）：实际地址变了就记下切换任务，节点在线马上下发。
+// 返回：是否需要切换、是否已下发。
+func (s *Server) startRollout(v *store.Server, target, previous, prevOwn string) (need, sent bool) {
+	own := ownReport(v)
+	x := s.rolloutOf(v.SID)
+	if target == previous { // 比如清空后跟随的全局也是这个地址
+		if x != nil {
+			x.Own = &own
+			s.setRollout(v.SID, x)
+		}
+		return false, false
 	}
-	return false
+	if x != nil && x.Status == "pending" { // 上一次还没切成：探针仍在更早的地址上
+		previous = x.Previous
+		if x.PrevOwn != nil {
+			prevOwn = *x.PrevOwn
+		}
+	}
+	s.setRollout(v.SID, &rollout{Target: target, Previous: previous, Status: "pending", At: time.Now().Unix(), Own: &own, PrevOwn: &prevOwn})
+	if ac := s.agent(v.SID); ac != nil {
+		sent = ac.Send("panel", protocol.PanelSwitch{URL: target}) == nil
+	}
+	return true, sent
 }
 
 // rolloutHello 探针连上时：已经在新地址就算完成，还在旧地址就再下发一次。
@@ -156,7 +205,7 @@ func (s *Server) rolloutHello(sid string, h protocol.Hello, ac *agentConn) {
 	}
 	if strings.TrimRight(h.Panel, "/") == x.Target {
 		s.setRollout(sid, nil)
-		s.setReportServer(sid, x.Target)
+		s.restoreReport(sid, x.Own, x.Target)
 		s.log.Info("节点已切换上报地址", "sid", sid)
 	} else if x.Status == "pending" {
 		_ = ac.Send("panel", protocol.PanelSwitch{URL: x.Target})
@@ -171,38 +220,36 @@ func (s *Server) rolloutResult(sid string, raw json.RawMessage) {
 	}
 	x.Status, x.Reason = "failed", cutUTF8(res.Error, 200)
 	s.setRollout(sid, x)
-	s.setReportServer(sid, x.Previous)
+	s.restoreReport(sid, x.PrevOwn, x.Previous)
 	s.log.Warn("节点切换上报地址失败，保留原地址", "sid", sid, "err", x.Reason)
 }
 
-func (s *Server) setReportServer(sid, u string) {
+// restoreReport 切换有结果后写回单台设置；own 为 nil 是旧版本留下的记录，按实际地址写。
+func (s *Server) restoreReport(sid string, own *string, u string) {
+	if own != nil {
+		u = *own
+	}
 	v, err := s.store.Server(sid)
-	if err != nil {
+	if err != nil || ownReport(v) == u {
 		return
 	}
-	c := nodeAgentConf(v)
-	c["reportServer"] = u
-	v.SetData("agentConfig", c)
-	_ = s.store.SaveServer(v)
+	if _, msg := s.applyAgentConf(v, map[string]any{"reportServer": u}); msg == "" {
+		_ = s.store.SaveServer(v)
+	}
 }
 
 // agentConfView 编辑页的探针参数与运行状态。
 func (s *Server) agentConfView(r *http.Request, v *store.Server) map[string]any {
-	st := s.agentStrategy()
 	cur := s.reportURL(r, v)
 	desired, effective, port := s.modeView(v)
-	rs := map[string]any{"configured": cur, "current": cur}
+	rs := map[string]any{"configured": ownReport(v), "current": cur} // configured 为空 = 跟随全局
 	if x := s.rolloutOf(v.SID); x != nil {
 		rs["current"] = x.Previous
 		rs["rollout"] = map[string]any{"status": x.Status, "targetReportServer": x.Target, "previousReportServer": x.Previous, "reason": x.Reason}
 	}
-	def := st.ReportServer
-	if def == "" {
-		def = origin(r)
-	}
-	return map[string]any{"reportInterval": s.reportSec(v), "autoUpgradeEnabled": s.nodeAutoUpgrade(v.SID),
+	return map[string]any{"reportInterval": s.reportSec(v), "autoUpgradeEnabled": s.nodeAutoUpgrade(v.SID), "autoUpgradeByNode": autoUpLocked(v),
 		"desiredMode": desired, "effectiveMode": effective, "reportEnabled": desired == "active", "taskPollEnabled": desired == "active",
-		"reportServer": cur, "defaultReportServer": def, "port": port, "passiveError": nilIfEmpty(passiveLastErr(v.SID)),
+		"reportServer": cur, "defaultReportServer": s.reportURL(r, &store.Server{}), "port": port, "passiveError": nilIfEmpty(passiveLastErr(v.SID)),
 		"runtimeStatus": map[string]any{"reportServer": rs, "controlPlane": map[string]any{"connected": s.agent(v.SID) != nil}}}
 }
 
@@ -240,13 +287,19 @@ func (s *Server) agentConfRoutes(a func(string, http.HandlerFunc)) {
 		if v == nil {
 			return
 		}
-		prev := s.reportURL(r, v)
-		s.setReportServer(v.SID, u)
-		sent := s.startRollout(v.SID, u, prev)
+		prev, prevOwn := s.reportURL(r, v), ownReport(v)
+		if _, msg := s.applyAgentConf(v, map[string]any{"reportServer": u}); msg != "" {
+			fail(w, 400, "INVALID_URL", msg)
+			return
+		}
+		if err := s.store.SaveServer(v); err != nil {
+			fail(w, 500, "INTERNAL", "保存失败")
+			return
+		}
+		need, sent := s.startRollout(v, s.reportURL(r, v), prev, prevOwn)
 		s.audit(r, "agent_report_server_change", map[string]any{"sid": v.SID})
-		v, _ = s.store.Server(v.SID)
 		out := s.agentConfView(r, v)
-		out["delivered"], out["waitingForNode"] = sent, !sent
+		out["delivered"], out["waitingForNode"] = sent || !need, need && !sent
 		ok(w, out)
 	})
 	a("POST /admin/servers/{sid}/rotate-api-key", func(w http.ResponseWriter, r *http.Request) {

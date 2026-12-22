@@ -57,6 +57,9 @@ func (s *Server) apiActiveProbeStatus(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	out := make([]map[string]any, 0, len(list))
 	for _, v := range list {
+		if v["apiMode"] != true || v["status"] == 0 { // 只列启用中的主动模式节点
+			continue
+		}
 		// 我们的探针用长连接收任务，连接活跃就等于"刚轮询过"
 		var poll any
 		if l, okL := snap[v["sid"].(string)]; okL && l.Online(now) {

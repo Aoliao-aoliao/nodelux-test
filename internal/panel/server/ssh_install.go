@@ -121,13 +121,18 @@ func (s *Server) reportURL(r *http.Request, v *store.Server) string {
 	if u, _ := nodeAgentConf(v)["reportServer"].(string); u != "" && validHTTPURL(u) {
 		return strings.TrimRight(u, "/")
 	}
-	if u := s.discoveryConfig().ReportServerURL; u != "" {
-		return u
-	}
-	if u := s.agentStrategy().ReportServer; u != "" {
+	if u := s.globalReport(); u != "" {
 		return u
 	}
 	return origin(r)
+}
+
+// globalReport 全局设好的上报地址：接入设置 > 全局策略；都没设返回空。
+func (s *Server) globalReport() string {
+	if u := s.discoveryConfig().ReportServerURL; u != "" {
+		return u
+	}
+	return s.agentStrategy().ReportServer
 }
 
 // enrollURL 安装命令里的面板地址：重装某台节点用它自己的上报地址，新节点用全局默认。

@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -501,7 +502,7 @@ func (p *plugMgr) nodeView(v *storeServer, groups map[string]string, now time.Ti
 		exp = v.ExpireTime * 1000
 	}
 	return map[string]any{"sid": v.SID, "name": v.Name, "group": map[string]any{"id": gid, "name": firstNonEmpty(groups[gid], gid)},
-		"tags": tags, "online": online, "publicIp": pub, "expireAt": exp}
+		"tags": tags, "online": online, "disabled": v.Status == 0, "publicIp": pub, "expireAt": exp}
 }
 
 func (p *plugMgr) groupNames() map[string]string {
@@ -548,6 +549,12 @@ func (p *plugMgr) nodesCall(method string, a map[string]any) (any, error) {
 
 // ---------- 监控数据 ----------
 
+// activeServers 没停用的节点；停用的不算进流量和在线统计。
+func (p *plugMgr) activeServers() ([]*storeServer, error) {
+	all, err := p.s.store.Servers()
+	return slices.DeleteFunc(all, func(v *storeServer) bool { return v.Status == 0 }), err
+}
+
 func (p *plugMgr) metricsTraffic(a map[string]any) (any, error) {
 	page, limit := 1, 100
 	if f, ok := a["page"].(float64); ok {
@@ -559,7 +566,7 @@ func (p *plugMgr) metricsTraffic(a map[string]any) (any, error) {
 	if page < 1 || page > 1_000_000 || limit < 1 || limit > 100 {
 		return nil, invalid("PLUGIN_METRICS_INVALID", "page 从 1 开始，limit 范围 1–100")
 	}
-	all, err := p.s.store.Servers()
+	all, err := p.activeServers()
 	if err != nil {
 		return nil, err
 	}
@@ -622,7 +629,7 @@ func (p *plugMgr) metricsUptime(a map[string]any) (any, error) {
 	if page < 1 || page > 1_000_000 || limit < 1 || limit > 100 {
 		return nil, invalid("PLUGIN_METRICS_INVALID", "page 从 1 开始，limit 范围 1–100")
 	}
-	all, err := p.s.store.Servers()
+	all, err := p.activeServers()
 	if err != nil {
 		return nil, err
 	}
@@ -782,7 +789,7 @@ func (p *plugMgr) netFetch(ctx context.Context, hosts []string, a map[string]any
 		if cctx.Err() != nil {
 			return nil, invalid("PLUGIN_NET_TIMEOUT", "请求超过 30 秒")
 		}
-		return nil, invalid("PLUGIN_NET_FAILED", "请求失败："+err.Error())
+		return nil, invalid("PLUGIN_NET_FAILED", "请求失败："+netErrText(err))
 	}
 	defer resp.Body.Close()
 	hdr := map[string]any{}
@@ -794,7 +801,7 @@ func (p *plugMgr) netFetch(ctx context.Context, hosts []string, a map[string]any
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
-		return nil, invalid("PLUGIN_NET_FAILED", "读取响应失败："+err.Error())
+		return nil, invalid("PLUGIN_NET_FAILED", "读取响应失败："+netErrText(err))
 	}
 	if int64(len(b)) > maxBytes {
 		return nil, invalid("PLUGIN_NET_TOO_LARGE", fmt.Sprintf("响应超过 %d KiB", maxBytes>>10))
@@ -803,6 +810,23 @@ func (p *plugMgr) netFetch(ctx context.Context, hosts []string, a map[string]any
 }
 
 var errNetBlocked = errors.New("blocked")
+
+// netErrText 网络错误的原因，不带完整网址和连到的 IP：网址里可能有令牌，这段文字会显示在页面上、发给 AI 客户端
+func netErrText(err error) string {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		err = ue.Err
+	}
+	var de *net.DNSError
+	if errors.As(err, &de) {
+		return "域名解析失败"
+	}
+	var oe *net.OpError
+	if errors.As(err, &oe) {
+		err = oe.Err
+	}
+	return err.Error()
+}
 
 // ---------- 下载 Node 运行环境 ----------
 

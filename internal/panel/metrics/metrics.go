@@ -547,6 +547,9 @@ func (g *gapTraffic) spread(split int64) []gapTraffic {
 func (r *Recorder) Run(stop <-chan struct{}) {
 	t := time.NewTicker(5 * time.Minute)
 	defer t.Stop()
+	alive := time.NewTicker(time.Minute)
+	defer alive.Stop()
+	r.beat(time.Now().UnixMilli())
 	r.rollup()
 	r.cleanup()
 	lastClean := time.Now()
@@ -554,6 +557,8 @@ func (r *Recorder) Run(stop <-chan struct{}) {
 		select {
 		case <-stop:
 			return
+		case <-alive.C:
+			r.beat(time.Now().UnixMilli())
 		case <-t.C:
 			r.rollup()
 			if time.Since(lastClean) > 6*time.Hour {

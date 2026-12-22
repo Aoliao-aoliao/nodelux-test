@@ -42,6 +42,24 @@ check "停用流媒体检测 → 入口隐藏" '[[ $R == *"\"state\":\"disabled\
 put -d '{"enabled":true}' $B/api/admin/plugins/streaming-unlock >/dev/null
 R=$(put -d '{"enabled":true}' $B/api/admin/plugins/local-vault)
 check "启用本地保险箱" '[[ $R == *"\"state\":\"enabled\""* && $(curl -s -b $J $B/admin/servers) == *"\"local-vault\":true"* ]]' ""
+# 开着的页面能收到插件开关变化（首页和节点页的实时通道）
+wsnote(){ python3 - "$1" <<'PY'
+import socket,base64,os,sys,time
+s=socket.create_connection(("127.0.0.1",18120)); k=base64.b64encode(os.urandom(16)).decode()
+s.send(f"GET {sys.argv[1]} HTTP/1.1\r\nHost: 127.0.0.1:18120\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {k}\r\nSec-WebSocket-Version: 13\r\n\r\n".encode())
+s.settimeout(1); b=b""; end=time.time()+8
+while time.time()<end and b"plugins_change" not in b:
+    try: b+=s.recv(65536)
+    except socket.timeout: pass
+print("yes" if b"plugins_change" in b else "no")
+PY
+}
+WSN=$(post -d '{"name":"推送测试","status":1}' $B/admin/servers/add | grep -oE '"sid":"[a-z0-9]+"' | cut -d'"' -f4)
+wsnote "/ws/stats?view=home" > $D/ws1 & W1=$!
+wsnote "/ws/stats/$WSN" > $D/ws2 & W2=$!
+sleep 2; put -d '{"enabled":false}' $B/api/admin/plugins/local-vault >/dev/null
+wait $W1 $W2; put -d '{"enabled":true}' $B/api/admin/plugins/local-vault >/dev/null
+check "已经打开的页面收到插件开关变化，不用刷新" '[[ $(cat $D/ws1) == yes && $(cat $D/ws2) == yes ]]' "$(cat $D/ws1 $D/ws2)"
 check "不存在的插件 → 404" '[[ $(put -d "{\"enabled\":true}" $B/api/admin/plugins/evil) == *PLUGIN_NOT_FOUND* ]]' ""
 check "插件市场可用；开发者模式默认关，打开要再验证身份" '[[ $(curl -s -b $J $B/api/admin/packages/market) == *'"'"'"packages":'"'"'* && $(curl -s -b $J $B/api/admin/packages/dev-mode) == *'"'"'"enabled":false'"'"'* && $(put -d "{\"enabled\":true}" $B/api/admin/packages/dev-mode) == *REAUTH_REQUIRED* ]]' ""
 check "插件资源消耗接口正常" '[[ $(curl -s -b $J $B/api/admin/plugins/usage) == *streaming-unlock* ]]' ""
@@ -84,12 +102,11 @@ R=$(up $D/t2.zip)
 check "替换正在使用的主题要先确认" '[[ $R == *THEME_ACTIVE_CONFIRM_REQUIRED* && $(curl -s $B/) == *v1* ]]' "$R"
 R=$(up $D/t2.zip my-theme)
 check "确认后更新，访客立即看到新版本" '[[ $R == *"\"action\":\"updated\""* && $(curl -s $B/) == *v2* ]]' "$R"
-R=$(curl -s -b $J -X DELETE -H "X-CSRF-Token: $CSRF" $B/api/admin/frontend-theme/my-theme)
-check "正在使用的主题不能删" '[[ $R == *THEME_ACTIVE* ]]' "$R"
 put -d '{"id":""}' $B/api/admin/frontend-theme >/dev/null
 check "停用后恢复原首页" '[[ $(curl -s $B/) != *MY-THEME-MARKER* ]]' ""
+put -d '{"id":"my-theme"}' $B/api/admin/frontend-theme >/dev/null
 R=$(curl -s -b $J -X DELETE -H "X-CSRF-Token: $CSRF" $B/api/admin/frontend-theme/my-theme)
-check "删除主题" '[[ $R == *success* && ! -e $D/data/themes/my-theme ]]' "$R"
+check "卸载正在使用的主题：先换回原首页再删" '[[ $R == *已删除* && ! -e $D/data/themes/my-theme && $(curl -s $B/) != *MY-THEME-MARKER* && $(curl -s -b $J $B/api/admin/frontend-theme) == *"\"broken\":[]"* ]]' "$R"
 check "没登录不能上传" '[[ $(curl -s -o /dev/null -w "%{http_code}" -F "package=@$D/t.zip" $B/api/admin/frontend-theme/upload) == 401 ]]' ""
 
 pkill -f "listen :18120" 2>/dev/null

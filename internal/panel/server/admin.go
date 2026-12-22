@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -87,7 +88,7 @@ func (s *Server) adminRoutes(m *http.ServeMux) {
 				fail(w, 404, "NOT_FOUND", "服务器不存在")
 				return
 			}
-			prev := s.reportURL(r, v)
+			prev, prevOwn := s.reportURL(r, v), ownReport(v)
 			dm, _ := b["desiredMode"].(string)
 			if dm != "" && dm != "active" && dm != "passive" {
 				fail(w, 400, "INVALID_MODE", "通信模式无效")
@@ -101,30 +102,32 @@ func (s *Server) adminRoutes(m *http.ServeMux) {
 				}
 				port = int(p)
 			}
+			urlChanged, msg := s.applyAgentConf(v, b)
+			if msg != "" {
+				fail(w, 400, "INVALID_VALUE", msg)
+				return
+			}
 			if dm != "" {
 				if msg := s.modeBlocked(v, isPassive(v), dm == "passive"); msg != "" {
 					fail(w, 409, "MODE_SWITCH_BLOCKED", msg)
 					return
 				}
 				setAPIMode(v, dm == "active", port)
-				if err := s.store.SaveServer(v); err != nil {
-					fail(w, 500, "INTERNAL", "保存失败")
-					return
-				}
-				s.audit(r, "agent_mode_change", map[string]any{"sid": v.SID, "mode": dm, "port": port})
-				go s.syncMode(v.SID)
-			}
-			newURL, msg := s.applyAgentConf(v, b)
-			if msg != "" {
-				fail(w, 400, "INVALID_VALUE", msg)
-				return
 			}
 			if err := s.store.SaveServer(v); err != nil {
 				fail(w, 500, "INTERNAL", "保存失败")
 				return
 			}
-			if newURL != "" {
-				s.startRollout(v.SID, newURL, prev)
+			if err := s.saveAutoUpgrade(v.SID, b); err != nil {
+				fail(w, 500, "INTERNAL", "自动升级开关保存失败")
+				return
+			}
+			if dm != "" {
+				s.audit(r, "agent_mode_change", map[string]any{"sid": v.SID, "mode": dm, "port": port})
+				go s.syncMode(v.SID)
+			}
+			if urlChanged {
+				s.startRollout(v, s.reportURL(r, v), prev, prevOwn)
 			}
 			s.pushAgentConfig(v.SID)
 			okMsg(w, "已保存", s.agentConfView(r, v))
@@ -164,17 +167,18 @@ func (s *Server) groupList(camel bool) []map[string]any {
 }
 
 func (s *Server) addContext(r *http.Request) map[string]any {
-	o := origin(r)
+	o, def, st := origin(r), s.reportURL(r, &store.Server{}), s.agentStrategy()
 	return map[string]any{
 		"trafficTimeZone": "Etc/GMT-8", "groups": s.groupList(true), "merchants": s.merchantRows(),
-		"pageDefaultReportServer": o, "installScriptUrl": o + "/nodelux/install-nodelux-agent.sh",
+		"pageDefaultReportServer": def, "installScriptUrl": o + "/nodelux/install-nodelux-agent.sh",
+		"defaultReportInterval": st.ReportInterval, "defaultAutoUpgrade": st.AutoUpgradeEnabled, // 新节点没改这两项就跟随全局
 		"installContext": map[string]any{
 			"setting": map[string]any{
 				"site":                map[string]any{"url": o},
 				"autodiscovery":       s.discoveryConfigView(r),
 				"agent_download_mode": "panel",
 			},
-			"groups": s.groupList(false), "pageDefaultReportServer": o,
+			"groups": s.groupList(false), "pageDefaultReportServer": def,
 		},
 	}
 }
@@ -213,10 +217,11 @@ func (s *Server) adminServerList() []map[string]any {
 		if v.AgentVersion != "" {
 			ver = v.AgentVersion
 		}
+		t := sshTarget(v)
 		out = append(out, map[string]any{
 			"sid": v.SID, "name": v.Name, "host": v.Host, "ipv6": v.IPv6, "countryCode": v.LocationCode, "countryName": countryZh[v.LocationCode],
-			"platformInfo": strings.TrimSpace(hi.Platform + " " + hi.PlatformVersion), "port": 22, "username": "",
-			"protocolBadge": protocolBadge(v.Host, v.IPv6), "status": v.Status, "top": v.Top, "expire_time": v.ExpireTime,
+			"platformInfo": strings.TrimSpace(hi.Platform + " " + hi.PlatformVersion), "port": t.Port, "username": t.Username,
+			"protocolBadge": nodeBadge(v), "status": v.Status, "top": v.Top, "expire_time": v.ExpireTime,
 			"overLimitFrozen": false, "isOnline": online, "lastReportTime": last, "tags": v.Tags,
 			"group_id": v.GroupIDs[0], "group_ids": v.GroupIDs, "group_names": names,
 			"merchant_id": mid, "merchant_name": mname, "merchant_admin_url": murl,
@@ -313,8 +318,9 @@ func (s *Server) apiServerDetail(w http.ResponseWriter, r *http.Request) {
 			"versionSource": nil, "versionSourceDisplay": "", "agentModeDisplay": modeName(v), "linkPull": isPassive(v), "isOnline": online},
 	}
 	d := s.addContext(r)
+	_, ddns := s.plugins().running("nodelux-ddns")
 	ok(w, map[string]any{
-		"ddnsPluginActive": false, "trafficTimeZone": "Etc/GMT-8",
+		"ddnsPluginActive": ddns != nil, "trafficTimeZone": "Etc/GMT-8",
 		"credentialPresence":   mergeMap(s.credState(v.SID), map[string]any{"hasAgentKey": v.APIKey != ""}),
 		"sshCredentialWarning": nil, "overLimitFrozen": false, "server": srv,
 		"groups": d["groups"], "merchants": s.merchantRows(), "pageDefaultReportServer": d["pageDefaultReportServer"], "installScriptUrl": d["installScriptUrl"],
@@ -358,7 +364,10 @@ type serverForm struct {
 
 	sshErr           error
 	confErr, hostErr string
-	newURL           string // 改过的上报地址
+	pickErr          string         // 选的分组、商家已经不在了
+	urlChanged       bool           // 改过上报地址
+	agentConf        map[string]any // 表单里的探针参数
+	saveCred         func() error   // 写入校验过的 SSH 认证；其他项都通过后再调用
 }
 
 func (s *Server) applyForm(v *store.Server, f *serverForm) {
@@ -377,11 +386,14 @@ func (s *Server) applyForm(v *store.Server, f *serverForm) {
 		for _, id := range f.GroupIDs {
 			if _, okG := known[id]; okG {
 				ids = append(ids, id)
+			} else if !slices.Contains(v.GroupIDs, id) { // 节点原来就挂着的失效分组，直接去掉
+				f.pickErr = "所选分组已被删除，请刷新页面后重新选择"
 			}
 		}
-		if len(ids) > 0 {
-			v.GroupIDs = ids
+		if len(ids) == 0 {
+			ids = []string{"default"}
 		}
+		v.GroupIDs = ids
 	}
 	if f.TrafficLimit != nil && *f.TrafficLimit >= 0 {
 		v.TrafficLimit = *f.TrafficLimit
@@ -392,16 +404,24 @@ func (s *Server) applyForm(v *store.Server, f *serverForm) {
 	if f.ExpireTime != nil && *f.ExpireTime >= 0 {
 		v.ExpireTime = *f.ExpireTime
 	}
-	defer s.applyMerchant(v, f.MerchantID)
+	defer func() {
+		if !s.applyMerchant(v, f.MerchantID) {
+			f.pickErr = "所选商家已被删除，请刷新页面后重新选择"
+		}
+		if f.pickErr != "" {
+			f.confErr, f.sshErr = f.pickErr, nil
+		}
+	}()
 	defer s.applyTraffic(v, f)
 	if f.Data != nil {
 		// SSH 密码 / 私钥加密存到 ssh_credentials，不进 data
 		if ssh, okS := f.Data["ssh"].(map[string]any); okS {
-			if h, okH := ssh["host"].(string); okH {
+			if x, okH := ssh["host"]; okH { // 清空时传的是 null
+				h, _ := x.(string)
 				if h = strings.TrimSpace(h); h != v.Host && !validHost(h) {
 					f.hostErr = "主机地址只填 IP 或域名，不要带 http://、端口和路径"
 				}
-				v.Host = h
+				v.Host, ssh["host"] = h, h
 			}
 			if h, okH := ssh["ipv6"].(string); okH {
 				if h = strings.TrimSpace(h); h != v.IPv6 && !validHost(h) {
@@ -409,13 +429,7 @@ func (s *Server) applyForm(v *store.Server, f *serverForm) {
 				}
 				v.IPv6 = h
 			}
-			if f.hostErr != "" { // 地址不对就不会保存节点，密码也先别动
-				for _, k := range []string{"password", "privateKey", "passphrase", "sshKeySourceSid"} {
-					delete(ssh, k)
-				}
-			} else if err := s.saveCredFromForm(v, ssh); err != nil {
-				f.sshErr = err
-			}
+			f.saveCred, f.sshErr = s.credFromForm(v, ssh)
 		}
 		if loc, okL := f.Data["location"].(map[string]any); okL {
 			if manual, _ := loc["manual"].(bool); manual {
@@ -447,13 +461,14 @@ func (s *Server) applyForm(v *store.Server, f *serverForm) {
 		}
 		v.Data = mustJSON(f.Data)
 		if okA {
-			f.newURL, f.confErr = s.applyAgentConf(v, ac)
+			f.agentConf = ac
+			f.urlChanged, f.confErr = s.applyAgentConf(v, ac)
 		}
 		if msg := s.takeAPIKey(v); msg != "" {
 			f.confErr = msg
 		}
 		if f.hostErr != "" {
-			f.confErr = f.hostErr
+			f.confErr, f.sshErr = f.hostErr, nil
 		}
 	}
 }
@@ -503,12 +518,30 @@ func (s *Server) apiServerAdd(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "INVALID_VALUE", f.confErr)
 		return
 	}
-	defer s.pushProbes(v.SID)
 	if err := s.store.SaveServer(v); err != nil {
 		fail(w, 500, "INTERNAL", "保存失败")
 		return
 	}
+	if err := f.saveRest(s, v); err != nil { // 认证没存上：节点也不留，重新提交不会多出一台
+		_ = s.dropServer(v.SID)
+		fail(w, 500, "INTERNAL", "保存失败："+err.Error())
+		return
+	}
+	defer s.pushProbes(v.SID)
 	okMsg(w, "已添加服务器", map[string]any{"sid": v.SID, "serverId": v.SID})
+}
+
+// saveRest 节点保存成功后，写入不在节点表里的两项：SSH 认证、自动升级开关。
+func (f *serverForm) saveRest(s *Server, v *store.Server) error {
+	if f.saveCred != nil {
+		if err := f.saveCred(); err != nil {
+			return errors.New("SSH 认证写入失败")
+		}
+	}
+	if err := s.saveAutoUpgrade(v.SID, f.agentConf); err != nil {
+		return errors.New("自动升级开关写入失败")
+	}
+	return nil
 }
 
 func (s *Server) apiServerEdit(w http.ResponseWriter, r *http.Request) {
@@ -526,19 +559,8 @@ func (s *Server) apiServerEdit(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "INVALID_NAME", badNameMsg)
 		return
 	}
-	// data 字段做合并，保留未提交的部分
-	if f.Data != nil {
-		var old map[string]any
-		_ = json.Unmarshal(v.Data, &old)
-		for k, val := range f.Data {
-			if old == nil {
-				old = map[string]any{}
-			}
-			old[k] = val
-		}
-		f.Data = old
-	}
-	wasPassive, oldKey, prevURL := isPassive(v), v.APIKey, s.reportURL(r, v)
+	f.Data = mergeFormData(v, f.Data)
+	wasPassive, wasOn, oldKey, prevURL, prevOwn := isPassive(v), v.Status != 0, v.APIKey, s.reportURL(r, v), ownReport(v)
 	s.applyForm(v, &f)
 	if f.sshErr != nil {
 		failSSH(w, f.sshErr)
@@ -548,8 +570,8 @@ func (s *Server) apiServerEdit(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "INVALID_VALUE", f.confErr)
 		return
 	}
-	online := s.agent(v.SID) != nil
-	if f.newURL != "" && online && !hasFeature(v, protocol.FeaturePanelSwitch) {
+	online, newURL := s.agent(v.SID) != nil, s.reportURL(r, v)
+	if f.urlChanged && newURL != prevURL && online && !hasFeature(v, protocol.FeaturePanelSwitch) {
 		fail(w, 409, "AGENT_TOO_OLD", agentTooOldMsg)
 		return
 	}
@@ -557,11 +579,16 @@ func (s *Server) apiServerEdit(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "MODE_SWITCH_BLOCKED", msg)
 		return
 	}
+	approved := (wasOn || v.Status != 0) && approveDiscovered(v)
 	defer s.pushProbes(v.SID)
 	if err := s.store.SaveServer(v); err != nil {
 		fail(w, 500, "INTERNAL", "保存失败")
 		return
 	}
+	if approved && !wasOn { // 待审核的节点在这里直接启用，等于批准
+		s.noteApproved(r, v)
+	}
+	restErr := f.saveRest(s, v)
 	s.pushAgentConfig(v.SID)
 	if v.Status == 0 {
 		s.hub.Kick(v.SID, "disabled")
@@ -572,23 +599,88 @@ func (s *Server) apiServerEdit(w http.ResponseWriter, r *http.Request) {
 	go s.syncMode(v.SID)       // 改了通信模式 / 端口：通知探针
 	s.pluginNodeUpdated(v.SID) // 名称、地址、到期时间等可能变了
 	res := map[string]any{"success": true, "status": 1, "code": 1, "message": "已保存", "msg": "已保存", "data": map[string]any{"sid": v.SID}}
-	if f.newURL != "" {
-		if s.startRollout(v.SID, f.newURL, prevURL) {
+	if f.urlChanged {
+		if need, sent := s.startRollout(v, newURL, prevURL, prevOwn); sent {
 			res["pendingNotice"] = "已下发上报地址切换，等待节点确认"
-		} else {
-			res["reportServerWaitingForNode"] = map[string]any{"nextReportServer": f.newURL}
+		} else if need {
+			res["reportServerWaitingForNode"] = map[string]any{"nextReportServer": newURL}
 		}
+	}
+	if restErr != nil {
+		fail(w, 500, "INTERNAL", "节点设置已保存，但"+restErr.Error()+"，请再保存一次")
+		return
 	}
 	writeJSON(w, 200, res)
 }
 
+// 自动续期维护的账单字段：编辑页带回来的是打开页面时的旧值，不能写回去
+var renewStateKeys = []string{"status", "nextDecisionAt", "lastFailureReason", "renewDay", "lastRenewedAt"}
+
+// mergeFormData 把表单提交的 data 并进节点现有的 data，没提交的部分保留；没提交 data 时返回 nil。
+func mergeFormData(v *store.Server, data map[string]any) map[string]any {
+	if data == nil {
+		return nil
+	}
+	old := map[string]any{}
+	_ = json.Unmarshal(v.Data, &old)
+	delete(old, "agentConfig") // 只有这次提交了探针参数才处理；已存的由 applyForm 保留
+	for k, val := range data {
+		m, isMap := val.(map[string]any)
+		switch {
+		case k == "api" && isMap: // 重置密钥等操作只带其中几项，逐项合并
+			val = mergeMap(old[k], m)
+		case k == "billing" && isMap:
+			cur := v.Billing()
+			for _, rk := range renewStateKeys {
+				if x, has := cur[rk]; has {
+					m[rk] = x
+				} else {
+					delete(m, rk)
+				}
+			}
+		}
+		old[k] = val
+	}
+	return old
+}
+
 // apiServerDeleteStats 删除前统计关联数据。
 func (s *Server) apiServerDeleteStats(w http.ResponseWriter, r *http.Request) {
-	if _, err := s.store.Server(r.PathValue("sid")); err != nil {
+	sid := r.PathValue("sid")
+	if _, err := s.store.Server(sid); err != nil {
 		fail(w, 404, "NOT_FOUND", "服务器不存在")
 		return
 	}
-	ok(w, map[string]any{"impact": []map[string]any{{"key": "server", "label": "节点配置", "count": 1}}})
+	impact := []map[string]any{}
+	for _, t := range impactTables {
+		n := 0
+		for _, table := range t.tables {
+			var c int
+			if s.store.DB.QueryRow(`SELECT COUNT(*) FROM `+table+` WHERE sid=?`, sid).Scan(&c) == nil {
+				n += c
+			}
+		}
+		if n > 0 {
+			impact = append(impact, map[string]any{"key": t.tables[0], "label": t.label, "count": n})
+		}
+	}
+	ok(w, map[string]any{"impact": impact})
+}
+
+// impactTables 删除确认框里统计的关联数据：dropServer 会一起删掉的。
+var impactTables = []struct {
+	label  string
+	tables []string
+}{
+	{"监控历史（CPU、内存、硬盘等）", []string{"metrics_m", "metrics_h", "disk_h"}},
+	{"流量记录", []string{"traffic_hourly"}},
+	{"重启记录", []string{"node_events"}},
+	{"网络监控历史", []string{"nq_m", "nq_5m", "nq_h", "nq_d"}},
+	{"诊断任务", []string{"agent_tasks"}},
+	{"解锁检测报告", []string{"unlock_reports"}},
+	{"路由快照", []string{"mtr_snapshots", "mtr_changes"}},
+	{"分享链接", []string{"share_tokens"}},
+	{"SSH 认证", []string{"ssh_credentials"}},
 }
 
 func (s *Server) apiServerDelete(w http.ResponseWriter, r *http.Request) {
@@ -619,13 +711,29 @@ func (s *Server) apiEnrollCreate(w http.ResponseWriter, r *http.Request) {
 		TargetSID       string `json:"targetSid"`
 		GroupID         string `json:"groupId"`
 		ValidityMinutes *int   `json:"validityMinutes"`
+		Mode            string `json:"communicationMode"`
 		AgentPort       int    `json:"agentPort"`
 	}
 	_ = readJSON(r, &req)
-	if req.TargetSID != "" {
-		if _, err := s.store.Server(req.TargetSID); err != nil {
+	mode, port := "active", 9999 // 主动模式用不到端口
+	if req.TargetSID != "" {     // 重装已有节点：沿用它的通信模式和端口
+		t, err := s.store.Server(req.TargetSID)
+		if err != nil {
 			fail(w, 404, "NOT_FOUND", "服务器不存在")
 			return
+		}
+		if p, pt, _ := apiInfo(t); p {
+			mode, port = "passive", pt
+		}
+	} else {
+		c := s.discoveryConfig()
+		if req.Mode != "active" && req.Mode != "passive" {
+			req.Mode = c.DefaultCommunicationMode
+		}
+		if req.Mode == "passive" {
+			if mode, port = "passive", c.DefaultAgentPort; req.AgentPort >= 1 && req.AgentPort <= 65535 {
+				port = req.AgentPort
+			}
 		}
 	}
 	mins := 30
@@ -634,7 +742,8 @@ func (s *Server) apiEnrollCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now()
 	e := store.Enrollment{ID: randID(12), Token: "nlx_" + randHex(20), TargetSID: req.TargetSID, GroupID: req.GroupID, CreatedAt: now.Unix()}
-	if e.GroupID == "" {
+	groups := s.groupNames()
+	if _, okG := groups[e.GroupID]; !okG {
 		e.GroupID = "default"
 	}
 	var expires any
@@ -649,8 +758,8 @@ func (s *Server) apiEnrollCreate(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "INTERNAL", "生成安装授权失败")
 		return
 	}
-	ok(w, map[string]any{"id": e.ID, "token": e.Token, "panelUrl": s.enrollURL(r, req.TargetSID), "communicationMode": "active", "agentPort": 9999,
-		"validityMinutes": validity, "permanent": mins <= 0, "expiresAt": expires, "groupName": s.groupNames()[e.GroupID]})
+	ok(w, map[string]any{"id": e.ID, "token": e.Token, "panelUrl": s.enrollURL(r, req.TargetSID), "communicationMode": mode, "agentPort": port,
+		"validityMinutes": validity, "permanent": mins <= 0, "expiresAt": expires, "groupName": groups[e.GroupID]})
 }
 
 func (s *Server) enrollUsable(e *store.Enrollment) bool {

@@ -6,7 +6,10 @@
     generating: ["生成中", "info"], sending: ["发送中", "info"], submitted: ["已发送", "success"], held: ["免打扰暂存", "warning"],
     "not-sent": ["没有发出", "warning"], failed: ["发送失败", "error"]
   };
-  var REASONS = { "no-channel": "通知规则「插件：运行周报」没有开着的渠道", skipped: "通知规则没有发送" };
+  var REASONS = {
+    "no-channel": "通知规则「插件：运行周报」没有开着的渠道", "rule-disabled": "通知规则「插件：运行周报」没有开启", "rule-missing": "没有找到通知规则「插件：运行周报」",
+    "event-disabled": "通知规则里没有勾选这个事件", "internal-error": "通知没能提交，请看系统日志", skipped: "通知规则没有发送"
+  };
 
   function el(tag, attrs) {
     var e = document.createElement(tag);

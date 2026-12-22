@@ -140,6 +140,8 @@ async function start(ctx) {
         return { json: r };
       }
       case "GET /bigpage": return { json: await code(() => ctx.nodes.list({ page: 1e17, limit: 100 })) };
+      case "GET /boom": throw new Error("处理出错");
+      case "GET /gateway": return { status: 502, json: { success: false, message: "上游坏了" } };
       case "POST /crash": setTimeout(() => { throw new Error("测试崩溃"); }, 50); return { json: { ok: true } };
       default: return { status: 404, json: { success: false, errorCode: "NOT_FOUND", message: "没有这个接口" } };
     }
@@ -193,6 +195,7 @@ check "能力探测：协议 2、业务时区 UTC+8" '[[ $(echo "$R" | J1 "d[\"p
 R=$(api GET "/tag?days=30&dryRun=1")
 check "查询参数是字符串；?dryRun=1 传给插件" '[[ $(echo "$R" | J1 "d[\"query\"][\"days\"], d[\"dryRun\"]") == "30 True" ]]' "$R"
 check "未知接口返回插件给的 404" '[[ $(curl -s -o /dev/null -w %{http_code} -b $J $B/api/plugins/nlx-test/nope) == 404 ]]' ""
+check "插件接口出错、插件返回 502 都给 424（不会被 CDN 换掉）" '[[ $(curl -s -w %{http_code} -b $J $B/api/plugins/nlx-test/boom) == *处理出错*424 && $(curl -s -w %{http_code} -b $J $B/api/plugins/nlx-test/gateway) == *上游坏了*424 ]]' ""
 check "插件接口要登录" '[[ $(curl -s -o /dev/null -w %{http_code} $B/api/plugins/nlx-test/caps) == 401 ]]' ""
 check "写接口要 CSRF" '[[ $(curl -s -o /dev/null -w %{http_code} -b $J -X POST $B/api/plugins/nlx-test/kv) == 403 ]]' ""
 
@@ -208,7 +211,7 @@ R=$(api POST /secret)
 check "密钥：只回末 4 位，get 拿到原文，没有的返回 null" '[[ $(echo "$R" | J1 "d[\"status\"], d[\"get\"], d[\"none\"]") == "{'"'"'configured'"'"': True, '"'"'last4'"'"': '"'"'1234'"'"'} True None" ]]' "$R"
 check "密钥不明文落库" '! grep -qa "sk-test-abcdefgh1234" $D/data/*.db*' ""
 R=$(api GET "/nodes?sid=$SID")
-check "节点：列表与单台视图（不含凭据）" '[[ $(echo "$R" | J1 "d[\"list\"][\"total\"], d[\"one\"][\"name\"], d[\"one\"][\"online\"], d[\"none\"], sorted(d[\"one\"].keys())") == "1 测试机-香港 False None ['"'"'expireAt'"'"', '"'"'group'"'"', '"'"'name'"'"', '"'"'online'"'"', '"'"'publicIp'"'"', '"'"'sid'"'"', '"'"'tags'"'"']" ]]' "$R"
+check "节点：列表与单台视图（不含凭据）" '[[ $(echo "$R" | J1 "d[\"list\"][\"total\"], d[\"one\"][\"name\"], d[\"one\"][\"online\"], d[\"none\"], sorted(d[\"one\"].keys())") == "1 测试机-香港 False None ['"'"'disabled'"'"', '"'"'expireAt'"'"', '"'"'group'"'"', '"'"'name'"'"', '"'"'online'"'"', '"'"'publicIp'"'"', '"'"'sid'"'"', '"'"'tags'"'"']" ]]' "$R"
 R=$(api GET /traffic)
 check "监控：流量用量" '[[ $(echo "$R" | J1 "d[\"total\"], d[\"items\"][0][\"sid\"], d[\"items\"][0][\"unlimited\"]") == "1 $SID True" ]]' "$R"
 R=$(api GET /uptime)
@@ -268,6 +271,11 @@ check "入参按 schema 校验" '[[ $R == *缺少\ 键* ]]' "$R"
 R=$(rpc $TK '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"nlx_test_set","arguments":{"key":"m1"}}}')
 R2=$(rpc $TK '{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"nlx_test_count","arguments":{}}}')
 check "真写入后读工具看到新记录" '[[ $R == *m1* && $R2 == *\\\"count\\\":5* ]]' "$R $R2"
+put -d '{"toolGroups":{"billing":false}}' $B/api/admin/v1/mcp/settings >/dev/null
+R=$(rpc $TK '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"nlx_test_set","arguments":{"key":"m2","dryRun":true}}}')
+R2=$(rpc $TK '{"jsonrpc":"2.0","id":8,"method":"tools/list"}')
+check "关掉「账单、插件与个性化」权限：写工具不列出，只预览也拦下" '[[ $R == *已拦截* && $R2 == *nlx_test_count* && $R2 != *nlx_test_set* ]]' "$R"
+put -d '{"toolGroups":{"billing":true}}' $B/api/admin/v1/mcp/settings >/dev/null
 
 echo "== 8 用量、数据与节点删除"
 R=$(curl -s -b $J $B/api/admin/plugins/usage)
@@ -296,7 +304,10 @@ check "确认后重新加载，继续运行" '[[ $R == *'"'"'"success":true'"'"'
 
 echo "== 10 崩溃、停用与开发者模式"
 api POST /crash >/dev/null; sleep 1.5
-check "运行中抛未捕获异常：进失败态并写明原因" '[[ $(plug nlx-test "p[0][\"state\"], p[0][\"failure\"]") == "failed exit" && $(plug nlx-test "p[0][\"error\"]") == *测试崩溃* ]]' "$(plug nlx-test "p[0]['error']")"
+check "运行中抛未捕获异常：进失败态并写明原因" '[[ $(plug nlx-test "p[0][\"state\"], p[0][\"failure\"]") == "failed exit" && $(plug nlx-test "p[0][\"error\"]") == *测试崩溃*自动重启* ]]' "$(plug nlx-test "p[0]['error']")"
+for i in $(seq 1 40); do [[ $(plug nlx-test "p[0]['state']") == enabled ]] && break; sleep 0.5; done
+check "过 10 秒自动重启" '[[ $(plug nlx-test "p[0][\"state\"]") == enabled ]]' "$(plug nlx-test "p[0]['error']")"
+api POST /crash >/dev/null; sleep 1.5
 R=$(put -d '{"enabled":true}' $B/api/admin/plugins/nlx-test)
 check "重新启用后恢复运行，数据还在" '[[ $(waitst nlx-test) == enabled && $(api POST /kv "{\"sid\":\"x\"}" | J1 "d[\"dup\"][\"code\"]") == PLUGIN_STORAGE_EXISTS ]]' "$R"
 R=$(put -d '{"enabled":false}' $B/api/admin/plugins/nlx-test)
@@ -314,7 +325,7 @@ mkzip() { # $1 版本 $2 start 内容
   cat > $D/z/nlx-zip/manifest.json <<EOF
 {"format":1,"type":"plugin","id":"nlx-zip","name":"上传测试","description":"d","version":"$1","protocol":2,"main":"index.js","defaults":{"fresh":true,"upgrade":true},"permissions":["timers"]}
 EOF
-  echo "module.exports={async start(ctx){ $2 },async stop(){}}" > $D/z/nlx-zip/index.js
+  echo "module.exports={async start(ctx){ $2 },async stop(ctx,o){ console.log('收尾 '+o.reason) }}" > $D/z/nlx-zip/index.js
   (cd $D/z && python3 -c "import zipfile;z=zipfile.ZipFile('p.zip','w');z.write('nlx-zip/manifest.json');z.write('nlx-zip/index.js')")
   curl -s -b $J -H "X-CSRF-Token: $CSRF" -F "package=@$D/z/p.zip" $B/api/admin/packages/dev-install
 }
@@ -330,6 +341,7 @@ check "start 超过 15 秒算启动失败并退回" '[[ $R == *PLUGIN_UPGRADE_FA
 echo "== 12 卸载"
 R=$(del "$B/api/admin/packages/plugin/nlx-test?data=keep")
 check "卸载（保留数据）" '[[ $R == *'"'"'"success":true'"'"'* && $(plug nlx-test "p") == NONE && ! -d $D/data/plugins/nlx-test ]]' "$R"
+check "它的通知规则一起删掉" '[[ $(curl -s -b $J $B/api/admin/v1/notification/alert-rules) != *插件：测试插件* ]]' ""
 R=$(post -d "{\"dir\":\"$PD\"}" $B/api/admin/packages/dev-install)
 G=$(plug nlx-test "json.dumps(p[0]['grants'])"); put -d "{\"grants\":$G}" $B/api/admin/plugins/nlx-test/approve >/dev/null; waitst nlx-test >/dev/null
 check "重装后沿用旧数据" '[[ $(curl -s -b $J $B/api/admin/plugins/nlx-test/data | J1 "d[\"data\"][\"records\"]") == 5 ]]' "$R"
@@ -339,8 +351,10 @@ check "卸载时删除数据：重装后是空的" '[[ $(curl -s -b $J $B/api/ad
 check "审计日志记下了插件操作" '[[ $(curl -s -b $J "$B/api/admin/audit/logs?limit=200") == *plugin_uninstall* ]]' ""
 check "插件日志按来源 plugin:<id> 记" '[[ $(grep -c "plugin:nlx-test" $D/panel.log) -gt 0 ]]' ""
 
-pkill -f "listen :18200" 2>/dev/null; sleep 1
+pkill -f "listen :18200" 2>/dev/null
+for i in $(seq 1 20); do pgrep -f "listen :18200" >/dev/null || break; sleep 0.5; done
 check "主控退出后插件进程也退出" '! pgrep -f "plugin-worker.js" >/dev/null' "$(pgrep -af plugin-worker.js)"
+check "退出前先让插件收尾" '[[ $(grep -c "收尾 shutdown" $D/panel.log) -ge 1 ]]' "$(tail -5 $D/panel.log)"
 echo
 echo "结果：通过 $PASS，失败 $FAILN"
 rm -rf $D

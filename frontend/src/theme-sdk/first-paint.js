@@ -1,6 +1,6 @@
 // 主题首屏守护：面板把这段内联进主题页面的 <head>（不是模块，不能 import）。
 // 1. 先按访客的明暗偏好设好 data-color-mode，避免闪一下；
-// 2. 主题 10 秒内没调 ready()、或就绪前脚本出错，把访客退回官方页面（?nlx_theme=off）；管理员预览时只报错不跳转。
+// 2. 主题 10 秒内（页面看得见的时间）没调 ready()、或就绪前脚本出错，把访客退回官方页面（?nlx_theme=off）；管理员预览时只报错不跳转。
 (() => {
   "use strict";
 
@@ -48,9 +48,12 @@
   function guard(preview = false) {
     let settled = false;
     let timer;
+    let left = 10000;
+    let shownAt = 0;
     const stop = () => {
       settled = true;
       clearTimeout(timer);
+      document.removeEventListener("visibilitychange", countdown);
       window.removeEventListener(READY_EVENT, stop);
       window.removeEventListener("error", onError, true);
       window.removeEventListener("unhandledrejection", onRejection);
@@ -72,6 +75,17 @@
       const url = new URL(location.href);
       url.searchParams.set("nlx_theme", "off");
       location.replace(url.href);
+    };
+    // 只算页面看得见的时间：放在后台的标签页，浏览器不画画面，主题可能要等切过来才就绪
+    const countdown = () => {
+      clearTimeout(timer);
+      if (!document.hidden) {
+        shownAt = performance.now();
+        timer = setTimeout(() => fail("10 秒内未收到 ready()"), left);
+      } else if (shownAt) {
+        left = Math.max(1000, left - (performance.now() - shownAt));
+        shownAt = 0;
+      }
     };
     // 只认主题自己和 SDK 的脚本；广告拦截挡掉统计脚本之类不算主题失败
     const onError = (event) => {
@@ -102,7 +116,8 @@
     window.addEventListener("unhandledrejection", onRejection);
     window.addEventListener("pagehide", stop);
     window.addEventListener("pageshow", onPageShow);
-    timer = setTimeout(() => fail("10 秒内未收到 ready()"), 10000);
+    document.addEventListener("visibilitychange", countdown);
+    countdown();
   }
 
   function applyColorMode(fallback) {

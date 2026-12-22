@@ -49,6 +49,25 @@ func TestReinstalledKeepsOtherMachines(t *testing.T) {
 			t.Errorf("%s：得到 %q，应为 %q", c.name, g, c.want)
 		}
 	}
+	// 原节点离线时：主机名和公网地址都变了的是克隆机，只变一样的是重装
+	add("c", "m3")
+	if err := s.store.SetAgentInfo("c", "0.3.7", []byte(`{"hostname":"web-1"}`), "", ""); err != nil {
+		t.Fatal(err)
+	}
+	nodeIPs.Lock()
+	s.nodeIPLoad()
+	nodeIPs.m["c"] = pubIP{V4: "1.1.1.1"}
+	nodeIPs.Unlock()
+	defer func() {
+		nodeIPs.Lock()
+		delete(nodeIPs.m, "c")
+		nodeIPs.Unlock()
+	}()
+	for _, c := range [][3]string{{"web-1", "2.2.2.2", "c"}, {"web-2", "1.1.1.1", "c"}, {"web-2", "2.2.2.2", ""}} {
+		if g := got("m3", c[0], c[1]); g != c[2] {
+			t.Errorf("离线后 %s（%s）：得到 %q，应为 %q", c[0], c[1], g, c[2])
+		}
+	}
 	add("b", "m1") // 克隆机自己重装：第一台在线，应找回第二台
 	if g := got("m1", "h", "2.2.2.2"); g != "b" {
 		t.Errorf("克隆机重装得到 %q，应为 b", g)

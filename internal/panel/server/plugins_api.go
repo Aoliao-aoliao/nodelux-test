@@ -25,6 +25,8 @@ import (
 
 // ---------- 安装 / 卸载 ----------
 
+const settingPluginDataVer = "plugins.dataVersions" // 只卸载、留着数据的插件：数据是第几版格式
+
 type installOpts struct {
 	source, from, devDir string
 	topDir               string
@@ -95,7 +97,7 @@ func (p *plugMgr) install(files pkgFS, o installOpts) (*plugRec, string, error) 
 	} else {
 		rec.Enabled = *m.Defaults.Fresh
 		if p.hasData(m.ID) {
-			rec.DataVer = 1
+			rec.DataVer = p.keptDataVer(m.ID)
 		}
 	}
 	if pre := p.takePreApproval(m.ID); pre != nil && coversHigh(pre, m.grants()) {
@@ -120,6 +122,8 @@ func (p *plugMgr) install(files pkgFS, o installOpts) (*plugRec, string, error) 
 			p.apply(m.ID)
 			return nil, "", fmt.Errorf("替换插件目录失败：%w", err)
 		}
+	} else {
+		_ = os.RemoveAll(dst) // 损坏的插件留下的目录
 	}
 	if err := os.Rename(stage, dst); err != nil {
 		_ = os.RemoveAll(stage)
@@ -249,10 +253,16 @@ func (p *plugMgr) uninstall(id, data string) error {
 	if data == "" && r != nil {
 		data = firstNonEmpty(r.m.Data.OnUninstall, "keep")
 	}
+	vers := map[string]int{}
+	_, _ = p.s.store.GetSetting(settingPluginDataVer, &vers)
 	if data == "delete" {
 		p.clearData(id)
 		_, _ = p.s.store.DB.Exec(`DELETE FROM plugin_settings WHERE plugin=?`, id)
+		delete(vers, id)
+	} else {
+		vers[id] = p.keptDataVer(id)
 	}
+	_ = p.s.store.SetSetting(settingPluginDataVer, vers)
 	_ = os.RemoveAll(p.pkgDir(id))
 	_, _ = p.s.store.DB.Exec(`DELETE FROM plugin_pkgs WHERE id=?`, id)
 	p.mu.Lock()
@@ -260,8 +270,21 @@ func (p *plugMgr) uninstall(id, data string) error {
 	delete(p.broken, id)
 	delete(p.procs, id)
 	p.mu.Unlock()
+	p.s.dropPluginRules(func(x string) bool { return x == id })
 	p.s.rulesChanged()
 	return nil
+}
+
+// keptDataVer 留着的数据是第几版格式：安装记录还在看记录，卸载过的看卸载时记下的，都没有算第 1 版
+func (p *plugMgr) keptDataVer(id string) int {
+	v := 0
+	_ = p.s.store.DB.QueryRow(`SELECT data_version FROM plugin_pkgs WHERE id=?`, id).Scan(&v)
+	if v == 0 {
+		vers := map[string]int{}
+		_, _ = p.s.store.GetSetting(settingPluginDataVer, &vers)
+		v = vers[id]
+	}
+	return max(v, 1)
 }
 
 func (p *plugMgr) clearData(id string) {
@@ -273,6 +296,10 @@ func (p *plugMgr) clearData(id string) {
 
 func (r *plugRec) userSet() bool { return r.flags&1 != 0 }
 
+func (r *plugRec) official() bool {
+	return r.Source == "bundled" || (r.Source == "market" && strings.HasPrefix(r.ID, "nodelux-"))
+}
+
 func (p *plugMgr) setEnabled(id string, on bool) (*plugRec, error) {
 	r := p.get(id)
 	if r == nil {
@@ -282,6 +309,7 @@ func (p *plugMgr) setEnabled(id string, on bool) (*plugRec, error) {
 		return nil, &pmError{Code: "PLUGIN_DEV_MODE_OFF", Message: "开发者模式关着：开发包不能运行", Status: 409}
 	}
 	p.mu.Lock()
+	p.dropRetry(id)
 	r.Enabled = on
 	r.flags |= 1
 	r.UpdatedAt = time.Now().UnixMilli()
@@ -318,6 +346,7 @@ func (p *plugMgr) approve(id string, grants []string, pending bool) (*plugRec, e
 		return nil, &pmError{Code: "PLUGIN_GRANTS_MISMATCH", Message: "申请清单已变化，请刷新后重新批准", Status: 409}
 	}
 	p.mu.Lock()
+	p.dropRetry(id)
 	r.Approved = r.m.grants()
 	r.Enabled = true
 	r.flags |= 1
@@ -379,10 +408,9 @@ func (p *plugMgr) view(r *plugRec) map[string]any {
 	if r.Revoked != "" {
 		revV = map[string]any{"reason": r.Revoked}
 	}
-	official := r.Source == "bundled" || (r.Source == "market" && strings.HasPrefix(r.ID, "nodelux-"))
 	cat := m.Category
 	return map[string]any{"id": r.ID, "type": "plugin", "name": m.Name, "description": m.Description, "version": r.Version, "source": "external",
-		"official": official, "dev": r.dev(), "installSource": inst, "group": firstNonEmpty(m.Group, "扩展"), "category": nilIfEmpty(cat),
+		"official": r.official(), "dev": r.dev(), "installSource": inst, "group": firstNonEmpty(m.Group, "扩展"), "category": nilIfEmpty(cat),
 		"icon": gnIcon(m.Icon), "pills": nonNil(m.Pills), "author": nilIfEmpty(m.Author), "homepage": nilIfEmpty(m.Homepage), "license": nilIfEmpty(m.License),
 		"permissions": nonNil(m.Permissions), "grants": m.grants(), "grantGroups": m.grantGroups(), "approvalRequired": m.approvalRequired(),
 		"hasSettingsSchema": m.settingsSchema != nil, "pages": pages, "tools": tools, "enabled": enabled, "state": state, "error": errV, "failure": failV,
@@ -473,7 +501,7 @@ func (p *plugMgr) frameData(id, pageID string) (map[string]any, int, string) {
 	p.mu.Lock()
 	running := r.State == "enabled"
 	p.mu.Unlock()
-	base := map[string]any{"plugin": map[string]any{"id": r.ID, "name": r.m.Name, "version": r.Version},
+	base := map[string]any{"plugin": map[string]any{"id": r.ID, "name": r.m.Name, "version": r.Version, "source": "external", "official": r.official()},
 		"page": map[string]any{"id": pg.ID, "title": pg.Title, "icon": gnIcon(pg.Icon), "display": firstNonEmpty(pg.Display, "page")}, "dev": r.dev()}
 	if !running {
 		return base, 409, p.unavailable(r)
@@ -610,12 +638,12 @@ func (s *Server) pluginHTTP(w http.ResponseWriter, r *http.Request) {
 	res, err := pp.request(r.Context(), "plugin.http.request", params, 15*time.Second)
 	if err != nil {
 		var we *wireErr
-		code, status := "PLUGIN_HTTP_FAILED", 502
+		code, status := "PLUGIN_HTTP_FAILED", 424
 		msg := err.Error()
 		if errors.As(err, &we) {
 			code = we.Code
 			if we.Code == "PLUGIN_TIMEOUT" {
-				status, msg = 504, "插件 15 秒内没有响应"
+				msg = "插件 15 秒内没有响应"
 			}
 			if we.Code == "PLUGIN_HTTP_UNHANDLED" {
 				status = 501
@@ -631,6 +659,9 @@ func (s *Server) pluginHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.Unmarshal(res, &out)
 	if out.Status < 200 || out.Status > 599 {
 		out.Status = 200
+	}
+	if out.Status == 502 || out.Status == 504 { // 这两个会被 CDN 换成它自己的错误页
+		out.Status = 424
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	if len(out.JSON) == 0 || string(out.JSON) == "null" {
@@ -873,6 +904,17 @@ func (s *Server) ensurePluginRule(r *plugRec) {
 	s.rulesChanged()
 }
 
+// dropPluginRules 删掉已卸载插件的通知规则（页面上不能删内置规则）
+func (s *Server) dropPluginRules(gone func(id string) bool) {
+	for _, x := range s.loadRules() {
+		if id, okP := strings.CutPrefix(builtinKey(x), pluginRuleKey("")); okP && gone(id) {
+			_, _ = s.store.DB.Exec(`DELETE FROM notify_rules WHERE id=?`, x["id"])
+			s.rulesChanged()
+			s.resetRuleState(fmt.Sprint(x["id"]))
+		}
+	}
+}
+
 // pluginRuleCatalog 通知规则页用的动态内置规则（插件事件）
 func (s *Server) pluginRuleCatalog() map[string]any {
 	out := map[string]any{}
@@ -950,7 +992,7 @@ func (s *Server) pluginNotify(r *plugRec, ev, title, text string, test bool) (ma
 }
 
 // pluginStatusAlert 插件进失败态：按系统通知规则里的「插件故障」发
-func (s *Server) pluginStatusAlert(r *plugRec) {
+func (s *Server) pluginStatusAlert(id, name, body string) {
 	for _, x := range s.rulesCached() {
 		if builtinKey(x) != "system-notice" || !ruleEnabled(x) {
 			continue
@@ -958,8 +1000,8 @@ func (s *Server) pluginStatusAlert(r *plugRec) {
 		if mm(mm(x["condition_json"])["events"])["pluginStatus"] != true {
 			return
 		}
-		s.emit(x, nEvent{TargetKey: "plugin-status:" + r.ID, Phase: "notice", Severity: "warning", Category: "other",
-			Title: "插件故障：" + r.m.Name, Body: s.plugins().unavailable(r), Type: "pluginStatus"})
+		s.emit(x, nEvent{TargetKey: "plugin-status:" + id, Phase: "notice", Severity: "warning", Category: "other",
+			Title: "插件故障：" + name, Body: body, Type: "pluginStatus"})
 		return
 	}
 }
@@ -1067,15 +1109,25 @@ func (s *Server) pluginToolDefs() []map[string]any {
 	return out
 }
 
-// mcpPluginTools tools/list 里的插件工具：读→「查看数据」，写→「账单、插件与个性化」
+// mcpGroup 工具归哪个 MCP 权限：读→「查看数据」，写→「账单、插件与个性化」
+func (t plugToolRef) mcpGroup() string {
+	if t.tool.Category == "write" {
+		return "billing"
+	}
+	return "view"
+}
+
+// mcpPluginTools tools/list 里的插件工具
 func (s *Server) mcpPluginTools(groups map[string]bool) []any {
 	out := []any{}
+	seen := map[string]bool{}
 	for _, t := range s.pluginTools() {
-		g := "view"
-		if t.tool.Category == "write" {
-			g = "billing"
+		name := t.tool.Name
+		if _, taken := mcpToolGroup[name]; taken || seen[name] {
+			continue // 和自带工具或先装的插件重名：调用时到不了它，不列
 		}
-		if !groups[g] {
+		seen[name] = true
+		if !groups[t.mcpGroup()] {
 			continue
 		}
 		ann := map[string]any{"title": t.title(), "readOnlyHint": t.tool.Category == "read"}
@@ -1165,6 +1217,7 @@ func (s *Server) pluginExtRoutes(m *http.ServeMux, a func(string, http.HandlerFu
 				return
 			}
 			s.audit(r, "plugin_toggle", map[string]any{"plugin": id, "enabled": b.Enabled})
+			s.pushPluginFlags()
 			okMsg(w, "已保存", s.pluginView(x))
 			return
 		}
@@ -1550,14 +1603,14 @@ func sortedKeys(m map[string]any) []string {
 
 var _ = strconv.Itoa
 
-// mcpPluginCall MCP 调插件工具：写工具要开着「账单、插件与个性化」权限，dryRun 随时可用
+// mcpPluginCall MCP 调插件工具：没有对应权限的一律拦下，只预览（dryRun）也不行
 func (s *Server) mcpPluginCall(ctx context.Context, mc *mcpCaller, t plugToolRef, a map[string]any) (any, error) {
 	if a == nil {
 		a = map[string]any{}
 	}
 	dry := a["dryRun"] == true
-	if t.tool.Category == "write" && !dry && (mc == nil || !mc.Groups["billing"]) {
-		why := "「" + groupTitle("billing") + "」权限已关闭"
+	if g := t.mcpGroup(); mc == nil || !mc.Groups[g] {
+		why := "「" + groupTitle(g) + "」权限已关闭"
 		s.mcpRecord(mc, t.tool.Name, t.title(), why, "", false, true)
 		return nil, mcpError("已拦截：" + why + "。可在面板「安全访问 → 远程 MCP → 工具权限」开启。")
 	}
@@ -1573,7 +1626,7 @@ func (s *Server) mcpPluginCall(ctx context.Context, mc *mcpCaller, t plugToolRef
 		}
 	}
 	if err != nil {
-		return nil, mcpError(err.Error())
+		return nil, mcpError(maskCommandOutput(err.Error())) // 出错文字是插件写的，可能带着密码或令牌
 	}
 	return res, nil
 }

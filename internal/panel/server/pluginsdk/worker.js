@@ -485,6 +485,8 @@ function reportMemory() {
 }
 setInterval(reportMemory, 2000);
 
+// systemd 停服务时会同时通知插件进程：不理它，等面板发 plugin.stop 收完尾再关通道
+process.on("SIGTERM", () => {});
 process.on("unhandledRejection", (reason) => {
   const msg = reason && reason.message ? reason.message : String(reason);
   try {

@@ -115,6 +115,7 @@ func TestBackupDavFailure(t *testing.T) {
 		t.Fatal("本机旧备份按份数清掉，远程的先留着")
 	}
 	d.set(0, 0)
+	time.Sleep(1100 * time.Millisecond) // 备份按秒命名，免得和刚清掉的那份同名
 	last, davErr, err := s.createBackup(true, true, nil)
 	if err != nil || davErr != nil || !d.has(last) || d.has(old) || len(s.davPending()) != 0 {
 		t.Fatalf("传成功后应该删掉远程的旧备份：%v %v %v", davErr, err, s.davPending())

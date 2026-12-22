@@ -531,7 +531,7 @@ function sourceDescription(plugin) {
     return "官方插件";
   }
   if (plugin.installSource?.source === "market") {
-    return "官方市场（已审核）";
+    return "官方市场";
   }
   return "第三方插件";
 }
@@ -545,7 +545,7 @@ function sourceLabel(n) {
   if (n.type === "theme") {
     return "前台主题";
   }
-  return "社区·已审核";
+  return "第三方";
 }
 function grantSummary(n, a = "list") {
   const s = Array.isArray(n?.high) ? n.high : [];
@@ -1814,7 +1814,7 @@ function MarketPackageDrawer({ pkg, busy, onClose, onInstall, onOpenShots }) {
         ? "官方随附包"
         : pkg.official
           ? "官方插件"
-          : "社区插件（已审核）";
+          : "第三方插件";
   const children =
     pkg.relation === "upgrade" ? `已安装 v${pkg.installedVersion}` : pkg.installed ? "已安装" : "未安装";
   const I =
@@ -1915,7 +1915,7 @@ function MarketPackageDrawer({ pkg, busy, onClose, onInstall, onOpenShots }) {
               </summary>
               <div className="pm-disclosure-body">
                 <KeyValueGrid items={h} />
-                <p className="pm-note">安装前主控会核对官方签名与摘要（SHA-256）。</p>
+                <p className="pm-note">随面板一起提供，安装时不从网上下载。</p>
               </div>
             </details>
           </div>
@@ -2754,7 +2754,7 @@ function ThemeSettingsDrawer({ theme, onClose }) {
                         ) : (
                           <Input
                             id={D}
-                            placeholder={u.format === "color" ? "#RRGGBB" : undefined}
+                            placeholder={u.format === "color" ? "#2563eb 或 #26e" : undefined}
                             value={R == null ? "" : String(R)}
                             onChange={(j) =>
                               l((z) => ({
@@ -2913,7 +2913,6 @@ function PluginsManager(n) {
   const a = useMemo(() => readInitialPageData(), []);
   const [s, c] = useState(null);
   const [r, l] = useState(false);
-  const [b, I] = useState(false);
   const [U, A] = useState(initialTab);
   const [B, T] = useState("all");
   const [h, H] = useState("");
@@ -2932,7 +2931,6 @@ function PluginsManager(n) {
   const { confirm, dialog } = useConfirm();
   const { reauth, dialog: dialog_1 } = useReauthDialog();
   const Y = useRef(null);
-  const Ce = useRef(false);
   const Xe = useRef(false);
   const we = useQuery(
     async (t) => {
@@ -3028,23 +3026,6 @@ function PluginsManager(n) {
       }
     }
   }, [N, G]);
-  useEffect(() => {
-    if (!G || Ce.current) {
-      return;
-    }
-    const G_market = G.market;
-    if (G_market.url && (!G_market.syncedAt || Date.now() - G_market.syncedAt > 1440 * 60 * 1000)) {
-      Ce.current = true;
-      fetchMarket(true)
-        .then((market) =>
-          E((o) => ({
-            ...o,
-            market,
-          })),
-        )
-        .catch(() => {});
-    }
-  }, [G, E]);
   const onChange = useCallback((t) => {
     A(t);
     if (typeof history !== "undefined" && typeof location !== "undefined") {
@@ -3100,32 +3081,6 @@ function PluginsManager(n) {
     },
     [ge],
   );
-  const Me = useCallback(async () => {
-    if (!b) {
-      I(true);
-      try {
-        const market = await fetchMarket(true);
-        E((i) => ({
-          ...i,
-          market,
-        }));
-        if (market.warning) {
-          n_2(`同步失败：${market.warning}，当前显示本地目录`, "warning");
-        } else {
-          n_2("已同步插件市场目录", "success");
-        }
-      } catch (error) {
-        const i = d_2(error, "同步插件市场目录", {
-          read: true,
-        });
-        if (i.message) {
-          n_2(i.message, "error");
-        }
-      } finally {
-        I(false);
-      }
-    }
-  }, [b, E]);
   const Ve = useCallback(
     async (t, i) => {
       if (r) {
@@ -3420,8 +3375,8 @@ function PluginsManager(n) {
         await confirm({
           title: `卸载主题「${i}」`,
           message: o
-            ? "该主题正在使用，卸载后访客立即改看官方前端。"
-            : "卸载后需重新上传或从市场安装才能再次使用。",
+            ? "该主题正在使用，卸载后访客立即改看官方前端。主题设置会保留，重新上传后沿用。"
+            : "卸载后需重新上传才能再次使用，主题设置会保留。",
           confirmLabel: "卸载",
           tone: "danger",
         })
@@ -4056,11 +4011,6 @@ function PluginsManager(n) {
                           onSearchChange={H}
                           searchPlaceholder="搜索名称、描述或作者"
                           searchAriaLabel="搜索插件市场"
-                          actions={
-                            <Button size="sm" icon="refresh" disabled>
-                              同步目录
-                            </Button>
-                          }
                         />
                       </>
                     ) : U === "installed" ? (
@@ -4127,21 +4077,9 @@ function PluginsManager(n) {
                           onSearchChange={H}
                           searchPlaceholder="搜索名称、描述或作者"
                           searchAriaLabel="搜索插件市场"
-                          actions={
-                            <Button size="sm" icon="refresh" loading={b} onClick={() => void Me()}>
-                              同步目录
-                            </Button>
-                          }
                         />
                         {Le.length === 0 ? (
-                          <EmptyState
-                            kind="empty"
-                            title="暂无可安装的扩展"
-                            action={{
-                              label: "同步目录",
-                              onClick: () => void Me(),
-                            }}
-                          />
+                          <EmptyState kind="empty" title="暂无可安装的扩展" />
                         ) : In.length === 0 ? (
                           <EmptyState
                             kind="empty"
@@ -4263,7 +4201,7 @@ function PluginsManager(n) {
                           </div>
                         )}
                         <div className="pm-market-note">
-                          插件市场中的插件均经官方审核并签名，安装前主控会核对签名。
+                          这里的插件随面板一起提供，安装时不从网上下载；新版本跟着面板更新一起来。
                         </div>
                       </div>
                     ) : null}
@@ -4529,14 +4467,9 @@ function PluginsManager(n) {
                     ) : null}
                     {U === "updates" ? (
                       <div className="admin-form-stack min-w-0">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="pm-summary-text">
-                            {qe.length > 0 ? `当前有 ${qe.length} 个扩展可更新` : ""}
-                          </span>
-                          <Button size="sm" icon="refresh" loading={b} onClick={() => void Me()}>
-                            同步目录
-                          </Button>
-                        </div>
+                        {qe.length > 0 ? (
+                          <span className="pm-summary-text">当前有 {qe.length} 个扩展可更新</span>
+                        ) : null}
                         {qe.length === 0 ? (
                           <EmptyState kind="empty" title="已安装扩展均为最新版本" />
                         ) : (
@@ -4555,7 +4488,7 @@ function PluginsManager(n) {
                                     </Badge>
                                   }
                                   description={t.description}
-                                  meta={`${t.official ? "官方" : "社区·已审核"} · ${t.category || "扩展"}`}
+                                  meta={`${t.official ? "官方" : "第三方"} · ${t.category || "扩展"}`}
                                   actions={
                                     <Button variant="primary" size="sm" onClick={() => f(i)}>
                                       更新 v{t.version}
@@ -4728,8 +4661,8 @@ function PluginsManager(n) {
         >
           <p className="admin-confirm-text">
             {ne.onUninstall === "delete"
-              ? "该插件声明卸载时删除数据：设置、存储记录与密钥将一并删除，无法恢复。卸载后重新安装需重新批准权限。"
-              : "仅卸载：移除程序文件，保留设置、存储记录与密钥，重新安装后恢复。卸载并删除数据：同时删除设置、存储记录与密钥，无法恢复。卸载后重新安装需重新批准权限。"}
+              ? "该插件声明卸载时删除数据：设置、存储记录与密钥将一并删除，无法恢复。卸载后重新安装需重新批准权限，它的通知规则也按默认重建。"
+              : "仅卸载：移除程序文件，保留设置、存储记录与密钥，重新安装后恢复。卸载并删除数据：同时删除设置、存储记录与密钥，无法恢复。卸载后重新安装需重新批准权限，它的通知规则也按默认重建。"}
           </p>
         </D_2>
       ) : null}

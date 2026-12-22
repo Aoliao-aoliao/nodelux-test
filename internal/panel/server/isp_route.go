@@ -82,7 +82,7 @@ func detectLine(carrier string, hops []map[string]any) *ispLine {
 
 type lineSample struct {
 	line *ispLine
-	host string
+	name string // 访客也看得到：只用内置目标的名字，自己加的目标写「电信线路」这样
 	at   int64
 }
 
@@ -112,10 +112,14 @@ func (s *Server) lineSamples(sid, carrier string) []lineSample {
 				seen[k] = true
 			}
 			if l := detectLine(isp, m.Hops); l != nil {
+				name := mtrLabel(m.TargetHost)
+				if name == m.TargetHost {
+					name = ispLabels[isp] + "线路"
+				}
 				if c.data[m.SID] == nil {
 					c.data[m.SID] = map[string][]lineSample{}
 				}
-				c.data[m.SID][isp] = append(c.data[m.SID][isp], lineSample{l, m.TargetHost, m.CreatedAt})
+				c.data[m.SID][isp] = append(c.data[m.SID][isp], lineSample{l, name, m.CreatedAt})
 			}
 		}
 	}
@@ -140,7 +144,7 @@ func (s *Server) ispRoute(cfg *ispCfg, sid, carrier string) any {
 	best, src := list[0], "auto"
 	cands := []map[string]any{}
 	for _, x := range list {
-		cands = append(cands, map[string]any{"label": x.line.Label, "tier": x.line.Tier, "sampledAt": x.at})
+		cands = append(cands, map[string]any{"targetName": x.name, "label": x.line.Label, "tag": x.line.Tag, "tier": x.line.Tier, "sampledAt": x.at})
 	}
 	if cfg.RoutePolicy["preferBest"] != false && len(list) > 1 {
 		src = "auto-best"

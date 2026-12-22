@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -676,6 +677,8 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 		}
 		var req map[string]any
 		_ = readJSON(r, &req)
+		nodeMuteMu.Lock()
+		defer nodeMuteMu.Unlock()
 		m := muteGet()
 		c := applyMute(m, r.PathValue("sid"), req)
 		if c == nil {
@@ -691,11 +694,30 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 	a("POST "+base+"/nodes/settings/batch", func(w http.ResponseWriter, r *http.Request) {
 		var req map[string]any
 		_ = readJSON(r, &req)
-		sids := uniqIDs(strs(req["sids"]), 1000)
+		sids := uniqIDs(append(strs(mm(req["targets"])["sids"]), strs(req["sids"])...), 1000)
+		patch := req
+		if p, okP := req["patch"].(map[string]any); okP {
+			patch = p
+		}
+		if len(sids) == 0 {
+			fail(w, 400, "BAD_REQUEST", "请选择节点")
+			return
+		}
+		if applyMute(map[string]map[string]any{}, "", patch) == nil {
+			fail(w, 400, "INVALID_MINUTES", "静默分钟数需在 1–525600 之间")
+			return
+		}
+		sids = slices.DeleteFunc(sids, func(sid string) bool { _, err := s.store.Server(sid); return err != nil })
+		if len(sids) == 0 {
+			fail(w, 404, "NOT_FOUND", "选中的节点都不存在，请刷新列表")
+			return
+		}
+		nodeMuteMu.Lock()
+		defer nodeMuteMu.Unlock()
 		m := muteGet()
 		n := 0
 		for _, sid := range sids {
-			if _, err := s.store.Server(sid); err == nil && applyMute(m, sid, req) != nil {
+			if applyMute(m, sid, patch) != nil {
 				n++
 			}
 		}
@@ -718,6 +740,20 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 	})
 
 	s.notifyRecordRoutes(a)
+}
+
+var nodeMuteMu sync.Mutex // 改单台静默（keyNodeMute）时持有
+
+// dropNodeMute 节点删除后去掉它的静默。
+func (s *Server) dropNodeMute(sid string) {
+	nodeMuteMu.Lock()
+	defer nodeMuteMu.Unlock()
+	m := map[string]map[string]any{}
+	_, _ = s.store.GetSetting(keyNodeMute, &m)
+	if _, has := m[sid]; has {
+		delete(m, sid)
+		_ = s.store.SetSetting(keyNodeMute, m)
+	}
 }
 
 func nonNil(a []string) []string {

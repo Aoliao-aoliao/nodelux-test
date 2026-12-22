@@ -94,15 +94,17 @@ func (s *Server) themeLoad(id string) (themeMeta, bool) {
 	return m, true
 }
 
-// zipRootOf 找主题包根目录（manifest.json 或 theme.json 所在目录，最多多包一层）
-func zipRootOf(zr *zip.Reader, name string) (string, bool) {
+// zipRootOf 找主题包根目录（manifest.json 或 theme.json 所在目录，最多多包一层）。
+// 有几个同名文件时取最外层的：构建产物里也可能带着自己的 manifest.json。depth 是包了几层，-1 表示没有
+func zipRootOf(zr *zip.Reader, name string) (root string, depth int) {
+	depth = -1
 	for _, f := range zr.File {
 		n := strings.ReplaceAll(f.Name, "\\", "/")
-		if path.Base(n) == name && strings.Count(strings.Trim(n, "/"), "/") <= 1 {
-			return strings.TrimSuffix(n, name), true
+		if d := strings.Count(strings.Trim(n, "/"), "/"); path.Base(n) == name && d <= 1 && (depth < 0 || d < depth) {
+			root, depth = strings.TrimSuffix(n, name), d
 		}
 	}
-	return "", false
+	return root, depth
 }
 
 // readThemeZip 读出主题包里的文件（相对根目录）；跳过隐藏文件，拒绝链接和可疑路径
@@ -180,6 +182,13 @@ func checkThemeManifest(raw []byte, files map[string][]byte) (themeMeta, *themeM
 	}
 	if !semverRe.MatchString(m.Version) {
 		return bad("version 要用三段语义版本，如 1.2.0")
+	}
+	if e := m.Engines["nodelux"]; e != "" {
+		if okV, err := engineOK(e, NodeluxCompat); err != nil {
+			return bad("engines.nodelux 写法不对：" + err.Error())
+		} else if !okV {
+			return bad("这套主题要求面板版本 " + cutUTF8(safeText(e), 60) + "，现在是 " + NodeluxCompat)
+		}
 	}
 	entry, okE := cleanPkgPath(m.Theme.Entry)
 	if !okE || !strings.HasSuffix(strings.ToLower(entry), ".html") {
@@ -280,23 +289,33 @@ func (s *Server) installSDKTheme(zr *zip.Reader, root string, data []byte, repla
 	if err := os.WriteFile(filepath.Join(tmp, themeMetaFile), mb, 0o644); err != nil {
 		return themeMeta{}, "", errors.New("写入主题失败")
 	}
-	return meta, s.swapThemeDir(tmp, meta.ID), nil
+	action, err := s.swapThemeDir(tmp, meta.ID)
+	if err != nil {
+		return themeMeta{}, "", err
+	}
+	return meta, action, nil
 }
 
-// swapThemeDir 把临时目录整体换成正式主题目录
-func (s *Server) swapThemeDir(tmp, id string) string {
+// swapThemeDir 把临时目录整体换成正式主题目录；换不上就把旧的放回去
+func (s *Server) swapThemeDir(tmp, id string) (string, error) {
 	dst := filepath.Join(s.themeDir(), id)
+	old := dst + ".old"
 	action := "installed"
 	if _, err := os.Stat(dst); err == nil {
 		action = "updated"
-		old := dst + ".old"
 		_ = os.RemoveAll(old)
-		if os.Rename(dst, old) == nil {
-			defer os.RemoveAll(old)
+		if err := os.Rename(dst, old); err != nil {
+			return "", errors.New("替换旧主题失败，主题没有变")
 		}
 	}
-	_ = os.Rename(tmp, dst)
-	return action
+	if err := os.Rename(tmp, dst); err != nil {
+		if action == "updated" {
+			_ = os.Rename(old, dst)
+		}
+		return "", errors.New("安装主题失败，请再试一次")
+	}
+	_ = os.RemoveAll(old)
+	return action, nil
 }
 
 // ---------- 主题设置 ----------
@@ -308,7 +327,8 @@ type themeSettingsRec struct {
 
 func themeSettingsKey(id string) string { return "theme.settings." + id }
 
-func (s *Server) themeSchema(m themeMeta) map[string]any {
+// themeSchemaRaw 设置表单原文：给前端时保留字段顺序（表单按这个顺序显示）
+func (s *Server) themeSchemaRaw(m themeMeta) json.RawMessage {
 	if m.SettingsSchema == "" {
 		return nil
 	}
@@ -316,8 +336,12 @@ func (s *Server) themeSchema(m themeMeta) map[string]any {
 	if err != nil {
 		return nil
 	}
+	return b
+}
+
+func (s *Server) themeSchema(m themeMeta) map[string]any {
 	var sch map[string]any
-	if json.Unmarshal(b, &sch) != nil {
+	if json.Unmarshal(s.themeSchemaRaw(m), &sch) != nil {
 		return nil
 	}
 	return sch
@@ -361,7 +385,7 @@ func (s *Server) themeSettingsView(m themeMeta) map[string]any {
 			cur[k] = v
 		}
 	}
-	return map[string]any{"schema": sch, "settings": cur, "resolved": res, "revision": rec.Revision}
+	return map[string]any{"schema": s.themeSchemaRaw(m), "settings": cur, "resolved": res, "revision": rec.Revision}
 }
 
 // ---------- 接管访客页面 ----------

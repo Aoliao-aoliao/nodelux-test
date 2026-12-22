@@ -9,8 +9,9 @@ RUN go mod download
 COPY . .
 RUN go vet ./... && make panel agents
 
-FROM alpine:3.25
-RUN apk add --no-cache ca-certificates tzdata nodejs \
+# 底包和发布镜像一样用官方 node:26-alpine：插件要用 Node.js 26 以上运行
+FROM node:26-alpine
+RUN apk add --no-cache ca-certificates tzdata \
  && adduser -D -H -u 10001 nodelux \
  && mkdir -p /data && chown nodelux /data
 COPY --from=build /src/bin/nodelux-panel /app/nodelux-panel

@@ -176,7 +176,7 @@
             el("span", { class: "ds-muted" }, "将写入"), el("span", { class: "ds-mono" }, p.willWrite || "不用改")),
           p.willWrite ? el("p", { class: "ds-help" }, "确认后会覆盖 Cloudflare 上的外部改动。") : null),
         [{ text: "取消", cls: "ds-btn--ghost" }, { text: "恢复", cls: "ds-btn--primary", run: function () {
-          return call("POST", "/bindings/" + b.id + "/resume", {}).then(function (r) { NodeluxPlugin.toast(r.message, "success"); load(); });
+          return call("POST", "/bindings/" + b.id + "/resume", {}).then(function (r) { NodeluxPlugin.toast(r.message, r.ok ? "success" : "error"); load(); });
         } }]);
     }, toastErr);
   }
@@ -203,7 +203,7 @@
     var s = ST[b.status] || [b.status, "info"];
     var sync = el("button", { class: "ds-btn ds-btn--sm", onclick: function () {
       sync.disabled = true;
-      call("POST", "/bindings/" + b.id + "/sync", {}).then(function (r) { NodeluxPlugin.toast(r.message, "success"); load(); }, function (e) { sync.disabled = false; toastErr(e); });
+      call("POST", "/bindings/" + b.id + "/sync", {}).then(function (r) { NodeluxPlugin.toast(r.message, r.ok ? "success" : "error"); load(); }, function (e) { sync.disabled = false; toastErr(e); });
     } }, "立即同步");
     var stopped = b.status === "paused" || b.status === "attention";
     return el("tr", null,
@@ -226,6 +226,7 @@
 
   function render() {
     var d = state.data;
+    if (state.filter && !d.counts[state.filter]) state.filter = ""; // 这个状态已经没有记录了
     var filter = el("select", { class: "ds-select", style: "width:auto", onchange: function () { state.filter = filter.value; render(); } },
       el("option", { value: "" }, "全部状态（" + d.total + "）"),
       Object.keys(ST).map(function (k) { return d.counts[k] ? el("option", { value: k, selected: state.filter === k ? true : null }, ST[k][0] + "（" + d.counts[k] + "）") : null; }));

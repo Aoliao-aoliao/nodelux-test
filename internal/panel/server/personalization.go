@@ -564,6 +564,7 @@ func (s *Server) applyBootHome(home, site map[string]any, admin bool) {
 	home["nodesEnabled"] = on(ns, "enabled")
 	home["offlineNodesLast"] = is(ns, "offlineNodesLast")
 	home["networkEnabled"] = on(nw, "enabled")
+	home["networkHasTargets"] = len(s.usedTargets(s.latencyTargets(), s.nqNodes(admin))) > 0
 	home["metricPill"] = str(nw, "metricPill", "auto")
 	home["tagsVisible"] = admin || visibleIn(p, "tagVisibility")
 	rd := sec("regionDisplay")

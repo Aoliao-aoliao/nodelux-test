@@ -111,10 +111,11 @@ put -d "{\"grants\":$(grants nodelux-weekly-report),\"pending\":true}" $B/api/ad
 R=$(post -d '{"bundled":"nodelux-weekly-report"}' $B/api/admin/packages/install)
 check "随附安装「运行周报」（不用联网），批准后直接运行" '[[ $R == *'"'"'"action":"installed"'"'"'* && $(waitst nodelux-weekly-report) == enabled && $(plug nodelux-weekly-report "p[0][\"official\"]") == True ]]' "$R $(plug nodelux-weekly-report "p[0]['error']")"
 post -d '{"name":"快到期-大阪","status":1,"expire_time":'$(( $(date +%s) + 3*86400 ))'}' $B/admin/servers/add >/dev/null
+post -d '{"name":"停用的机器","status":0,"expire_time":'$(( $(date +%s) + 3*86400 ))'}' $B/admin/servers/add >/dev/null
 R=$(pa GET nodelux-weekly-report/overview)
 check "概览：默认每周一 9 点，下一次发送时间" '[[ $(echo "$R" | J1 "d[\"data\"][\"settings\"][\"weekday\"], d[\"data\"][\"settings\"][\"hour\"], d[\"data\"][\"nextAt\"] > 0, d[\"data\"][\"reports\"]") == "周一 9 True []" ]]' "$R"
 R=$(pa POST nodelux-weekly-report/preview)
-check "预览一份：节点数、到期机器、正文" '[[ $(echo "$R" | J1 "d[\"data\"][\"report\"][\"nodeCount\"], d[\"data\"][\"report\"][\"expiry\"][\"total\"]") == "3 1" && $R == *快到期-大阪* && $R == *【流量】* && $R == *【在线】* ]]' "${R:0:400}"
+check "预览一份：节点数、到期机器（停用的不算）、正文" '[[ $(echo "$R" | J1 "d[\"data\"][\"report\"][\"nodeCount\"], d[\"data\"][\"report\"][\"expiry\"][\"total\"]") == "3 1" && $R == *快到期-大阪* && $R == *【流量】* && $R == *【在线】* ]]' "${R:0:400}"
 R=$(curl -s -b $J $B/api/admin/plugins/nodelux-weekly-report/settings)
 check "设置表单（频率 / 时刻 / 提醒线）" '[[ $(echo "$R" | J1 "list(d[\"data\"][\"schema\"][\"properties\"].keys())") == "['"'"'frequency'"'"', '"'"'weekday'"'"', '"'"'hour'"'"', '"'"'trafficAlertPercent'"'"', '"'"'expiryDays'"'"']" ]]' "$R"
 R=$(put -d '{"settings":{"frequency":"每天","hour":8,"expiryDays":30},"expectedRevision":0}' $B/api/admin/plugins/nodelux-weekly-report/settings)
@@ -185,6 +186,7 @@ check "恢复后写入当前地址" '[[ $(cfs | J1 "d[\"records\"][\"r1\"][\"con
 # 写入失败重试
 cfset '{"fail":1}'; sethost $S1 203.0.113.50; sleep 2
 R=$(dd GET /overview); check "Cloudflare 暂时不可用：写入失败，重试中" '[[ $(echo "$R" | J1 "[b[\"status\"] for b in d[\"data\"][\"bindings\"] if b[\"id\"]==\"$BID\"][0]") == failing ]]' "$R"
+cfset '{"fail":1}'; R=$(dd POST /bindings/$BID/sync '{}'); check "「立即同步」还是失败：写明原因，不说已同步" '[[ $(echo "$R" | J1 "d[\"data\"][\"ok\"], d[\"data\"][\"action\"]") == "False failed" && $R == *没有同步成功* ]]' "$R"
 R=$(dd POST /bindings/$BID/sync '{}'); check "点「立即同步」重试成功" '[[ $(cfs | J1 "d[\"records\"][\"r1\"][\"content\"]") == 203.0.113.50 && $(dd GET /overview | J1 "[b[\"status\"] for b in d[\"data\"][\"bindings\"] if b[\"id\"]==\"$BID\"][0]") == ok ]]' "$R"
 # Token 失效 → 暂停 → 更换后自动恢复
 cfset '{"revoke":"cf-good-token-1234567890abcd"}'; sethost $S1 203.0.113.60; sleep 2

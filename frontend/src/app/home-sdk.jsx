@@ -1015,7 +1015,8 @@ function buildContext(e, t, dark, matches, origin) {
       },
       node: {
         availability:
-          e.app.denied?.page === "stat" || e.stat.guestDetailEnabled === false
+          e.app.denied?.page === "stat" ||
+          (e.stat.guestDetailEnabled === false && !e.viewer.admin)
             ? "denied"
             : "ok",
         reason: null,

@@ -102,6 +102,13 @@ check "<base> 紧跟 <head>，指向带摘要的主题目录" '[[ $H == *"<head>
 check "占位符被替换成：首屏守护、#ds-theme、#ds-bootstrap、SDK" '[[ $H != *"<!--nlx:inject-->"* && $H == *ds-theme-ready* && $H == *id=\"ds-bootstrap\"* && $H == *"<script type=\"module\" src=\"/_theme-sdk/v1.js\"></script>"* ]]' ""
 check "#ds-theme 只列主控认识的页面" '[[ $(echo "$H" | python3 -c "import sys,re,json; print(json.loads(re.search(r\"id=.ds-theme.>(.*?)</script>\",sys.stdin.read()).group(1))[\"pages\"])") == "['"'"'home'"'"', '"'"'node'"'"', '"'"'service-status'"'"']" ]]' ""
 check "启动数据带站点、首页、访客身份、主题设置默认值" '[[ $(echo "$H" | boot "sorted(k for k in (\"site\",\"home\",\"viewer\",\"stat\",\"theme\") if k in d), d[\"themeSettings\"], d[\"preview\"][\"active\"]") == "(['"'"'home'"'"', '"'"'site'"'"', '"'"'stat'"'"', '"'"'theme'"'"', '"'"'viewer'"'"'], {'"'"'accentColor'"'"': '"'"'#2563eb'"'"', '"'"'density'"'"': '"'"'comfortable'"'"', '"'"'note'"'"': '"'"''"'"'}, False)" ]]' "$(echo "$H" | boot "d.get(\"themeSettings\")")"
+pers(){ post -d "{\"personalization\":$1}" $B/api/admin/personalization >/dev/null; }
+pers '{"nodeDetail":{"guestVisible":false},"navigation":{"public":{"items":{"network-quality":"admin"}}}}'
+SURL=$(post -d "{\"sid\":\"$SID\",\"expiresInSec\":3600}" $B/api/admin/v1/stats-share-tokens | J1 "d[\"data\"][\"shareUrl\"]")
+H=$(curl -s -c $D/jar2 "$SURL")
+check "关了访客看详情：凭分享链接打开的那台，启动数据说明能看" '[[ $H == *id=\"ds-theme\"* && $(echo "$H" | boot "d[\"viewer\"][\"access\"][\"kind\"]") == share && $(echo "$H" | boot "d[\"viewer\"][\"access\"][\"sid\"]") == "$SID" ]]' "$(echo "$H" | boot "d[\"viewer\"]")"
+check "首页不算分享访问；仅管理员的页面在启动数据里列出，管理员的是空" '[[ $(curl -s -b $D/jar2 $B/ | boot "d[\"viewer\"][\"access\"][\"kind\"]") == public && $(curl -s $B/ | boot "d[\"app\"][\"deniedPages\"]") == "['"'"'network-quality'"'"']" && $(curl -s -b $J $B/ | boot "d[\"app\"][\"deniedPages\"]") == "[]" ]]' "$(curl -s $B/ | boot "d[\"app\"].get(\"deniedPages\")")"
+pers '{"nodeDetail":{"guestVisible":true},"navigation":{"public":{"items":{"network-quality":"all"}}}}'
 check "?nlx_theme=off 看官方页面" '[[ $(curl -s "$B/?nlx_theme=off") != *ds-theme* ]]' ""
 check "节点详情（声明了 node）由主题接管" '[[ $(curl -s $B/stats/$SID/) == *id=\"ds-theme\"* ]]' ""
 check "不存在的节点不交给主题：访客跳登录页" '[[ $(curl -s -o /dev/null -w "%{http_code} %{redirect_url}" $B/stats/nosuchnode/) == "302 "*/login ]]' ""
@@ -158,7 +165,6 @@ R=$(upth $D/pk/nlx-aurora-1.1.0.zip nlx-aurora); check "确认后替换" '[[ $(e
 DG2=$(python3 -c "import json;print(json.load(open('$D/data/themes/nlx-aurora/.meta.json'))['digest'])")
 check "新版本换了文件地址，旧地址 404" '[[ $DG2 != $DG && $(curl -s -o /dev/null -w "%{http_code}" $B/_t/nlx-aurora/$DG/assets/app.js) == 404 && $(curl -s $B/_t/nlx-aurora/$DG2/assets/app.js) == *"1.1.0"* ]]' "$DG $DG2"
 check "新版本删掉的设置项自动忽略，其他保留" '[[ $(curl -s $B/ | boot "d[\"themeSettings\"]") == "{'"'"'accentColor'"'"': '"'"'#123456'"'"', '"'"'density'"'"': '"'"'comfortable'"'"'}" ]]' "$(curl -s $B/ | boot "d[\"themeSettings\"]")"
-R=$(del $B/api/admin/frontend-theme/nlx-aurora); check "使用中的主题不能删" '[[ $R == *THEME_ACTIVE* ]]' "$R"
 # 旧格式主题（theme.json + index.html）照常可用
 mkdir -p $D/pk/legacy && echo '{"id":"nlx-legacy","name":"旧格式","version":"1.0.0"}' > $D/pk/legacy/theme.json && echo '<html><head></head><body>LEGACY-HOME<link rel="manifest" href="manifest.json"></body></html>' > $D/pk/legacy/index.html && echo '{"name":"pwa"}' > $D/pk/legacy/manifest.json
 (cd $D/pk/legacy && python3 -c "import zipfile;z=zipfile.ZipFile('../legacy.zip','w');[z.write(f) for f in ('theme.json','index.html','manifest.json')]")
@@ -175,6 +181,13 @@ for i in 02 03 04 05 06 07 08 09; do del $B/api/admin/packages/theme/nlx-many-$i
 check "从插件页卸载主题" '[[ $(fv | J1 "len(d[\"data\"][\"themes\"])") == 2 ]]' "$(fv | J1 "[t[\"id\"] for t in d[\"data\"][\"themes\"]]")"
 put -d '{"id":null}' $B/api/admin/frontend-theme >/dev/null
 check "停用主题后访客恢复官方页面" '[[ $(curl -s $B/) != *LEGACY-HOME* && $(curl -s $B/) != *ds-theme* ]]' ""
+put -d '{"id":"nlx-legacy"}' $B/api/admin/frontend-theme >/dev/null
+R=$(del $B/api/admin/packages/theme/nlx-legacy); check "卸载正在用的主题：访客马上恢复官方页面" '[[ $R == *已删除* && ! -e $D/data/themes/nlx-legacy && $(curl -s $B/) != *LEGACY-HOME* ]]' "$R"
+put -d '{"id":"nlx-many-01"}' $B/api/admin/frontend-theme >/dev/null; rm -rf $D/data/themes/nlx-many-01
+check "正在用的主题文件没了（只恢复了数据库）：后台提示重新上传，访客看官方页面" '[[ $(fv) == *THEME_MISSING* && $(curl -s $B/) != *ds-theme* ]]' "$(fv)"
+R=$(upth $(mk nlx-many-01 1.0.1)); check "重新上传后自动恢复" '[[ $(curl -s $B/) == *id=\"ds-theme\"* && $(fv) != *THEME_MISSING* ]]' "$R"
+put -d '{"id":null}' $B/api/admin/frontend-theme >/dev/null
+R=$(upth $(mk nlx-newer 1.0.0 'm["engines"]={"nodelux":">=99.0.0"}')); check "要求更高面板版本的主题装不上" '[[ $R == *99.0.0* ]]' "$R"
 
 echo "== 6 在线市场已取消"
 R=$(post -d '{"market":"nlx-mkt-theme","type":"theme"}' $B/api/admin/packages/install); check "在线市场装不了主题（提示手动上传）" '[[ $R == *PLUGIN_NOT_FOUND* ]]' "$R"
