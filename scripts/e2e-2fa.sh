@@ -73,6 +73,7 @@ R=$(curl -s -b $J -c $J -H "Content-Type: application/json" -d "{\"tempToken\":\
 csrf
 
 echo "== 4 仅新设备 + 记住浏览器"
+post -d '{"secret":"Test-Pass-123"}' $B/api/admin/v1/auth/reauth >/dev/null
 R=$(post -X PUT -d '{"loginPolicy":"new_device"}' $B/api/admin/v1/auth/second-factor); check "改为仅新设备" '[[ $R == *new_device* ]]' "$R"
 cp $J $D/jar0; rm -f $J
 R=$(login true); TT=$(echo "$R" | J1 "d['data']['tempToken']"); C=$(lastcode 2)
