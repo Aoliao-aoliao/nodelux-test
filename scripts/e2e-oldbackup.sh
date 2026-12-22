@@ -10,7 +10,7 @@ curl -fsSL --retry 3 $U/nodelux-$OLD-linux-amd64.tar.gz | tar xz -C $D/oldbin &&
 systemctl start postgresql
 su postgres -c "psql -q -c 'DROP DATABASE IF EXISTS nlxold' -c 'DROP ROLE IF EXISTS nlxold' -c \"CREATE ROLE nlxold LOGIN PASSWORD 'e2e-Pass-9'\" -c 'CREATE DATABASE nlxold OWNER nlxold'" >/dev/null 2>&1
 cat > $D/t.py <<'PY'
-import glob, http.cookiejar, json, os, re, shutil, sqlite3, subprocess, sys, time, urllib.error, urllib.request
+import glob, http.cookiejar, json, os, re, shutil, signal, sqlite3, subprocess, sys, time, urllib.error, urllib.request
 D = "/tmp/nlx-old"; NEW = "/opt/nodelux/nodelux-panel"
 OLD = [p for p in glob.glob(D + "/oldbin/**/nodelux-panel", recursive=True)][0]
 n = [0, 0]
@@ -28,6 +28,9 @@ class Panel:
             try:
                 if b"ok" in urllib.request.urlopen(s.b + "/health", timeout=2).read(): return True
             except Exception: time.sleep(.5)
+        print("  没起来：退出码", s.p.poll())  # 还活着就让它打印卡在哪里
+        if s.p.poll() is None: s.p.send_signal(signal.SIGQUIT); time.sleep(3)
+        t = open(s.log, errors="replace").read(); print("\n".join(l for l in t[-14000:].splitlines() if l.strip())[-9000:], flush=True)
         return False
     def stop(s): s.p.terminate(); s.p.wait(40)
     def req(s, m, path, body=None, raw=None, ctype="application/json"):
@@ -96,7 +99,7 @@ def online(p):
         if ((v.get("stat") or {}) if isinstance(v.get("stat"), dict) else {}).get("cpu") is not None: return True
         time.sleep(1)
     return False
-check("当时的探针（0.3.5）接上旧版", online(a), open(D + "/agent.log").read()[-300:])
+check("当时的探针（0.3.5）接上旧版", online(a), open(D + "/agent.log").read()[-300:]); time.sleep(8)
 def task(p, name, script):
     r = p.req("POST", "/api/admin/scheduled-tasks", {"type": "agent_script", "name": name, "enabled": False, "cronExpr": "0 3 * * *", "params": {"sid": AG, "script": script, "timeoutSec": 20}})
     tid = (r.get("data") or {}).get("id", ""); j = (p.req("POST", f"/api/admin/scheduled-tasks/{tid}/run-now").get("data") or {}).get("jobId", "")

@@ -37,9 +37,10 @@ def call(tool, args):
     v = req("POST", "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args}}, {"Authorization": "Bearer " + TK})
     try: t = v["result"]["content"][0]["text"]
     except Exception: return {"_err": v}
-    try: return json.loads(t)
+    try: r = json.loads(t)
     except ValueError: return {"_text": t, "isError": v["result"].get("isError")}
-def ps(c, mark): return subprocess.run(["docker", "exec", "nlxs-" + c, "sh", "-c", "cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\\0' ' ' | grep -o 'sleep %s'" % mark], capture_output=True, text=True).stdout.count("sleep")
+    return r["results"][0] if isinstance(r, dict) and r.get("results") else r
+def ps(c, mark): return subprocess.run(["docker", "exec", "nlxs-" + c, "sh", "-c", "cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\\0' ' ' | grep -o '[s]leep %s'" % mark], capture_output=True, text=True).stdout.count("sleep")
 key = open(D + "/id").read()
 print("== 0 等容器里的 SSH 就绪", flush=True)
 def ready(port):

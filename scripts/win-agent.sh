@@ -13,7 +13,7 @@ apid(){ PS "(Get-Process nodelux-agent -ErrorAction SilentlyContinue).Id"; }
 waitnew(){ for i in $(seq 1 30); do P=$(apid); [[ -n $P && $P != "$1" ]] && return 0; sleep 1; done; return 1; }
 
 mkdir -p $D/data/agents
-sed -i 's/^const Version = ".*"/const Version = "0.9.9"/' internal/protocol/protocol.go   # 只在测试机上改：面板要升级到的"新版本"
+sed -i 's/^var Version = ".*"/var Version = "0.9.9"/' internal/protocol/protocol.go   # 只在测试机上改：面板要升级到的"新版本"
 PUB=$(go run ./cmd/agentsign -gen $D/agent.key | tail -1 | tr -d '\r'); export NODELUX_AGENT_SIGN_KEY=$(tr -d '\r\n' < $D/agent.key)
 N=$D/data/agents/nodelux-agent-windows-amd64.exe
 export CGO_ENABLED=0

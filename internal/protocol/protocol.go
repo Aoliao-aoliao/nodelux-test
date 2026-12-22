@@ -9,7 +9,7 @@ import (
 	"encoding/json"
 )
 
-const Version = "0.3.7"
+var Version = "0.3.7"
 
 // FeatureUpgrade 探针支持面板在线下发升级（0.3.0 起）。
 const FeatureUpgrade = "upgrade"

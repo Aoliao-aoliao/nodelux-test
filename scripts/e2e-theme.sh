@@ -198,6 +198,24 @@ check "审计日志记了主题操作" '[[ $AU == *frontend_theme_settings* && $
 echo "== 7 老占位符兼容"
 R=$(upth $(mk nlx-oldmark 1.0.0 "" '<!doctype html><html><head><meta charset="utf-8"><!--ds:inject--></head><body><div id="root"></div></body></html>')); check "老主题的 <!--ds:inject--> 占位符照样能装" '[[ $(echo "$R" | J1 "d[\"data\"][\"action\"]") == installed ]]' "$R"
 
+echo "== 8 教程里的示例主题照抄能用"
+T=$D/pk/tutorial; mkdir -p $T
+python3 - "$(dirname "$0")/../web/docs/files/theme-sdk-quickstart.html" $T <<'PY'
+import html, os, re, sys, zipfile
+s, out = open(sys.argv[1], encoding="utf-8").read(), sys.argv[2]
+z = zipfile.ZipFile(out + ".zip", "w")
+for name, code in re.findall(r'data-file="([^"]+)".*?<code>(.*?)</code>', s, re.S):
+    text = html.unescape(re.sub(r"<[^>]+>", "", code)); open(os.path.join(out, name), "w", encoding="utf-8").write(text); z.write(os.path.join(out, name), "my-theme/" + name)
+z.close()
+PY
+R=$(upth $T.zip); check "照教程写的四个文件打包后能装上" '[[ $(echo "$R" | J1 "d[\"data\"][\"action\"], d[\"data\"][\"id\"]") == "('"'"'installed'"'"', '"'"'my-theme'"'"')" ]]' "$R"
+put -d '{"id":"my-theme"}' $B/api/admin/frontend-theme >/dev/null
+if command -v google-chrome >/dev/null; then
+  H=$(google-chrome --headless=new --no-sandbox --disable-gpu --user-data-dir=$D/chrome --virtual-time-budget=15000 --dump-dom $B/ 2>/dev/null)
+  check "访客打开首页，看到节点名和在线状态" '[[ $H == *class=\"card\"* && $H == *测试机-香港* && $H != *正在加载…* ]]' "$(echo "$H" | grep -o '<main.*</main>' | head -c 500)"
+fi
+put -d '{"id":null}' $B/api/admin/frontend-theme >/dev/null
+
 stop
 rm -rf $D
 echo "结果：通过 $PASS，失败 $FAILN"
