@@ -179,10 +179,14 @@ func (s *Server) logShare(r *http.Request, t shareToken) {
 }
 
 func (s *Server) shareURL(r *http.Request, t shareToken) string {
-	if t.SID == siteSID {
-		return origin(r) + "/access/token?share_token=" + url.QueryEscape(t.Token)
+	base := origin(r)
+	if c := s.splitConf(); c.Enabled && c.PublicDomain != "" { // 前后台分开域名时用前台的，不把后台地址发出去
+		base = "https://" + c.PublicDomain
 	}
-	return origin(r) + "/stats/" + url.PathEscape(t.SID) + "/?share_token=" + url.QueryEscape(t.Token)
+	if t.SID == siteSID {
+		return base + "/access/token?share_token=" + url.QueryEscape(t.Token)
+	}
+	return base + "/stats/" + url.PathEscape(t.SID) + "/?share_token=" + url.QueryEscape(t.Token)
 }
 
 func (s *Server) shareView(r *http.Request, t shareToken) map[string]any {

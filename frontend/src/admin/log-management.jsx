@@ -1471,7 +1471,7 @@ function SpaceView({
   const le = [
     {
       value: d.warning,
-      label: "自动删过期日志",
+      label: "占用偏多",
     },
     {
       value: d.critical,

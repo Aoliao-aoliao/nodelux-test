@@ -127,6 +127,7 @@ type agentConn struct {
 
 	intervalMs atomic.Int64 // 已下发的上报间隔
 	ip         string       // 对端地址
+	origin     string       // 探针连面板用的网址（主动模式）
 	hostname   atomic.Value // 探针报上来的主机名（string）
 }
 
@@ -186,13 +187,13 @@ func (s *Server) agentWS(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	s.agentSession(r.Context(), c, v, clientIP(r), "active", 0)
+	s.agentSession(r.Context(), c, v, clientIP(r), origin(r), "active", 0)
 }
 
 // agentSession 一条探针连接上的完整会话。mode：active = 探针连面板，passive = 面板连探针（port 为探针监听端口）。
-func (s *Server) agentSession(ctx context.Context, c *websocket.Conn, v *store.Server, ip, mode string, port int) {
+func (s *Server) agentSession(ctx context.Context, c *websocket.Conn, v *store.Server, ip, from, mode string, port int) {
 	c.SetReadLimit(4 << 20)
-	ac := &agentConn{c: c, ip: ip}
+	ac := &agentConn{c: c, ip: ip, origin: from}
 	sid := v.SID
 	if old := s.agent(sid); old != nil && mode == "passive" {
 		old.Kick("replaced") // 被动连接建立时，顶掉残留的旧连接

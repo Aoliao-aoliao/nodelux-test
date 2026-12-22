@@ -211,7 +211,7 @@ func (s *Server) splitSnippets(c domainSplit) map[string]any {
 `
 	block := "    # 前台域名不提供后台（面板自身也会拦，这里再拦一层）\n    location ~ " + re + " { return 404; }\n"
 	wrap := func(domain, body string) string {
-		return "server {\n    listen 443 ssl;\n    http2 on;\n    server_name " + domain + ";\n    # ssl_certificate     /path/to/fullchain.pem;\n    # ssl_certificate_key /path/to/privkey.pem;\n\n" + body + "}\n"
+		return "server {\n    listen 443 ssl http2;\n    server_name " + domain + ";\n    # ssl_certificate     /path/to/fullchain.pem;\n    # ssl_certificate_key /path/to/privkey.pem;\n\n" + body + "}\n"
 	}
 	caddyAdmin := "/admin* /api/admin/* /login* /logout* /verify-2fa* /send-login-path* /api/analytics/* /github/* /mcp* /api/captcha/* /api/storage/* /api/settings/* /api/system/* /demo* /oauth/* /secure-input/* /.well-known/oauth-*"
 	caddy := c.PublicDomain + " {\n    @admin path " + caddyAdmin + "\n    respond @admin 404\n    reverse_proxy " + o + "\n}\n\n" +

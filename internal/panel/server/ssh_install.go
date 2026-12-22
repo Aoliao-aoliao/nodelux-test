@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"nodelux/internal/agentinstall"
 	"regexp"
 	"strconv"
@@ -98,7 +99,20 @@ func (s *Server) reportURL(r *http.Request, v *store.Server) string {
 	if u := s.globalReport(); u != "" {
 		return u
 	}
+	// 没设过上报地址：以节点现在连着的地址为准。换了新域名打开后台时，两者不一样，拿打开后台的地址会以为"没变"，不通知节点切换
+	if a := s.agent(v.SID); a != nil && a.origin != "" && !loopbackURL(a.origin) {
+		return a.origin
+	}
 	return origin(r)
+}
+
+func loopbackURL(u string) bool {
+	p, err := url.Parse(u)
+	if err != nil {
+		return true
+	}
+	ip := net.ParseIP(p.Hostname())
+	return p.Hostname() == "localhost" || ip != nil && ip.IsLoopback()
 }
 
 // globalReport 全局设好的上报地址：接入设置 > 全局策略；都没设返回空。

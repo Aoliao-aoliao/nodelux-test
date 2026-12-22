@@ -1,9 +1,9 @@
 {
   "wallpaper": {
     "enabled": true,
-    "url": "https://media0.giphy.com/media/v1.Y2lkPTc5MGI3NjExdjZseGhkY3Frczd4eW80YnUyN3pyZ2h4NjEyZW0yZGJ6MGFvaGxnYSZlcD12MV9pbnRlcm5hbF9naWZfYnlfaWQmY3Q9Zw/pVGsAWjzvXcZW4ZBTE/giphy.gif",
-    "dayUrl": "",
-    "nightUrl": "",
+    "url": "/bgsvg/day-arch.svg",
+    "dayUrl": "/bgsvg/day-arch.svg",
+    "nightUrl": "/bgsvg/night-arch.svg",
     "device": {
       "desktop": {
         "dayUrl": "",
@@ -71,7 +71,7 @@
     "settings": {
       "background": {
         "mode": "video",
-        "videoUrl": "https://media0.giphy.com/media/v1.Y2lkPTc5MGI3NjExdjZseGhkY3Frczd4eW80YnUyN3pyZ2h4NjEyZW0yZGJ6MGFvaGxnYSZlcD12MV9pbnRlcm5hbF9naWZfYnlfaWQmY3Q9Zw/pVGsAWjzvXcZW4ZBTE/giphy.gif"
+        "videoUrl": ""
       },
       "glass": {
         "blurPx": 5
@@ -97,7 +97,7 @@
         "settings": {
           "background": {
             "mode": "video",
-            "videoUrl": "https://media0.giphy.com/media/v1.Y2lkPTc5MGI3NjExdjZseGhkY3Frczd4eW80YnUyN3pyZ2h4NjEyZW0yZGJ6MGFvaGxnYSZlcD12MV9pbnRlcm5hbF9naWZfYnlfaWQmY3Q9Zw/pVGsAWjzvXcZW4ZBTE/giphy.gif"
+            "videoUrl": ""
           },
           "glass": {
             "blurPx": 5

@@ -71,6 +71,19 @@ func (s *Server) persDefaults() map[string]any {
 	return set
 }
 
+// keepWallpaper 只存了一张壁纸、没单独设日间夜间图的：不能让默认的日间夜间图盖住它。
+func keepWallpaper(saved map[string]any) {
+	w, _ := saved["wallpaper"].(map[string]any)
+	if fmtStr(w["url"]) == "" {
+		return
+	}
+	for _, k := range []string{"dayUrl", "nightUrl"} {
+		if _, has := w[k]; !has {
+			w[k] = ""
+		}
+	}
+}
+
 // personalization 当前生效的外观设置（返回副本）。
 func (s *Server) personalization() map[string]any {
 	persMu.Lock()
@@ -79,6 +92,7 @@ func (s *Server) personalization() map[string]any {
 		cur := s.persDefaults()
 		var saved map[string]any
 		if okS, _ := s.store.GetSetting("personalization", &saved); okS && saved != nil {
+			keepWallpaper(saved)
 			deepMerge(cur, saved)
 		}
 		persCache = cur

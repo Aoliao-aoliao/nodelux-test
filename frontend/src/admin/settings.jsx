@@ -5041,7 +5041,7 @@ function SettingsOverview({
         <SettingsGrid columns={2}>
           <SettingsCell
             title="站点网址"
-            description="通知、分享链接和接入命令里用的面板地址"
+            description="通知里的链接用的面板地址"
             loading={u}
             loadingSlot="input"
             control={

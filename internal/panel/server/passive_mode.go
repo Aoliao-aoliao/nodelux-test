@@ -246,7 +246,7 @@ func (s *Server) passiveDial(ctx context.Context, v *store.Server, host string, 
 		return fmt.Errorf("握手失败（通信密钥不一致？）")
 	}
 	cancel()
-	s.agentSession(ctx, c, v, host, "passive", port)
+	s.agentSession(ctx, c, v, host, "", "passive", port)
 	return nil
 }
 
