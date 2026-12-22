@@ -235,12 +235,17 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 		var req struct {
 			Global      map[string][]string `json:"global"`
 			RoutePolicy map[string]any      `json:"routePolicy"`
+			nodeISPPatch
 		}
-		_ = readJSON(r, &req)
+		if readJSON(r, &req) != nil {
+			fail(w, 400, "INVALID_INPUT", "请求格式不对")
+			return
+		}
 		cfg := s.ispConfig()
 		if req.Global != nil {
 			cfg.Global = cleanISP(req.Global)
 		}
+		cfg.Global = req.nodeISPPatch.apply(nodeISP{Overrides: cfg.Global}).Overrides
 		if req.RoutePolicy != nil {
 			cfg.RoutePolicy = req.RoutePolicy
 		}
@@ -275,8 +280,12 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 		var req struct {
 			Overrides      map[string][]string `json:"overrides"`
 			RouteOverrides map[string]any      `json:"routeOverrides"`
+			nodeISPPatch
 		}
-		_ = readJSON(r, &req)
+		if readJSON(r, &req) != nil {
+			fail(w, 400, "INVALID_INPUT", "请求格式不对")
+			return
+		}
 		cfg := s.ispConfig()
 		n := cfg.Nodes[v.SID]
 		if req.Overrides != nil {
@@ -285,6 +294,7 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 		if req.RouteOverrides != nil {
 			n.RouteOverrides = req.RouteOverrides
 		}
+		n = req.nodeISPPatch.apply(n)
 		cfg.Nodes[v.SID] = n
 		if err := s.nq.SetKV("isp", cfg); err != nil {
 			fail(w, 500, "INTERNAL", "保存节点三网配置失败")

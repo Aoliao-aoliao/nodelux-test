@@ -702,12 +702,11 @@ function SettingsDrawer({
                   }
                 >{`当前访问配置读取失败（${readErrorMessage(settingsError, "访问配置")}），下方仅展示上次读取的旧值；重新读取成功前不可保存。`}</Banner>
               ) : null}
-              <FormField label="公开访问路径前缀" htmlFor="fm-url-prefix-input" hint="修改后旧外链将失效">
+              <FormField label="公开访问路径前缀" htmlFor="fm-url-prefix-input" hint="地址前缀固定，外链长期有效">
                 <Input
                   id="fm-url-prefix-input"
                   autoComplete="off"
-                  data-dialog-autofocus
-                  disabled={b.busy || p}
+                  readOnly
                   placeholder="/media"
                   value={draft.urlPrefix}
                   onChange={(u) => setField("urlPrefix", u.currentTarget.value)}

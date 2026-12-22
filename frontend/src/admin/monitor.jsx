@@ -4724,7 +4724,7 @@ function SchemeEditorDrawer({
                     port: S === "tcping" ? Number(Ie || _.port || editingTarget.port || 80) : 0,
                     test_type: S,
                     address_family: We,
-                    isp: rt || null,
+                    isp: rt,
                     description,
                     ...M,
                   }),
@@ -4853,7 +4853,7 @@ function SchemeEditorDrawer({
                 name: m.length === 1 && se.trim() ? se.trim() : _.label,
                 host: _.host,
                 port: S === "tcping" ? Number(_.port || Ie) : 0,
-                isp: (m.length === 1 && rt) || null,
+                isp: (m.length === 1 && rt) || "",
               })),
             }),
           {

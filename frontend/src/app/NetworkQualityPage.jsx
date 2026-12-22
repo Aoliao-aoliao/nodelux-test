@@ -1357,11 +1357,11 @@ function NodeCard({
           className={`nqc-online${node.online ? " on" : ""}`}
           aria-label={node.online ? "在线" : "离线"}
         />
-        {node.country.flag ? (
+        {node.country?.flag ? (
           <img
             className="nqb-flag"
-            src={flagUrl(node.country.code) ?? undefined}
-            alt={node.country.name}
+            src={flagUrl(node.country?.code) ?? undefined}
+            alt={node.country?.name}
             loading="lazy"
           />
         ) : null}
@@ -1882,10 +1882,10 @@ function NodeName({ node, picked }) {
         aria-label={`对比 ${node.name}`}
         data-pick
       />
-      {node.country.flag ? (
+      {node.country?.flag ? (
         <img
           className="nqb-flag"
-          src={flagUrl(node.country.code) ?? undefined}
+          src={flagUrl(node.country?.code) ?? undefined}
           alt=""
           loading="lazy"
         />
@@ -3692,9 +3692,9 @@ function IpInfoCard({ info, failed, node, isAdmin, now }) {
     .join(" · ");
   const src = flagOf(info.countryCode);
   const k =
-    node.country.code &&
+    node.country?.code &&
     info.countryCode &&
-    node.country.code.toUpperCase() !== info.countryCode.toUpperCase();
+    node.country?.code.toUpperCase() !== info.countryCode.toUpperCase();
   return (
     <>
       <div className="nqd-t3">
@@ -3769,7 +3769,7 @@ function IpInfoCard({ info, failed, node, isAdmin, now }) {
           {y
             ? GEO_CONFLICT_TEXT
             : k
-              ? `与面板标注的${node.country.name}不一致`
+              ? `与面板标注的${node.country?.name}不一致`
               : "与面板标注一致"}
         </span>
       </div>
@@ -4324,10 +4324,10 @@ function NodeDrawer(n) {
         >
           <div className="nqd-grab" aria-hidden="true" />
           <div className="nqd-row1">
-            {node.country.flag ? (
+            {node.country?.flag ? (
               <img
                 className="nqd-flag"
-                src={flagUrl(node.country.code) ?? undefined}
+                src={flagUrl(node.country?.code) ?? undefined}
                 alt=""
               />
             ) : null}
@@ -4415,7 +4415,7 @@ function NodeDrawer(n) {
             </span>
           </div>
           <div className="nqd-meta">
-            {[node.country.name, node.group, `${size} 条线路`]
+            {[node.country?.name, node.group, `${size} 条线路`]
               .filter(Boolean)
               .map((O, B) => (
                 <span className="it" key={B}>
@@ -5092,10 +5092,10 @@ function TargetDrawer(n) {
                           className="nqt-node-link"
                           onClick={() => n.onOpen(node.id)}
                         >
-                          {node.country.flag ? (
+                          {node.country?.flag ? (
                             <img
                               className="nqb-flag"
-                              src={flagUrl(node.country.code) ?? undefined}
+                              src={flagUrl(node.country?.code) ?? undefined}
                               alt=""
                               loading="lazy"
                             />

@@ -2,6 +2,8 @@ package server
 
 import (
 	"net/http"
+	"slices"
+	"strings"
 )
 
 // 三网（电信/联通/移动）展示目标：单台锁定 > 全站指定 > 按目标运营商自动匹配。
@@ -9,6 +11,45 @@ import (
 type nodeISP struct {
 	Overrides      map[string][]string `json:"overrides"`
 	RouteOverrides map[string]any      `json:"routeOverrides"`
+}
+
+// nodeISPPatch 节点设置里一次只改一个运营商：没带的保持不变，空列表 / null 恢复跟随。
+type nodeISPPatch struct {
+	Telecom []string           `json:"telecom"`
+	Unicom  []string           `json:"unicom"`
+	Mobile  []string           `json:"mobile"`
+	Routes  map[string]*string `json:"routes"`
+}
+
+func (p nodeISPPatch) apply(n nodeISP) nodeISP {
+	ov := map[string][]string{}
+	for k, v := range n.Overrides {
+		ov[k] = v
+	}
+	for k, v := range map[string][]string{"telecom": p.Telecom, "unicom": p.Unicom, "mobile": p.Mobile} {
+		if v != nil {
+			ov[k] = v
+		}
+	}
+	n.Overrides = cleanISP(ov)
+	ro := map[string]any{}
+	for k, v := range n.RouteOverrides {
+		ro[k] = v
+	}
+	for k, v := range p.Routes {
+		if !slices.Contains(ispCodes, k) {
+			continue
+		}
+		delete(ro, k)
+		if v == nil {
+			continue
+		}
+		if name := []rune(strings.TrimSpace(safeText(*v))); len(name) > 0 {
+			ro[k] = string(name[:min(len(name), 12)])
+		}
+	}
+	n.RouteOverrides = ro
+	return n
 }
 
 type ispCfg struct {

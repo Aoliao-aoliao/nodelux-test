@@ -143,6 +143,17 @@ R=$(get $B/api/admin/security/stats); check "今日登录次数" '[[ $(echo "$R"
 curl -s -o /dev/null -H "Content-Type: application/json" -d '{"originalPassword":"wrong-pass"}' $B/login
 R=$(get $B/api/admin/security/stats); check "登录失败次数" '[[ $(echo "$R" | J1 "d[\"failedAttempts\"]") -ge 1 ]]' "$R"
 R=$(get $B/api/admin/nodes/stats); [[ $R == *abnormal* ]] || R=$(get $B/admin/dashboard); check "控制台「异常」数是正在告警的节点" '[[ $(echo "$R" | grep -oE "\"abnormal\":[0-9]+" | head -1) == "\"abnormal\":1" ]]' "$(echo "$R" | grep -oE "\"abnormal\":[0-9]+" | head -1)"
+echo "== 14 单台节点的三网锁定和线路名称"
+isp(){ post -X PUT -d "$1" $B/api/admin/servers/$SA/isp-targets; }
+isp '{"telecom":["t1"]}' >/dev/null; isp '{"unicom":["t2"]}' >/dev/null; isp '{"routes":{"telecom":"测试线路"}}' >/dev/null; isp '{"routes":{"mobile":"CMI"}}' >/dev/null
+R=$(get $B/api/admin/servers/$SA/isp-targets); check "逐个改运营商，互不覆盖" '[[ $(echo "$R" | J1 "[d[\"data\"][\"overrides\"][\"telecom\"],d[\"data\"][\"overrides\"][\"unicom\"],d[\"data\"][\"routeOverrides\"][\"telecom\"],d[\"data\"][\"routeOverrides\"][\"mobile\"]]") == *t1*t2*测试线路*CMI* ]]' "$R"
+isp '{"telecom":[],"unicom":[],"mobile":[]}' >/dev/null; isp '{"routes":{"telecom":null}}' >/dev/null
+R=$(get $B/api/admin/servers/$SA/isp-targets); check "恢复跟随全站 / 自动识别" '[[ $R != *t1* && $R != *测试线路* && $R == *CMI* ]]' "$R"
+G=$B/api/admin/monitor/isp-display-targets; post -X PUT -d '{"telecom":["g1"]}' $G >/dev/null; post -X PUT -d '{"mobile":["g2"]}' $G >/dev/null
+R=$(get $G); check "全站三网展示目标" '[[ $(echo "$R" | J1 "[d[\"data\"][\"global\"][\"telecom\"],d[\"data\"][\"global\"][\"mobile\"]]") == *g1*g2* ]]' "${R:0:300}"
+H=$(get $B/api/stats/$SA/detail | grep -oE '"hostname":"[^"]+"' | head -1); R=$(curl -s $B/api/stats/$SA/detail; curl -s $B/api/stats)
+check "主机名只有管理员看得到" '[[ -n "$H" && $R != *'"'"'"hostname":"'"'"'* ]]' "$H"
+
 check "面板没有报错" '! grep -E "panic|level=ERROR" $D/panel.log' "$(grep -E "panic|level=ERROR" $D/panel.log | head -3)"
 
 touch $D/stop; pkill -f "nlx-opt-agent"; pkill -f "nlx-opt-hook"; pkill -f "listen :18130"

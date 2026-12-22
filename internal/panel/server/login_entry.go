@@ -224,7 +224,7 @@ func (s *Server) switchEntry(w http.ResponseWriter, r *http.Request, path string
 		return false
 	}
 	if s.pushLoginPath(origin(r), path) == 0 {
-		fail(w, 502, "NOTIFICATION_FAILED", "新入口没能发到 Telegram 或邮件，登录入口保持不变，请先到「通知管理」点「发送测试」检查")
+		fail(w, 424, "NOTIFICATION_FAILED", "新入口没能发到 Telegram 或邮件，登录入口保持不变，请先到「通知管理」点「发送测试」检查")
 		return false
 	}
 	e, err := SetLoginEntry(s.store, true, path)

@@ -11408,7 +11408,7 @@ function summarizeTargets(e, t, r, n, flag) {
     sid: e.id,
     name: e.name,
     online: e.online,
-    region: regionView(e.country.code, {
+    region: regionView(e.country?.code, {
       flag,
       os: () => null,
     }),

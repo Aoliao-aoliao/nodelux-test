@@ -530,7 +530,8 @@ func redact(n map[string]any, admin bool) map[string]any {
 			d.TopProcesses = nil
 			st.Diagnostics = &d
 		}
-		// 访客看不到网卡明细与磁盘设备名
+		// 访客看不到主机名、网卡明细与磁盘设备名
+		st.Host.Hostname = ""
 		st.Net.Devices = nil
 		if st.DiskIO != nil {
 			io := *st.DiskIO

@@ -1486,7 +1486,7 @@ function expiryInfo(node) {
     region: node.region.code ?? "UNKNOWN",
     groupIds: node.groups.map((o) => o.id),
     cpu: node.cpu.usage,
-    cores: node.cpu.cores ?? 0,
+    cores: node.cpu.logicalCores || node.cpu.cores || 0,
     mem,
     memUsed: node.memory?.used ?? null,
     memTotal: node.memory?.total ?? null,

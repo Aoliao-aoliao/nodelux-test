@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -127,6 +128,8 @@ func nodeIP(hostField, ipv6 string) string {
 }
 
 // ipInfo 读缓存；没有缓存或过期（force 时总是）就重新查询。
+var errNoPublicIP = errors.New("节点还没有上报公网 IP")
+
 func (s *Server) ipInfo(ctx context.Context, sid, ip, name string, force bool) (map[string]any, error) {
 	ipInfoMu.Lock()
 	defer ipInfoMu.Unlock()
@@ -142,7 +145,7 @@ func (s *Server) ipInfo(ctx context.Context, sid, ip, name string, force bool) (
 		}
 	}
 	if ip == "" {
-		return nil, fmt.Errorf("节点还没有上报公网 IP")
+		return nil, errNoPublicIP
 	}
 	var d map[string]any
 	var err error
@@ -192,8 +195,12 @@ func (s *Server) apiIPInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d, err := s.ipInfo(r.Context(), v.SID, nodeIP(v.Host, v.IPv6), v.Name, false)
+	if errors.Is(err, errNoPublicIP) { // 不是出错，页面显示"暂无"
+		ok(w, nil)
+		return
+	}
 	if err != nil {
-		fail(w, 502, "IP_INFO_FAILED", "IP 信息读取失败："+err.Error())
+		fail(w, 424, "IP_INFO_FAILED", "IP 信息读取失败："+err.Error())
 		return
 	}
 	if s.currentSession(r) == nil {
@@ -210,7 +217,7 @@ func (s *Server) apiIPRefresh(w http.ResponseWriter, r *http.Request) {
 	}
 	d, err := s.ipInfo(r.Context(), v.SID, nodeIP(v.Host, v.IPv6), v.Name, true)
 	if err != nil {
-		fail(w, 502, "IP_INFO_FAILED", "IP 信息更新失败："+err.Error())
+		fail(w, 424, "IP_INFO_FAILED", "IP 信息更新失败："+err.Error())
 		return
 	}
 	okMsg(w, "IP 信息已更新", d)

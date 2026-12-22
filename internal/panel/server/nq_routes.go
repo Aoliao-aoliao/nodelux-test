@@ -3,10 +3,13 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"strings"
+	"errors"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
+	"strings"
+	"syscall"
 	"time"
 
 	"nodelux/web"
@@ -142,7 +145,12 @@ var wpSem = make(chan struct{}, 2) // 同时最多下载 2 张，防止没缓存
 // apiWallpaperProxy 背景图中转：只转发站点个性化里设定的那几张图（防止被当成任意网址代理），结果缓存在内存里。
 func (s *Server) apiWallpaperProxy(w http.ResponseWriter, r *http.Request) {
 	u := r.URL.Query().Get("u")
-	if !s.wallpaperAllowed()[u] { // 只代理个性化配置里原样出现的地址（精确匹配，不接受前缀/子串）
+	saved := s.wallpaperAllowed()[u] // 只代理个性化配置里原样出现的地址（精确匹配，不接受前缀/子串）
+	client := wallpaperClient
+	if !saved && strings.HasPrefix(u, "https://") && !demoEnabled() && s.currentSession(r) != nil {
+		saved, client = true, wallpaperTryClient // 管理员保存前要能预览和测试链接，只连公网地址
+	}
+	if !saved {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
@@ -168,7 +176,7 @@ func (s *Server) apiWallpaperProxy(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		req, _ := http.NewRequestWithContext(ctx, "GET", u, nil)
 		req.Header.Set("User-Agent", "Mozilla/5.0 Nodelux")
-		resp, err := wallpaperClient.Do(req)
+		resp, err := client.Do(req)
 		if err != nil {
 			http.Error(w, "upstream", http.StatusBadGateway)
 			return
@@ -195,6 +203,15 @@ func (s *Server) apiWallpaperProxy(w http.ResponseWriter, r *http.Request) {
 	h.Set("X-Content-Type-Options", "nosniff")
 	_, _ = w.Write(c.b)
 }
+
+// wallpaperTryClient 试新地址用：解析到内网的一律不连。
+var wallpaperTryClient = &http.Client{CheckRedirect: wallpaperClient.CheckRedirect, Transport: &http.Transport{
+	DialContext: (&net.Dialer{Timeout: 10 * time.Second, Control: func(_, addr string, _ syscall.RawConn) error {
+		if h, _, err := net.SplitHostPort(addr); err != nil || !isPublicIP(h) {
+			return errors.New("只能连公网地址")
+		}
+		return nil
+	}}).DialContext}}
 
 // wallpaperClient 跳转也只允许 https，最多 3 次。
 var wallpaperClient = &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {

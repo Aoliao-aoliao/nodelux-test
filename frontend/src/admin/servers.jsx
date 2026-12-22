@@ -10215,6 +10215,7 @@ function emptyServerForm(reportServer = "") {
     locationNameZh: "",
     notes: "",
     recordOnlyMode: false,
+    recordOnlyManual: false,
     apiMode: false,
     apiKey: "",
     apiKeyRotated: false,
@@ -10425,7 +10426,10 @@ function serverToForm(t) {
     locationNameZh: String(n.location?.name_zh || ""),
     notes: String(n.notes || ""),
     // 有主机地址的不算：以前没填 SSH 凭据添加的节点也被记成了仅记录
-    recordOnlyMode: !s.host && !z && (n.recordOnly === true || !o.mode),
+    recordOnlyMode: 
+      (n.recordOnly === true && n.recordOnlyManual === true) ||
+      (!s.host && !z && (n.recordOnly === true || !o.mode)),
+    recordOnlyManual: n.recordOnlyManual === true,
     apiMode: o.mode === true,
     apiKey: String(o.key || (J ? apiKey : "")),
     apiKeyRotated: false,
@@ -11479,6 +11483,7 @@ function ServerFormPage({ mode, sid = "" }) {
       },
     };
     Ti.recordOnly = l.recordOnlyMode;
+    Ti.recordOnlyManual = l.recordOnlyMode && l.recordOnlyManual;
     const _r = {
       name: i,
       status: l.status,
@@ -14630,6 +14635,7 @@ ${tt.message}`
                           onChange={(recordOnlyMode) =>
                             Le({
                               recordOnlyMode,
+                              recordOnlyManual: recordOnlyMode,
                               ...(recordOnlyMode && !isEdit
                                 ? {
                                     apiMode: false,

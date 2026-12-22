@@ -54,6 +54,9 @@ func readJSON(r *http.Request, v any) error {
 	if len(strings.TrimSpace(string(b))) == 0 {
 		return nil
 	}
+	if checkFields {
+		logUnreadFields(r, b, v)
+	}
 	return json.Unmarshal(b, v)
 }
 

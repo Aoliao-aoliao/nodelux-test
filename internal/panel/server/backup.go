@@ -553,7 +553,7 @@ func (s *Server) backupRoutes(a func(string, http.HandlerFunc)) {
 			return
 		}
 		if err := s.webdavPut(cfg, name); err != nil {
-			fail(w, 502, "WEBDAV_FAILED", "同步失败："+err.Error())
+			fail(w, 424, "WEBDAV_FAILED", "同步失败："+err.Error())
 			return
 		}
 		okMsg(w, "已同步到 WebDAV", map[string]any{"synced": true})

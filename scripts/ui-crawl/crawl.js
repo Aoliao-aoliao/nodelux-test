@@ -8,7 +8,7 @@ const LIMIT = Number(process.env.LIMIT_MS || 11 * 60000), T0 = Date.now();
 const left = () => LIMIT - (Date.now() - T0);
 const DANGER = /退出|登出|删除|清空|清除全部|重置|恢复备份|开始恢复|卸载|切换数据库|重启|注销|停用全部|撤销|踢|下线|升级面板|立即更新/;
 const MOBILE = process.env.VIEW === 'mobile', GUEST = process.env.AS === 'guest';
-const SAVE = /^(保存|保存.*|应用|确定|确认修改)$/;
+const SAVE = /^(保存|保存.*|应用|应用.*|更新.*设置|确定|确认修改)$/;
 const found = new Map(), notes = [];
 const note = (page, path, kind, detail) => {
   const k = [page, kind, String(detail).replace(/\d{4,}|[0-9a-f-]{16,}/g, '#')].join('|');
@@ -63,7 +63,7 @@ const texts = async () => {
   if (!MOBILE) return;
   const w = await p.evaluate(() => {
     const W = document.documentElement.clientWidth, out = [];
-    if (document.scrollingElement.scrollWidth > W + 2) out.push('整页能左右滑，宽 ' + document.scrollingElement.scrollWidth);
+    if (document.scrollingElement.scrollWidth > W + 2) out.push('整页能左右滑，宽 ' + document.scrollingElement.scrollWidth + '：' + [...document.querySelectorAll('body *')].filter((e) => e.checkVisibility() && e.getBoundingClientRect().right > W + 2).slice(0, 4).map((e) => e.tagName.toLowerCase() + '.' + String(e.className?.baseVal ?? e.className).split(' ').slice(0, 3).join('.') + ' ' + Math.round(e.getBoundingClientRect().right)).join(' > '));
     const clip = (e) => { for (let x = e.parentElement; x && x !== document.body; x = x.parentElement) { const c = getComputedStyle(x); if (/auto|scroll|hidden|clip/.test(c.overflowX)) return true; } return false; };
     for (const e of document.querySelectorAll('button,input,[role=switch],[role=combobox],h1,h2,h3')) {
       const b = e.getBoundingClientRect(); if (!e.checkVisibility() || b.width < 3 || b.height < 3) continue;
@@ -77,6 +77,7 @@ const settle = async (ms = 350) => { await p.waitForTimeout(ms); await p.waitFor
 const EMPTY = { dialogs: 0, pops: 0, title: '', items: [] };
 const look = async () => (await p.evaluate(scan).catch(() => null)) || EMPTY;
 const open = async (u) => {
+  if (!u.startsWith('/admin')) await p.evaluate(() => { try { sessionStorage.clear(); localStorage.clear(); } catch {} }).catch(() => {}); // 前台会记住上次的标签页
   await p.goto('about:blank'); // 只差 # 的地址不会真的刷新
   await p.goto(BASE + u, { waitUntil: 'load', timeout: 30000 }).catch((e) => note(ctx.page, u, '打不开', e.message));
   let last = '', same = 0; // 等内容稳定：连续 3 次看到的按钮都一样
@@ -222,7 +223,7 @@ async function danger(u) {
       if (!(await goState(u, path))) return;
       const cnt = async () => (await look()).items.filter((y) => y.role === x.role && y.name === x.name).length, c0 = await cnt();
       if (!(await clickBy(x))) { notes.push(`没点到「${ctx.path}」`); continue; }
-      n++; await settle(500); let said = '';
+      n++; await settle(500); if ((await look()).dialogs <= s0.dialogs) await p.waitForTimeout(1500); let said = '';
       for (let i = 0; i < 3; i++) { // 确认框；要求输入的照提示填
         const s = await look(); if (s.dialogs <= s0.dialogs) break;
         const ask = await p.evaluate(() => { const d = [...document.querySelectorAll('[role=dialog],dialog[open]')].filter((e) => e.checkVisibility()).at(-1); return d ? d.innerText.replace(/\s+/g, ' ').slice(0, 160) : ''; });
@@ -258,7 +259,7 @@ async function danger(u) {
   await p.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 20000 });
   await p.goto(BASE + '/admin/servers'); await p.waitForTimeout(4000); // 登录后第一次进后台才弹的提示，先让它弹掉
   }
-  const svc = /@svc/.test(PAGES) ? (JSON.stringify(await (await c.request.get(BASE + '/api/service-status')).json()).match(/"key":"([^"]+)"/) || [])[1] || 'none' : '';
+  const svc = /@svc/.test(PAGES) ? (JSON.stringify(await (await c.request.get(BASE + '/api/service-status')).json()).match(/"public_key":"([^"]+)"/) || [])[1] || 'none' : '';
   const list = PAGES.replace(/@sid/g, () => JSON.parse(fs.readFileSync('/tmp/nlx-ui/agent.json', 'utf8')).sid).replace(/@svc/g, svc).split(',');
   for (const u of list) {
     ctx = { page: u, path: '打开页面' };

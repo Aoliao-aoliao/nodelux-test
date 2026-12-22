@@ -2838,6 +2838,14 @@ html[data-wallpaper="image"] body:before {
   text-align: left;
   transform: translate(-50%);
 }
+@media (max-width: 640px) {
+  .ds-footer .ds-page-frame {
+    position: relative;
+  }
+  .ds-version {
+    position: static;
+  }
+}
 .ds-version-title {
   margin-bottom: 2px;
   font-weight: 600;

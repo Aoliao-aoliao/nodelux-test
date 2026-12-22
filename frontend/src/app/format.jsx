@@ -282,6 +282,12 @@ function uptimeDays(t) {
   if (!t || Number.isNaN(t)) {
     return "--";
   }
+  if (t < 3600) {
+    return `${Math.max(1, Math.floor(t / 60))}分钟`;
+  }
+  if (t < 86400) {
+    return `${Math.floor(t / 3600)}小时`;
+  }
   return `${secondsToDays(t)}天`;
 }
 export { uptimeDays };

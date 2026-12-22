@@ -215,7 +215,7 @@ func (s *Server) execFail(w http.ResponseWriter, err error, out, errOut string) 
 		writeJSON(w, 200, map[string]any{"success": false, "errorCode": "SSH_TIMEOUT", "message": "命令执行超时",
 			"data": map[string]any{"stdout": out, "stderr": errOut, "exitCode": nil}})
 	default:
-		fail(w, 502, "SSH_FAILED", err.Error())
+		fail(w, 424, "SSH_FAILED", err.Error())
 	}
 }
 

@@ -369,7 +369,7 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 		msg := outMsg{Title: "🔔 测试通知", Body: "这是一条来自 " + site + " 的测试消息", At: time.Now(), Site: site, SiteURL: u}
 		for _, id := range ids {
 			if err := s.sendTelegram(c, id, msg.text(s.policy().SourceDisplay)); err != nil {
-				fail(w, 502, "SEND_FAILED", "发送到 "+id+" 失败："+classify(err).text)
+				fail(w, 424, "SEND_FAILED", "发送到 "+id+" 失败："+classify(err).text)
 				return
 			}
 		}
@@ -428,7 +428,7 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 		c := s.emailConf()
 		site, _ := s.site2()
 		if err := s.sendEmail(c, c.DefaultTo, "["+site+"] 测试邮件", "这是一封来自 "+site+" 的测试邮件。"); err != nil {
-			fail(w, 502, "SEND_FAILED", "发送失败："+classify(err).text)
+			fail(w, 424, "SEND_FAILED", "发送失败："+classify(err).text)
 			return
 		}
 		okMsg(w, "测试邮件已发送", nil)
@@ -530,7 +530,7 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 		}
 		code, err := s.sendWebhook(h, vars)
 		if err != nil {
-			fail(w, 502, "SEND_FAILED", "测试失败："+classify(err).text)
+			fail(w, 424, "SEND_FAILED", "测试失败："+classify(err).text)
 			return
 		}
 		okMsg(w, "测试成功", map[string]any{"status": code})
