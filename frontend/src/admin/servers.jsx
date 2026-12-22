@@ -10369,8 +10369,9 @@ function serverToForm(t) {
   let trafficLimitUnit = "GB";
   if (Number.isFinite(D) && D > 0) {
     const _e = D / trafficUnitBase ** 3;
-    if (_e >= trafficUnitBase && _e % trafficUnitBase === 0) {
-      trafficLimit = String(_e / trafficUnitBase);
+    const tb = Number((_e / trafficUnitBase).toFixed(2));
+    if (tb >= 1 && Math.abs(tb * trafficUnitBase - _e) < 0.005) {
+      trafficLimit = String(tb);
       trafficLimitUnit = "TB";
     } else {
       trafficLimit = String(Number(_e.toFixed(2)));

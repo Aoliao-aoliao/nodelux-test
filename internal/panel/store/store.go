@@ -200,15 +200,25 @@ func migrate(db *sql.DB) error {
 	return nil
 }
 
-func (s *Store) ServerByMachine(machineID string) (*Server, error) {
+// ServersByMachine 机器 ID 相同的节点，先添加的在前。
+func (s *Store) ServersByMachine(machineID string) ([]*Server, error) {
 	if machineID == "" {
-		return nil, ErrNotFound
+		return nil, nil
 	}
-	v, err := scanServer(s.DB.QueryRow(`SELECT `+serverCols+` FROM servers WHERE machine_id=? ORDER BY created_at LIMIT 1`, machineID))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
+	rows, err := s.DB.Query(`SELECT `+serverCols+` FROM servers WHERE machine_id=? ORDER BY created_at`, machineID)
+	if err != nil {
+		return nil, err
 	}
-	return v, err
+	defer rows.Close()
+	var out []*Server
+	for rows.Next() {
+		v, err := scanServer(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) SetMachineID(sid, machineID string) error {

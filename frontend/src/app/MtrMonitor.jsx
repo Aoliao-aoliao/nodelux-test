@@ -314,7 +314,10 @@ function MtrBoard({ sid, active, admin = true }) {
               initialHost={board?.focus?.targetHost || ""}
               masked={masked}
               onClose={() => m(false)}
-              onSaved={(t) => n.chooseSource("manual", t)}
+              onSaved={(t) => {
+                n.chooseSource("manual", t);
+                m(false);
+              }}
             />
           </Suspense>
         </ErrorBoundary>

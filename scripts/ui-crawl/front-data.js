@@ -36,7 +36,7 @@ const near = (a, b, pct) => Math.abs(a - b) <= Math.max(Math.abs(b) * pct / 100,
   t = await T('monthly-limit-overview'); check('流量上限 1TB', near(size(t), 1e12, 2) || near(num(t), 1000, 1), `页面「${t}」 设的 ${(1e12 / U.G).toFixed(2)}G`);
   // 剩余价值：12 美元 / 月，按到期时间折算
   t = await T('remain-value-display'); const days = (1803340799 - Date.now() / 1000) / 86400, want = 12 / 30.44 * days; console.log(`  看 剩余价值：页面「${t}」 按 12 美元/月、剩 ${days.toFixed(1)} 天约 ${want.toFixed(2)} 美元${node}`);
-  check('剩余价值有数字', num(t) > 0, `页面「${t}」`);
+  if (await p.locator('#remain-value-badge.hidden').count()) console.log('  看 剩余价值：没取到汇率，不显示'); else check('剩余价值有数字', num(t) > 0, `页面「${t}」`);
   // 实时数字会动
   const seq = []; for (let i = 0; i < 4; i++) { seq.push(await T('uptime-display') + '|' + await T('cpu-percent-overview') + '|' + await T('mem-percent-overview')); await p.waitForTimeout(3000); } check('实时数字在更新', new Set(seq).size > 1, seq.join('  '));
   console.log('== 详情页全文\n' + (await p.evaluate(() => document.body.innerText)).replace(/\n+/g, ' / ').slice(0, 6000));

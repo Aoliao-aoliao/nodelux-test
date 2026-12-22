@@ -56,7 +56,7 @@ func (s *Server) agentRegister(w http.ResponseWriter, r *http.Request) {
 			fail(w, 404, "NOT_FOUND", "目标服务器已被删除")
 			return
 		}
-	} else if old, err := s.store.ServerByMachine(machineKey(req.Hello.MachineID)); err == nil {
+	} else if old := s.reinstalled(req.Hello, clientIP(r)); old != nil {
 		v = old // 同一台机器重装：沿用原节点，不重复添加
 	} else {
 		name := safeText(strings.TrimSpace(req.Hello.Hostname)) // 主机名由探针上报，不可信
@@ -119,6 +119,8 @@ type agentConn struct {
 	seq  uint64
 
 	intervalMs atomic.Int64 // 已下发的上报间隔
+	ip         string       // 对端地址
+	hostname   atomic.Value // 探针报上来的主机名（string）
 }
 
 // Send 给探针发一条消息（多处并发调用，写连接要加锁）。
@@ -183,7 +185,7 @@ func (s *Server) agentWS(w http.ResponseWriter, r *http.Request) {
 // agentSession 一条探针连接上的完整会话。mode：active = 探针连面板，passive = 面板连探针（port 为探针监听端口）。
 func (s *Server) agentSession(ctx context.Context, c *websocket.Conn, v *store.Server, ip, mode string, port int) {
 	c.SetReadLimit(4 << 20)
-	ac := &agentConn{c: c}
+	ac := &agentConn{c: c, ip: ip}
 	sid := v.SID
 	if old := s.agent(sid); old != nil && mode == "passive" {
 		old.Kick("replaced") // 被动连接建立时，顶掉残留的旧连接
@@ -227,6 +229,7 @@ func (s *Server) agentSession(ctx context.Context, c *websocket.Conn, v *store.S
 		case "hello":
 			var h protocol.Hello
 			if json.Unmarshal(env.D, &h) == nil {
+				ac.hostname.Store(h.Hostname)
 				hi, _ := json.Marshal(map[string]any{"platform": h.Platform, "platformVersion": h.PlatformVersion, "hostname": h.Hostname,
 					"os": h.OS, "arch": h.Arch, "features": h.Features, "kernel": h.Kernel, "virtualization": h.Virtualization, "cpuModel": h.CPUModel, "cpuCores": h.CPUCores})
 				_ = s.store.SetAgentInfo(sid, h.Version, hi, h.IPv4, h.IPv6)
@@ -330,6 +333,26 @@ func machineKey(id string) string {
 	}
 	h := sha256.Sum256([]byte("nodelux-machine:" + id))
 	return hex.EncodeToString(h[:16])
+}
+
+// reinstalled 按机器 ID 找回重装前的节点。
+// 克隆出来的服务器、同一宿主机上的容器会有相同的机器 ID：安装时探针会先停掉，
+// 所以原节点如果还连着、而且来源地址或主机名不同，就是另一台机器，不能顶掉它。
+func (s *Server) reinstalled(h protocol.Hello, ip string) *store.Server {
+	olds, err := s.store.ServersByMachine(machineKey(h.MachineID))
+	if err != nil {
+		return nil
+	}
+	for _, v := range olds {
+		ac := s.agent(v.SID)
+		if ac == nil {
+			return v
+		}
+		if name, _ := ac.hostname.Load().(string); ac.ip == ip && (name == "" || name == h.Hostname) {
+			return v
+		}
+	}
+	return nil
 }
 
 // agentConfigFor 下发给探针的配置：上报间隔 + 手动指定的统计网卡（后台"统计网卡"，存在 data.device）。
