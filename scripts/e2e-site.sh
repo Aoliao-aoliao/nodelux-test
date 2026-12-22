@@ -78,6 +78,8 @@ check "nlx ip on / off" '[[ $OUT == *设置已生效* && $OUT == *已允许（�
 OUT=$(nat --install-dir=/opt/nodelux-e2e2 --port=18109)
 check "想装第二套：直接拒绝，原来那套不动" '[[ $OUT == *只能装一套* && $(grep -c -- "--listen 127.0.0.1:18108 " $U) == 1 && ! -e /opt/nodelux-e2e2 ]]' "$OUT"
 
+R=0; for i in 1 2 3 4 5 6 7 8; do nlx restart >/dev/null 2>&1 || R=$i; done; check "连着重启 8 次也不会被系统拒绝" '[[ $R == 0 ]] && up 18108' "第 $R 次失败"
+
 echo "== 3.5 失败自动换回"
 mkdir -p $D/bad/releases/9.9.8 $D/bad/pkg/agents; printf '#!/bin/sh\nexit 1\n' > $D/bad/pkg/nodelux-panel; chmod 755 $D/bad/pkg/nodelux-panel; echo x > $D/bad/pkg/agents/e2e-new
 BA=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/'); BF=nodelux-9.9.8-linux-$BA.tar.gz

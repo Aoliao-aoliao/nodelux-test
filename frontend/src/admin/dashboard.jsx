@@ -1889,7 +1889,7 @@ function OnboardingSection({
   const L = () =>
     void T("dismiss", {
       hideAfter: true,
-      toast: "已关闭新手指引，可在「设置中心 → 数据与维护」重新开启",
+      toast: "已关闭新手指引，可在「系统设置 → 常规设置」重新开启",
     });
   function p(c) {
     return (

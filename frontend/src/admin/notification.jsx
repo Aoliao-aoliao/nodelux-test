@@ -4570,7 +4570,7 @@ function PolicyDrawer({ open, overview, sourceSite, onClose, onSaved, onSlotLoad
     draft.sourceDisplay === "none"
       ? "（不附带来源行）"
       : !S?.name || !S?.url
-        ? "未填写站点名称和网址，可在 设置中心 → 站点设置 填写"
+        ? "未填写站点名称和网址，可在「系统设置 → 常规设置」填写"
         : draft.sourceDisplay === "name"
           ? `来源: ${S.name}`
           : `来源: ${S.name} (${S.url})`;
@@ -6767,7 +6767,7 @@ function EventsTab({
           <div className="notif-row-box">
             <div className="flex flex-col gap-0.5 min-w-0">
               <span className="notif-rule-cond-primary">日志保留时长</span>
-              <span className="notif-muted-text">在设置中心存储策略统一管理</span>
+              <span className="notif-muted-text">在「系统设置 → 数据与存储」统一管理</span>
             </div>
             <Button
               size="sm"

@@ -358,7 +358,7 @@ func (s *Server) mcpSeenNetwork(cred, name, ip string) {
 	}
 	mcpNetMu.Unlock()
 	if isNew {
-		s.securityEvent("mcpTokenNewNetwork", "远程 MCP 凭据从新网段使用", fmt.Sprintf("「%s」从新网段 %s（%s）调用了远程 MCP。不是你本人操作的话，请立即在「安全访问 → 远程 MCP」撤销。", name, pre, ip))
+		s.securityEvent("mcpTokenNewNetwork", "远程 MCP 凭据从新网段使用", fmt.Sprintf("「%s」从新网段 %s（%s）调用了远程 MCP。不是你本人操作的话，请立即在「安全与访问 → 远程操作」撤销。", name, pre, ip))
 		s.audit(nil, "mcp_new_network", map[string]any{"credential": name, "ip": ip, "network": pre})
 	}
 }
@@ -395,7 +395,7 @@ var errNoExecPath = errors.New("这台节点没有保存 SSH 认证，也没有�
 func (s *Server) nodeExec(ctx context.Context, cred string, v *store.Server, script string, to time.Duration, maxOut int) (protocol.ExecResult, string, error) {
 	none := protocol.ExecResult{ExitCode: -1}
 	if s.misc().WebSSHOff {
-		return none, "", errors.New("需先在安全访问开启「网页终端与命令执行」")
+		return none, "", errors.New("需先在「安全与访问 → 远程操作」开启「网页终端与命令执行」")
 	}
 	au, okA := s.savedAuth(v)
 	if !okA {
@@ -1064,12 +1064,12 @@ func (s *Server) mcpCallOp(ctx context.Context, mc *mcpCaller, name string, a ma
 	if !mc.Groups[g] {
 		why := "「" + groupTitle(g) + "」权限已关闭"
 		if (g == "terminal" || g == "files") && s.misc().WebSSHOff {
-			why = "需先在安全访问开启「网页终端与命令执行」"
+			why = "需先在「安全与访问 → 远程操作」开启「网页终端与命令执行」"
 		}
 		if g != "view" {
 			s.mcpRecord(mc, name, firstNonEmpty(mcpToolTitle[name], name), why, argStr(a, "sid"), false, true)
 		}
-		return nil, mcpError("已拦截：" + why + "。可在面板「安全访问 → 远程 MCP → 工具权限」开启。")
+		return nil, mcpError("已拦截：" + why + "。可在面板「安全与访问 → 远程操作 → 工具权限」开启。")
 	}
 	if a == nil {
 		a = map[string]any{}

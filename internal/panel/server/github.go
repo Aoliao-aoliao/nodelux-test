@@ -375,7 +375,7 @@ func (s *Server) githubRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 			return
 		}
 		if g.BoundID == "" {
-			done(false, "还没有绑定 GitHub 账号：先用密码登录，在后台「安全设置 → GitHub 登录」里授权绑定", "")
+			done(false, "还没有绑定 GitHub 账号：先用密码登录，在后台「安全与访问 → 登录后台」里授权绑定", "")
 			return
 		}
 		if id != g.BoundID {

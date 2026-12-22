@@ -6,7 +6,7 @@ package server
 //   → 浏览器打开 /oauth/authorize：管理员登录后台后看到授权页，点"允许"
 //   → /oauth/token 用授权码换令牌（强制 PKCE S256）；访问令牌 1 小时，刷新令牌每次使用都换新
 //   → 带 Authorization: Bearer 调 /mcp（权限和 MCP Token 一样，按「工具权限」开放）
-// 后台「安全设置 → 远程 MCP → 已授权客户端」可随时撤销；连续 N 天（MCP 设置里的闲置天数）没用自动失效。
+// 后台「安全与访问 → 远程操作 → 已授权客户端」可随时撤销；连续 N 天（MCP 设置里的闲置天数）没用自动失效。
 
 import (
 	"crypto/sha256"
@@ -377,15 +377,15 @@ label{display:block;font-size:14px;margin:16px 0 8px}input[type=password]{width:
 		}
 		page(w, status, `<h1>授权访问 `+html.EscapeString(s.site().Name)+`</h1>
 <p><span class="n">`+html.EscapeString(q.client.Name)+`</span> 请求通过远程 MCP 访问这个面板。</p>
-<p>授权后它可以（具体范围以「安全访问 → 远程 MCP → 工具权限」为准）：</p><ul><li>查看服务器状态、资源占用、流量、告警记录与分组</li><li>执行命令、读写服务器文件</li><li>修改节点、分组、告警、定时任务、账单与插件（删除节点默认关闭）</li></ul><p><b>授权凭据具备管理员能力，请只连接可信设备。</b>需要密码时 AI 会给你一个「安全输入」链接，密码不会经过 AI。</p>
+<p>授权后它可以（具体范围以「安全与访问 → 远程操作 → 工具权限」为准）：</p><ul><li>查看服务器状态、资源占用、流量、告警记录与分组</li><li>执行命令、读写服务器文件</li><li>修改节点、分组、告警、定时任务、账单与插件（删除节点默认关闭）</li></ul><p><b>授权凭据具备管理员能力，请只连接可信设备。</b>需要密码时 AI 会给你一个「安全输入」链接，密码不会经过 AI。</p>
 <p>授权结果会发回：<span class="h">`+html.EscapeString(ru.Scheme+"://"+ru.Host)+`</span></p>
-<p>可随时在后台「安全设置 → 远程 MCP → 已授权客户端」撤销。</p>
+<p>可随时在后台「安全与访问 → 远程操作 → 已授权客户端」撤销。</p>
 <form method="post" action="/oauth/authorize">`+hidden+`<input type="hidden" name="csrf" value="`+sess.CSRF+`">
 <div class="b"><button class="p" type="submit" name="decision" value="allow">允许</button><button type="submit" name="decision" value="deny" formnovalidate>拒绝</button></div></form>`)
 	}
 	m.HandleFunc("GET /oauth/authorize", func(w http.ResponseWriter, r *http.Request) {
 		if !s.mcpSettings().Enabled {
-			page(w, 403, `<h1>远程 MCP 未启用</h1><p>请先在面板后台「安全设置 → 远程 MCP」开启。</p>`)
+			page(w, 403, `<h1>远程 MCP 未启用</h1><p>请先在面板后台「安全与访问 → 远程操作」开启。</p>`)
 			return
 		}
 		qv := r.URL.Query()
@@ -507,7 +507,7 @@ label{display:block;font-size:14px;margin:16px 0 8px}input[type=password]{width:
 				}
 			}
 			if !found {
-				go s.securityEvent("mcpCredentialCreated", "新的远程 MCP 客户端已授权", "「"+g.ClientName+"」经浏览器授权接入了远程 MCP（来源 IP "+clientIP(r)+"）。不是你本人操作的话，请立即在「安全访问 → 远程 MCP」撤销。")
+				go s.securityEvent("mcpCredentialCreated", "新的远程 MCP 客户端已授权", "「"+g.ClientName+"」经浏览器授权接入了远程 MCP（来源 IP "+clientIP(r)+"）。不是你本人操作的话，请立即在「安全与访问 → 远程操作」撤销。")
 				d.Grants = append(d.Grants, g)
 				if len(d.Grants) > 30 {
 					d.Grants = d.Grants[len(d.Grants)-30:]

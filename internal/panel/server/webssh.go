@@ -262,7 +262,7 @@ func (s *Server) websshWS(w http.ResponseWriter, r *http.Request) {
 	closeWith := func(code websocket.StatusCode, msg string) { _ = c.Close(code, msg) }
 
 	if s.misc().WebSSHOff {
-		sendJSON(map[string]any{"error": "WEBSSH_DISABLED", "errorCode": "WEBSSH_DISABLED", "message": "网页终端已在设置中心关闭"})
+		sendJSON(map[string]any{"error": "WEBSSH_DISABLED", "errorCode": "WEBSSH_DISABLED", "message": "网页终端已关闭，可在「安全与访问 → 远程操作」开启"})
 		closeWith(websocket.StatusPolicyViolation, "disabled")
 		return
 	}

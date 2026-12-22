@@ -818,7 +818,7 @@ const PAGES = {
     component: BillingReportLazy,
   },
   "security-settings": {
-    title: "安全访问",
+    title: "安全与访问",
     component: SecuritySettingsLazy,
   },
   personalization: {
@@ -838,7 +838,7 @@ const PAGES = {
     component: ServersLazy,
   },
   settings: {
-    title: "设置中心",
+    title: "系统设置",
     component: SettingsLazy,
   },
   "not-found": {
@@ -1372,7 +1372,7 @@ const ONBOARDING_STEPS = {
     eyebrow: "可选配置",
     title: "开启两步验证",
     detail: "开启 Telegram 确认或动态码 App 后，新设备登录和查看敏感信息会增加二次确认。",
-    actionLabel: "前往安全访问",
+    actionLabel: "前往安全与访问",
     targetPath: "/admin/security-settings#totp",
     ctaLabel: "知道了",
     ctaAction: "dismiss",

@@ -32,7 +32,13 @@ import (
 )
 
 // version 可用 -ldflags "-X main.version=x.y.z" 覆盖（测试升级用）
-var version = protocol.Version
+var version string
+
+func init() {
+	if version == "" {
+		version = protocol.Version
+	}
+}
 
 // goarm 构建时用 -X main.goarm=6 标出 ARMv6 版本（runtime 里拿不到 GOARM）
 var goarm string

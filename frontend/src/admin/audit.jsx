@@ -1143,7 +1143,7 @@ function AuditPage(e) {
           <>
             <a href="/admin/security-settings" className="ds-button">
               <I_2 name="back" size="sm" />
-              <span>返回安全访问</span>
+              <span>返回安全与访问</span>
             </a>
             <Button icon="download" disabled={F.busy} onClick={() => void re("csv")}>
               {D === "csv" ? "导出中…" : "导出 CSV"}

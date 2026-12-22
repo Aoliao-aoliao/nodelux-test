@@ -2966,7 +2966,7 @@ function ChangePasswordForm({ initialContext = null, standalone = false, onCance
   );
 }
 const DAY_MS = 24 * 3600 * 1000;
-const TERMINAL_DISABLED_TIP = "需先在安全访问开启「网页终端与命令执行」";
+const TERMINAL_DISABLED_TIP = "需先在「安全与访问 → 远程操作」开启「网页终端与命令执行」";
 const MCP_SETTING_FIELDS = [
   {
     key: "idleExpiryDays",
@@ -8676,7 +8676,7 @@ function SecuritySettingsPage({ route }) {
               items={SUBVIEW_TABS}
               value={p}
               onChange={Ne}
-              ariaLabel="安全访问子视图"
+              ariaLabel="安全与访问子视图"
               variant="line"
               scopeKey="admin-security-subview"
             />

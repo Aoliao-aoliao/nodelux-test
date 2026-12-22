@@ -3473,7 +3473,7 @@ function NodeTabsDrawer({ open, settings, model, onClose, onUpdate }) {
                     </span>
                   }
                   title={g.label}
-                  desc={y ? "需先在安全访问开启网页终端" : ADMIN_ONLY_TAB_DESCS[m] || ""}
+                  desc={y ? "需先在「安全与访问 → 远程操作」开启网页终端" : ADMIN_ONLY_TAB_DESCS[m] || ""}
                   control={
                     <>
                       <MoveButtons

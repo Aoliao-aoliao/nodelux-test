@@ -1463,7 +1463,7 @@ func (s *Server) pushLoginPath(base, path string) int {
 	}
 	body := "登录地址：" + base + path
 	if base == "" {
-		body = "登录入口：" + path + "\n（接在面板地址后面打开；在后台「站点设置」填好站点网址，以后会直接给出完整地址）"
+		body = "登录入口：" + path + "\n（接在面板地址后面打开；在后台「系统设置 → 常规设置」填好站点网址，以后会直接给出完整地址）"
 	}
 	msg := outMsg{Title: "🔑 后台登录入口", Body: body + "\n\n如果不是你本人操作，请忽略。", At: time.Now(), Site: site, SiteURL: siteURL}
 	sent := 0

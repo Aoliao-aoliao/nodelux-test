@@ -201,7 +201,7 @@
     "currentMenuContext": null
   },
   "security-settings": {
-    "title": "安全访问",
+    "title": "安全与访问",
     "page": "security-settings",
     "currentMenuId": "settings-center",
     "currentMenuContext": null
@@ -250,7 +250,7 @@
     }
   },
   "settings": {
-    "title": "设置中心",
+    "title": "系统设置",
     "page": "settings",
     "currentMenuId": "settings-center",
     "currentMenuContext": null

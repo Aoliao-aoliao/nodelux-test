@@ -227,7 +227,7 @@ func (s *Server) mcpRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)) {
 			return
 		}
 		s.audit(r, "mcp_token_create", map[string]any{"name": t.Name, "id": t.ID})
-		s.securityEvent("mcpCredentialCreated", "新建了远程 MCP 凭据", "新建 MCP Token「"+t.Name+"」（来源 IP "+clientIP(r)+"）。不是你本人操作的话，请立即在「安全访问 → 远程 MCP」撤销。")
+		s.securityEvent("mcpCredentialCreated", "新建了远程 MCP 凭据", "新建 MCP Token「"+t.Name+"」（来源 IP "+clientIP(r)+"）。不是你本人操作的话，请立即在「安全与访问 → 远程操作」撤销。")
 		okMsg(w, "已生成", map[string]any{"id": t.ID, "name": t.Name, "token": plain})
 	})
 	a("DELETE /api/admin/v1/mcp/tokens/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -309,7 +309,7 @@ func (s *Server) mcpRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)) {
 		}
 		c := s.mcpSettings()
 		if !c.Enabled {
-			writeJSON(w, 403, rpcErr(nil, -32001, "远程 MCP 未启用：在面板后台「安全设置 → 远程 MCP」开启"))
+			writeJSON(w, 403, rpcErr(nil, -32001, "远程 MCP 未启用：在面板后台「安全与访问 → 远程操作」开启"))
 			return
 		}
 		tok, okT := s.mcpAuth(r, c)

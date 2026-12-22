@@ -56,7 +56,7 @@ import "../app/runtime";
 const fetchOverview = (t) =>
   apiGet("/api/admin/settings/overview", {
     signal: t,
-    fallbackError: "设置中心概览读取失败",
+    fallbackError: "系统设置读取失败",
   });
 const saveSetting = (t) =>
   apiPost("/admin/setting", t, {
@@ -5640,8 +5640,8 @@ function SettingsPage({ route }) {
     normalize,
     initialData: null,
     pathname: "/admin/settings",
-    objectLabel: "设置中心",
-    actionLabel: "读取设置中心",
+    objectLabel: "系统设置",
+    actionLabel: "读取系统设置",
   });
   const a_data = a.data;
   const [r, l] = useState(() => {
@@ -6590,7 +6590,7 @@ function SettingsPage({ route }) {
           <div className="glass-card">
             <S_2
               kind="error"
-              title="设置中心加载失败"
+              title="系统设置加载失败"
               reason={a.loadError}
               action={{
                 label: "重试",

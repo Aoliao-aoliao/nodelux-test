@@ -176,9 +176,10 @@ EOF
   cat >> "$NLX.new" <<'EOF'
 set -u
 P="$DIR/nodelux-panel"; D="$DIR/data"
+again() { systemctl reset-failed "$SERVICE" >/dev/null 2>&1; true; } # 短时间内重启太多次，systemd 会拒绝启动；先清零
 case "${1:-help}" in
   status)  systemctl status "$SERVICE" --no-pager ;;
-  start|stop|restart) systemctl "$1" "$SERVICE" ;;
+  start|stop|restart) [ "$1" = stop ] || again; systemctl "$1" "$SERVICE" ;;
   logs)    shift; if [ "${1:-}" = -f ]; then journalctl -u "$SERVICE" -f -n 100; else journalctl -u "$SERVICE" -n "${1:-100}" --no-pager; fi ;;
   login)   "$P" login --data "$D" ;;
   reset-password) T="$(mktemp)"; curl -fsSL "$SITE/scripts/reset-password.sh" -o "$T" && bash "$T" --install-dir "$DIR"; R=$?; rm -f "$T"; exit $R ;;
@@ -190,7 +191,7 @@ case "${1:-help}" in
              off) H=127.0.0.1 ;;
              *)   case "$L" in 127.*) echo "IP 访问：只允许本机（nlx ip on 打开）" ;; *) echo "IP 访问：已允许（端口 ${L##*:}）" ;; esac; exit 0 ;;
            esac
-           sed -i "s#^\(ExecStart=.*--listen \)[^ ]*#\1$H:${L##*:}#" "$U" && systemctl daemon-reload && systemctl restart "$SERVICE" && echo "设置已生效" ;;
+           sed -i "s#^\(ExecStart=.*--listen \)[^ ]*#\1$H:${L##*:}#" "$U" && systemctl daemon-reload && again && systemctl restart "$SERVICE" && echo "设置已生效" ;;
   update)  shift; curl -fsSL "$SITE/install-native.sh" | bash -s -- --update "$@" ;;
   uninstall) curl -fsSL "$SITE/install-native.sh" | bash -s -- --uninstall ;;
   *) cat <<H
@@ -229,6 +230,7 @@ EOF
 fi
 systemctl daemon-reload
 systemctl enable "$SERVICE" >/dev/null 2>&1
+systemctl reset-failed "$SERVICE" >/dev/null 2>&1 || true   # 短时间内重启太多次会被 systemd 拒绝，先清零
 systemctl restart "$SERVICE"
 
 port() { sed -n 's#^ExecStart=.*--listen [^ ]*:\([0-9]*\) .*#\1#p' "$UNIT" | head -1; }

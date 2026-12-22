@@ -122,6 +122,8 @@ tabs = [r[0] for r in sqlite3.connect(f"file:{db}?mode=ro", uri=True).execute("s
 cnt0 = {t: count(db, t) for t in tabs}
 
 print("== 2 直接换成新版程序", flush=True)
+links = lambda: open(a.log).read().count('msg="agent online"')  # 首页会先显示重启前的数据，要看日志才知道探针真的连上了
+n0 = links()
 check("新版用旧数据启动", a.start(NEW), open(a.log).read()[-600:])
 a.csrf = ""; check("原来登录着的不用重新登录", a.token())
 now = shape(a); check("节点资料一项不差", all(now[s] == was[s] for s in was), {s: (was[s], now[s]) for s in was if was[s] != now.get(s)})
@@ -129,10 +131,16 @@ r1 = a.runs(); run = [x for x in r1.get("runs", []) if x.get("taskName") == "旧
 check("旧的执行记录还在", len(run) == 1, json.dumps(r1, ensure_ascii=False)[:500])
 if run:
     d = json.dumps(a.req("GET", f"/api/admin/scheduled-tasks/runs/{run[0]['id']}"), ensure_ascii=False); check("展开能看到当时的输出", "old-run-42" in d, d)
-check("旧探针自动连回来", online(a), open(D + "/agent.log").read()[-400:])
+for _ in range(90):
+    if links() > n0: break
+    time.sleep(1)
+time.sleep(8)
+check("旧探针自动连回来", links() > n0 and online(a), open(D + "/agent.log").read()[-400:])
 v = task(a, "新任务", "read x; echo new-run-$((6*7))-$x-end; exit 3"); check("旧探针在新版上照样能跑脚本，退出码如实返回", "new-run-42--end" in v and '"exitCode": 3' in v, v)
 time.sleep(20); a.stop()
-less = {t: (cnt0[t], count(db, t)) for t in tabs if t not in ("sessions",) and count(db, t) < cnt0[t]}
+# 执行记录从 settings 的 sched.runs 搬到了 sched_runs 表，settings 正好少这一行
+moved = lambda t: 1 if t == "settings" and count(db, "sched_runs") >= 2 else 0
+less = {t: (cnt0[t], count(db, t)) for t in tabs if t not in ("sessions",) and count(db, t) < cnt0[t] - moved(t)}
 check("没有哪张表的数据变少", not less, less)
 rows1 = servers_rows(db); same = ("name", "status", "expire_time", "weight", "group_id")
 check("节点表原有的列没被改动", all(rows1[s][k] == rows0[s][k] for s in rows0 for k in same if k in rows0[s] and k in rows1.get(s, {})) and set(rows0) <= set(rows1), "")

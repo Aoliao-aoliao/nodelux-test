@@ -718,7 +718,7 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		if s.mcpRevokeAll() {
 			msg += "；远程 MCP 授权已全部收回"
 		} else {
-			msg += "；远程 MCP 授权没有收回成功，登录后请到「安全访问」里收回"
+			msg += "；远程 MCP 授权没有收回成功，登录后请到「安全与访问 → 远程操作」里收回"
 		}
 		s.audit(r, "revoke_all", map[string]any{"items": []string{"mcp"}, "username": "admin"})
 	}

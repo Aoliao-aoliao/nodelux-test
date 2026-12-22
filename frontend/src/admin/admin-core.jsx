@@ -4722,7 +4722,7 @@ function SecuritySubTabs({ domain }) {
   }));
   const subbar =
     domain === "security" ? (
-      <div className="admin-subtabs admin-subtabs-line" role="tablist" aria-label="安全访问子视图">
+      <div className="admin-subtabs admin-subtabs-line" role="tablist" aria-label="安全与访问子视图">
         {SECURITY_SUBTAB_LABELS.map((i, s) => (
           <button
             type="button"

@@ -1247,7 +1247,7 @@ function useTerminalSession(sid, active, theme) {
       c("");
       const Z = K.errorCode || K.error;
       if (Z === "WEBSSH_DISABLED") {
-        h("已在设置中心关闭");
+        h("网页终端已关闭，可在「安全与访问 → 远程操作」开启");
         s(false);
       } else if (Z === "SSH_CONFIG_MISSING") {
         h("需要 SSH 配置");
@@ -2237,7 +2237,7 @@ function TerminalPanel(O) {
     if (stat.websshEnabled) {
       return <TerminalWorkspace {...O} key={O.sid} />;
     }
-    return <p role="status">已在设置中心关闭</p>;
+    return <p role="status">网页终端已关闭，可在「安全与访问 → 远程操作」开启</p>;
   }
   return null;
 }
