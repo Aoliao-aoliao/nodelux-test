@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -244,6 +245,10 @@ func TestRouteChangeRecords(t *testing.T) {
 // 恢复默认：给整块或什么都不给，整块恢复；只给一部分，就只恢复那部分。
 func TestPersonalizationReset(t *testing.T) {
 	s := fullServer(t)
+	var err error
+	if s.persDefaultsRaw, err = os.ReadFile("../../../web/templates/personalization-defaults.json"); err != nil {
+		t.Fatal(err)
+	}
 	setPersonalization(t, s, map[string]any{})
 	save := func(p map[string]any, reset bool) map[string]any {
 		cur, msg := s.savePers(p, reset)
