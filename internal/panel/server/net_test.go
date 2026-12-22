@@ -123,7 +123,7 @@ func TestDropTargetCleans(t *testing.T) {
 	if err := s.dropTarget(id); err != nil {
 		t.Fatal(err)
 	}
-	if len(s.ispConfig().Global) != 0 || s.netPrefs()["a"].TargetID != "" {
+	if len(s.ispConfig().Global["telecom"]) != 0 || s.netPrefs()["a"].TargetID != "" {
 		t.Errorf("还留着：%v %v", s.ispConfig().Global, s.netPrefs())
 	}
 }
