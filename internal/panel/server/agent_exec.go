@@ -11,6 +11,7 @@ import (
 	"errors"
 	"net/http"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -31,8 +32,16 @@ type execInfo struct {
 var (
 	execInfoMu sync.Mutex
 	execWaitMu sync.Mutex
-	execWait   = map[string]chan protocol.ExecResult{}
+	execWait   = map[string]*execWaiter{}
 )
+
+// execWaiter 一个经探针执行、正在等结果的脚本。
+type execWaiter struct {
+	sid       string
+	conn      *agentConn // 从哪条连接发下去的；探针重连后换成新的
+	ch        chan protocol.ExecResult
+	cancelled time.Time // 取消时探针不在线：重新连上后再通知它停
+}
 
 func (s *Server) execInfos() map[string]*execInfo {
 	m := map[string]*execInfo{}
@@ -222,56 +231,103 @@ func (s *Server) scriptNodes() []map[string]any {
 			r = reason
 		}
 		state, _ := s.execStateOf(v)
+		cmd := ""
+		if state == "off" { // 别的原因（离线、版本旧）运行这条命令没用
+			cmd = "sudo nlxa exec on"
+		}
 		out = append(out, map[string]any{"sid": v.SID, "name": v.Name, "execDisabled": via == "", "reason": r,
-			"openGuide": map[string]any{"canUseSsh": state == "off" && s.hasSavedSSH(v.SID), "command": "sudo nlxa exec on"}})
+			"openGuide": map[string]any{"canUseSsh": state == "off" && s.hasSavedSSH(v.SID), "command": cmd}})
 	}
 	return out
 }
 
-// agentExec 经探针执行脚本并等结果。
+// agentExec 经探针执行脚本并等结果。超时返回 context.DeadlineExceeded、取消返回 context.Canceled；
+// 没能确认脚本已经停下的，错误里再带上 errMaybeRunning。
 func (s *Server) agentExec(ctx context.Context, sid, script string, timeoutSec, maxOut int) (protocol.ExecResult, error) {
+	none := protocol.ExecResult{ExitCode: -1}
 	a := s.agent(sid)
 	if a == nil {
-		return protocol.ExecResult{}, errors.New("节点不在线")
+		return none, errors.New("节点不在线")
 	}
-	q := protocol.ExecReq{ID: randHex(10), Script: script, TimeoutSec: timeoutSec, MaxOutput: maxOut}
-	ch := make(chan protocol.ExecResult, 1)
+	q := protocol.ExecReq{ID: randHex(10), Script: script, TimeoutSec: timeoutSec, MaxOutput: min(maxOut, protocol.MaxExecOutput)}
+	x := &execWaiter{sid: sid, conn: a, ch: make(chan protocol.ExecResult, 1)}
 	execWaitMu.Lock()
-	execWait[q.ID] = ch
+	execWait[q.ID] = x
 	execWaitMu.Unlock()
-	defer func() { execWaitMu.Lock(); delete(execWait, q.ID); execWaitMu.Unlock() }()
-	if err := a.Send("exec", q); err != nil {
-		return protocol.ExecResult{}, errors.New("下发失败：" + err.Error())
+	drop := func() { execWaitMu.Lock(); delete(execWait, q.ID); execWaitMu.Unlock() }
+	if s.agent(sid) != a || a.Send("exec", q) != nil {
+		drop()
+		return none, errors.New("节点的连接刚断开，脚本没有发下去，请稍后重试")
 	}
-	select {
-	case r := <-ch:
-		if r.Denied {
+	done := func(r protocol.ExecResult) (protocol.ExecResult, error) {
+		switch {
+		case r.TimedOut:
+			return r, context.DeadlineExceeded
+		case r.Denied || r.Error != "":
 			return r, errors.New(firstNonEmpty(r.Error, "这台机器没有允许面板运行脚本"))
 		}
 		return r, nil
-	case <-ctx.Done():
-		if a2 := s.agent(sid); a2 != nil {
-			_ = a2.Send("exec_cancel", map[string]any{"id": q.ID})
-		}
-		return protocol.ExecResult{}, ctx.Err()
-	case <-time.After(time.Duration(timeoutSec)*time.Second + 45*time.Second):
-		return protocol.ExecResult{}, errors.New("等待节点返回结果超时（节点可能已断开）")
 	}
+	select {
+	case r := <-x.ch:
+		return done(r)
+	case <-ctx.Done():
+	case <-time.After(time.Duration(timeoutSec)*time.Second + 45*time.Second):
+		drop()
+		return none, errors.New("没等到节点返回结果（节点可能已断开），脚本可能还在运行")
+	}
+	execWaitMu.Lock()
+	x.cancelled = time.Now()
+	execWaitMu.Unlock()
+	if a = s.agent(sid); a != nil && a.Send("exec_cancel", map[string]any{"id": q.ID}) == nil {
+		select { // 探针停掉脚本后会把结果送回来
+		case r := <-x.ch:
+			if r.Error == "" && !r.TimedOut { // 取消之前就已经跑完了
+				return r, nil
+			}
+			return r, ctx.Err()
+		case <-time.After(8 * time.Second):
+		}
+	}
+	return none, errors.Join(ctx.Err(), errMaybeRunning)
 }
 
-func (s *Server) agentExecResult(raw json.RawMessage) {
+func (s *Server) agentExecResult(sid string, raw json.RawMessage, ac *agentConn) {
 	var r protocol.ExecResult
 	if json.Unmarshal(raw, &r) != nil {
 		return
 	}
+	_ = ac.Send("exec_ack", map[string]any{"id": r.ID}) // 探针收到后就不再补送
 	execWaitMu.Lock()
-	ch := execWait[r.ID]
-	execWaitMu.Unlock()
-	if ch != nil {
-		select {
-		case ch <- r:
+	defer execWaitMu.Unlock()
+	if x := execWait[r.ID]; x != nil && x.sid == sid {
+		delete(execWait, r.ID)
+		x.ch <- r
+	}
+}
+
+// agentExecSync 探针重新连上时核对还在等结果的脚本：它报了编号的接着等（已取消的通知它停），没报的说明结果拿不到了。
+func (s *Server) agentExecSync(sid string, h protocol.Hello, ac *agentConn) {
+	var stop []string
+	execWaitMu.Lock()
+	for id, x := range execWait {
+		switch {
+		case !x.cancelled.IsZero() && time.Since(x.cancelled) > 2*time.Hour:
+			delete(execWait, id)
+		case x.sid != sid || x.conn == ac:
+		case !slices.Contains(h.Execs, id):
+			delete(execWait, id)
+			x.ch <- protocol.ExecResult{ID: id, ExitCode: -1, Error: "探针断线或重启过，没拿到结果：脚本可能没执行，也可能只执行了一部分"}
+		case !x.cancelled.IsZero():
+			stop = append(stop, id)
+			x.conn = ac
 		default:
+			x.conn = ac
 		}
+	}
+	execWaitMu.Unlock()
+	for _, id := range stop {
+		_ = ac.Send("exec_cancel", map[string]any{"id": id})
 	}
 }
 
@@ -349,9 +405,9 @@ func (s *Server) execOpenSSH(ctx context.Context, v *store.Server) (string, erro
 	if !hasFeature(v, protocol.FeatureExec) && v.AgentVersion != "" {
 		return "", errors.New("Agent 版本较旧，没有 nlxa 命令：请先升级 Agent")
 	}
-	cmd := "nlxa exec on"
-	if au.Username != "root" {
-		cmd = "sudo -n nlxa exec on"
+	cmd := `sh -c 'PATH=$PATH:/usr/local/bin; exec nlxa exec on'`
+	if au.Username != "root" { // CentOS、RHEL 上 sudo 的 PATH 里没有 /usr/local/bin，写完整路径
+		cmd = "sudo -n /usr/local/bin/nlxa exec on"
 	}
 	cctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()

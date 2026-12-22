@@ -23,6 +23,7 @@ import {
   ListToolbar,
   TabPanel,
   EmptyState,
+  useConfirm,
 } from "./admin-core";
 import "./admin";
 import "../app/format";
@@ -397,7 +398,7 @@ function ScriptDetailDrawer({ script, categoryNames, onCopy, onEdit, onRequestDe
               <span className="ssh-detail-meta-val">{`${g.length} 个`}</span>
             </div>
             <div className="ssh-detail-meta-item">
-              <span className="ssh-detail-meta-label">累计执行</span>
+              <span className="ssh-detail-meta-label">累计复制</span>
               <span className="ssh-detail-meta-val">{`${script.usageCount} 次`}</span>
             </div>
           </div>
@@ -459,6 +460,7 @@ function ScriptEditDrawer({ open, script, categoryNames, saving, onSave, onReque
   const [_, k] = useState("");
   const [B, C] = useState("");
   const [X, T] = useState(false);
+  const { confirm, dialog } = useConfirm();
   const W = useRef(null);
   const j = useRef(null);
   const K = script?.id ?? "";
@@ -507,7 +509,18 @@ function ScriptEditDrawer({ open, script, categoryNames, saving, onSave, onReque
       onClose();
     }
   };
-  const ie = () => {
+  const ie = async () => {
+    if (
+      d.content.trim() &&
+      !(await confirm({
+        title: "用模板替换现在的脚本？",
+        message: "已经写好的脚本内容会整个换成模板。",
+        confirmLabel: "替换",
+        tone: "danger",
+      }))
+    ) {
+      return;
+    }
     m((i) => ({
       ...i,
       content: scriptTemplate(),
@@ -838,6 +851,7 @@ function ScriptEditDrawer({ open, script, categoryNames, saving, onSave, onReque
           </div>
         </form>
       </Drawer>
+      {dialog}
       {X ? (
         <D
           title="放弃未保存修改？"
@@ -1498,7 +1512,7 @@ function SshScriptsPage(t) {
                         </pre>
                         <div className="ssh-script-card-foot">
                           <span className="truncate">{b}</span>
-                          <span className="shrink-0">{`已执行 ${a.usageCount} 次`}</span>
+                          <span className="shrink-0">{`已复制 ${a.usageCount} 次`}</span>
                         </div>
                       </article>
                     );
@@ -1515,7 +1529,7 @@ function SshScriptsPage(t) {
                     <th>分类</th>
                     <th>代码摘要</th>
                     <th>标签 / 变量</th>
-                    <th>执行次数</th>
+                    <th>复制次数</th>
                     <th>操作</th>
                   </tr>
                 </thead>
@@ -1573,7 +1587,7 @@ function SshScriptsPage(t) {
                               aria-hidden="true"
                             />
                           </td>
-                          <td className="ssh-col-usage admin-cell-right" data-label="执行次数">
+                          <td className="ssh-col-usage admin-cell-right" data-label="复制次数">
                             <span
                               className="ds-skel-inline admin-table-skel-bar ssh-skel-right-bar"
                               style={{
@@ -1640,7 +1654,7 @@ function SshScriptsPage(t) {
                           <td data-label="标签 / 变量">
                             <span className="ssh-secondary-text">{b}</span>
                           </td>
-                          <td className="ssh-col-usage" data-label="执行次数">
+                          <td className="ssh-col-usage" data-label="复制次数">
                             <span className="ssh-secondary-text">{`${a.usageCount} 次`}</span>
                           </td>
                           <td className="ssh-col-actions" data-label="操作">

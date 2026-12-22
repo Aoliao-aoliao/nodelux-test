@@ -37,9 +37,15 @@ func (s *Server) render(w http.ResponseWriter, tpl, title string, boot any, page
 	s.renderStatus(w, http.StatusOK, tpl, title, boot, pageData)
 }
 
+var iconRe = regexp.MustCompile(`(?s)<!--ds:icon-->.*?<!--/ds:icon-->`)
+
 // renderStatus 同 render，可指定状态码（404 页用）。
 func (s *Server) renderStatus(w http.ResponseWriter, status int, tpl, title string, boot any, pageData string) {
 	b, _ := json.Marshal(boot)
+	if logo := fmtStr(mm(mm(boot)["site"])["iconUrl"]); logo != "" { // 换过 Logo 时，浏览器标签页的图标跟着换
+		logo = html.EscapeString(logo)
+		tpl = iconRe.ReplaceAllLiteralString(tpl, `<link rel="icon" href="`+logo+`" /><link rel="apple-touch-icon" href="`+logo+`" />`)
+	}
 	out := strings.Replace(tpl, "{{TITLE}}", html.EscapeString(title), 1)
 	out = strings.Replace(out, "{{BOOTSTRAP}}", string(b), 1)
 	out = strings.Replace(out, "{{PAGEDATA}}", pageData, 1)
@@ -90,6 +96,9 @@ func (s *Server) publicBootstrap(r *http.Request) map[string]any {
 	sub(b, "serviceStatus")["siteName"] = site.Name
 	sub(b, "serviceStatus")["standalone"] = s.statusPageSettings().Mode == "standalone"
 	s.applyBootTheme(sub(b, "theme"))
+	if css, on := s.customCSS(); on && css != "" {
+		sub(b, "theme")["customCss"] = css
+	}
 	viewer := map[string]any{"admin": sess != nil, "access": map[string]any{"kind": "public", "sid": nil},
 		"csrfToken": "", "canLogin": !s.adminHidden(r)}
 	if sess != nil {
@@ -104,6 +113,13 @@ func (s *Server) publicBootstrap(r *http.Request) map[string]any {
 	for k, v := range s.pluginFlags() {
 		pl[k] = v
 	}
+	return b
+}
+
+// loginBootstrap 登录页不带自定义 CSS：样式写坏了也得能登录。
+func (s *Server) loginBootstrap(r *http.Request) map[string]any {
+	b := s.publicBootstrap(r)
+	sub(b, "theme")["customCss"] = nil
 	return b
 }
 
@@ -179,7 +195,7 @@ func (s *Server) pageLogin(w http.ResponseWriter, r *http.Request) {
 		lv["showGitHubButton"] = false
 		lv["firstLoginCommand"], lv["firstLoginGuide"], lv["forgotPassword"], lv["degradedMessage"] = nil, nil, nil, nil
 		pd := jsonScript("ds-page-data", map[string]any{"path": r.URL.Path + qs(r), "page": "login", "data": lv})
-		s.render(w, s.publicTpl(w, r), s.site().Name, s.publicBootstrap(r), pd)
+		s.render(w, s.publicTpl(w, r), s.site().Name, s.loginBootstrap(r), pd)
 		return
 	}
 	s.serveLoginPage(w, r)
@@ -194,7 +210,7 @@ func (s *Server) serveLoginPage(w http.ResponseWriter, r *http.Request) {
 	lv := s.loginView()
 	lv["degradedMessage"] = nil
 	pd := jsonScript("ds-page-data", map[string]any{"path": r.URL.Path + qs(r), "page": "login", "data": lv})
-	s.render(w, s.publicTpl(w, r), s.site().Name, s.publicBootstrap(r), pd)
+	s.render(w, s.publicTpl(w, r), s.site().Name, s.loginBootstrap(r), pd)
 }
 
 func qs(r *http.Request) string {
@@ -217,17 +233,23 @@ func (s *Server) pageAdmin(w http.ResponseWriter, r *http.Request) {
 		meta = adminPage{Title: "页面不存在", Page: name}
 	}
 	b := clone(s.bootAdmin)
-	s.applyBootTheme(sub(b, "theme")) // 后台也按个性化的明暗、壁纸、毛玻璃、配色显示
+	th := sub(b, "theme")
+	s.applyBootTheme(th) // 后台也按个性化的明暗、壁纸、毛玻璃、配色显示
+	css, cssOn := s.customCSS()
+	th["publicCustomCssAvailable"], th["publicCustomCssEnabled"] = css != "", css != "" && cssOn
 	site := s.site()
 	st := sub(b, "site")
 	st["name"] = site.Name
 	st["version"] = AppVersion
+	logo := fmtStr(mm(s.personalization()["branding"])["logo"])
+	st["logoUrl"], st["iconUrl"] = logo, logo
 	b["viewer"] = map[string]any{"admin": true, "csrfToken": sess.CSRF, "demoMode": sess.Demo}
 	pl := sub(b, "plugins")
 	for k, v := range s.pluginFlags() {
 		pl[k] = v
 	}
 	adm := sub(b, "admin")
+	adm["menu"] = s.adminMenu()
 	adm["currentMenuId"] = meta.CurrentMenuID
 	if len(meta.CurrentMenuContext) > 0 {
 		adm["currentMenuContext"] = meta.CurrentMenuContext

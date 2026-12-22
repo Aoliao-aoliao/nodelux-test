@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"sync"
 	"time"
 
@@ -54,7 +55,7 @@ func helloNow() protocol.Hello {
 	if c, err := loadConfig(cfgFile); err == nil {
 		if runtime.GOOS == "linux" {
 			on := c.execAllowed()
-			h.AllowExec = &on
+			h.AllowExec, h.Execs = &on, execIDs()
 		}
 		h.AutoUpgrade = c.AutoUpgrade
 		h.Panel = c.Panel
@@ -66,23 +67,104 @@ func helloNow() protocol.Hello {
 	return h
 }
 
+type doneExec struct {
+	res protocol.ExecResult
+	at  time.Time
+}
+
 var (
 	execMu   sync.Mutex
 	execRun  = map[string]context.CancelFunc{}
+	execDone []doneExec               // 跑完了、面板还没确认收到的结果
+	execWake = make(chan struct{}, 1) // 有新结果要送
 	execSlot = make(chan struct{}, 8) // 同时最多跑 8 个
+	execCtx  = context.Background()   // 进程的 ctx（run 里设置）：脚本不跟着某一条面板连接结束
 )
 
-// trackExec 登记一个脚本，返回可以被 cancelExec 取消的 ctx；跑完要调用 done。
-func trackExec(ctx context.Context, id string) (context.Context, func()) {
+// trackExec 登记一个脚本，返回可以被 cancelExec 取消的 ctx；跑完把结果交给 done，由 flushExec 送给面板。
+func trackExec(ctx context.Context, id string) (context.Context, func(protocol.ExecResult)) {
 	ctx, cancel := context.WithCancel(ctx)
 	execMu.Lock()
 	execRun[id] = cancel
 	execMu.Unlock()
-	return ctx, func() {
+	return ctx, func(res protocol.ExecResult) {
+		for { // 转成 JSON 后超过面板能收的大小会被断开连接，先截短
+			if b, _ := json.Marshal(res); len(b) <= 3<<20 || res.Output == "" {
+				break
+			}
+			res.Output, res.Truncated = res.Output[:len(res.Output)/2], true
+		}
 		execMu.Lock()
 		delete(execRun, id)
+		execDone = append(execDone, doneExec{res, time.Now()})
+		if n := len(execDone) - 20; n > 0 {
+			execDone = execDone[n:]
+		}
 		execMu.Unlock()
 		cancel()
+		select {
+		case execWake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// execIDs 正在跑的和结果还没送到的脚本，连上面板时报给它：不在名单里的，面板就知道结果拿不到了。
+func execIDs() []string {
+	var ids []string
+	execMu.Lock()
+	defer execMu.Unlock()
+	for id := range execRun {
+		ids = append(ids, id)
+	}
+	for _, d := range execDone {
+		ids = append(ids, d.res.ID)
+	}
+	return ids
+}
+
+// ackExec 面板收到结果了，不用再送。
+func ackExec(id string) {
+	execMu.Lock()
+	execDone = slices.DeleteFunc(execDone, func(d doneExec) bool { return d.res.ID == id })
+	execMu.Unlock()
+}
+
+// flushExec 连着面板时把跑完的结果送出去，每条连接每份只送一次；断线没送到的，重连后再送（只留 10 分钟）。
+func flushExec(ctx context.Context, send func(protocol.ExecResult) error) {
+	sent := map[string]bool{}
+	for {
+		execMu.Lock()
+		execDone = slices.DeleteFunc(execDone, func(d doneExec) bool { return time.Since(d.at) > 10*time.Minute })
+		list := slices.Clone(execDone)
+		execMu.Unlock()
+		for _, d := range list {
+			if sent[d.res.ID] {
+				continue
+			}
+			if send(d.res) != nil {
+				return
+			}
+			sent[d.res.ID] = true
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-execWake:
+		case <-time.After(3 * time.Second): // 唤醒可能被刚断开的旧连接拿走
+		}
+	}
+}
+
+// waitExec 重启自己之前，等正在跑的脚本结束：直接重启会把它们打断。脚本最长 1 小时，到时间就不再等。
+func waitExec() {
+	for end := time.Now().Add(time.Hour); time.Now().Before(end); time.Sleep(time.Second) {
+		execMu.Lock()
+		n := len(execRun)
+		execMu.Unlock()
+		if n == 0 {
+			return
+		}
 	}
 }
 
@@ -137,9 +219,10 @@ func runExec(ctx context.Context, q protocol.ExecReq) protocol.ExecResult {
 		to = 120
 	}
 	mx := q.MaxOutput
-	if mx < 1024 || mx > 900<<10 { // 结果要经 WebSocket 送回面板（上限 4MB），留足余量
+	if mx < 1024 {
 		mx = 64 << 10
 	}
+	mx = min(mx, protocol.MaxExecOutput)
 	select {
 	case execSlot <- struct{}{}:
 		defer func() { <-execSlot }()
@@ -157,14 +240,17 @@ func runExec(ctx context.Context, q protocol.ExecReq) protocol.ExecResult {
 	if _, err := exec.LookPath("bash"); err != nil {
 		shell = "sh"
 	}
-	cmd := exec.CommandContext(rctx, shell, "-s")
+	cmd := exec.CommandContext(rctx, shell, "-c", protocol.ScriptRunner, shell)
 	prepCmd(cmd)
 	out := &capWriter{max: mx}
 	cmd.Stdout, cmd.Stderr = out, out
-	cmd.Stdin = stringsReader(q.Script)
+	cmd.Stdin = stringsReader(protocol.ScriptInput(q.Script))
 	cmd.Dir = "/root"
 	if _, err := os.Stat(cmd.Dir); err != nil {
 		cmd.Dir = "/"
+	}
+	if os.Getenv("HOME") == "" { // systemd 拉起的服务没有 HOME，脚本里的 $HOME 会变成空的
+		cmd.Env = append(os.Environ(), "HOME="+cmd.Dir)
 	}
 	cmd.WaitDelay = 3 * time.Second
 	err = cmd.Run()
@@ -173,12 +259,14 @@ func runExec(ctx context.Context, q protocol.ExecReq) protocol.ExecResult {
 	out.mu.Unlock()
 	var ee *exec.ExitError
 	switch {
+	case cmd.ProcessState != nil && cmd.ProcessState.Exited(): // 脚本自己结束的；留了后台进程占着输出也不算失败
+		res.ExitCode = cmd.ProcessState.ExitCode()
 	case errors.Is(rctx.Err(), context.DeadlineExceeded):
 		res.TimedOut, res.Error = true, "脚本执行超时"
 	case errors.Is(rctx.Err(), context.Canceled):
 		res.Error = "已取消"
 	case errors.As(err, &ee):
-		res.ExitCode = ee.ExitCode()
+		res.Error = "脚本被中途结束（" + ee.Error() + "）"
 	case err != nil:
 		res.Error = err.Error()
 	default:

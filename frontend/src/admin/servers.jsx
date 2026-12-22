@@ -626,12 +626,33 @@ function dedupeFailPrefix(t, a) {
   const s = new RegExp(`^(${n}\\s*失败[：:]\\s*){2,}`);
   return t.trim().replace(s, "$1");
 }
-async function upgradeAgent(t) {
-  const a = await apiRequest(`/admin/servers/${enc(t)}/probe-upgrade`, {
+// 安装、卸载、升级在面板后台执行：时间长时先返回编号，这里接着问到有结果为止
+async function remoteAction(sid, action, body) {
+  let res = await apiRequest(`/admin/servers/${enc(sid)}/${action}`, {
     method: "POST",
-    body: {},
+    body,
     raw: true,
   });
+  let failed = 0;
+  while (res?.pending && res.jobId) {
+    try {
+      res = await apiRequest(
+        withCacheBust(`/admin/servers/${enc(sid)}/remote-jobs/${enc(res.jobId)}`),
+        { raw: true },
+      );
+      failed = 0;
+    } catch (error) {
+      if (error?.status === 404 || ++failed >= 5) {
+        error.kind = "unknown"; // 操作已经在执行，只是问不到结果
+        throw error;
+      }
+      await new Promise((done) => setTimeout(done, 3000));
+    }
+  }
+  return res;
+}
+async function upgradeAgent(t) {
+  const a = await remoteAction(t, "probe-upgrade", {});
   const ok = isApiSuccess(a);
   const s = a && typeof a === "object" ? a : {};
   return {
@@ -645,11 +666,7 @@ async function upgradeAgent(t) {
   };
 }
 async function installAgentViaSsh(sid, a = {}) {
-  const n = await apiRequest(`/admin/servers/${enc(sid)}/probe-install-ssh`, {
-    method: "POST",
-    body: a,
-    raw: true,
-  });
+  const n = await remoteAction(sid, "probe-install-ssh", a);
   unwrapApi(n, "POST", "SSH 安装 Agent 失败");
   const s =
     n &&
@@ -679,11 +696,7 @@ async function installAgentViaSsh(sid, a = {}) {
   };
 }
 async function uninstallAgent(sid) {
-  const a = await apiRequest(`/admin/servers/${enc(sid)}/remove`, {
-    method: "POST",
-    body: {},
-    raw: true,
-  });
+  const a = await remoteAction(sid, "remove", {});
   unwrapApi(a, "POST", "卸载 Agent 失败");
   return {
     message: apiMessage(a, "已卸载 Agent"),
@@ -8344,12 +8357,15 @@ function useSshAuthPrompt(t) {
           testAuth: I,
         };
       }
-      if (manual?.sshKeySourceSid && purpose === "install") {
+      if (manual?.sshKeySourceSid) {
         return {
           ok: true,
           source: "manual",
           override: undefined,
           usesServerSavedKeySource: true,
+          testAuth: {
+            sshKeySourceSid: manual.sshKeySourceSid,
+          },
         };
       }
       if (t) {
@@ -8861,6 +8877,7 @@ function SshSection({
             password: Ee.password,
             privateKey: Ee.privateKey,
             passphrase: Ee.passphrase,
+            sshKeySourceSid: Ee.sshKeySourceSid,
             serverId: M ? sid : undefined,
           }),
         {
@@ -13028,6 +13045,7 @@ function ServerFormPage({ mode, sid = "" }) {
             password: u.password,
             privateKey: u.privateKey,
             passphrase: u.passphrase,
+            sshKeySourceSid: u.sshKeySourceSid,
             serverId: isEdit ? sid : undefined,
           }),
         {

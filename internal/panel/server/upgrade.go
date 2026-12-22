@@ -61,6 +61,8 @@ var (
 	upMu     sync.Mutex
 	upWait   = map[string]chan protocol.UpgradeResult{}
 	upLast   = map[string]time.Time{} // 自动升级：同一节点 30 分钟内只试一次
+	upQueued = map[string]bool{}      // 正在排队或正在自动升级的节点
+	upSlot   = make(chan struct{}, 2) // 自动升级同时最多 2 台：面板更新后节点会一起连上来，一起下载会把带宽占满，全部超时
 )
 
 // agentBin 面板自带的探针文件和 SHA256。
@@ -177,31 +179,48 @@ func (s *Server) upgradeResult(sid string, raw json.RawMessage) {
 	}
 }
 
-// autoUpgrade 探针连上时检查：开了自动升级、版本落后且支持在线升级，就下发。
-func (s *Server) autoUpgrade(sid, ver string, capable bool) {
-	if !capable || !s.nodeAutoUpgrade(sid) || cmpVer(ver, protocol.Version) >= 0 {
-		return
-	}
+// claimUpgrade 给节点排上自动升级的队：已经在排的不重复排，30 分钟内试过的先不试。
+func claimUpgrade(sid string) bool {
 	upMu.Lock()
-	last := upLast[sid]
-	if time.Since(last) < 30*time.Minute {
-		upMu.Unlock()
+	defer upMu.Unlock()
+	if upQueued[sid] || time.Since(upLast[sid]) < 30*time.Minute {
+		return false
+	}
+	upQueued[sid] = true
+	return true
+}
+
+// releaseUpgrade 排到并处理完了；tried 为 false 表示没试（比如排队时断线了），下次连上可以马上再排。
+func releaseUpgrade(sid string, tried bool) {
+	upMu.Lock()
+	defer upMu.Unlock()
+	delete(upQueued, sid)
+	if tried {
+		upLast[sid] = time.Now()
+	}
+}
+
+// autoUpgrade 探针连上时检查：开了自动升级、版本落后且支持在线升级，就排队下发。
+func (s *Server) autoUpgrade(sid, ver string, capable bool) {
+	if !capable || !s.nodeAutoUpgrade(sid) || cmpVer(ver, protocol.Version) >= 0 || !claimUpgrade(sid) {
 		return
 	}
-	upLast[sid] = time.Now()
-	upMu.Unlock()
 	go func() {
+		tried := false
 		defer guard(s.log, "自动升级")
+		defer func() { releaseUpgrade(sid, tried) }()
 		time.Sleep(3 * time.Second) // 等连接稳定
+		upSlot <- struct{}{}
+		defer func() { <-upSlot }()
 		v, err := s.store.Server(sid)
-		if err != nil {
-			return
+		if err != nil || s.agent(sid) == nil || !s.nodeAutoUpgrade(sid) || cmpVer(v.AgentVersion, protocol.Version) >= 0 {
+			return // 排队时断线了、关掉了自动升级，或者已经手动升过
 		}
-		if _, err := s.pushUpgrade(v, 0); err != nil {
-			s.log.Warn("自动升级下发失败", "sid", sid, "err", err, "source", "system")
-			return
+		tried = true
+		s.log.Info("开始自动升级", "sid", sid, "from", v.AgentVersion, "to", protocol.Version, "source", "system")
+		if _, err := s.pushUpgrade(v, 6*time.Minute); err != nil { // 探针下载最多花 5 分钟
+			s.log.Warn("自动升级没有成功", "sid", sid, "err", err, "source", "system")
 		}
-		s.log.Info("已下发自动升级", "sid", sid, "from", ver, "to", protocol.Version, "source", "system")
 	}()
 }
 
@@ -218,13 +237,16 @@ func (s *Server) waitVersion(sid, want string, d time.Duration) bool {
 }
 
 func (s *Server) upgradeRoutes(a func(string, http.HandlerFunc)) {
-	resp := func(w http.ResponseWriter, okR bool, method, code, msg, log string, unknown bool) {
+	result := func(okR bool, method, code, msg, log string, unknown bool) map[string]any {
 		st := 0
 		if okR {
 			st = 1
 		}
-		writeJSON(w, 200, map[string]any{"success": okR, "status": st, "code": st, "method": method, "reasonCode": code,
-			"message": msg, "msg": msg, "log": log, "resultUnknown": unknown})
+		return map[string]any{"success": okR, "status": st, "code": st, "method": method, "reasonCode": code,
+			"message": msg, "msg": msg, "log": log, "resultUnknown": unknown}
+	}
+	resp := func(w http.ResponseWriter, okR bool, method, code, msg, log string, unknown bool) {
+		writeJSON(w, 200, result(okR, method, code, msg, log, unknown))
 	}
 	a("POST /admin/servers/{sid}/probe-upgrade", func(w http.ResponseWriter, r *http.Request) {
 		v, err := s.store.Server(r.PathValue("sid"))
@@ -242,21 +264,22 @@ func (s *Server) upgradeRoutes(a func(string, http.HandlerFunc)) {
 		}
 		// 1) 在线且支持：直接下发
 		if s.agent(v.SID) != nil && canOnlineUpgrade(v) {
-			res, err := s.pushUpgrade(v, 3*time.Minute)
-			s.audit(r, "agent_upgrade", map[string]any{"sid": v.SID, "method": "agent", "from": v.AgentVersion, "ok": err == nil})
-			switch {
-			case errors.Is(err, context.DeadlineExceeded):
-				resp(w, false, "agent", "UPGRADE_TIMEOUT", "已下发升级，3 分钟内没有收到结果，请稍后刷新查看版本", "", true)
-			case err != nil:
-				resp(w, false, "agent", "UPGRADE_FAILED", "升级失败："+err.Error(), "", false)
-			default:
+			s.remoteRun(w, v.SID, "升级 Agent", func() map[string]any {
+				res, err := s.pushUpgrade(v, 3*time.Minute)
+				s.audit(r, "agent_upgrade", map[string]any{"sid": v.SID, "method": "agent", "from": v.AgentVersion, "ok": err == nil})
+				switch {
+				case errors.Is(err, context.DeadlineExceeded):
+					return result(false, "agent", "UPGRADE_TIMEOUT", "已下发升级，3 分钟内没有收到结果，请稍后刷新查看版本", "", true)
+				case err != nil:
+					return result(false, "agent", "UPGRADE_FAILED", "升级失败："+err.Error(), "", false)
+				}
 				back := s.waitVersion(v.SID, protocol.Version, 30*time.Second)
 				msg := "已升级到 v" + res.To
 				if !back {
-					msg += "，正在等待节点重新连上"
+					msg += "，正在等待节点重新连上（节点上有脚本在跑时，会等它跑完再重启）"
 				}
-				resp(w, true, "agent", "", msg, "", !back)
-			}
+				return result(true, "agent", "", msg, "", !back)
+			})
 			return
 		}
 		// 2) 离线或旧版本：经 SSH 重新安装
@@ -270,23 +293,26 @@ func (s *Server) upgradeRoutes(a func(string, http.HandlerFunc)) {
 			resp(w, false, "none", "SSH_CONFIG_MISSING", why+"，且没有保存 SSH 认证。请在编辑页保存 SSH 后重试，或在节点上重新执行安装命令", "", false)
 			return
 		}
-		log, code, err := s.reinstallSSH(r, v, au)
-		s.audit(r, "agent_upgrade", map[string]any{"sid": v.SID, "method": "ssh", "from": v.AgentVersion, "exitCode": code, "ok": err == nil && code == 0})
-		switch {
-		case errors.Is(err, context.DeadlineExceeded):
-			resp(w, false, "ssh", "SSH_TIMEOUT", "经 SSH 升级超时（5 分钟），脚本可能仍在节点上运行", log, true)
-		case err != nil:
-			resp(w, false, "ssh", "SSH_FAILED", "经 SSH 升级失败："+err.Error(), log, false)
-		case code != 0:
-			resp(w, false, "ssh", "INSTALL_FAILED", "安装脚本执行失败（退出码 "+strconv.Itoa(code)+"）", log, false)
-		default:
-			resp(w, true, "ssh", "", "已经 SSH 升级到 v"+protocol.Version+"，正在等待节点重新连上", log, false)
-		}
+		cred, panel := au, s.reportURL(r, v)
+		s.remoteRun(w, v.SID, "升级 Agent", func() map[string]any {
+			defer cred.wipe()
+			log, code, err := s.reinstallSSH(panel, v, cred)
+			s.audit(r, "agent_upgrade", map[string]any{"sid": v.SID, "method": "ssh", "from": v.AgentVersion, "exitCode": code, "ok": err == nil && code == 0})
+			switch {
+			case errors.Is(err, context.DeadlineExceeded):
+				return result(false, "ssh", "SSH_TIMEOUT", "经 SSH 升级超时（5 分钟），脚本可能仍在节点上运行", log, true)
+			case err != nil:
+				return result(false, "ssh", "SSH_FAILED", "经 SSH 升级失败："+err.Error(), log, errors.Is(err, errSSHLost))
+			case code != 0:
+				return result(false, "ssh", "INSTALL_FAILED", installErr("安装", code, log, cred.Username), log, false)
+			}
+			return result(true, "ssh", "", "已经 SSH 升级到 v"+protocol.Version+"，正在等待节点重新连上", log, false)
+		})
 	})
 }
 
-// reinstallSSH 用指定认证在节点上重新执行安装脚本（沿用原节点）。
-func (s *Server) reinstallSSH(r *http.Request, v *store.Server, au sshAuth) (string, int, error) {
+// reinstallSSH 用指定认证在节点上重新执行安装脚本（沿用原节点）。panel 是探针要连的面板地址。
+func (s *Server) reinstallSSH(panel string, v *store.Server, au sshAuth) (string, int, error) {
 	gid := "default"
 	if len(v.GroupIDs) > 0 {
 		gid = v.GroupIDs[0]
@@ -296,7 +322,7 @@ func (s *Server) reinstallSSH(r *http.Request, v *store.Server, au sshAuth) (str
 	if err := s.store.CreateEnrollment(e); err != nil {
 		return "", -1, errors.New("生成安装授权失败")
 	}
-	args := shQuote(e.Token) + " " + shQuote(s.reportURL(r, v)) + modeArgs(v)
-	log, code, err := s.runScript(r.Context(), v, au, args, 5*time.Minute)
+	args := shQuote(e.Token) + " " + shQuote(panel) + modeArgs(v)
+	log, code, err := s.runScript(context.Background(), v, au, args, 5*time.Minute)
 	return cleanLog(log, e.Token), code, err
 }

@@ -10,7 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -60,6 +62,9 @@ type Collector struct {
 	uplinks  map[string]bool // 自动模式下计入流量的网卡
 	uplinkAt time.Time
 	uplinkOf string
+	netTot   protocol.InOut // 上次读到的合计、计入的网卡和选择方式
+	netSel   []string
+	netSrc   string
 
 	mu        sync.Mutex // 被动模式新旧连接交替时可能同时采集
 	devMu     sync.Mutex
@@ -74,7 +79,7 @@ func (c *Collector) SetDevices(devs []string) {
 }
 
 func New() *Collector {
-	c := &Collector{}
+	c := &Collector{netSrc: "auto"}
 	if infos, err := cpu.Info(); err == nil && len(infos) > 0 {
 		c.cpuModel = strings.TrimSpace(infos[0].ModelName)
 	}
@@ -87,9 +92,16 @@ func New() *Collector {
 	return c
 }
 
-// 虚拟网卡不计入流量，避免重复统计。
+// 读网卡和硬盘的累计值，测试时换成假数据。
+var (
+	netCounters  = func() ([]gnet.IOCountersStat, error) { return gnet.IOCounters(true) }
+	diskCounters = func() (map[string]disk.IOCountersStat, error) { return disk.IOCounters() }
+)
+
+// 虚拟网卡和隧道不计入流量，避免重复统计（面板的 skipIfaceName 要跟着改）。
 func skipIface(name string) bool {
-	for _, p := range []string{"lo", "docker", "veth", "br-", "virbr", "vnet", "tun", "tap", "cni", "flannel", "cali", "kube", "ifb", "wg", "zt"} {
+	for _, p := range []string{"lo", "docker", "veth", "br-", "virbr", "vnet", "tun", "tap", "cni", "flannel", "cali", "kube", "ifb", "wg", "zt",
+		"utun", "warp", "CloudflareWARP", "tailscale", "Tailscale", "sit", "gre", "ip6tnl", "he-ipv6"} {
 		if strings.HasPrefix(name, p) {
 			return true
 		}
@@ -165,10 +177,15 @@ func pickIfaces(root string, names []string) map[string]bool {
 // netTotals 计入流量的网卡合计，同时返回每块网卡（不含 lo）的累计与速率、计入的网卡、选择方式。
 func (c *Collector) netTotals(sec float64, now time.Time) (protocol.InOut, map[string]protocol.NetDevice, []string, string) {
 	var t protocol.InOut
-	list, err := gnet.IOCounters(true)
-	if err != nil {
-		return t, nil, nil, "auto"
+	list, err := netCounters()
+	if err != nil { // 这次没读到：沿用上次的累计，速度按 0。报 0 的话，面板会以为计数器清零了，把开机以来的流量重算一遍
+		devs := make(map[string]protocol.NetDevice, len(c.devPrev))
+		for n, v := range c.devPrev {
+			devs[n] = protocol.NetDevice{Total: v}
+		}
+		return c.netTot, devs, c.netSel, c.netSrc
 	}
+	c.lastNetAt = now
 	c.devMu.Lock()
 	manual := map[string]bool{}
 	for _, d := range c.manualDev {
@@ -221,6 +238,7 @@ func (c *Collector) netTotals(sec float64, now time.Time) (protocol.InOut, map[s
 		t.In += n.BytesRecv
 		t.Out += n.BytesSent
 	}
+	c.netTot, c.netSel, c.netSrc = t, counted, source
 	return t, devs, counted, source
 }
 
@@ -315,7 +333,38 @@ func (c *Collector) connections(now time.Time) protocol.Connections {
 	return r
 }
 
-var skipFS = map[string]bool{"tmpfs": true, "devtmpfs": true, "overlay": true, "squashfs": true, "iso9660": true, "nsfs": true, "autofs": true}
+// 虚拟文件系统、光盘和只读镜像不算硬盘（它们一直显示 100%）。
+var skipFS = map[string]bool{"tmpfs": true, "devtmpfs": true, "overlay": true, "squashfs": true, "iso9660": true, "nsfs": true, "autofs": true,
+	"devfs": true, "fdescfs": true, "procfs": true, "linprocfs": true, "linsysfs": true, "cdfs": true, "cd9660": true, "udf": true, "erofs": true}
+
+// skipPart 不算硬盘的挂载点。macOS 上除系统盘外的只读卷是安装镜像之类的，也不算。
+func skipPart(goos string, p disk.PartitionStat) bool {
+	return skipFS[strings.ToLower(p.Fstype)] || strings.HasPrefix(p.Mountpoint, "/snap") ||
+		goos == "darwin" && p.Mountpoint != "/" && slices.Contains(p.Opts, "ro")
+}
+
+// withRoot 一个能算的分区都没有时（OpenVZ、OpenWrt 的系统盘不在分区列表里），就看根目录。
+func withRoot(goos string, parts []disk.PartitionStat) []disk.PartitionStat {
+	if goos != "linux" || slices.ContainsFunc(parts, func(p disk.PartitionStat) bool { return !skipPart(goos, p) }) {
+		return parts
+	}
+	return append(parts, disk.PartitionStat{Device: "rootfs", Mountpoint: "/", Fstype: "rootfs"})
+}
+
+// diskPool 几个卷共用剩余空间时，返回它们所在的池（ZFS 存储池、macOS 的 APFS 容器）；不共用的返回空。
+func diskPool(p disk.PartitionStat) string {
+	switch p.Fstype {
+	case "zfs":
+		pool, _, _ := strings.Cut(p.Device, "/")
+		return pool
+	case "apfs": // /dev/disk3s1s1 和 /dev/disk3s5 都在 disk3 里
+		if s, ok := strings.CutPrefix(p.Device, "/dev/disk"); ok {
+			n, _, _ := strings.Cut(s, "s")
+			return "disk" + n
+		}
+	}
+	return ""
+}
 
 func (c *Collector) disks(now time.Time) (*protocol.DiskSummary, *protocol.FullestDisk) {
 	if c.disk != nil && now.Sub(c.diskAt) < 30*time.Second {
@@ -326,12 +375,12 @@ func (c *Collector) disks(now time.Time) (*protocol.DiskSummary, *protocol.Fulle
 	if err != nil {
 		return c.disk, c.fullest
 	}
-	seen, zpools := map[string]bool{}, map[string]bool{}
+	seen, pools := map[string]bool{}, map[string]bool{}
 	c.diskList = c.diskList[:0]
 	var sum protocol.DiskSummary
 	var full *protocol.FullestDisk
-	for _, p := range parts {
-		if skipFS[p.Fstype] || seen[p.Device] || strings.HasPrefix(p.Mountpoint, "/snap") {
+	for _, p := range withRoot(runtime.GOOS, parts) {
+		if skipPart(runtime.GOOS, p) || seen[p.Device] {
 			continue
 		}
 		u, err := disk.Usage(p.Mountpoint)
@@ -346,12 +395,11 @@ func (c *Collector) disks(now time.Time) (*protocol.DiskSummary, *protocol.Fulle
 		}
 		c.diskList = append(c.diskList, it)
 		free := u.Free
-		if p.Fstype == "zfs" { // 同一个存储池的数据集共用剩余空间，只算一次
-			pool, _, _ := strings.Cut(p.Device, "/")
-			if zpools[pool] {
+		if pool := diskPool(p); pool != "" { // 同一个池里的卷共用剩余空间，只算一次
+			if pools[pool] {
 				free = 0
 			}
-			zpools[pool] = true
+			pools[pool] = true
 			sum.Total += u.Used + free
 		} else {
 			sum.Total += u.Total
@@ -375,7 +423,7 @@ func (c *Collector) disks(now time.Time) (*protocol.DiskSummary, *protocol.Fulle
 
 // diskIO 物理盘读写速度、IOPS、平均延迟，以及累计值（含每块盘）。
 func (c *Collector) diskIO(now time.Time) *protocol.DiskIO {
-	m, err := disk.IOCounters()
+	m, err := diskCounters()
 	if err != nil || len(m) == 0 {
 		return nil
 	}
@@ -394,16 +442,16 @@ func (c *Collector) diskIO(now time.Time) *protocol.DiskIO {
 		d.ReadIOPS = math.Round(float64(rOps)/sec*100) / 100
 		d.WriteIOPS = math.Round(float64(wOps)/sec*100) / 100
 		d.IOPS = math.Round(float64(rOps+wOps)/sec*100) / 100
-		if ops := rOps + wOps; ops > 0 {
-			t := (cur.ReadTime + cur.WriteTime) - (prev.ReadTime + prev.WriteTime)
-			d.AwaitMs = math.Round(float64(t)/float64(ops)*100) / 100
+		ops, t, old := rOps+wOps, cur.ReadTime+cur.WriteTime, prev.ReadTime+prev.WriteTime
+		if ops > 0 && t > old { // 累计耗时会从头计数，变小时按 0
+			d.AwaitMs = math.Round(float64(t-old)/float64(ops)*100) / 100
 		}
 		return d
 	}
 	out := &protocol.DiskIO{Devices: map[string]protocol.DiskIODevice{}}
 	var sum, prevSum disk.IOCountersStat
 	for name, v := range m {
-		if strings.HasPrefix(name, "loop") || strings.HasPrefix(name, "ram") || strings.HasPrefix(name, "dm-") || strings.HasPrefix(name, "zram") {
+		if skipBlock(name) {
 			continue
 		}
 		// 只算整盘（sda、vda、nvme0n1），跳过分区（sda1、nvme0n1p1），避免重复计数
@@ -442,6 +490,16 @@ func (c *Collector) diskIO(now time.Time) *protocol.DiskIO {
 	}
 	out.Delta = delta(sum, prevSum)
 	return out
+}
+
+// skipBlock 内存盘，以及叠在物理盘上面的设备（LVM、软 RAID、缓存盘、ZFS 卷）：读写已经算在物理盘上。
+func skipBlock(name string) bool {
+	for _, p := range []string{"loop", "ram", "dm-", "zram", "md", "bcache", "drbd", "zd"} {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return false
 }
 
 func ioTotal(v disk.IOCountersStat) protocol.DiskIOTotal {
@@ -524,15 +582,47 @@ func (c *Collector) host(now time.Time) (host.InfoStat, bool) {
 			return c.hostInfo, !c.hostAt.IsZero()
 		}
 		c.hostInfo, c.hostAt = *h, now
+		if up := procUptime(); up > 0 {
+			c.hostInfo.Uptime = up
+		}
 		return c.hostInfo, true
 	}
-	if up, err := host.Uptime(); err == nil {
+	if up := procUptime(); up > 0 {
+		c.hostInfo.Uptime = up
+	} else if up, err := host.Uptime(); err == nil {
 		c.hostInfo.Uptime = up
 	}
 	if ps, err := process.Pids(); err == nil {
 		c.hostInfo.Procs = uint64(len(ps))
 	}
 	return c.hostInfo, true
+}
+
+// procUptime 从 /proc/uptime 读开机秒数，读不到返回 0。容器里只有这里是容器自己的，系统调用给的是宿主机的。
+func procUptime() uint64 {
+	if runtime.GOOS != "linux" {
+		return 0
+	}
+	b, _ := os.ReadFile("/proc/uptime")
+	return parseUptime(string(b))
+}
+
+func parseUptime(s string) uint64 {
+	s, _, _ = strings.Cut(strings.TrimSpace(s), " ")
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || v < 0 {
+		return 0
+	}
+	return uint64(v)
+}
+
+func swapInfo(total, free uint64) protocol.MemInfo {
+	free = min(free, total)
+	m := protocol.MemInfo{Used: total - free, Total: total, Available: free}
+	if total > 0 {
+		m.UsedPercent = float64(int(float64(m.Used)/float64(total)*10000)) / 100
+	}
+	return m
 }
 
 // Collect 采集一次。
@@ -581,9 +671,14 @@ func (c *Collector) Collect() protocol.Stat {
 		if ls := st.Diagnostics.LoadStatus; ls != nil {
 			ls.Memory = &protocol.LoadItem{State: "supported", Label: "used", Unit: "%", Value: st.Mem.Virtual.UsedPercent}
 		}
+		if runtime.GOOS == "linux" { // 容器自己的 Swap 只有 /proc/meminfo 里有，系统调用给的是宿主机的
+			st.Mem.Swap = swapInfo(v.SwapTotal, v.SwapFree)
+		}
 	}
-	if s, err := mem.SwapMemory(); err == nil {
-		st.Mem.Swap = protocol.MemInfo{Used: s.Used, Total: s.Total, UsedPercent: float64(int(s.UsedPercent*100)) / 100, Available: s.Free}
+	if runtime.GOOS != "linux" {
+		if s, err := mem.SwapMemory(); err == nil {
+			st.Mem.Swap = protocol.MemInfo{Used: s.Used, Total: s.Total, UsedPercent: float64(int(s.UsedPercent*100)) / 100, Available: s.Free}
+		}
 	}
 	var secNet float64
 	if !c.lastNetAt.IsZero() {
@@ -597,7 +692,6 @@ func (c *Collector) Collect() protocol.Stat {
 		st.Net.Delta.In += devs[n].Delta.In
 		st.Net.Delta.Out += devs[n].Delta.Out
 	}
-	c.lastNetAt = now
 	st.Net.Connections = c.connections(now)
 	if h, ok := c.host(now); ok {
 		st.Host = protocol.Host{Hostname: h.Hostname, Platform: h.Platform, PlatformVersion: h.PlatformVersion, Uptime: h.Uptime,

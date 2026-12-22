@@ -18,7 +18,7 @@ func (s *Server) adminRoutes(m *http.ServeMux) {
 	a := func(pattern string, h http.HandlerFunc) { m.Handle(pattern, s.requireAdmin(h)) }
 
 	a("GET /api/admin/v1/auth/ws-ticket", func(w http.ResponseWriter, r *http.Request) {
-		ok(w, map[string]any{"ticket": s.issueTicket()})
+		ok(w, map[string]any{"ticket": s.issueTicket(s.currentSession(r).ID)})
 	})
 	a("GET /api/admin/v1/auth/second-factor/reminder", func(w http.ResponseWriter, r *http.Request) {
 		au, _ := s.adminAuth()
@@ -39,7 +39,8 @@ func (s *Server) adminRoutes(m *http.ServeMux) {
 	a("GET /api/admin/v1/auth/password-context", func(w http.ResponseWriter, r *http.Request) {
 		au, _ := s.adminAuth()
 		force := au != nil && (au.ForceChange || au.PasswordHash == "")
-		ok(w, map[string]any{"forceChange": force, "skipCurrentPassword": force, "passkeyAvailable": s.hasPasskeys(), "preferPasskey": s.hasPasskeys()})
+		ok(w, map[string]any{"forceChange": force, "skipCurrentPassword": force, "passkeyAvailable": s.hasPasskeys(), "preferPasskey": s.hasPasskeys(),
+			"mcpCredentials": len(s.mcpTokens()) + len(s.oauthLoad().Grants)})
 	})
 	s.twoFactorRoutes(a)
 	s.adminExtraRoutes(a)
@@ -528,6 +529,7 @@ func (s *Server) apiServerAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.pushProbes(v.SID)
+	s.audit(r, "server_added", map[string]any{"sid": v.SID, "server": v.Name})
 	okMsg(w, "已添加服务器", map[string]any{"sid": v.SID, "serverId": v.SID})
 }
 
@@ -589,6 +591,7 @@ func (s *Server) apiServerEdit(w http.ResponseWriter, r *http.Request) {
 		s.noteApproved(r, v)
 	}
 	restErr := f.saveRest(s, v)
+	s.audit(r, "server_updated", map[string]any{"sid": v.SID, "server": v.Name})
 	s.pushAgentConfig(v.SID)
 	if v.Status == 0 {
 		s.hub.Kick(v.SID, "disabled")
@@ -701,6 +704,7 @@ func (s *Server) apiServerDelete(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "INTERNAL", "删除失败")
 		return
 	}
+	s.audit(r, "server_deleted", map[string]any{"sid": sid, "server": v.Name, "retainHistory": req.Retain})
 	okMsg(w, "已删除", map[string]any{"sid": sid})
 }
 

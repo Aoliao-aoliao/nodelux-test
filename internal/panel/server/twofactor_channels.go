@@ -127,14 +127,30 @@ func (s *Server) trustedOK(r *http.Request, a *AdminAuth) bool {
 	now := time.Now().Unix()
 	for _, d := range a.Trusted {
 		if d.ID == id && d.ExpiresAt > now && subtle.ConstantTimeCompare([]byte(d.Hash), []byte(sha(secret))) == 1 {
-			d.LastUsed = now
-			_ = s.saveAdminAuth(a)
+			s.touchTrusted(id, now)
 			return true
 		}
 	}
 	return false
 }
 
+// touchTrusted 记下最近使用时间。a 是核对密码之前读的，要重新读一遍再存，免得盖掉刚改的密码、备用码。
+func (s *Server) touchTrusted(id string, now int64) {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	a, err := s.adminAuth()
+	if err != nil {
+		return
+	}
+	for _, d := range a.Trusted {
+		if d.ID == id {
+			d.LastUsed = now
+			_ = s.saveAdminAuth(a)
+		}
+	}
+}
+
+// rememberBrowser 要在拿着 authMu 时调用。
 func (s *Server) rememberBrowser(w http.ResponseWriter, r *http.Request) {
 	a, err := s.adminAuth()
 	if err != nil || a.LoginPolicy != "new_device" {
@@ -180,15 +196,22 @@ func (s *Server) sendLoginCodes(p *pending2FA, a *AdminAuth, only string) []stri
 	s.tfMu.Unlock()
 	sent := []string{}
 	for _, ch := range chs {
+		okS := false
 		if ch == "telegram" { // 带「是我 / 不是我」按钮
-			if s.sendLoginTelegram(p, code) {
-				sent = append(sent, ch)
-			}
-			continue
+			okS = s.sendLoginTelegram(p, code)
+		} else {
+			okS = s.sendChanCode(ch, code, "后台登录") == nil
 		}
-		if s.sendChanCode(ch, code, "后台登录") == nil {
+		s.tfMu.Lock()
+		if p.sendState == nil {
+			p.sendState = map[string]string{}
+		}
+		p.sendState[ch] = "send_failed"
+		if okS {
+			p.sendState[ch] = "sent"
 			sent = append(sent, ch)
 		}
+		s.tfMu.Unlock()
 	}
 	return sent
 }
@@ -273,6 +296,8 @@ func (s *Server) twoFactorChannelRoutes(a func(string, http.HandlerFunc)) {
 			fail(w, 400, "INVALID_POLICY", "登录验证策略无效")
 			return
 		}
+		s.authMu.Lock()
+		defer s.authMu.Unlock()
 		au, _ := s.adminAuth()
 		if !au.anyTwoFA() {
 			fail(w, 400, "TWO_FACTOR_DISABLED", "需先开启任一验证方式")
@@ -300,6 +325,8 @@ func (s *Server) twoFactorChannelRoutes(a func(string, http.HandlerFunc)) {
 			PreferredMethod string `json:"preferredMethod"`
 		}
 		_ = readJSON(r, &b)
+		s.authMu.Lock()
+		defer s.authMu.Unlock()
 		au, _ := s.adminAuth()
 		if b.PreferredMethod != "" && !slices.Contains(au.methods(), b.PreferredMethod) && !(b.PreferredMethod == "passkey" && s.hasPasskeys()) {
 			fail(w, 400, "METHOD_NOT_ENABLED", "该验证方式未开启")
@@ -316,6 +343,8 @@ func (s *Server) twoFactorChannelRoutes(a func(string, http.HandlerFunc)) {
 	a("PATCH /api/admin/v1/auth/second-factor/preferred-method", prefer)
 
 	a("DELETE /api/admin/v1/auth/second-factor/trusted-devices", func(w http.ResponseWriter, r *http.Request) {
+		s.authMu.Lock()
+		defer s.authMu.Unlock()
 		au, _ := s.adminAuth()
 		au.Trusted = nil
 		if err := s.saveAdminAuth(au); err != nil {
@@ -328,6 +357,8 @@ func (s *Server) twoFactorChannelRoutes(a func(string, http.HandlerFunc)) {
 	})
 
 	regen := func(w http.ResponseWriter, r *http.Request) {
+		s.authMu.Lock()
+		defer s.authMu.Unlock()
 		au, _ := s.adminAuth()
 		if !au.anyTwoFA() {
 			fail(w, 400, "TWO_FACTOR_DISABLED", "需先开启任一验证方式")
@@ -416,6 +447,8 @@ func (s *Server) twoFactorChannelRoutes(a func(string, http.HandlerFunc)) {
 			fail(w, 400, "INVALID_CODE", "验证码不正确或已过期")
 			return
 		}
+		s.authMu.Lock()
+		defer s.authMu.Unlock()
 		au, _ := s.adminAuth()
 		first := !au.anyTwoFA()
 		if ch == "telegram" {
@@ -444,6 +477,8 @@ func (s *Server) twoFactorChannelRoutes(a func(string, http.HandlerFunc)) {
 		if s.needReauth(w, r) {
 			return
 		}
+		s.authMu.Lock()
+		defer s.authMu.Unlock()
 		au, _ := s.adminAuth()
 		if ch == "telegram" {
 			au.TGEnabled = false

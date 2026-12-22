@@ -47,7 +47,7 @@ check "后台没走 HTTPS → 预检不通过" '[[ $R == *"\"success\":false"* &
 R=$(act precheck "{\"frontendDomain\":\"$FRONT\",\"backendDomain\":\"$BACK\"}")
 check "从后台域名 + HTTPS 访问 → 预检全部通过（含域名解析）" '[[ $R == *"\"success\":true"* && $(echo "$R" | J1 "all(c[\"passed\"] for c in d[\"data\"][\"checks\"]) and len(d[\"data\"][\"checks\"])==5") == True ]]' "${R:0:400}"
 R=$(act snippets "{\"frontendDomain\":\"$FRONT\",\"backendDomain\":\"$BACK\"}")
-check "生成反代片段：Nginx（前台拦后台路径）、宝塔、Caddy" '[[ $R == *"server_name $FRONT"* && $R == *"return 404"* && $R == *panelFrontendNginx* && $R == *"respond @admin 404"* && $R == *"reverse_proxy 127.0.0.1:18122"* ]]' "${R:0:300}"
+check "生成反代片段：Nginx（前台拦后台路径）、宝塔、Caddy" '[[ $R == *"server_name $FRONT"* && $R == *"return 404"* && $R == *panelFrontendNginx* && $R == *"respond @admin 404"* && $R == *"reverse_proxy 127.0.0.1:18122"* && $R == *"Host \$http_host;"* ]]' "${R:0:300}"
 
 echo "== 2 启用后"
 R=$(act enable "{\"frontendDomain\":\"$FRONT\",\"backendDomain\":\"$BACK\"}")
@@ -56,6 +56,7 @@ check "前台域名：后台页面、登录页、管理接口、MCP、AI 分析�
 check "前台域名：首页、节点详情、网络质量正常，且不显示登录入口" '[[ $(code $FRONT $B/) == 200 && $(code $FRONT $B/network-quality) == 200 && $(via $FRONT $B/) == *'"'"'"canLogin":false'"'"'* ]]' ""
 check "后台域名：后台正常；首页有入口（登录后显示“后台”，没登录显示“登录”）" '[[ $(code $BACK $B/admin/servers) == 200 && $(via $BACK $B/) == *'"'"'"admin":true'"'"'* && $(curl -s -H "Host: $BACK" -H "X-Forwarded-Proto: https" -H "X-Real-IP: 9.9.9.9" $B/) == *'"'"'"canLogin":true'"'"'* ]]' ""
 check "用 IP 直接访问（经代理）：后台 404" '[[ $(code 203.0.113.10:18122 $B/admin/servers) == 404 && $(code 203.0.113.10 $B/login) == 404 ]]' ""
+check "前台域名伪造 X-Forwarded-Host 也进不了后台" '[[ $(code $FRONT -H "X-Forwarded-Host: $BACK" $B/login) == 404 && $(code nope.example.com -H "X-Forwarded-Host: $BACK" $B/login) == 404 ]]' ""
 check "本机直连（SSH 隧道应急）：后台可用" '[[ $(curl -s -o /dev/null -w "%{http_code}" -b $J $B/admin/servers) == 200 ]]' ""
 check "伪装成本机但经过代理 → 仍然 404" '[[ $(curl -s -o /dev/null -w "%{http_code}" -b $J -H "X-Real-IP: 9.9.9.9" $B/admin/servers) == 404 ]]' ""
 check "探针上报路径不受影响" '[[ $(code $FRONT $B/api/agent/ws) != 404 ]]' ""

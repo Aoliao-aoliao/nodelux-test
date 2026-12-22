@@ -16,10 +16,6 @@ func (s *Server) adminExtraRoutes(a func(string, http.HandlerFunc)) {
 	a("GET /api/admin/servers/active-probes/status", s.apiActiveProbeStatus)
 
 	// 安全访问
-	a("GET /api/admin/security/health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 200, map[string]any{"success": true, "health": map[string]any{"status": "healthy", "timestamp": time.Now().UnixMilli(),
-			"checks": map[string]any{"rateLimit": map[string]any{"maxAttempts": 10, "valid": true}}}})
-	})
 	a("GET /api/admin/security/stats", s.apiSecurityStats)
 	a("GET /api/admin/v1/security/context", func(w http.ResponseWriter, r *http.Request) {
 		ok(w, map[string]any{"websshEnabled": !s.misc().WebSSHOff,

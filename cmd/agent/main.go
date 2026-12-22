@@ -106,6 +106,15 @@ func register(panel, key, path string, listen int, allowExec bool) error {
 	if old, err := loadConfig(path); err == nil && old.execAllowed() {
 		allowExec = true
 	}
+	// 先确认配置写得进去：注册会换新密钥，换了却存不下来，原来的探针也连不上了
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	err := os.WriteFile(path+".tmp", make([]byte, 4096), 0o600)
+	os.Remove(path + ".tmp")
+	if err != nil {
+		return fmt.Errorf("配置写不进去，磁盘空间不足或目录只读：%w", err)
+	}
 	h := collector.Hello(version)
 	h.AllowExec = &allowExec
 	if old, err := loadConfig(path); err == nil && old.NoPublicIP { // 设过不上报公网 IP 的，重装注册时也不带
@@ -137,9 +146,6 @@ func register(panel, key, path string, listen int, allowExec bool) error {
 	if old, err := loadConfig(path); err == nil {
 		nc.AutoUpgrade, nc.NoPublicIP = old.AutoUpgrade, old.NoPublicIP
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
 	if err := saveConfig(path, nc); err != nil {
 		return err
 	}
@@ -167,8 +173,16 @@ func run(path string) {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	execCtx = ctx
 
 	col := collector.New()
+	go func() { // Unraid：在线升级后把新程序写回 U 盘
+		if exe, err := os.Executable(); err == nil {
+			if err := syncUnraid(exe, unraidBin); err != nil {
+				log.Warn("新版探针没能写回 U 盘，重启 Unraid 后会变回旧版", "err", err)
+			}
+		}
+	}()
 	if cfg.Listen > 0 {
 		runPassive(ctx, cfg, col, log)
 		return
@@ -326,6 +340,7 @@ func serve(ctx context.Context, c *websocket.Conn, panel string, col *collector.
 	})
 	go pr.Run(pctx)
 	go outbox.flush(pctx, func(res protocol.AgentTaskResult) error { return send("task_result", res) })
+	go flushExec(pctx, func(res protocol.ExecResult) error { return send("exec_result", res) })
 	go func() { // 读主控下发的消息
 		for {
 			_, msg, err := c.Read(ctx)
@@ -359,8 +374,8 @@ func serve(ctx context.Context, c *websocket.Conn, panel string, col *collector.
 			case "task": // 一次性任务：MTR / 流媒体检测
 				var t protocol.AgentTask
 				if json.Unmarshal(env.D, &t) == nil {
-					go func() { // 用进程的 ctx：断线时检测继续跑完，重连后补发
-						if res := tasks.Run(ctx, t); send("task_result", res) != nil {
+					go func() { // 用进程的 ctx（被动模式的 ctx 跟着连接结束）：断线时检测继续跑完，重连后补发
+						if res := tasks.Run(execCtx, t); send("task_result", res) != nil {
 							outbox.put(res)
 						}
 					}()
@@ -385,6 +400,7 @@ func serve(ctx context.Context, c *websocket.Conn, panel string, col *collector.
 						_ = send("upgrade_result", res)
 						if err == nil {
 							log.Info("升级完成，重启探针", "to", u.Version)
+							waitExec()
 							time.Sleep(500 * time.Millisecond)
 							c.Close(websocket.StatusNormalClosure, "upgrade")
 							restartSelf(exe)
@@ -405,6 +421,7 @@ func serve(ctx context.Context, c *websocket.Conn, panel string, col *collector.
 					}
 					log.Info("切换通信模式，重启探针", "mode", m.Mode, "port", m.Port)
 					go func() {
+						waitExec()
 						time.Sleep(300 * time.Millisecond)
 						_ = c.CloseNow() // 不等对方回应，直接重启（优雅关闭在被动连接上可能卡住）
 						if exe, err := os.Executable(); err == nil {
@@ -427,6 +444,7 @@ func serve(ctx context.Context, c *websocket.Conn, panel string, col *collector.
 						_ = send("panel_result", res)
 						if err == nil {
 							log.Info("切换面板地址，重启探针", "panel", q.URL)
+							waitExec()
 							time.Sleep(300 * time.Millisecond)
 							_ = c.CloseNow()
 							if exe, err := os.Executable(); err == nil {
@@ -439,11 +457,15 @@ func serve(ctx context.Context, c *websocket.Conn, panel string, col *collector.
 			case "exec": // 面板下发脚本：只在本机允许运行脚本时执行
 				var q protocol.ExecReq
 				if json.Unmarshal(env.D, &q) == nil {
-					ectx, done := trackExec(pctx, q.ID) // 先登记再排队：排队中也能取消
-					go func() {
-						defer done()
-						_ = send("exec_result", runExec(ectx, q))
-					}()
+					ectx, done := trackExec(execCtx, q.ID) // 先登记再排队：排队中也能取消；断线不影响，重连后补报结果
+					go func() { done(runExec(ectx, q)) }()
+				}
+			case "exec_ack": // 面板收到结果了
+				var q struct {
+					ID string `json:"id"`
+				}
+				if json.Unmarshal(env.D, &q) == nil {
+					ackExec(q.ID)
 				}
 			case "exec_cancel":
 				var q struct {

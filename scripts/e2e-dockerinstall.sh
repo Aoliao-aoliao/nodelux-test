@@ -46,8 +46,19 @@ nlx ip off >/dev/null
 check "nlx ip off：回到只允许本机" '[[ $(bind) == 127.0.0.1:$P ]]' "$(bind)"
 printf 'services:\n  nodelux:\n    environment:\n      NLX_E2E_MARK: "keep-me"\n' > $IDIR/docker-compose.override.yml
 OUT=$(inst)
-check "再次运行安装（不带参数）按升级处理：目录、端口、数据都不变" '[[ $OUT == *"已经安装在 $IDIR"* && $OUT == *设置已生效* && $(cat $IDIR/data/e2e-mark) == $INST && $(bind) == 127.0.0.1:$P ]]' "$OUT"
+check "再次运行安装（不带参数）按升级处理：目录、端口、数据都不变；还没设密码，照样给登录码" '[[ $OUT == *"已经安装在 $IDIR"* && $OUT == *设置已生效* && $OUT == *登录码* && $(cat $IDIR/data/e2e-mark) == $INST && $(bind) == 127.0.0.1:$P ]]' "$OUT"
 check "自定义的 docker-compose.override.yml 更新后保留并生效" '[[ -f $IDIR/docker-compose.override.yml && $(docker exec nodelux printenv NLX_E2E_MARK) == keep-me ]]' ""
+touch $IDIR/data/e2e-root; chown 0:0 $IDIR/data/e2e-root
+OUT=$(inst --force)
+check "重新运行安装：data 里属于 root 的文件改成容器用户的；--force 能用" '[[ $OUT == *设置已生效* && $(stat -c %u $IDIR/data/e2e-root) == 10001 ]]' "$OUT"
+OUT=$(nlx update --port=18111)   # 18111 被上面的官网实例占着
+check "改到被占用的端口：换回原来的设置，面板照常运行" '[[ $OUT == *已换回原来的设置* && $(bind) == 127.0.0.1:$P && $(curl -s http://127.0.0.1:$P/health) == *ok* && $(grep -c "SAVED_PORT=$P" $IDIR/.nodelux.env) == 1 && ! -e $IDIR/docker-compose.yml.prev ]]' "$OUT"
+OUT=$(inst --install-dir=$IDIR-2 --port=18121); OUT2=$(inst --uninstall --install-dir=$IDIR-2)
+check "想装第二套、卸载时写错目录：直接拒绝，原来那套不动" '[[ $OUT == *只能装一套* && $OUT2 == *只能装一套* && $(bind) == 127.0.0.1:$P && -x /usr/local/bin/nlx && ! -e $IDIR-2 ]]' "$OUT $OUT2"
+mkdir -p $IDIR-2; printf 'services:\n  web:\n    image: nginx\n' > $IDIR-2/docker-compose.yml; SUM=$(md5sum < $IDIR-2/docker-compose.yml)
+OUT=$(inst --install-dir=$IDIR-2); OUT2=$(inst --uninstall --purge-data --yes --install-dir=$IDIR-2)
+check "目录里是别的项目的 docker-compose.yml：不覆盖、不删除" '[[ $OUT == *别的项目* && $OUT2 == *别的项目* && $(md5sum < $IDIR-2/docker-compose.yml) == $SUM ]]' "$OUT $OUT2"
+rm -rf $IDIR-2
 OUT=$(nlx auto-update on)
 check "nlx auto-update on：每天自动检查新版本" '[[ $(systemctl is-active nodelux-update.timer) == active && $(nlx status) == *自动更新：已开启* ]]' "$OUT"
 OUT=$(curl -fsSL $T | bash -s -- --update --auto --install-dir=$IDIR 2>&1)

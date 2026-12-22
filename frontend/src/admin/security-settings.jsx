@@ -611,15 +611,6 @@ async function fetchSecurityStats() {
     timestamp: typeof t.timestamp === "string" ? t.timestamp : undefined,
   };
 }
-async function fetchSecurityHealth() {
-  const t = await apiGet("/api/admin/security/health", {
-    raw: true,
-  });
-  if (t.health && typeof t.health === "object") {
-    return t.health;
-  }
-  return t;
-}
 async function fetchAlertRules() {
   try {
     const t = await apiGet("/api/admin/v1/notification/alert-rules?limit=200&offset=0", {
@@ -1243,39 +1234,14 @@ const saveCspDomains = (enabled, domains) =>
       fallbackError: "保存 CSP 白名单失败",
     },
   );
-const fetchSshEncryptionStatus = (t = []) =>
-  apiGet(
-    `/api/admin/security/ssh-encryption/status${t.length ? `?oldHostnames=${encodeURIComponent(t.join(","))}` : ""}`,
-    {
-      fallbackError: "读取 SSH 加密状态失败",
-    },
-  );
-const previewSshRotation = (t) =>
-  apiPost(
-    "/api/admin/security/ssh-encryption/preview",
-    {
-      oldHostnames: t,
-    },
-    {
-      fallbackError: "预览轮转影响失败",
-    },
-  );
-const rotateSshKey = (t, backupFile) =>
-  apiPost(
-    "/api/admin/security/ssh-encryption/rotate",
-    {
-      oldHostnames: t,
-      backupFile,
-    },
-    {
-      fallbackError: "轮转密钥失败",
-    },
-  );
+const fetchSshEncryptionStatus = () =>
+  apiGet("/api/admin/security/ssh-encryption/status", {
+    fallbackError: "读取 SSH 加密状态失败",
+  });
 async function fetchSecurityPageData(subview) {
   const n = {
     subview,
     stats: null,
-    health: null,
     secondFactor: null,
     accessControl: null,
     sessions: null,
@@ -1288,9 +1254,8 @@ async function fetchSecurityPageData(subview) {
       passwordContext: await fetchPasswordContext().catch(() => null),
     };
   }
-  const [stats, health, secondFactor, o, r, context] = await Promise.all([
+  const [stats, secondFactor, o, r, context] = await Promise.all([
     fetchSecurityStats().catch(() => null),
-    fetchSecurityHealth().catch(() => null),
     fetchSecondFactor().catch(() => null),
     fetchAccessControl().catch(() => null),
     fetchSessions().catch(() => null),
@@ -1299,7 +1264,6 @@ async function fetchSecurityPageData(subview) {
   return {
     ...n,
     stats,
-    health,
     secondFactor,
     accessControl: o,
     sessions: r,
@@ -1464,10 +1428,10 @@ function issuesSummary(t, issues) {
 }
 function passwordFormError(t, n) {
   if (t) {
-    if (t.length < 6) {
+    if (t.length < 8) {
       return {
         field: "newPassword",
-        message: "新密码至少 6 个字符",
+        message: "新密码至少 8 个字符",
       };
     }
     if (t === "nodelux") {
@@ -2601,7 +2565,11 @@ function AccessControlPanel({
             icon="key"
             actions={
               <Badge tone={policy?.hasPassphrase ? "success" : "warning"}>
-                {policy?.hasPassphrase ? "已设置" : "未设置"}
+                {policy?.hasPassphrase
+                  ? "已设置"
+                  : policy?.passphraseUnreadable
+                    ? "已失效"
+                    : "未设置"}
               </Badge>
             }
           >
@@ -2609,7 +2577,11 @@ function AccessControlPanel({
               <FormField
                 label="访问口令"
                 htmlFor="sec-ac-passphrase"
-                hint="至少 4 个字符"
+                hint={
+                  policy?.passphraseUnreadable
+                    ? "原来的口令读不出来（data/ssh.key 换过），访客现在进不来，请重新设置"
+                    : "至少 4 个字符"
+                }
                 error={T || undefined}
               >
                 <Input
@@ -2760,6 +2732,7 @@ function ChangePasswordForm({ initialContext = null, standalone = false, onCance
   const [y, f] = useState("");
   const [i, T] = useState({});
   const [m, g] = useState(false);
+  const [revokeMcp, setRevokeMcp] = useState(false);
   useEffect(() => {
     if (initialContext) {
       l(initialContext);
@@ -2848,10 +2821,12 @@ function ChangePasswordForm({ initialContext = null, standalone = false, onCance
           ? {
               passkeyResponse,
               newPassword: p,
+              revokeMcp,
             }
           : {
               currentPassword: b,
               newPassword: p,
+              revokeMcp,
             },
       );
       V(X);
@@ -2940,7 +2915,7 @@ function ChangePasswordForm({ initialContext = null, standalone = false, onCance
         label="新密码"
         htmlFor="sec-cp-new"
         required
-        hint="至少 6 个字符，不能使用 nodelux"
+        hint="至少 8 个字符"
         error={i.newPassword}
       >
         <PasswordInput
@@ -2968,6 +2943,15 @@ function ChangePasswordForm({ initialContext = null, standalone = false, onCance
           }}
         />
       </FormField>
+      {!L && a?.mcpCredentials > 0 ? (
+        <Checkbox
+          checked={revokeMcp}
+          disabled={m}
+          onChange={setRevokeMcp}
+          label="同时收回远程 MCP 授权"
+          description="改密码不影响已连接的 AI 客户端；怀疑密码泄露时请勾选，之后要重新授权"
+        />
+      ) : null}
       <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
         {onCancel && !L ? (
           <Button disabled={m} onClick={onCancel}>
@@ -3176,6 +3160,7 @@ function McpCredentialRow({
   toolGroupRows,
   onRevokeRequest,
   onToolGroupsUpdated,
+  requestReauth,
 }) {
   const { confirm, dialog } = useConfirm();
   const [y, f] = useState(false);
@@ -3238,13 +3223,19 @@ function McpCredentialRow({
   const I = async (N, q) => {
     T(true);
     try {
-      const $ = await runWithToast(() => setMcpToolGroups(kind, id, N), {
-        action: "更新工具权限",
-        method: "PUT",
-        successMessage: `「${title}」${q}`,
-      });
-      if ($.ok) {
-        onToolGroupsUpdated($.value.toolGroups);
+      const $ = await runWithToast(
+        () =>
+          runWithReauthCancel(requestReauth, "放宽工具权限前需要再次验证身份", () =>
+            setMcpToolGroups(kind, id, N),
+          ),
+        {
+          action: "更新工具权限",
+          method: "PUT",
+        },
+      );
+      if ($.ok && !$.value.cancelled) {
+        n_2(`「${title}」${q}`, "success");
+        onToolGroupsUpdated($.value.value.toolGroups);
       }
     } finally {
       T(false);
@@ -3467,22 +3458,24 @@ function McpDrawer({ open, onClose, requestReauth, onUpdated }) {
     try {
       const _ = await runWithToast(
         () =>
-          saveMcpSettings({
-            enabled: d,
-          }),
+          runWithReauthCancel(requestReauth, "启用远程 MCP 前需要再次验证身份", () =>
+            saveMcpSettings({
+              enabled: d,
+            }),
+          ),
         {
           action: d ? "启用远程 MCP" : "停用远程 MCP",
           method: "PUT",
-          successMessage: d ? "远程 MCP 已启用" : "远程 MCP 已停用",
         },
       );
-      if (_.ok) {
-        W.current = _.value.settings;
+      if (_.ok && !_.value.cancelled) {
+        n_2(d ? "远程 MCP 已启用" : "远程 MCP 已停用", "success");
+        W.current = _.value.value.settings;
         c(
           (U) =>
             U && {
               ...U,
-              settings: _.value.settings,
+              settings: _.value.value.settings,
             },
         );
         if (!d) {
@@ -3571,23 +3564,25 @@ function McpDrawer({ open, onClose, requestReauth, onUpdated }) {
     try {
       const U = await runWithToast(
         () =>
-          saveMcpSettings({
-            toolGroups: {
-              [d.id]: _,
-            },
-          }),
+          runWithReauthCancel(requestReauth, "开启工具权限前需要再次验证身份", () =>
+            saveMcpSettings({
+              toolGroups: {
+                [d.id]: _,
+              },
+            }),
+          ),
         {
           action: "更新默认工具权限",
           method: "PUT",
-          successMessage: `已${_ ? "开启" : "关闭"}「${d.title}」默认权限`,
         },
       );
-      if (U.ok) {
+      if (U.ok && !U.value.cancelled) {
+        n_2(`已${_ ? "开启" : "关闭"}「${d.title}」默认权限`, "success");
         c(
           (Y) =>
             Y && {
               ...Y,
-              settings: U.value.settings,
+              settings: U.value.value.settings,
               toolGroups: Y.toolGroups.map((oe) => {
                 if (oe.id === d.id) {
                   return {
@@ -3759,6 +3754,7 @@ function McpDrawer({ open, onClose, requestReauth, onUpdated }) {
                       <McpCredentialRow
                         kind="oauth-grants"
                         id={d.id}
+                        requestReauth={requestReauth}
                         title={d.clientName || d.clientId || "未知客户端"}
                         suffix="OAuth"
                         meta={idleExpiryText(d.lastUsedAt, d.idleExpiresAt, d.lastIp)}
@@ -3901,6 +3897,7 @@ function McpDrawer({ open, onClose, requestReauth, onUpdated }) {
                         <McpCredentialRow
                           kind="tokens"
                           id={d.id}
+                          requestReauth={requestReauth}
                           title={d.name || "未命名凭据"}
                           suffix={`····${d.token_last4 || d.tokenLast4 || "----"}`}
                           meta={idleExpiryText(d.last_used_at ?? d.lastUsedAt, d.idleExpiresAt, d.lastIp)}
@@ -4408,7 +4405,15 @@ function GithubLoginDrawer({ open, onClose, requestReauth, onUpdated }) {
     await run(
       async () => {
         try {
-          await setPasswordLoginDisabled(S, I);
+          if (
+            (
+              await runWithReauthCancel(requestReauth, action, () =>
+                setPasswordLoginDisabled(S, I),
+              )
+            ).cancelled
+          ) {
+            return;
+          }
           y(false);
           n_2(S ? "已禁用密码登录" : "已启用密码登录", "success");
           await reload();
@@ -4462,16 +4467,16 @@ function GithubLoginDrawer({ open, onClose, requestReauth, onUpdated }) {
     if (S.includes("*")) {
       return n_2("输入完整 Client ID，不要保存掩码值", "error");
     }
-    if (!S || !I) {
-      return n_2("填写 Client ID 和 Client Secret", "error");
+    if (!S || (!I && !B?.secretMasked)) {
+      return n_2(S ? "填写 Client Secret" : "填写完整的 Client ID", "error");
     }
     await run(
       async () => {
-        if (
-          !(await runWithReauthCancel(requestReauth, "修改 GitHub 登录配置", () => saveGithubConfig(S, I)))
-            .cancelled
-        ) {
-          n_2("GitHub OAuth 配置已保存", "success");
+        const N = await runWithReauthCancel(requestReauth, "修改 GitHub 登录配置", () =>
+          saveGithubConfig(S, I),
+        );
+        if (!N.cancelled) {
+          n_2(typeof N.value === "string" ? N.value : "GitHub OAuth 配置已保存", "success");
           await reload();
           await onUpdated();
         }
@@ -5827,35 +5832,21 @@ function CaptchaDrawer({ open, onClose, onUpdated }) {
 }
 const HTTP_HEADER_TOGGLES = [
   {
-    key: "enableHelmet",
-    title: "启用 Helmet 安全响应头",
-    label: "启用 Helmet",
-    envKey: "ENABLE_HELMET",
-    dbKey: "security_enable_helmet",
-    desc: "建议开启（生产环境）",
-  },
-  {
     key: "enableHSTS",
     title: "启用 HSTS（仅 HTTPS）",
     label: "启用 HSTS",
-    envKey: "ENABLE_HSTS",
-    dbKey: "security_enable_hsts",
     desc: "强制浏览器仅使用 HTTPS 访问，仅在反代与证书正确时谨慎开启",
   },
   {
     key: "forceHTTPS",
     title: "强制 HTTPS 重定向",
     label: "强制 HTTPS 重定向",
-    envKey: "FORCE_HTTPS",
-    dbKey: "security_force_https",
     desc: "仅在反向代理与证书配置正确时开启",
   },
   {
     key: "forceSecureCookies",
     title: "强制 Secure Cookie",
     label: "强制 Secure Cookie",
-    envKey: "FORCE_SECURE_COOKIES",
-    dbKey: "security_force_secure_cookies",
     desc: "仅 HTTPS 可用；首次安装或 HTTP 访问时保持关闭",
   },
 ];
@@ -5871,7 +5862,6 @@ function HttpSecurityDrawer({ open, onClose, onUpdated }) {
     "读取 HTTP 安全设置",
   );
   const { busy, run } = useAsyncAction();
-  const [p, x] = useState(null);
   const y = typeof location !== "undefined" && location.protocol === "http:";
   const f = async () => {
     if (!data) {
@@ -5882,14 +5872,9 @@ function HttpSecurityDrawer({ open, onClose, onUpdated }) {
         await run(
           () =>
             saveHttpSettings({
-              enableHelmet: data.enableHelmet,
               enableHSTS: data.enableHSTS,
               forceHTTPS: data.forceHTTPS,
-              ...(data.forceSecureCookiesSource !== "env"
-                ? {
-                    forceSecureCookies: data.forceSecureCookies,
-                  }
-                : {}),
+              forceSecureCookies: data.forceSecureCookies,
             }),
           {
             action: "保存 HTTP 安全设置",
@@ -5905,111 +5890,67 @@ function HttpSecurityDrawer({ open, onClose, onUpdated }) {
     }
   };
   const i = !!(data && a.current && HTTP_HEADER_TOGGLES.some((m) => data[m.key] !== a.current[m.key]));
-  const T = p?.key === "forceSecureCookies" && data?.forceSecureCookiesSource === "env";
   return (
-    <>
-      <Drawer
-        open={open}
-        title="HTTPS 与安全响应头"
-        size="normal"
-        busy={busy}
-        dirty={i}
-        onClose={onClose}
-        footer={({ requestClose }) => (
-          <>
-            <Button disabled={busy} onClick={requestClose}>
-              关闭
-            </Button>
-            <Button variant="primary" disabled={busy || !data} loading={busy} onClick={() => void f()}>
-              保存
-            </Button>
-          </>
-        )}
-      >
-        {loading ? (
-          <CA_1 count={4} />
-        ) : data ? (
-          <div className="admin-form-stack">
-            {y ? (
-              <Banner tone="warning">当前为 HTTP 访问，开启强制 HTTPS 或 Secure Cookie 将导致无法登录</Banner>
-            ) : null}
-            <div className="flex flex-col min-w-0">
-              {HTTP_HEADER_TOGGLES.map((m) => {
-                const g = m.key === "forceSecureCookies" && data.forceSecureCookiesSource === "env";
-                return (
-                  <SettingRow
-                    title={m.title}
-                    description={g ? "由环境变量 FORCE_SECURE_COOKIES 控制" : m.desc}
-                    control={
-                      <div className="admin-inline-row">
-                        <Button variant="ghost" size="sm" onClick={() => x(m)}>
-                          查看键/ENV
-                        </Button>
-                        <Switch
-                          label={m.label}
-                          checked={data[m.key]}
-                          disabled={g}
-                          onChange={(w) =>
-                            setData({
-                              ...data,
-                              [m.key]: w,
-                            })
-                          }
-                        />
-                      </div>
+    <Drawer
+      open={open}
+      title="HTTPS 与安全响应头"
+      size="normal"
+      busy={busy}
+      dirty={i}
+      onClose={onClose}
+      footer={({ requestClose }) => (
+        <>
+          <Button disabled={busy} onClick={requestClose}>
+            关闭
+          </Button>
+          <Button variant="primary" disabled={busy || !data} loading={busy} onClick={() => void f()}>
+            保存
+          </Button>
+        </>
+      )}
+    >
+      {loading ? (
+        <CA_1 count={3} />
+      ) : data ? (
+        <div className="admin-form-stack">
+          {y ? (
+            <Banner tone="warning">当前为 HTTP 访问，开启强制 HTTPS 或 Secure Cookie 将导致无法登录</Banner>
+          ) : null}
+          <div className="flex flex-col min-w-0">
+            {HTTP_HEADER_TOGGLES.map((m) => (
+              <SettingRow
+                title={m.title}
+                description={m.desc}
+                control={
+                  <Switch
+                    label={m.label}
+                    checked={data[m.key]}
+                    onChange={(w) =>
+                      setData({
+                        ...data,
+                        [m.key]: w,
+                      })
                     }
-                    key={m.key}
                   />
-                );
-              })}
-            </div>
+                }
+                key={m.key}
+              />
+            ))}
           </div>
-        ) : (
-          <EmptyState
-            kind="error"
-            title="HTTP 安全设置加载失败"
-            reason={error || undefined}
-            action={{
-              label: "重试",
-              onClick: () => void reload(),
-            }}
-            size="compact"
-          />
-        )}
-      </Drawer>
-      {p ? (
-        <D_2
-          title="配置项说明"
-          description={p.title}
-          onClose={() => x(null)}
-          footer={<Button onClick={() => x(null)}>关闭</Button>}
-        >
-          <div className="admin-form-stack">
-            <div className="admin-inline-row">
-              <span className="admin-setting-row-desc">当前来源</span>
-              <Badge tone={T ? "warning" : "neutral"}>{T ? "环境变量" : "数据库"}</Badge>
-            </div>
-            <FormField label="环境变量（ENV）" htmlFor="sec-http-help-env">
-              <div className="flex items-center gap-2 min-w-0">
-                <Input id="sec-http-help-env" mono readOnly value={p.envKey} />
-                <CopyButton text={p.envKey} successMessage="环境变量名已复制" />
-              </div>
-            </FormField>
-            <FormField label="数据库键名（DB）" htmlFor="sec-http-help-db">
-              <div className="flex items-center gap-2 min-w-0">
-                <Input id="sec-http-help-db" mono readOnly value={p.dbKey} />
-                <CopyButton text={p.dbKey} successMessage="数据库键名已复制" />
-              </div>
-            </FormField>
-            <Banner tone={T ? "warning" : "info"}>
-              {T
-                ? "当前由环境变量控制，页面不可修改，变更需更新环境变量并重启服务。"
-                : "当前由数据库保存，也可通过对应环境变量覆盖。"}
-            </Banner>
-          </div>
-        </D_2>
-      ) : null}
-    </>
+        </div>
+      ) : (
+        <EmptyState
+          kind="error"
+          title="HTTP 安全设置加载失败"
+          reason={error || undefined}
+          action={{
+            label: "重试",
+            onClick: () => void reload(),
+          }}
+          size="compact"
+        />
+      )}
+    </Drawer>
   );
 }
 const DOMAIN_SPLIT_ACTIONS = [
@@ -6394,32 +6335,12 @@ function CspDrawer({ open, onClose }) {
   );
 }
 function SshEncryptionDrawer({ open, onClose }) {
-  const { confirm, dialog } = useConfirm();
-  const { busy, run } = useAsyncAction();
   const [r, c] = useState(null);
-  const [u, b] = useState(null);
-  const [k, p] = useState("");
-  const [x, y] = useState("");
-  const [f, i] = useState(null);
   const [T, m] = useState(false);
-  const g = () =>
-    Array.from(
-      new Set(
-        k
-          .split(",")
-          .map((S) => S.trim())
-          .filter(Boolean),
-      ),
-    );
-  const w = useCallback(async (S = []) => {
+  const w = useCallback(async () => {
     m(true);
     try {
-      const I = await fetchSshEncryptionStatus(S);
-      c(I);
-      if (!I.oldHostnamesApplied?.length) {
-        const N = I.stats?.withoutUndecryptablePrivateKey || I.stats || {};
-        b((N.broken || 0) + (I.stats?.dataParseError || 0));
-      }
+      c(await fetchSshEncryptionStatus());
     } catch (error) {
       n_2(
         d_1(error, "读取 SSH 加密状态", {
@@ -6437,215 +6358,56 @@ function SshEncryptionDrawer({ open, onClose }) {
       w();
     }
   }, [open, w]);
-  const L = r?.stats?.withoutUndecryptablePrivateKey || r?.stats || {};
-  const z = (L.legacy || 0) + (L.plain || 0);
-  const B = (L.broken || 0) + (r?.stats?.dataParseError || 0);
-  const M = r?.stats?.privateKey?.broken || 0;
-  const V = r?.stats?.withSsh ?? (L.stable || 0) + z + B + M;
-  const J = r?.oldHostnamesApplied || [];
-  const H = J.length > 0 && u !== null ? Math.max(0, u - B) : 0;
-  const ee =
-    V === 0
-      ? "无需管理的 SSH 密文"
-      : `已稳定 ${L.stable || 0} / 待轮转 ${z} / 异常 ${B}${M > 0 ? ` / 私钥无法解密 ${M}` : ""}`;
-  const W = async () => {
-    const S = g();
-    const I = await run(() => previewSshRotation(S), {
-      action: "预览轮转影响",
-    });
-    if (I.ok) {
-      i({
-        title: "预览",
-        data: I.value,
-      });
-      const N = Number(I.value.stats?.errors) || 0;
-      n_2(N > 0 ? `预览完成，发现 ${N} 个失败项` : "预览完成", N > 0 ? "warning" : "success");
-      await w(S);
-    }
-  };
-  const X = async () => {
-    if (!x.trim()) {
-      return n_2("填写已存在的数据库备份文件路径后再执行轮转", "warning");
-    }
-    if (
-      !(await confirm({
-        title: "轮转 SSH 加密密钥？",
-        message:
-          "将把较旧加密或未加密的 SSH 密码、口令和私钥重新加密为稳定密钥。有失败项时不写入任何记录，写入失败会自动回滚。填写的备份文件仅用于确认已备份，不会被自动用于恢复，请确认备份可用。",
-        confirmLabel: "轮转",
-        tone: "danger",
-      }))
-    ) {
-      return;
-    }
-    const I = await run(() => rotateSshKey(g(), x.trim()), {
-      action: "轮转 SSH 加密密钥",
-    });
-    if (I.ok) {
-      i({
-        title: "轮转",
-        data: I.value,
-      });
-      const N = Number(I.value.stats?.errors) || 0;
-      const q = Number(I.value.stats?.changed) || 0;
-      if (N > 0) {
-        n_2(
-          q === 0 ? `轮转未写入（含 ${N} 个失败项，请查看明细）` : `轮转完成（含 ${N} 个失败项，请查看明细）`,
-          "warning",
-        );
-      } else {
-        n_2("SSH 凭据密钥轮转完成", "success");
-      }
-      await w();
-    }
-  };
-  const F = (f?.data.details || []).filter(
-    (S) => S.status === "error" || S.status === "not-written" || !!S.warning,
-  );
-  const G = f?.data.stats?.privateKeyUndecryptable || 0;
-  const ne = f?.data.stats?.notWritten || 0;
+  const total = r?.stats?.withSsh || 0;
+  const broken = r?.stats?.broken || 0;
   return (
-    <>
-      <Drawer open={open} title="SSH 凭据加密" size="normal" busy={busy} onClose={onClose}>
-        {T && !r ? (
-          <CA_1 count={3} />
-        ) : r ? (
-          <div className="admin-form-stack">
-            <div className="sec-surface-box">
-              <KeyValueGrid
-                items={[
-                  {
-                    key: "host",
-                    label: "当前主机名",
-                    value: r.hostname || "—",
-                    mono: true,
-                  },
-                  {
-                    key: "src",
-                    label: "密钥来源",
-                    value: (
-                      <Badge
-                        tone={
-                          r.keySource === "env" || r.keySource === "db" || r.keySource === "file"
-                            ? "success"
-                            : "warning"
-                        }
-                      >
-                        {r.keySource === "env"
-                          ? "环境变量"
-                          : r.keySource === "db"
-                            ? "数据库"
-                            : r.keySource === "file"
-                              ? "密钥文件"
-                              : "未生成"}
-                      </Badge>
-                    ),
-                  },
-                  {
-                    key: "fp",
-                    label: "密钥指纹",
-                    value: r.keyFingerprint || "—",
-                    mono: true,
-                  },
-                  {
-                    key: "dist",
-                    label: "密文分布",
-                    value: ee,
-                  },
-                ]}
-              />
-            </div>
-            {M > 0 ? (
-              <Banner tone="warning">
-                {"另有 "}
-                {M}
-                {" 台服务器保存的 SSH 私钥无法解密，轮转也无法恢复，需到对应服务器的编辑页重新填写私钥。"}
-              </Banner>
-            ) : null}
-            {J.length > 0 && u !== null ? (
-              <Banner tone={H > 0 ? "success" : "warning"}>
-                {H > 0
-                  ? `填入的主机名已恢复 ${H} 条凭据，可在备份后执行轮转。`
-                  : "填入的主机名未能恢复更多凭据，检查主机名是否准确。"}
-              </Banner>
-            ) : null}
-            {z > 0 || B > 0 ? (
-              <>
-                {B > 0 || J.length > 0 ? (
-                  <FormField
-                    label="迁移前主机名（英文逗号分隔）"
-                    htmlFor="sec-ssh-old-hosts"
-                    hint="填入后预览可恢复旧主机名加密的密文"
-                  >
-                    <Input id="sec-ssh-old-hosts" mono value={k} onChange={(S) => p(S.target.value)} />
-                  </FormField>
-                ) : null}
-                <FormField
-                  label="数据库备份文件路径"
-                  htmlFor="sec-ssh-backup"
-                  required
-                  hint="轮转前须先手动备份数据库并填写绝对路径"
-                >
-                  <Input
-                    id="sec-ssh-backup"
-                    mono
-                    placeholder="/absolute/path/to/backup.db"
-                    value={x}
-                    onChange={(S) => y(S.target.value)}
-                  />
-                </FormField>
-                <div className="flex flex-wrap items-center justify-end gap-2">
-                  <Button disabled={busy} onClick={() => void W()}>
-                    预览影响
-                  </Button>
-                  <Button variant="primary" loading={busy} onClick={() => void X()}>
-                    轮转到稳定密钥
-                  </Button>
-                </div>
-              </>
-            ) : V === 0 ? (
-              <Banner tone="info">当前没有需要管理的 SSH 密文</Banner>
-            ) : (
-              <Banner tone="success">
-                {M > 0
-                  ? "其余可解密 SSH 凭据均已使用稳定密钥，无需轮转"
-                  : "当前全部 SSH 凭据均已使用稳定密钥，无需轮转"}
-              </Banner>
-            )}
-            {f ? (
-              <div className="sec-surface-box">
-                <div className="admin-setting-row-title">
-                  {f.title}
-                  {"结果：变更 "}
-                  {f.data.stats?.changed || 0}
-                  {" 条，无需变更"} {f.data.stats?.unchanged || 0}
-                  {" 条，失败 "}
-                  {f.data.stats?.errors || 0}
-                  {" 条"}
-                  {ne > 0 ? `，未写入 ${ne} 条` : ""}
-                </div>
-                {G > 0 ? (
-                  <div className="admin-setting-row-desc text-theme-warning">
-                    {G}
-                    {" 台私钥无法解密，需到服务器编辑页重新填写"}
-                  </div>
-                ) : null}
-                {F.length > 0 ? (
-                  <div className="flex flex-col gap-1 min-w-0">
-                    {F.map((S, I) => (
-                      <div className="admin-setting-row-desc" key={`${S.sid || S.name || I}`}>
-                        {S.name || S.sid || `#${I + 1}`}：{S.message || S.warning || S.status}
-                      </div>
-                    ))}
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
+    <Drawer open={open} title="SSH 凭据加密" size="normal" onClose={onClose}>
+      {T && !r ? (
+        <CA_1 count={3} />
+      ) : r ? (
+        <div className="admin-form-stack">
+          <div className="sec-surface-box">
+            <KeyValueGrid
+              items={[
+                {
+                  key: "alg",
+                  label: "加密方式",
+                  value: r.algorithm || "—",
+                  mono: true,
+                },
+                {
+                  key: "src",
+                  label: "密钥文件",
+                  value:
+                    r.keySource === "file" ? r.keyFile : <Badge tone="warning">读不到密钥文件</Badge>,
+                  mono: true,
+                },
+                {
+                  key: "fp",
+                  label: "密钥指纹",
+                  value: r.keyFingerprint || "—",
+                  mono: true,
+                },
+                {
+                  key: "dist",
+                  label: "已保存的凭据",
+                  value: `共 ${total} 台${broken > 0 ? `，${broken} 台解不开` : ""}`,
+                },
+              ]}
+            />
           </div>
-        ) : null}
-      </Drawer>
-      {dialog}
-    </>
+          {broken > 0 ? (
+            <Banner tone="warning">
+              {`有 ${broken} 台服务器的 SSH 凭据解不开（多半是密钥文件换过），到这些服务器的编辑页重新填写`}
+            </Banner>
+          ) : (
+            <Banner tone={total > 0 ? "success" : "info"}>
+              {total > 0 ? "SSH 凭据都已加密保存，能正常使用" : "还没有保存 SSH 凭据"}
+            </Banner>
+          )}
+        </div>
+      ) : null}
+    </Drawer>
   );
 }
 function RevokeAllDrawer({ open, onClose, onDone }) {
@@ -7819,7 +7581,7 @@ const SECURITY_ENTRIES = [
     drawer: "http-security",
     icon: "lock-access",
     title: "HTTPS 与安全响应头",
-    desc: "Helmet、HSTS、强制 HTTPS 与 Secure Cookie",
+    desc: "HSTS、强制 HTTPS 与 Secure Cookie",
     actionLabel: "配置",
   },
   {
@@ -7840,7 +7602,7 @@ const SECURITY_ENTRIES = [
     drawer: "ssh-encryption",
     icon: "lock",
     title: "SSH 凭据加密",
-    desc: "查看密文状态并轮转至稳定密钥",
+    desc: "查看保存的 SSH 密码和私钥是否都能正常使用",
     actionLabel: "查看",
   },
 ];
@@ -7870,7 +7632,6 @@ function SecuritySettingsPage({ route }) {
   const i = y && isPasswordContext(y) ? y : (f?.passwordContext ?? null);
   const [T, m] = useState(() => ({
     stats: f?.stats ?? null,
-    health: f?.health ?? null,
     secondFactor: f?.secondFactor ?? null,
     accessControl: f?.accessControl ?? null,
     sessions: f?.sessions ?? [],
@@ -7976,9 +7737,8 @@ function SecuritySettingsPage({ route }) {
         M(true);
       }
       try {
-        const [j, ae, Ae, tt, qe, gt, on, ln, cn, dn, un, wt] = await Promise.allSettled([
+        const [j, Ae, tt, qe, gt, on, ln, cn, dn, un, wt] = await Promise.allSettled([
           fetchSecurityStats(),
-          fetchSecurityHealth(),
           fetchSecondFactor(),
           fetchAccessControl(),
           fetchSessions(),
@@ -7995,11 +7755,6 @@ function SecuritySettingsPage({ route }) {
           ...(j.status === "fulfilled"
             ? {
                 stats: j.value,
-              }
-            : {}),
-          ...(ae.status === "fulfilled"
-            ? {
-                health: ae.value,
               }
             : {}),
           ...(Ae.status === "fulfilled"
@@ -8107,7 +7862,6 @@ function SecuritySettingsPage({ route }) {
             m((ae) => ({
               ...ae,
               stats: j.stats ?? ae.stats,
-              health: j.health ?? ae.health,
               secondFactor: j.secondFactor ?? ae.secondFactor,
               accessControl: j.accessControl ?? ae.accessControl,
               sessions: j.sessions ?? ae.sessions,
@@ -8259,7 +8013,6 @@ function SecuritySettingsPage({ route }) {
   };
   const {
     stats,
-    health,
     secondFactor,
     accessControl,
     sessions,
@@ -8414,11 +8167,6 @@ function SecuritySettingsPage({ route }) {
       },
     );
   };
-  const it = !!(
-    health?.checks?.jwtSecret?.exists &&
-    health?.checks?.jwtSecret?.secure &&
-    (health?.checks?.jwtSecret?.length ?? 0) >= 32
-  );
   const et = accessControl?.mode ?? "public";
   const Et = stats?.securityScore ?? 0;
   const checked = !!(loginPathConfig?.allowRandomize ?? loginPathStatus?.randomizeEnabled);
@@ -8599,10 +8347,6 @@ function SecuritySettingsPage({ route }) {
                 ) : (
                   <>
                     <div className={`admin-inline-row${sn ? " ds-value-emerge" : ""}`}>
-                      <Badge tone={it ? "success" : "warning"} dot>
-                        {"JWT "}
-                        {it ? "正常" : "待检查"}
-                      </Badge>
                       <Badge tone={githubConfigured ? "success" : "neutral"} dot>
                         {"GitHub OAuth "}
                         {githubConfigured ? "已配置" : "未配置"}

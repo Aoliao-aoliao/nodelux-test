@@ -37,6 +37,14 @@ R=$(PS "(Get-Acl '$BASE').Access | % { \$_.IdentityReference.Value }; (Get-Acl '
 check "程序目录、程序、配置都只许 SYSTEM 和管理员访问" '[[ $R == *SYSTEM* && $R == *Administrators* && $R != *Users* && $R != *Everyone* ]]' "$R"
 check "别人提前放进目录的文件已清掉" '[[ $(PS "Test-Path \"$BASE\\version.dll\"") == False ]]' ""
 
+echo "== 1.5 重装没装成，不影响原来的探针"
+P0=$(apid); head -c 300000 $D/old.exe > $D/bad.exe; R=$(inst $D/bad.exe)
+check "安装包没下完整：停在试运行，正在跑的探针没停过" '[[ $R == *运行不了* && -n $P0 && $(apid) == $P0 ]]' "$P0 $(apid) $R"
+R=$(NODELUX_INSTALL_SCOPE=System NODELUX_AGENT_FILE=$(cygpath -w $D/old.exe) PS "irm '$B/nodelux/install-nodelux-agent.ps1' | iex; Install-NodeluxAgent -RegistrationKey 'nlx_expired' -ServerUrl '$B' -Mode 'active-report'")
+check "安装授权无效：没装成，原来的探针重新跑起来" '[[ $R == *注册失败* && $R == *已把原来的探针重新启动* && $(PS "Test-Path \"$BASE\\nodelux-agent.new.exe\"") == False ]] && waitnew "$P0" && waitver 0.3.4' "$R"
+R=$(PS "irm '$B/nodelux/install-nodelux-agent.ps1' | iex; Install-NodeluxAgent -RegistrationKey 'x' -ServerUrl '$B' -Mode 'active-report'")
+check "已有系统级探针：装到当前用户下会被拦下" '[[ $R == *已经装了系统级探针* && $(PS "Test-Path \"\$env:LOCALAPPDATA\\Nodelux\"") == False ]]' "$R"
+
 echo "== 2 在线升级"
 R=$(post -X POST $B/admin/servers/$(sid)/probe-upgrade); check "0.3.4 不下发在线升级，提示重新安装" '[[ $R == *REINSTALL_REQUIRED* && $R == *重新运行一次* ]]' "$R"
 check "探针仍然在线" 'sleep 5; [[ $(ver) == 0.3.4 && -n $(apid) ]]' "$(ver)"

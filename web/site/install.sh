@@ -30,6 +30,7 @@ WATCHTOWER=""
 PURGE=0
 YES=0
 AUTO=0
+DIRSET=0
 
 red()   { printf '\033[31m%s\033[0m\n' "$*"; }
 green() { printf '\033[32m%s\033[0m\n' "$*"; }
@@ -48,7 +49,7 @@ for a in "$@"; do
     --image-tag=*)   ARG_TAG="${a#*=}" ;;
     --keep-version)  KEEP=1 ;;
     --port=*)        PORT="${a#*=}" ;;
-    --install-dir=*) DIR="${a#*=}" ;;
+    --install-dir=*) DIR="${a#*=}"; DIRSET=1 ;;
     --license-key=*) ;;  # 已全部免费，不再需要许可证；兼容老命令
     --update)        MODE=update ;;
     --uninstall)     MODE=uninstall ;;
@@ -59,6 +60,7 @@ for a in "$@"; do
     --enable-watchtower)  WATCHTOWER=1 ;;
     --disable-watchtower) WATCHTOWER=0 ;;
     --auto)          AUTO=1 ;;
+    --force)         ;;  # 重新运行安装本来就会保留数据；兼容文档里的写法
     -h|--help)       sed -n '2,18p' "$0" 2>/dev/null || info "参数说明见：$SITE/install.sh"; exit 0 ;;
     *) die "不认识的参数：$a" ;;
   esac
@@ -91,20 +93,31 @@ DSN="$(basename "$DS")"
 [ "$DSN" = nlx ] || info "提示：nlx 命令已被别的程序占用，管理命令改叫 $DSN（用法同 nlx）"
 TIMER=/etc/systemd/system/nodelux-update
 
-# 已用 nlx 装过：没指定目录时沿用原来的安装目录
-if [ ! -f "$COMPOSE_FILE" ] && [ -f "$DS" ]; then
-  OLD="$(sed -n 's/^DIR="\(.*\)"$/\1/p' "$DS" | head -1)"
-  if [ -n "$OLD" ] && [ -f "$OLD/docker-compose.yml" ]; then DIR="$OLD"; COMPOSE_FILE="$DIR/docker-compose.yml"; CONF="$DIR/.nodelux.env"; fi
+# 已用 nlx 装过：没指定目录时沿用原来的安装目录；指定了别的目录就停下，免得改到原来那一套
+OLD=""
+if [ -f "$DS" ]; then OLD="$(sed -n 's/^DIR="\(.*\)"$/\1/p' "$DS" | head -1)"; fi
+if [ ! -f "$COMPOSE_FILE" ] && [ -n "$OLD" ] && [ -f "$OLD/docker-compose.yml" ]; then
+  [ "$DIRSET" = 0 ] || die "同一台机器只能装一套，已经装在 $OLD 了（去掉 --install-dir 就是操作那一套）。想换目录：先运行 $DSN uninstall（数据保留），把 $OLD 移到 $DIR，再重新运行"
+  DIR="$OLD"; COMPOSE_FILE="$DIR/docker-compose.yml"; CONF="$DIR/.nodelux.env"
+fi
+for f in compose.yaml compose.yml docker-compose.yaml docker-compose.yml; do
+  [ ! -f "$DIR/$f" ] || grep -qiE "(image|container_name):.*nodelux" "$DIR/$f" || die "$DIR 里有别的项目的 $f，没有动它。请用 --install-dir 指定别的目录"
+done
+if [ -f /etc/systemd/system/nodelux.service ] && grep -q nodelux-panel /etc/systemd/system/nodelux.service; then
+  [ "$MODE" = uninstall ] || die "这台机器已用直装版安装（systemd 服务 nodelux）。升级直装版：curl -fsSL $SITE/install-native.sh | bash -s -- --update"
+  [ -f "$COMPOSE_FILE" ] || die "这台机器装的是直装版（systemd 服务 nodelux）。卸载直装版：curl -fsSL $SITE/install-native.sh | bash -s -- --uninstall"
 fi
 
 dc() { docker compose -p "$NAME" --project-directory "$DIR" "$@"; }
 
 if [ "$MODE" = uninstall ]; then
+  [ -f "$COMPOSE_FILE" ] || [ "$OLD" = "$DIR" ] || die "没有在 $DIR 找到面板；装在别的目录时用 --install-dir 指定"
   if [ -f "$COMPOSE_FILE" ] && command -v docker >/dev/null 2>&1; then
     dc down --remove-orphans >/dev/null 2>&1 || true
   fi
   systemctl disable --now nodelux-update.timer >/dev/null 2>&1 || true
-  rm -f "$DS" "$TIMER.service" "$TIMER.timer"
+  grep -q "管理命令（直装版" "$DS" 2>/dev/null || rm -f "$DS"
+  rm -f "$TIMER.service" "$TIMER.timer"
   systemctl daemon-reload >/dev/null 2>&1 || true
   if [ "$PURGE" = 1 ]; then
     if [ "$YES" != 1 ]; then
@@ -121,9 +134,6 @@ if [ "$MODE" = uninstall ]; then
   fi
   exit 0
 fi
-
-[ -f /etc/systemd/system/nodelux.service ] && grep -q nodelux-panel /etc/systemd/system/nodelux.service && \
-  die "这台机器已用直装版安装（systemd 服务 nodelux）。升级直装版：curl -fsSL $SITE/install-native.sh | bash -s -- --update"
 
 case "$(uname -m)" in
   x86_64|amd64)  ARCH=amd64 ;;
@@ -209,13 +219,19 @@ if ! docker image inspect "$REPO:$VER" >/dev/null 2>&1; then
 fi
 
 # ---------- 配置 ----------
+if [ "$MODE" = update ] && ! grep -q "由 Nodelux 安装脚本生成" "$COMPOSE_FILE"; then
+  cp -p "$COMPOSE_FILE" "$COMPOSE_FILE.bak"
+  info "原来的 docker-compose.yml 不是安装脚本生成的，已另存为 $COMPOSE_FILE.bak"
+fi
 # 升级时留一份原来的配置：新版本起不来就换回去
 if [ "$MODE" = update ] && [ -n "$CUR" ]; then
   cp -p "$COMPOSE_FILE" "$COMPOSE_FILE.prev"
   if [ -f "$CONF" ]; then cp -p "$CONF" "$CONF.prev"; fi
 fi
 mkdir -p "$DIR/data"
-chown 10001:10001 "$DIR/data"
+chown 10001:10001 "$DIR/data" || true
+# 从直装版换过来、从别处拷过来的数据不属于容器用户，容器里打不开：连里面的文件一起改
+[ -z "$(find "$DIR/data" -maxdepth 1 -type f ! -user 10001 2>/dev/null)" ] || chown -Rh 10001:10001 "$DIR/data" || true
 chmod 700 "$DIR/data"
 BIND="127.0.0.1:"
 [ "$IPACCESS" = 1 ] && BIND=""
@@ -253,13 +269,13 @@ SAVED_WATCHTOWER=$WATCHTOWER
 EOF
 
 # nlx 管理命令
-cat > "$DS" <<EOF
+cat > "$DS.new" <<EOF
 #!/usr/bin/env bash
 # Nodelux 管理命令（Docker 版，安装脚本生成）
 DIR="$DIR"
 SITE="$SITE"
 EOF
-cat >> "$DS" <<'EOF'
+cat >> "$DS.new" <<'EOF'
 set -u
 ME="$(basename "$0")"
 dc() { docker compose -p nodelux --project-directory "$DIR" "$@"; }
@@ -306,7 +322,7 @@ H
   ;;
 esac
 EOF
-chmod 755 "$DS"
+chmod 755 "$DS.new"; mv -f "$DS.new" "$DS"   # 换名，不直接覆盖：运行 nlx update 时它自己还在执行
 
 # 自动更新（镜像从官网下载，用 systemd 定时器每天检查一次）
 if [ "$WATCHTOWER" = 1 ]; then
@@ -334,7 +350,8 @@ else
 fi
 
 # ---------- 启动 ----------
-dc up -d --remove-orphans >/dev/null 2>&1 || { dc up -d --remove-orphans; die "启动失败"; }
+UP=1
+dc up -d --remove-orphans >/dev/null 2>&1 || dc up -d --remove-orphans || UP=0   # 失败时再跑一次，把原因显示出来
 # 升级后第一次启动会先备份数据库，库大时要多等一会儿
 healthy() {
   local i n
@@ -347,17 +364,19 @@ healthy() {
   return 1
 }
 WAIT=60; [ "$MODE" = update ] && WAIT=300
-if ! healthy "$PORT" "$WAIT"; then
+if [ "$UP" = 0 ] || ! healthy "$PORT" "$WAIT"; then
   red "面板没有正常启动，最近日志："; dc logs --tail 30 || true
-  if [ -f "$COMPOSE_FILE.prev" ] && [ "$CUR" != "$VER" ]; then
+  if [ -f "$COMPOSE_FILE.prev" ]; then
     mv -f "$COMPOSE_FILE.prev" "$COMPOSE_FILE"
     if [ -f "$CONF.prev" ]; then mv -f "$CONF.prev" "$CONF"; fi
-    dc up -d --remove-orphans >/dev/null 2>&1 || true
-    OLDPORT="$(sed -n 's/^SAVED_PORT=//p' "$CONF" 2>/dev/null | head -1)"
-    healthy "${OLDPORT:-$PORT}" 60 && die "没有升级到 $VER，已换回原来的 $CUR。按上面的日志处理后再运行 nlx update"
-    die "换回 $CUR 后面板仍没有响应，用 nlx logs 查看日志"
+    OLDPORT="$(sed -n 's/^SAVED_PORT=//p' "$CONF" 2>/dev/null | head -1 || true)"
+    if [ "$CUR" = "$VER" ]; then WHAT="新设置没有生效"; WAS="原来的设置"; else WHAT="没有升级到 $VER"; WAS="原来的 $CUR"; fi
+    if dc up -d --remove-orphans >/dev/null 2>&1 && healthy "${OLDPORT:-$PORT}" 60; then
+      die "${WHAT}，已换回${WAS}。按上面的提示处理后再试一次"
+    fi
+    die "${WHAT}，换回${WAS}后面板仍没有响应，用 $DSN logs 查看日志"
   fi
-  exit 1
+  die "没有启动成功，按上面的提示处理后重新运行一次"
 fi
 rm -f "$COMPOSE_FILE.prev" "$CONF.prev"
 # 清掉旧版本镜像
@@ -365,9 +384,14 @@ rm -f "$COMPOSE_FILE.prev" "$CONF.prev"
 
 if [ "$MODE" = update ]; then
   if [ "$CUR" = "$VER" ]; then green "设置已生效，版本 $VER，数据保留。"; else green "已升级到 $VER，数据保留。"; fi
-  exit 0
+  # 还没设过管理员密码（第一次没装成、改好后重跑的）：照样给出访问地址和登录码
+  case "$AUTO:$(dc exec -T "$NAME" /app/entrypoint.sh rescue status < /dev/null 2>/dev/null || true)" in
+    0:*管理员密码：未设置*) ;;
+    *) exit 0 ;;
+  esac
+else
+  green "安装完成（$VER）"
 fi
-green "安装完成（$VER）"
 if [ "$IPACCESS" = 1 ]; then
   IP="$(curl -fs -m 5 https://api.ipify.org 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}')"
   info "访问地址：http://${IP:-服务器IP}:$PORT   （记得在防火墙 / 安全组放行 TCP $PORT）"

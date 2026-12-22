@@ -5,8 +5,8 @@
 #   升级：curl -fsSL __SITE__/install-native.sh | bash -s -- --update
 #   卸载：curl -fsSL __SITE__/install-native.sh | bash -s -- --uninstall   （数据保留，彻底删除需手动 rm -rf 安装目录）
 # 参数：
-#   --port=端口            面板端口，默认 5555
-#   --ip                   允许直接用 IP:端口 访问（不加则只监听本机，需配合 Nginx / Caddy 反向代理绑定域名）
+#   --port=端口            面板端口，默认 5555（已经装过的，写了 --port、--ip 才改）
+#   --ip / --no-ip         允许 / 禁止直接用 IP:端口 访问（默认只监听本机，需配合 Nginx / Caddy 反向代理绑定域名）
 #   --install-dir=目录      安装目录，默认 /opt/nodelux
 #   --image-tag=stable|dev  版本通道，默认 stable
 #   --update / --uninstall
@@ -19,7 +19,9 @@ TAG=stable
 PORT=5555
 DIR=/opt/nodelux
 MODE=install
-IPACCESS=0
+IPACCESS=""
+ARG_PORT=""
+DIRSET=0
 WATCHTOWER=0
 
 red()   { printf '\033[31m%s\033[0m\n' "$*"; }
@@ -30,12 +32,14 @@ die()   { red "错误：$*"; exit 1; }
 for a in "$@"; do
   case "$a" in
     --image-tag=*)   TAG="${a#*=}" ;;
-    --port=*)        PORT="${a#*=}" ;;
-    --install-dir=*) DIR="${a#*=}" ;;
+    --port=*)        PORT="${a#*=}"; ARG_PORT="$PORT" ;;
+    --install-dir=*) DIR="${a#*=}"; DIRSET=1 ;;
     --license-key=*) ;;  # 已全部免费，不再需要许可证；兼容老命令
     --update)        MODE=update ;;
     --uninstall)     MODE=uninstall ;;
     --ip)            IPACCESS=1 ;;
+    --no-ip)         IPACCESS=0 ;;
+    --force)         ;;  # 重新运行安装本来就会保留数据；兼容文档里的写法
     --enable-watchtower) WATCHTOWER=1 ;;
     -h|--help)       info "参数说明见：__SITE__/install-native.sh"; exit 0 ;;
     *) die "不认识的参数：$a" ;;
@@ -51,6 +55,26 @@ case "$DIR" in /*) ;; *) die "安装目录要是 / 开头的绝对路径" ;; esa
 case "$DIR" in /|/bin|/boot|/dev|/etc|/home|/lib|/proc|/root|/sbin|/sys|/usr|/var) die "不能装到系统目录 $DIR" ;; esac
 case "$TAG" in stable|dev|[0-9]*) ;; *) die "版本通道只能是 stable、dev 或具体版本号" ;; esac
 UNIT=/etc/systemd/system/$SERVICE.service
+
+# 已经装过（服务存在且程序还在）：沿用原来的安装目录和端口设置，按升级处理
+if [ -f "$UNIT" ]; then
+  OLD="$(sed -n 's#^ExecStart=\(.*\)/nodelux-panel .*#\1#p' "$UNIT" | head -1)"
+  if [ -n "$OLD" ] && [ -x "$OLD/nodelux-panel" ]; then
+    [ "$DIRSET" = 0 ] || [ "${DIR%/}" = "$OLD" ] || die "同一台机器只能装一套，已经装在 $OLD 了（去掉 --install-dir 就是操作那一套）"
+    [ "$MODE" = install ] && info "检测到已经安装在 $OLD，按升级处理（数据和设置保留）。"
+    [ "$MODE" = uninstall ] || MODE=update
+    DIR="$OLD"
+  fi
+fi
+
+# 装的是 Docker 版：停下，免得两套抢同一个端口和 nlx 命令
+if [ "$MODE" != uninstall ] && [ ! -f "$UNIT" ]; then
+  for f in /usr/local/bin/nlx /usr/local/bin/nodelux /usr/local/bin/nodelux-ctl; do
+    grep -q "管理命令（Docker 版" "$f" 2>/dev/null || continue
+    OLD="$(sed -n 's/^DIR="\(.*\)"$/\1/p' "$f" | head -1)"
+    [ ! -f "$OLD/docker-compose.yml" ] || die "这台机器已用 Docker 版安装（$OLD）。升级运行 $(basename "$f") update；想换成直装版，先运行 $(basename "$f") uninstall（数据保留）"
+  done
+fi
 
 if [ "$MODE" = uninstall ]; then
   systemctl disable --now "$SERVICE" >/dev/null 2>&1 || true
@@ -79,16 +103,8 @@ if ! ldconfig -p 2>/dev/null | grep -q 'libatomic\.so\.1'; then
   fi
 fi
 
-# 已经装过（服务存在且程序还在）：沿用原来的安装目录和端口设置，按升级处理
-if [ -f "$UNIT" ]; then
-  OLD="$(sed -n 's#^ExecStart=\(.*\)/nodelux-panel .*#\1#p' "$UNIT" | head -1)"
-  if [ -n "$OLD" ] && [ -x "$OLD/nodelux-panel" ]; then
-    [ "$MODE" = install ] && info "检测到已经安装在 $OLD，按升级处理（数据和设置保留）。"
-    MODE=update
-    DIR="$OLD"
-  fi
-fi
 [ "$MODE" = update ] && [ ! -x "$DIR/nodelux-panel" ] && die "没有在 $DIR 找到已安装的面板，去掉 --update 重新安装"
+[ -f "$UNIT" ] || MODE=install   # 卸载过、程序还在：重新装上服务
 
 VER="$TAG"
 case "$TAG" in stable|dev)
@@ -97,40 +113,67 @@ case "$TAG" in stable|dev)
 esac
 case "$VER" in *[!0-9A-Za-z.-]*) die "版本号异常：$VER" ;; esac
 FILE="nodelux-$VER-linux-$ARCH.tar.gz"
-TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
-info "下载 $VER（$ARCH）…"
-curl -fSL --progress-bar -o "$TMP/$FILE" "$SITE/releases/$VER/$FILE" || die "下载失败"
-curl -fsSL -o "$TMP/$FILE.sha256" "$SITE/releases/$VER/$FILE.sha256" || die "下载校验文件失败"
-( cd "$TMP" && echo "$(cut -d' ' -f1 "$FILE.sha256")  $FILE" | sha256sum -c --quiet - ) || die "文件校验不通过，可能下载不完整，请重试"
-tar xzf "$TMP/$FILE" -C "$TMP"
-[ -x "$TMP/nodelux-panel" ] || die "安装包内容不对"
-
+# 在安装目录里下载、解压，备份也先做好，最后才停面板替换：磁盘不够、下载不完整都不影响正在跑的面板
 mkdir -p "$DIR/data/agents"
 chmod 700 "$DIR/data"
-systemctl stop "$SERVICE" >/dev/null 2>&1 || true
-# 升级时留一份原来的程序：新版本起不来就换回去
-PREV="$DIR/.prev"; rm -rf "$PREV"
+PREV="$DIR/.prev"; rm -rf "$PREV" "$DIR"/.new.*
+TMP="$(mktemp -d "$DIR/.new.XXXXXX")"
+SWAP=0
+back() { # 换回原来的程序和服务设置，重新启动
+  SWAP=0
+  systemctl stop "$SERVICE" >/dev/null 2>&1 || true
+  mv -f "$PREV/nodelux-panel" "$DIR/nodelux-panel" || true
+  mv -f "$PREV"/agents/* "$DIR/data/agents/" 2>/dev/null || true
+  if [ -f "$PREV/unit" ]; then cp -f "$PREV/unit" "$UNIT" || true; fi
+  rm -rf "$PREV"
+  systemctl daemon-reload || true
+  systemctl reset-failed "$SERVICE" >/dev/null 2>&1 || true
+  systemctl restart "$SERVICE" || true
+}
+trap 'if [ "$SWAP" = 1 ]; then red "中途出错，换回原来的版本"; back; fi; rm -rf "$TMP"' EXIT
+info "下载 $VER（$ARCH）…"
+curl -fSL --progress-bar -o "$TMP/$FILE" "$SITE/releases/$VER/$FILE" || die "下载失败（网络不通，或者磁盘空间不足）"
+curl -fsSL -o "$TMP/$FILE.sha256" "$SITE/releases/$VER/$FILE.sha256" || die "下载校验文件失败"
+( cd "$TMP" && echo "$(cut -d' ' -f1 "$FILE.sha256")  $FILE" | sha256sum -c --quiet - ) || die "文件校验不通过，可能下载不完整，请重试"
+tar xzf "$TMP/$FILE" -C "$TMP" || die "解压失败，可能是磁盘空间不足"
+[ -x "$TMP/nodelux-panel" ] || die "安装包内容不对"
+rm -f "$TMP/$FILE"
+chown -R 0:0 "$TMP"; chmod 755 "$TMP/nodelux-panel"
+
+# 监听地址：升级时写了 --ip / --no-ip / --port 才改，没写的沿用原来的
+LISTEN=""
+if [ "$MODE" = update ] && [ -n "$IPACCESS$ARG_PORT" ]; then
+  L="$(sed -n 's#^ExecStart=.*--listen \([^ ]*\) .*#\1#p' "$UNIT" | head -1)"
+  [ -n "$L" ] || die "$UNIT 里没有找到 --listen，请手动改监听地址"
+  H="${L%:*}"
+  case "$IPACCESS" in 1) H="" ;; 0) H=127.0.0.1 ;; esac
+  LISTEN="$H:${ARG_PORT:-${L##*:}}"
+fi
+
+# 升级时留一份原来的程序（改监听地址时连服务文件一起）：新版本起不来就换回去
 if [ "$MODE" = update ]; then
   mkdir -p "$PREV"
-  cp -p "$DIR/nodelux-panel" "$PREV/nodelux-panel"
-  cp -rp "$DIR/data/agents" "$PREV/agents"
+  { cp -p "$DIR/nodelux-panel" "$PREV/nodelux-panel" && cp -rp "$DIR/data/agents" "$PREV/agents" && { [ -z "$LISTEN" ] || cp -p "$UNIT" "$PREV/unit"; }; } || \
+    { rm -rf "$PREV"; die "备份原来的程序失败，可能是磁盘空间不足。面板没有改动，还在运行"; }
+  SWAP=1
 fi
-install -m755 "$TMP/nodelux-panel" "$DIR/nodelux-panel"
-cp -f "$TMP"/agents/* "$DIR/data/agents/" 2>/dev/null || true
+systemctl stop "$SERVICE" >/dev/null 2>&1 || true
+mv -f "$TMP/nodelux-panel" "$DIR/nodelux-panel"
+mv -f "$TMP"/agents/* "$DIR/data/agents/" 2>/dev/null || true
+if [ -n "$LISTEN" ]; then sed -i "s#^\(ExecStart=.*--listen \)[^ ]*#\1$LISTEN#" "$UNIT"; fi
 ln -sf "$DIR/nodelux-panel" /usr/local/bin/nodelux
 
 # nlx 管理命令（跟 Docker 版同名同用法；nlx 被别的程序占用就不装，用 nodelux 命令代替）
 NLX=/usr/local/bin/nlx
 if [ ! -e "$NLX" ] || grep -q "Nodelux 管理命令" "$NLX" 2>/dev/null; then
-  cat > "$NLX" <<EOF
+  cat > "$NLX.new" <<EOF
 #!/usr/bin/env bash
 # Nodelux 管理命令（直装版，安装脚本生成）
 DIR="$DIR"
 SERVICE="$SERVICE"
 SITE="__SITE__"
 EOF
-  cat >> "$NLX" <<'EOF'
+  cat >> "$NLX.new" <<'EOF'
 set -u
 P="$DIR/nodelux-panel"; D="$DIR/data"
 case "${1:-help}" in
@@ -140,6 +183,14 @@ case "${1:-help}" in
   login)   "$P" login --data "$D" ;;
   reset-password) T="$(mktemp)"; curl -fsSL "$SITE/scripts/reset-password.sh" -o "$T" && bash "$T" --install-dir "$DIR"; R=$?; rm -f "$T"; exit $R ;;
   reset-admin) "$P" reset-admin --data "$D" ;;
+  ip)      U="/etc/systemd/system/$SERVICE.service"; L="$(sed -n 's#^ExecStart=.*--listen \([^ ]*\) .*#\1#p' "$U" | head -1)"
+           [ -n "$L" ] || { echo "没有在 $U 里找到监听地址"; exit 1; }
+           case "${2:-}" in
+             on)  H="" ;;
+             off) H=127.0.0.1 ;;
+             *)   case "$L" in 127.*) echo "IP 访问：只允许本机（nlx ip on 打开）" ;; *) echo "IP 访问：已允许（端口 ${L##*:}）" ;; esac; exit 0 ;;
+           esac
+           sed -i "s#^\(ExecStart=.*--listen \)[^ ]*#\1$H:${L##*:}#" "$U" && systemctl daemon-reload && systemctl restart "$SERVICE" && echo "设置已生效" ;;
   update)  shift; curl -fsSL "$SITE/install-native.sh" | bash -s -- --update "$@" ;;
   uninstall) curl -fsSL "$SITE/install-native.sh" | bash -s -- --uninstall ;;
   *) cat <<H
@@ -149,13 +200,14 @@ case "${1:-help}" in
   login               生成首次登录码
   reset-password      救援：重置密码 / 恢复 /login / 关闭 2FA / 查看状态
   reset-admin         清空管理员密码和 2FA，回到首次登录（再用 nlx login 取登录码）
+  ip [on|off]         允许 / 禁止用 IP:端口 直接访问
   update              升级
   uninstall           卸载（保留数据）
 H
   ;;
 esac
 EOF
-  chmod 755 "$NLX"
+  chmod 755 "$NLX.new"; mv -f "$NLX.new" "$NLX"   # 换名，不直接覆盖：运行 nlx update 时它自己还在执行
 fi
 
 if [ "$MODE" = install ]; then
@@ -179,7 +231,8 @@ systemctl daemon-reload
 systemctl enable "$SERVICE" >/dev/null 2>&1
 systemctl restart "$SERVICE"
 
-P="$(sed -n 's#^ExecStart=.*--listen [^ ]*:\([0-9]*\) .*#\1#p' "$UNIT" | head -1)"
+port() { sed -n 's#^ExecStart=.*--listen [^ ]*:\([0-9]*\) .*#\1#p' "$UNIT" | head -1; }
+P="$(port)"
 # 升级后第一次启动会先备份数据库，库大时要多等一会儿
 healthy() {
   local i n
@@ -194,31 +247,33 @@ healthy() {
 WAIT=30; [ "$MODE" = update ] && WAIT=300
 if ! healthy "$WAIT"; then
   red "面板没有正常启动，最近日志："; journalctl -u "$SERVICE" -n 20 --no-pager || true
-  if [ -x "$PREV/nodelux-panel" ]; then
-    systemctl stop "$SERVICE" >/dev/null 2>&1 || true
-    install -m755 "$PREV/nodelux-panel" "$DIR/nodelux-panel"
-    cp -f "$PREV"/agents/* "$DIR/data/agents/" 2>/dev/null || true
-    rm -rf "$PREV"
-    systemctl reset-failed "$SERVICE" >/dev/null 2>&1 || true
-    systemctl restart "$SERVICE"
+  if [ "$SWAP" = 1 ]; then
+    back; P="$(port)"
     healthy 60 && die "没有升级到 $VER，已换回原来的版本。按上面的日志处理后再运行 nlx update"
     die "换回原来的版本后面板仍没有响应，用 nlx logs 查看日志"
   fi
-  exit 1
+  die "没有启动成功，按上面的日志处理后重新运行一次"
 fi
+SWAP=0
 rm -rf "$PREV"
 [ "$WATCHTOWER" = 1 ] && info "提示：--enable-watchtower 只对 Docker 版有用；直装版升级请执行：curl -fsSL __SITE__/install-native.sh | bash -s -- --update"
 
 if [ "$MODE" = update ]; then
   green "已升级到 $VER，数据保留。"
-  exit 0
+  [ -z "$LISTEN" ] || info "监听地址已改为 $LISTEN"
+  # 还没设过管理员密码（第一次没装成、改好后重跑的）：照样给出访问地址和登录码
+  case "$("$DIR/nodelux-panel" rescue --data "$DIR/data" status </dev/null 2>/dev/null || true)" in
+    *管理员密码：未设置*) ;;
+    *) exit 0 ;;
+  esac
+else
+  green "安装完成（$VER）"
 fi
-green "安装完成（$VER）"
 if grep -q -- "--listen :$P " "$UNIT"; then
   IP="$(curl -fs -m 5 https://api.ipify.org 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}')"
   info "访问地址：http://${IP:-服务器IP}:$P   （记得在防火墙 / 安全组放行 TCP $P）"
 else
-  info "面板只监听本机 127.0.0.1:$P，请用 Nginx / Caddy 反向代理到这个地址并绑定域名；想直接用 IP 访问，加 --ip 重新安装。"
+  info "面板只监听本机 127.0.0.1:$P，请用 Nginx / Caddy 反向代理到这个地址并绑定域名；想直接用 IP 访问，运行 nlx ip on（或加 --ip 重新运行安装命令）。"
 fi
 info ""
 "$DIR/nodelux-panel" login --data "$DIR/data" || true

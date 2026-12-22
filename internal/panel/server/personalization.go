@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -139,11 +140,11 @@ func checkPers(v any, path string) string {
 			return "内容包含不允许的地址"
 		}
 		if strings.HasSuffix(path, "publicUserCustomCss.css") {
-			if len(x) > 64<<10 {
-				return "自定义 CSS 不能超过 64 KB"
+			if len(x) > 128<<10 {
+				return "自定义 CSS 不能超过 128 KB"
 			}
-			if strings.Contains(x, "<") || strings.Contains(l, "expression(") {
-				return "自定义 CSS 不能包含 < 或 expression()"
+			if strings.Contains(l, "</style") || strings.Contains(l, "<script") || strings.Contains(l, "expression(") {
+				return "自定义 CSS 里有不允许的内容（</style、<script 或 expression）"
 			}
 		} else if len(x) > 4096 {
 			return "单项内容过长"
@@ -321,7 +322,7 @@ func (s *Server) mediaRoutes(m *http.ServeMux, a func(string, http.HandlerFunc))
 				continue
 			}
 			out = append(out, map[string]any{"name": e.Name(), "type": mediaExt[strings.ToLower(filepath.Ext(e.Name()))],
-				"size": info.Size(), "mtime": info.ModTime().UTC().Format(time.RFC3339), "mtimeMs": info.ModTime().UnixMilli(), "url": "/media/" + e.Name(), "blocked": false})
+				"size": info.Size(), "mtime": info.ModTime().UTC().Format(time.RFC3339), "mtimeMs": info.ModTime().UnixMilli(), "url": "/media/" + url.PathEscape(e.Name()), "blocked": false})
 		}
 		sort.Slice(out, func(i, j int) bool { return out[i]["mtimeMs"].(int64) > out[j]["mtimeMs"].(int64) })
 		return out
@@ -360,6 +361,10 @@ func (s *Server) mediaRoutes(m *http.ServeMux, a func(string, http.HandlerFunc))
 			return
 		}
 		dst := filepath.Join(s.mediaDir(), name)
+		if _, err := os.Lstat(dst); err == nil { // 覆盖后访客浏览器还会用一天的旧图，不如换个名字
+			fail(w, 409, "FILE_EXISTS", "已有同名文件「"+name+"」，请换个文件名，或先删除旧文件")
+			return
+		}
 		tmp, err := os.CreateTemp(s.mediaDir(), ".up-*")
 		if err != nil {
 			fail(w, 500, "SAVE_FAILED", "保存失败")
@@ -394,7 +399,8 @@ func (s *Server) mediaRoutes(m *http.ServeMux, a func(string, http.HandlerFunc))
 	// 个性化
 	a("GET /api/admin/personalization", func(w http.ResponseWriter, r *http.Request) {
 		meta := s.persMeta()
-		meta["settings"] = s.personalization()
+		set := s.personalization()
+		meta["settings"] = set
 		meta["siteName"] = s.site().Name
 		meta["adminMenu"] = s.adminMenu()
 		// 前台导航「大屏」一项：按大屏主题实际是否开启显示（之前模板里写死未开启）
@@ -404,6 +410,8 @@ func (s *Server) mediaRoutes(m *http.ServeMux, a func(string, http.HandlerFunc))
 				sc = map[string]any{"enabled": true, "label": "Orbit 值守大屏"}
 			}
 			nm["showcase"] = sc
+			nm["websshEnabled"] = !s.misc().WebSSHOff
+			s.addPluginMenus(nm, set)
 		}
 		okMsg(w, "ok", meta)
 	})
@@ -478,12 +486,141 @@ func (s *Server) saveMediaSettings(b map[string]any) string {
 	return ""
 }
 
-// adminMenu 后台菜单（与 admin-bootstrap 同一份）。
-func (s *Server) adminMenu() any {
-	if m, okM := clone(s.bootAdmin)["menu"]; okM {
-		return m
+// pluginMenu 已启用插件想放进后台左侧菜单的页面；默认不显示，要在「后台菜单」里打开。
+type pluginMenu struct{ ID, Plugin, Name, Title, Icon, Path, Group, After string }
+
+func (s *Server) pluginMenus() []pluginMenu {
+	var out []pluginMenu
+	p := s.plugins()
+	for _, r := range p.list() {
+		p.mu.Lock()
+		m, on := r.m, r.Enabled
+		p.mu.Unlock()
+		if m == nil || !on {
+			continue
+		}
+		for _, pg := range m.Contributes.Pages {
+			var at struct{ Group, After string }
+			if json.Unmarshal(pg.Menu, &at) != nil {
+				continue
+			}
+			switch at.Group {
+			case "core", "tools", "servers", "monitor", "notification":
+			default:
+				at.Group = "tools"
+			}
+			out = append(out, pluginMenu{"plugin:" + r.ID + ":" + pg.ID, r.ID, m.Name, pg.Title, gnIcon(pg.Icon),
+				"/admin/plugins/" + r.ID + "/pages/" + pg.ID, at.Group, at.After})
+		}
 	}
-	return []any{}
+	return out
+}
+
+// menuOrder 后台菜单每一组里的顺序；没排过的插件页面放到它声明的位置。
+func menuOrder(nav map[string]any, plugs []pluginMenu) map[string][]string {
+	out := map[string][]string{}
+	for g, ids := range mm(nav["order"]) {
+		out[g] = strs(ids)
+	}
+	for _, p := range plugs {
+		l := out[p.Group]
+		if slices.Contains(l, p.ID) {
+			continue
+		}
+		i := slices.Index(l, p.After) + 1
+		if i == 0 {
+			i = len(l)
+		}
+		out[p.Group] = slices.Insert(l, i, p.ID)
+	}
+	return out
+}
+
+// adminMenu 后台左侧菜单：按「个性化 → 后台菜单」的隐藏和顺序生成，加上设为显示的插件页面。
+func (s *Server) adminMenu() []any {
+	nav := mm(mm(s.personalization()["navigation"])["admin"])
+	plugs := s.pluginMenus()
+	order := menuOrder(nav, plugs)
+	hidden, shown := strs(nav["hidden"]), strs(nav["shown"])
+	if s.misc().WebSSHOff {
+		hidden = append(hidden, "ssh-scripts")
+	}
+	id := func(x any) string { return fmtStr(mm(x)["id"]) }
+	arrange := func(group string, items []any) []any {
+		for _, p := range plugs {
+			if p.Group == group && slices.Contains(shown, p.ID) {
+				items = append(items, map[string]any{"id": p.ID, "path": p.Path, "icon": p.Icon, "text": p.Title, "fixed": false, "badge": nil})
+			}
+		}
+		items = slices.DeleteFunc(items, func(x any) bool { return mm(x)["fixed"] != true && slices.Contains(hidden, id(x)) })
+		rank := func(x any) int { // 固定的在最前，没排过的在最后
+			if mm(x)["fixed"] == true {
+				return -1
+			}
+			if i := slices.Index(order[group], id(x)); i >= 0 {
+				return i
+			}
+			return len(order[group])
+		}
+		slices.SortStableFunc(items, func(a, b any) int { return rank(a) - rank(b) })
+		return items
+	}
+	menu, _ := mm(clone(s.bootAdmin)["admin"])["menu"].([]any)
+	out := []any{}
+	for _, x := range menu {
+		sec := mm(x)
+		items, _ := sec["items"].([]any)
+		for _, it := range items {
+			if kids, _ := mm(it)["children"].([]any); len(kids) > 0 {
+				mm(it)["children"] = arrange(id(it), kids)
+			}
+		}
+		if items = arrange(id(sec), items); len(items) > 0 {
+			sec["items"] = items
+			out = append(out, sec)
+		}
+	}
+	return out
+}
+
+// addPluginMenus 「后台菜单」设置里列出插件页面；顺序里也要有它们，设置页才显示得出来。
+func (s *Server) addPluginMenus(model, settings map[string]any) {
+	plugs := s.pluginMenus()
+	if len(plugs) == 0 {
+		return
+	}
+	put := func(group string, list any, where string) any {
+		out, _ := list.([]any)
+		for _, p := range plugs {
+			if p.Group == group {
+				out = append(out, map[string]any{"id": p.ID, "text": p.Title, "fixed": false, "defaultHidden": true, "plugin": p.Plugin, "pluginName": p.Name, "location": where, "feature": nil})
+			}
+		}
+		return out
+	}
+	secs, _ := model["admin"].([]any)
+	for _, x := range secs {
+		sec := mm(x)
+		items, _ := sec["items"].([]any)
+		for _, it := range items {
+			if mm(it)["children"] != nil {
+				mm(it)["children"] = put(fmtStr(mm(it)["id"]), mm(it)["children"], fmtStr(sec["section"])+" › "+fmtStr(mm(it)["text"]))
+			}
+		}
+		sec["items"] = put(fmtStr(sec["id"]), items, fmtStr(sec["section"]))
+	}
+	nav := sub(sub(settings, "navigation"), "admin")
+	nav["order"] = menuOrder(nav, plugs)
+}
+
+// customCSS 个性化里的自定义 CSS，只给前台用；on 是开关。
+func (s *Server) customCSS() (css string, on bool) {
+	c := mm(s.personalization()["publicUserCustomCss"])
+	css, _ = c["css"].(string)
+	if strings.TrimSpace(css) == "" {
+		css = ""
+	}
+	return css, c["enabled"] == true
 }
 
 // applyBootTheme 前台启动配置里的主题（默认主题、壁纸、玻璃、配色）跟随当前个性化设置，
@@ -605,6 +742,11 @@ func (s *Server) applyBootHome(home, site map[string]any, admin bool) {
 		}
 	}
 	if v, ok := fw["customLinks"].([]any); ok {
+		for _, x := range v {
+			if l, okL := x.(map[string]any); okL {
+				l["icon"] = footerIcon(fmtStr(l["iconKey"]))
+			}
+		}
 		ft["customLinks"] = v
 	}
 	if v, ok := fw["customText"].(string); ok {
@@ -614,6 +756,19 @@ func (s *Server) applyBootHome(home, site map[string]any, admin bool) {
 		site["logoUrl"] = lg
 		site["iconUrl"] = lg
 	}
+}
+
+var camelRe = regexp.MustCompile(`([a-z])([A-Z])`)
+
+// footerIcon 后台存的图标名换成前台图标库的写法，例如 brandGithub → brand-github。
+func footerIcon(k string) string {
+	switch k {
+	case "info", "alert":
+		return k + "-circle"
+	case "warning":
+		return "alert-triangle"
+	}
+	return strings.ToLower(camelRe.ReplaceAllString(k, "$1-$2"))
 }
 
 // applyBootStat 节点详情页标签（#ds-bootstrap 的 stat 与 site.navigation.nodeInfoAllowed），按后台「导航」设置：
@@ -656,6 +811,9 @@ func (s *Server) applyBootStat(b, site map[string]any, admin bool) {
 		}
 		tm, _ := node["tools"].(map[string]any)
 		for _, id := range tOrder {
+			if id == "terminal" && s.misc().WebSSHOff { // 总开关关了，终端入口不显示
+				continue
+			}
 			if on, okT := tm[id].(bool); !okT || on {
 				tools = append(tools, id)
 			}

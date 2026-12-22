@@ -93,6 +93,7 @@ func main() {
 		}
 	}
 	st, err := store.Open(*dataDir)
+	restored := err == nil && rollback != nil
 	if err != nil && rollback != nil {
 		log.Error("恢复的数据库无法打开，换回原数据库", "err", err, "source", "system")
 		if rerr := rollback("新数据库无法打开"); rerr == nil {
@@ -113,17 +114,25 @@ func main() {
 			log.Error("数据库恢复失败，继续使用原数据库", "err", rerr, "source", "system")
 		} else if rid != "" {
 			log.Info("已把备份导入 PostgreSQL", "restoreId", rid, "source", "system")
+			restored = true
 		}
+	}
+	if restored {
+		_ = st.DeleteAllSessions() // 备份里的登录会话不能跟着复活，恢复后重新登录
 	}
 
 	switch cmd {
 	case "login":
+		if server.HasPassword(st) { // 设过密码以后，登录页不收登录码
+			fmt.Printf("已经设过管理员密码，打开 %s 用密码登录。\n忘记密码：一键安装的执行 nlx reset-password；自己用 Docker 部署的，先在容器里执行 reset-admin，再执行 login 取登录码。\n", loginPath(st))
+			return
+		}
 		code, err := server.NewFirstLoginCode(st)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "生成登录码失败:", err)
 			os.Exit(1)
 		}
-		fmt.Printf("首次登录码：%s（30 分钟内有效）\n打开 /login 输入登录码，然后设置管理员密码。\n", code)
+		fmt.Printf("首次登录码：%s（30 分钟内有效）\n打开 %s 输入登录码，然后设置管理员密码。\n", code, loginPath(st))
 		return
 	case "reset-admin":
 		if err := server.ResetAdmin(st); err != nil {
@@ -145,7 +154,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "已生成 %d 台演示节点\n", len(nodes))
 		return
 	case "rescue":
-		// nodelux-panel rescue status | set-password | login-path-off | disable-2fa（救援脚本调用）
+		// nodelux-panel rescue status | set-password | login-path-off | disable-2fa | https-off（救援脚本调用）
 		switch fs.Arg(0) {
 		case "status":
 			fmt.Print(server.RescueStatus(st))
@@ -164,19 +173,29 @@ func main() {
 				fmt.Println("已重置管理员密码，密码登录已启用")
 			}
 		case "login-path-off":
-			if err := server.RescueLoginPathOff(st); err != nil {
+			split, err := server.RescueLoginPathOff(st)
+			if err != nil {
 				fmt.Fprintln(os.Stderr, "恢复失败:", err)
 				os.Exit(1)
 			}
 			fmt.Println("已关闭随机入口，登录地址恢复为 /login，密码登录已启用")
+			if split {
+				fmt.Println("前后台域名分离也关掉了，几秒后用前台域名或 IP 都能打开后台")
+			}
 		case "disable-2fa":
 			if err := server.RescueDisable2FA(st); err != nil {
 				fmt.Fprintln(os.Stderr, "关闭失败:", err)
 				os.Exit(1)
 			}
 			fmt.Println("已关闭全部两步验证，清空已记住的浏览器，备用码全部作废")
+		case "https-off":
+			if err := server.RescueHTTPSOff(st); err != nil {
+				fmt.Fprintln(os.Stderr, "关闭失败:", err)
+				os.Exit(1)
+			}
+			fmt.Println("已关闭强制 HTTPS 和强制 Secure Cookie，几秒后可以用 http 地址打开后台")
 		default:
-			fmt.Fprintln(os.Stderr, "用法：nodelux-panel rescue status|set-password|login-path-off|disable-2fa")
+			fmt.Fprintln(os.Stderr, "用法：nodelux-panel rescue status|set-password|login-path-off|disable-2fa|https-off")
 			os.Exit(2)
 		}
 		return
@@ -279,4 +298,12 @@ func main() {
 	case <-plugins:
 	case <-time.After(8 * time.Second):
 	}
+}
+
+// loginPath 现在的登录地址：开了动态登录入口时，/login 打不开
+func loginPath(st *store.Store) string {
+	if e := server.GetLoginEntry(st); e.Enabled && e.Path != "" {
+		return e.Path
+	}
+	return "/login"
 }

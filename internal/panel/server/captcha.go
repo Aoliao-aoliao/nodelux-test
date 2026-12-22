@@ -14,7 +14,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"html"
 	"io"
 	"io/fs"
@@ -128,6 +127,7 @@ func (s *Server) captchaHTML() string {
 
 type capChal struct {
 	c, s, d int
+	ip      string
 	exp     time.Time
 }
 
@@ -141,32 +141,22 @@ func newCapStore() *capStore {
 	return &capStore{chals: map[string]capChal{}, toks: map[string]time.Time{}}
 }
 
-func (cs *capStore) gc(now time.Time) {
-	for k, v := range cs.chals {
-		if now.After(v.exp) {
-			delete(cs.chals, k)
-		}
-	}
+func (cs *capStore) issue(ip string, c captchaConf) map[string]any {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	now := time.Now()
 	for k, v := range cs.toks {
 		if now.After(v) {
 			delete(cs.toks, k)
 		}
 	}
-}
-
-func (cs *capStore) issue(c captchaConf) (map[string]any, error) {
-	cs.mu.Lock()
-	defer cs.mu.Unlock()
-	now := time.Now()
-	cs.gc(now)
-	if len(cs.chals) > 20000 {
-		return nil, errors.New("too many pending challenges")
-	}
+	ip = limitKey(ip)
+	evictOldest(cs.chals, ip, 50, 20000, func(v capChal) (string, time.Time) { return v.ip, v.exp })
 	tok := randHex(25)
 	exp := now.Add(time.Duration(c.CapExpiresMs) * time.Millisecond)
-	cs.chals[tok] = capChal{c: c.CapCount, s: c.CapSize, d: c.CapDiff, exp: exp}
+	cs.chals[tok] = capChal{c: c.CapCount, s: c.CapSize, d: c.CapDiff, ip: ip, exp: exp}
 	return map[string]any{"challenge": map[string]any{"c": c.CapCount, "s": c.CapSize, "d": c.CapDiff},
-		"token": tok, "expires": exp.UnixMilli()}, nil
+		"token": tok, "expires": exp.UnixMilli()}
 }
 
 func (cs *capStore) redeem(tok string, sol []json.Number, ttl time.Duration) (string, int64, bool) {
@@ -312,12 +302,7 @@ func (s *Server) captchaRoutes(m *http.ServeMux, a func(string, http.HandlerFunc
 			c := conf(r)
 			switch r.PathValue("act") {
 			case "challenge":
-				out, err := cs.issue(c)
-				if err != nil {
-					writeJSON(w, 503, map[string]any{"error": "服务繁忙，请稍后再试"})
-					return
-				}
-				writeJSON(w, 200, out)
+				writeJSON(w, 200, cs.issue(clientIP(r), c))
 			case "redeem":
 				var b struct {
 					Token     string        `json:"token"`

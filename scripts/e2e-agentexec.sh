@@ -101,6 +101,10 @@ sleep 1
 check "超时后节点上不留下进程" '! pgrep -f "sleep 30" >/dev/null' "$(pgrep -af 'sleep 30')"
 T=$(runscript "大输出" 'head -c 300000 /dev/zero | tr "\0" a' 20)
 check "输出超过 64KB 截断" '[[ $T == *truncated\":\ true* ]]' "${T:0:200}"
+T=$(runscript "读标准输入" $'cat > /dev/null\nread x\necho after-stdin' 20)
+check "读标准输入的命令不会吃掉后面的脚本" '[[ $T == *after-stdin* ]]' "$T"
+T=$(runscript "后台进程" 'sleep 20 & echo bg-ok' 20)
+check "留了后台进程照样算成功" '[[ $T == *bg-ok* && $T == *exitCode\":\ 0[,}]* ]]' "$T"
 
 echo "== 5 节点上关掉后，面板下发也不执行（探针自己把关）"
 python3 - $D/agent.json <<'PYEOF'

@@ -19,6 +19,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"nodelux/internal/panel/store"
 )
 
 const (
@@ -64,8 +66,18 @@ type oauthCode struct {
 	exp                           time.Time
 }
 
+// oauthPair 发给客户端的一对令牌。
+type oauthPair struct {
+	access, refresh string
+	exp             time.Time // 访问令牌到期时间
+}
+
+// oauthRetryTTL 刚换掉的刷新令牌还能重试多久：客户端开两个窗口同时刷新，或没收到回复又重试时，给回同一对新令牌，不当成泄露。
+const oauthRetryTTL = time.Minute
+
 var (
 	oauthMu    sync.Mutex // 读改写 oauthData 串行
+	oauthRetry = map[string]oauthPair{} // 刚换掉的刷新令牌哈希 → 换给它的新令牌
 	oauthCodes = map[string]oauthCode{}
 	oauthRegs  = map[string][]time.Time{} // IP → 最近注册时间（限流）
 )
@@ -164,6 +176,22 @@ func (s *Server) oauthGrantsView(c mcpSettings) []any {
 			"lastUsedAt": used, "lastIp": g.LastIP, "idleExpiresAt": exp, "toolGroups": tg, "newNetwork": s.mcpNewNetwork("oauth:"+g.ID, g.LastIP)})
 	}
 	return out
+}
+
+// mcpRevokeAll 作废全部 MCP Token、浏览器授权和还没兑换的授权码，正在执行的命令一起取消。
+func (s *Server) mcpRevokeAll() bool {
+	mcpTokMu.Lock()
+	done := s.store.SetSetting(settingMCPTokens, []mcpToken{}) == nil
+	mcpTokMu.Unlock()
+	oauthMu.Lock()
+	clear(oauthCodes)
+	clear(oauthRetry)
+	d := s.oauthLoad()
+	d.Grants = nil
+	done = s.oauthSave(d) == nil && done
+	oauthMu.Unlock()
+	mcpCancelCred("")
+	return done
 }
 
 // newGrantTokens 生成一对新令牌（只存哈希）
@@ -329,8 +357,31 @@ func (s *Server) oauthRoutes(m *http.ServeMux, a func(string, http.HandlerFunc))
 <style>body{font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:#0b0d12;color:#e5e7eb;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0}
 .c{background:#151922;border:1px solid #262c3a;border-radius:14px;padding:28px;max-width:440px;width:calc(100%% - 40px)}h1{font-size:19px;margin:0 0 14px}p,li{font-size:14px;line-height:1.7;color:#aab1c0}
 .n{color:#fff;font-weight:600}.h{font-family:monospace;color:#8fb4ff;word-break:break-all}ul{padding-left:18px}.b{display:flex;gap:10px;margin-top:20px}
-button{flex:1;padding:10px;border-radius:8px;border:1px solid #333b4d;background:#1d2330;color:#e5e7eb;font-size:14px;cursor:pointer}button.p{background:#2563eb;border-color:#2563eb;color:#fff}</style></head><body><div class="c">%s</div></body></html>`,
+button{flex:1;padding:10px;border-radius:8px;border:1px solid #333b4d;background:#1d2330;color:#e5e7eb;font-size:14px;cursor:pointer}button.p{background:#2563eb;border-color:#2563eb;color:#fff;order:1}
+label{display:block;font-size:14px;margin:16px 0 8px}input[type=password]{width:100%%;box-sizing:border-box;padding:10px;border-radius:8px;border:1px solid #333b4d;background:#0b0d12;color:#fff;font-size:14px}.e{color:#f87171}</style></head><body><div class="c">%s</div></body></html>`,
 			html.EscapeString(s.site().Name), body)
+	}
+	// consent 授权页。最近没验证过身份的，要在这里填密码或动态码才能点允许；errMsg 是上次没通过的原因。
+	consent := func(w http.ResponseWriter, r *http.Request, status int, sess *store.Session, q authzReq, get func(string) string, errMsg string) {
+		ru, _ := url.Parse(q.redirect)
+		hidden := ""
+		for _, k := range []string{"client_id", "redirect_uri", "state", "code_challenge", "code_challenge_method"} {
+			hidden += `<input type="hidden" name="` + k + `" value="` + html.EscapeString(get(k)) + `">`
+		}
+		if errMsg != "" {
+			errMsg = `<p class="e">` + html.EscapeString(errMsg) + `</p>`
+		}
+		if fresh, _ := s.reauthFresh(r); !fresh {
+			hidden += `<label for="secret">确认是你本人：输入管理员密码，或两步验证的 6 位动态码、备用码</label>
+<input id="secret" type="password" name="secret" autocomplete="current-password" required autofocus>` + errMsg
+		}
+		page(w, status, `<h1>授权访问 `+html.EscapeString(s.site().Name)+`</h1>
+<p><span class="n">`+html.EscapeString(q.client.Name)+`</span> 请求通过远程 MCP 访问这个面板。</p>
+<p>授权后它可以（具体范围以「安全访问 → 远程 MCP → 工具权限」为准）：</p><ul><li>查看服务器状态、资源占用、流量、告警记录与分组</li><li>执行命令、读写服务器文件</li><li>修改节点、分组、告警、定时任务、账单与插件（删除节点默认关闭）</li></ul><p><b>授权凭据具备管理员能力，请只连接可信设备。</b>需要密码时 AI 会给你一个「安全输入」链接，密码不会经过 AI。</p>
+<p>授权结果会发回：<span class="h">`+html.EscapeString(ru.Scheme+"://"+ru.Host)+`</span></p>
+<p>可随时在后台「安全设置 → 远程 MCP → 已授权客户端」撤销。</p>
+<form method="post" action="/oauth/authorize">`+hidden+`<input type="hidden" name="csrf" value="`+sess.CSRF+`">
+<div class="b"><button class="p" type="submit" name="decision" value="allow">允许</button><button type="submit" name="decision" value="deny" formnovalidate>拒绝</button></div></form>`)
 	}
 	m.HandleFunc("GET /oauth/authorize", func(w http.ResponseWriter, r *http.Request) {
 		if !s.mcpSettings().Enabled {
@@ -360,18 +411,7 @@ button{flex:1;padding:10px;border-radius:8px;border:1px solid #333b4d;background
 			page(w, 403, `<h1>演示账号不能授权</h1>`)
 			return
 		}
-		ru, _ := url.Parse(q.redirect)
-		hidden := ""
-		for _, k := range []string{"client_id", "redirect_uri", "state", "code_challenge", "code_challenge_method"} {
-			hidden += `<input type="hidden" name="` + k + `" value="` + html.EscapeString(qv.Get(k)) + `">`
-		}
-		page(w, 200, `<h1>授权访问 `+html.EscapeString(s.site().Name)+`</h1>
-<p><span class="n">`+html.EscapeString(q.client.Name)+`</span> 请求通过远程 MCP 访问这个面板。</p>
-<p>授权后它可以（具体范围以「安全访问 → 远程 MCP → 工具权限」为准）：</p><ul><li>查看服务器状态、资源占用、流量、告警记录与分组</li><li>执行命令、读写服务器文件</li><li>修改节点、分组、告警、定时任务、账单与插件（删除节点默认关闭）</li></ul><p><b>授权凭据具备管理员能力，请只连接可信设备。</b>需要密码时 AI 会给你一个「安全输入」链接，密码不会经过 AI。</p>
-<p>授权结果会发回：<span class="h">`+html.EscapeString(ru.Scheme+"://"+ru.Host)+`</span></p>
-<p>可随时在后台「安全设置 → 远程 MCP → 已授权客户端」撤销。</p>
-<form method="post" action="/oauth/authorize">`+hidden+`<input type="hidden" name="csrf" value="`+sess.CSRF+`">
-<div class="b"><button type="submit" name="decision" value="deny">拒绝</button><button class="p" type="submit" name="decision" value="allow">允许</button></div></form>`)
+		consent(w, r, 200, sess, q, qv.Get, "")
 	})
 	m.HandleFunc("POST /oauth/authorize", func(w http.ResponseWriter, r *http.Request) {
 		sess := s.currentSession(r)
@@ -401,6 +441,16 @@ button{flex:1;padding:10px;border-radius:8px;border:1px solid #333b4d;background
 			s.audit(r, "mcp_oauth_denied", map[string]any{"client": q.client.Name})
 			redirectWith(w, r, q, url.Values{"error": {"access_denied"}})
 			return
+		}
+		if fresh, _ := s.reauthFresh(r); !fresh {
+			status, msg := 403, "还没有验证身份，请填写后再点允许"
+			if x := r.PostForm.Get("secret"); x != "" {
+				_, status, _, msg = s.verifyIdentity(r, x)
+			}
+			if status != 0 {
+				consent(w, r, status, sess, q, r.PostForm.Get, msg)
+				return
+			}
 		}
 		code := randHex(32)
 		oauthMu.Lock()
@@ -432,17 +482,22 @@ button{flex:1;padding:10px;border-radius:8px;border:1px solid #333b4d;background
 		f := r.PostForm.Get
 		clientID := f("client_id")
 		now := time.Now()
-		issue := func(g oauthGrant) {
+		reply := func(p oauthPair) {
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("Pragma", "no-cache")
+			writeJSON(w, 200, map[string]any{"access_token": p.access, "token_type": "Bearer", "expires_in": int(p.exp.Sub(now).Seconds()),
+				"refresh_token": p.refresh, "scope": "mcp"})
+		}
+		issue := func(g oauthGrant) {
 			acc, ref := newGrantTokens()
+			p, old := oauthPair{acc, ref, now.Add(oauthAccessTTL)}, g.RefreshHash
 			if g.RefreshHash != "" {
 				g.PrevRefresh = append(g.PrevRefresh, g.RefreshHash)
 				if len(g.PrevRefresh) > 10 {
 					g.PrevRefresh = g.PrevRefresh[len(g.PrevRefresh)-10:]
 				}
 			}
-			g.AccessHash, g.RefreshHash, g.AccessExp = mcpHash(acc), mcpHash(ref), now.Add(oauthAccessTTL).UnixMilli()
+			g.AccessHash, g.RefreshHash, g.AccessExp = mcpHash(acc), mcpHash(ref), p.exp.UnixMilli()
 			g.LastUsedAt, g.LastIP = now.UnixMilli(), clientIP(r)
 			d := s.oauthLoad()
 			found := false
@@ -462,8 +517,15 @@ button{flex:1;padding:10px;border-radius:8px;border:1px solid #333b4d;background
 				oauthErr(w, 500, "server_error", "保存失败")
 				return
 			}
-			writeJSON(w, 200, map[string]any{"access_token": acc, "token_type": "Bearer", "expires_in": int(oauthAccessTTL.Seconds()),
-				"refresh_token": ref, "scope": "mcp"})
+			if old != "" {
+				oauthRetry[old] = p
+				time.AfterFunc(oauthRetryTTL, func() {
+					oauthMu.Lock()
+					delete(oauthRetry, old)
+					oauthMu.Unlock()
+				})
+			}
+			reply(p)
 		}
 		switch f("grant_type") {
 		case "authorization_code":
@@ -502,6 +564,14 @@ button{flex:1;padding:10px;border-radius:8px;border:1px solid #333b4d;background
 					return
 				}
 			}
+			if p, okP := oauthRetry[h]; okP { // 刚换掉的上一个，而且换给它的那对还在用：给回同一对
+				for _, g := range d.Grants {
+					if g.ClientID == clientID && g.RefreshHash == mcpHash(p.refresh) {
+						reply(p)
+						return
+					}
+				}
+			}
 			// 用了已经轮换掉的旧刷新令牌：说明令牌可能被盗用，作废整个授权
 			for i, g := range d.Grants {
 				for _, old := range g.PrevRefresh {
@@ -528,17 +598,29 @@ button{flex:1;padding:10px;border-radius:8px;border:1px solid #333b4d;background
 		h := mcpHash(r.PostForm.Get("token"))
 		oauthMu.Lock()
 		d := s.oauthLoad()
-		var keep []oauthGrant
+		var keep, gone []oauthGrant
 		for _, g := range d.Grants {
 			if g.AccessHash != h && g.RefreshHash != h {
 				keep = append(keep, g)
+			} else {
+				gone = append(gone, g)
 			}
 		}
-		if len(keep) != len(d.Grants) {
+		var err error
+		if len(gone) > 0 {
 			d.Grants = keep
-			_ = s.oauthSave(d)
+			err = s.oauthSave(d)
 		}
 		oauthMu.Unlock()
+		if err != nil {
+			oauthErr(w, 503, "server_error", "保存失败，请重试")
+			return
+		}
+		for _, g := range gone { // 和后台撤销一样，正在执行的命令一起取消
+			n := mcpCancelCred("oauth:" + g.ID)
+			s.mcpDropNetworks("oauth:" + g.ID)
+			s.audit(r, "mcp_oauth_revoke", map[string]any{"client": g.ClientName, "cancelledJobs": n})
+		}
 		w.WriteHeader(200) // RFC 7009：无论令牌是否存在都回 200
 	})
 

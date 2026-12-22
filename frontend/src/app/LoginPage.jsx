@@ -568,7 +568,7 @@ function useTwoFactor(e, tempToken, forceChangePassword, target) {
   const d = (e.methods || []).filter((w) => TWO_FACTOR_ORDER.includes(w));
   const methods = d.length ? d : ["totp"];
   const h = [e.autoChannel, e.primaryMethod].find((w) => methods.includes(w));
-  const e_autoChannel = e.autoChannel;
+  const autoChannels = e.autoChannels || [e.autoChannel];
   return {
     tempToken,
     rememberDevice: e.rememberDevice === true,
@@ -580,7 +580,7 @@ function useTwoFactor(e, tempToken, forceChangePassword, target) {
     newDevice: e.loginPolicy === "new_device",
     preferPasskey: e.preferredMethod === "passkey",
     telegram:
-      e_autoChannel === "telegram"
+      autoChannels.includes("telegram")
         ? {
             status: "sending",
             auto: true,
@@ -589,7 +589,7 @@ function useTwoFactor(e, tempToken, forceChangePassword, target) {
             status: "idle",
           },
     email:
-      e_autoChannel === "email"
+      autoChannels.includes("email")
         ? {
             status: "sending",
             auto: true,
@@ -1165,8 +1165,8 @@ function useLoginFlow(e) {
     if (!g) {
       return;
     }
-    if (n.length < 6) {
-      toast("新密码至少 6 个字符", "warning");
+    if (n.length < 8) {
+      toast("新密码至少 8 个字符", "warning");
       return;
     }
     if (n !== l) {
@@ -1286,8 +1286,8 @@ function useLoginFlow(e) {
       toast("输入重置码", "warning");
       return;
     }
-    if (l.length < 6) {
-      toast("新密码至少 6 个字符", "warning");
+    if (l.length < 8) {
+      toast("新密码至少 8 个字符", "warning");
       return;
     }
     if (l !== c) {
@@ -1564,7 +1564,7 @@ function NewPasswordFields({
           </button>
         </div>
         <p id="new-password-rule" className="mt-1 text-xs text-theme-secondary">
-          至少 6 个字符，不能使用 nodelux
+          至少 8 个字符
         </p>
       </div>
       <div>
@@ -1647,15 +1647,16 @@ export function LoginContent({ view }) {
   const ie = useRef(() => {});
   const r = useLoginFlow(() => ie.current());
   const r_resetStep = r.resetStep;
-  const q = !(L && !!view.preferPasskey) || H;
+  const noPassword = !!view.passwordLoginDisabled;
+  const q = !(L && !!view.preferPasskey) || (H && !noPassword);
   const me = useMemo(() => {
-    if (view.mode === "form" && !r.passwordSetup && q) {
+    if (view.mode === "form" && !r.passwordSetup && q && !noPassword) {
       return view.captcha;
     }
     return {
       enabled: false,
     };
-  }, [view.mode, view.captcha, r.passwordSetup, q]);
+  }, [view.mode, view.captcha, r.passwordSetup, q, noPassword]);
   const z = useCaptcha(me);
   ie.current = z.reset;
   useEffect(() => {
@@ -1731,6 +1732,9 @@ export function LoginContent({ view }) {
   }, [r.passwordSetup, r.resetStep]);
   const onSubmit = (p) => {
     p.preventDefault();
+    if (noPassword) {
+      return;
+    }
     w("");
     r.passwordLogin(a, s, view.captcha.enabled, z.token(), z.problem());
   };
@@ -2075,18 +2079,22 @@ export function LoginContent({ view }) {
                     />
                     <span>在此设备保持登录 30 天</span>
                   </label>
-                  <div className="login-divider text-xs" role="separator">
-                    <span>或</span>
-                  </div>
-                  <button
-                    type="button"
-                    className="ds-button w-full"
-                    disabled={!!r.busy || !!r.twoFactor}
-                    onClick={() => ue(true)}
-                  >
-                    <Icon name="password" />
-                    使用密码登录
-                  </button>
+                  {noPassword && !children ? null : (
+                    <div className="login-divider text-xs" role="separator">
+                      <span>或</span>
+                    </div>
+                  )}
+                  {noPassword ? null : (
+                    <button
+                      type="button"
+                      className="ds-button w-full"
+                      disabled={!!r.busy || !!r.twoFactor}
+                      onClick={() => ue(true)}
+                    >
+                      <Icon name="password" />
+                      使用密码登录
+                    </button>
+                  )}
                   {children}
                 </div>
               ) : null}
@@ -2100,7 +2108,12 @@ export function LoginContent({ view }) {
                   r.busy === "confirm"
                 }
               >
-                <div>
+                {noPassword ? (
+                  <p className="text-sm text-theme-secondary">
+                    密码登录已关闭，请用下面的方式登录
+                  </p>
+                ) : null}
+                <div hidden={noPassword}>
                   <label
                     htmlFor="username"
                     className="block text-sm text-theme-secondary mb-2"
@@ -2119,7 +2132,7 @@ export function LoginContent({ view }) {
                     系统当前仅支持管理员账号：admin
                   </p>
                 </div>
-                <div>
+                <div hidden={noPassword}>
                   <label
                     htmlFor="password"
                     className="block text-sm text-theme-secondary mb-2"
@@ -2158,16 +2171,18 @@ export function LoginContent({ view }) {
                   />
                   <span>在此设备保持登录 30 天</span>
                 </label>
-                {view.captcha.enabled ? (
+                {view.captcha.enabled && !noPassword ? (
                   <div ref={z.container} className="login-captcha" />
                 ) : null}
-                <button
-                  type="submit"
-                  disabled={!!r.busy || !!r.twoFactor}
-                  className="login-button login-primary w-full rounded-lg px-4 py-3 text-sm font-medium"
-                >
-                  {r.busy === "confirm" ? "正在确认登录状态" : "登录"}
-                </button>
+                {noPassword ? null : (
+                  <button
+                    type="submit"
+                    disabled={!!r.busy || !!r.twoFactor}
+                    className="login-button login-primary w-full rounded-lg px-4 py-3 text-sm font-medium"
+                  >
+                    {r.busy === "confirm" ? "正在确认登录状态" : "登录"}
+                  </button>
+                )}
                 {T}
                 {children}
               </form>

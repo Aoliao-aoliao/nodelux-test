@@ -19,6 +19,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"nodelux/internal/protocol"
@@ -84,7 +85,42 @@ func runHelper(arg string) ([]byte, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "sh", serviceHelper(), arg)
 	cmd.WaitDelay = 5 * time.Second // 后台拉起的进程不该让我们一直等
-	return cmd.CombinedOutput()
+	out, err := cmd.CombinedOutput()
+	if errors.Is(err, exec.ErrWaitDelay) { // 命令成功了，只是留了后台进程
+		err = nil
+	}
+	return out, err
+}
+
+// agentPIDs 命令行里带 match 的探针进程（翻 /proc，不靠 pgrep）。
+func agentPIDs(match string) (out []int) {
+	files, _ := filepath.Glob("/proc/[0-9]*/cmdline")
+	for _, f := range files {
+		b, _ := os.ReadFile(f)
+		pid, _ := strconv.Atoi(filepath.Base(filepath.Dir(f)))
+		if pid != os.Getpid() && strings.Contains(strings.ReplaceAll(string(b), "\x00", " "), match) {
+			out = append(out, pid)
+		}
+	}
+	return out
+}
+
+// killAgents 结束正在运行的探针；精简系统没有 pkill，就自己找出来结束。
+func killAgents(match string) {
+	if _, err := exec.LookPath("pkill"); err == nil {
+		_ = exec.Command("pkill", "-f", match).Run()
+		return
+	}
+	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGKILL} {
+		for _, pid := range agentPIDs(match) {
+			if p, err := os.FindProcess(pid); err == nil {
+				_ = p.Signal(sig)
+			}
+		}
+		for i := 0; i < 30 && len(agentPIDs(match)) > 0; i++ {
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
 }
 
 func serviceManager() string {
@@ -259,7 +295,7 @@ func restartService() error {
 	if c := os.Getenv("NODELUX_DSA_RESTART_CMD"); c != "" { // 测试 / 非标准安装：自定义重启方式
 		cmd := exec.Command("sh", "-c", c)
 		cmd.WaitDelay = 5 * time.Second // 重启命令放到后台的进程不该让我们一直等
-		if out, err := cmd.CombinedOutput(); err != nil {
+		if out, err := cmd.CombinedOutput(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 			return fmt.Errorf("%v %s", err, strings.TrimSpace(string(out)))
 		}
 		return nil
@@ -271,6 +307,9 @@ func restartService() error {
 		return nil
 	}
 	if serviceHelper() != "" {
+		if _, err := exec.LookPath("pkill"); err != nil && serviceManager() == "cron" {
+			killAgents("nodelux-agent run --config " + filepath.Dir(cfgFile) + "/") // 以前装的 service.sh 只会用 pkill 停，没有它时重启会多出一个探针
+		}
 		if out, err := runHelper("restart"); err != nil {
 			return fmt.Errorf("%v %s", err, strings.TrimSpace(string(out)))
 		}
@@ -432,14 +471,20 @@ func dsaUninstall() int {
 		_ = os.Remove(dsaUnit)
 		_ = exec.Command("systemctl", "daemon-reload").Run()
 	} else {
-		_ = exec.Command("pkill", "-f", "nodelux-agent run").Run()
+		killAgents("nodelux-agent run")
 	}
+	bins := []string{"/usr/local/bin/nodelux-agent"}
 	if exe, err := os.Executable(); err == nil {
 		if real, err := filepath.EvalSymlinks(exe); err == nil {
-			_ = os.Remove(real)
+			bins = append(bins, real)
 		}
 	}
-	_ = os.Remove("/usr/local/bin/nodelux-agent")
+	for _, b := range bins {
+		for _, suf := range []string{"", ".old", ".new"} { // .old 是在线升级留下的旧版本
+			_ = os.Remove(b + suf)
+		}
+	}
+	_ = os.Remove(dsaLog)
 	_ = os.Remove(dsaLink)
 	dir := filepath.Dir(cfgFile)
 	if real, err := filepath.EvalSymlinks(dir); err == nil && real != dir { // Unraid：/etc/nodelux 链到 U 盘上的目录

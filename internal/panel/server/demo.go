@@ -37,6 +37,7 @@ var demoAllowWrite = map[string]bool{
 // 演示会话禁止访问的入口（路径里含有这些片段）
 var demoDenyParts = []string{
 	"/download", "/backup", "/restore", "/export", "/ws-ticket", "/webssh", "/terminal", "/sftp", "/files",
+	"/v1/mcp/", "/scheduled-tasks/runs/", "/scheduled-tasks/jobs/", // MCP 调用记录、节点脚本的输出
 	"/agent-exec", "/exec", "/ssh-cred", "/ssh-key", "/ssh-script", "/scripts", "/db/", "/database-backups",
 	"/2fa", "/passkey", "/login-path", "/password", "/reauth", "/security", "/github/bind",
 	"/audit/", "/v1/logs", // 里面有其他访客和管理员的 IP
@@ -124,7 +125,7 @@ func (d *demoRec) Flush()                      {}
 const demoMask = "••••••（演示环境已隐藏）"
 
 // 字段名（去掉 _ - 后小写）命中这些就打码
-var demoSecretKey = regexp.MustCompile(`(apikey|secret|password|passwd|passphrase|privatekey|bottoken|webhook|credential|installkey|enrollkey|accesskey|authkey|smtppass|^token$|token$|^key$|cookie|installcommand|installcmd|command$|signature)`)
+var demoSecretKey = regexp.MustCompile(`(apikey|secret|password|passwd|passphrase|privatekey|bottoken|webhook|credential|installkey|enrollkey|accesskey|authkey|smtppass|^token$|token$|^key$|cookie|installcommand|installcmd|command$|signature|^script$)`)
 
 // 值里出现安装脚本、密钥参数的也打码
 var demoSecretVal = regexp.MustCompile(`(?i)(/nodelux/install\.sh|bash -s --|--key[= ]|api_key=|token=)`)

@@ -55,25 +55,25 @@ func truncate(s string, n int) string {
 	return strings.ToValidUTF8(s, "")
 }
 
-var auditGroups = map[string]func(string) bool{
-	"auth": func(t string) bool {
-		return regexp.MustCompile(`^(login_|logout|account_|2fa_|second_factor|send_login_path|password_|session_|passkey_|github_login)`).MatchString(t)
-	},
-	"security": func(t string) bool {
-		return regexp.MustCompile(`(_changed|_updated|_config|_deleted|_upserted|notification_|login_path|webhook|ssh_|access_|telegram_exec|database_|admin_logs|server_deleted|2fa_)`).MatchString(t)
-	},
-	"ai": func(t string) bool { return strings.HasPrefix(t, "ai_") || strings.Contains(t, "_ai_") || strings.HasPrefix(t, "tg_ai") },
-}
+// 审计分类按事件名分：登录与认证、远程操作（在服务器上执行命令、读写文件、装探针），其余的都算「安全与设置变更」。
+// 诊断、自动清理这类只在「全部」里看，不占「常用记录」。
+var (
+	auditAuth   = regexp.MustCompile(`^(login|logout|password_|passkey_|2fa_|reauth_|github_|telegram_login_|send_login_path|session_|captcha_)`)
+	auditRemote = regexp.MustCompile(`^(webssh_|sftp_|ssh_script_|mcp_(exec|file_write|secure_input)|agent_(exec|install|uninstall|upgrade)|plugin_tool)|_diagnose$`)
+	auditMinor  = regexp.MustCompile(`_diagnose$|^(server_auto_renewed|expired_records_cleaned|storage_cleanup|storage_optimize)$`)
+)
 
 func auditInGroup(group, t string) bool {
+	auth, remote := auditAuth.MatchString(t), auditRemote.MatchString(t)
 	switch group {
-	case "", "all":
-		return true
 	case "important":
-		return t != "session_issued" && (auditGroups["auth"](t) || auditGroups["security"](t) || auditGroups["ai"](t))
-	}
-	if f := auditGroups[group]; f != nil {
-		return f(t)
+		return !auditMinor.MatchString(t)
+	case "auth":
+		return auth
+	case "ai":
+		return remote
+	case "security":
+		return !auth && !remote
 	}
 	return true
 }
@@ -87,7 +87,8 @@ type auditRow struct {
 	Timestamp int64          `json:"timestamp"`
 }
 
-func (s *Server) auditQuery(q map[string]string) []auditRow {
+// auditWhere 时间、事件、关键词条件。关键词也能搜事件的中文名（页面换成代号放在 keywordTypes 里）和节点名。
+func (s *Server) auditWhere(q map[string]string) (string, []any) {
 	where, args := []string{"1=1"}, []any{}
 	if st, _ := strconv.ParseInt(q["startTime"], 10, 64); st > 0 {
 		where, args = append(where, "created_at>=?"), append(args, st)
@@ -96,24 +97,82 @@ func (s *Server) auditQuery(q map[string]string) []auditRow {
 		where, args = append(where, "event_type=?"), append(args, et)
 	}
 	if kw := strings.TrimSpace(q["keyword"]); kw != "" {
-		like := "%" + strings.NewReplacer("%", `\%`, "_", `\_`).Replace(kw) + "%"
-		where, args = append(where, `(event_type LIKE ? ESCAPE '\' OR event_data LIKE ? ESCAPE '\' OR ip LIKE ? ESCAPE '\')`), append(args, like, like, like)
+		like := "%" + strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(kw) + "%"
+		or := []string{`event_type LIKE ? ESCAPE '\'`, `event_data LIKE ? ESCAPE '\'`, `ip LIKE ? ESCAPE '\'`}
+		args = append(args, like, like, like)
+		for i, t := range strings.Split(q["keywordTypes"], ",") {
+			if t != "" && i < 200 {
+				or, args = append(or, "event_type=?"), append(args, t)
+			}
+		}
+		n := 0
+		for sid, name := range s.serverNames() {
+			if n < 50 && strings.Contains(strings.ToLower(name), strings.ToLower(kw)) {
+				n++
+				or, args = append(or, "event_data LIKE ?"), append(args, `%"sid":"`+sid+`"%`)
+			}
+		}
+		where = append(where, "("+strings.Join(or, " OR ")+")")
 	}
-	rows, err := s.store.DB.Query(`SELECT id,event_type,event_data,ip,user_agent,created_at FROM audit_logs WHERE `+strings.Join(where, " AND ")+` ORDER BY created_at DESC, id DESC LIMIT 50000`, args...)
+	return strings.Join(where, " AND "), args
+}
+
+// auditCounts 符合条件的记录里，每种事件有多少条。
+func (s *Server) auditCounts(where string, args []any) map[string]int {
+	out := map[string]int{}
+	rows, err := s.store.DB.Query(`SELECT event_type,COUNT(*) FROM audit_logs WHERE `+where+` GROUP BY event_type`, args...)
 	if err != nil {
-		return nil
+		return out
 	}
 	defer rows.Close()
-	var out []auditRow
+	for rows.Next() {
+		var t string
+		var n int
+		if rows.Scan(&t, &n) == nil {
+			out[t] = n
+		}
+	}
+	return out
+}
+
+// auditQuery 按分类取一段记录，新的在前；同时返回总数和每种事件的条数。
+func (s *Server) auditQuery(q map[string]string, limit, offset int) (list []auditRow, total int, counts map[string]int) {
+	list = []auditRow{}
+	where, args := s.auditWhere(q)
+	counts = s.auditCounts(where, args)
+	var types []any
+	for t, n := range counts {
+		if auditInGroup(q["eventGroup"], t) {
+			types, total = append(types, t), total+n
+		}
+	}
+	if len(types) == 0 {
+		return
+	}
+	if len(types) < len(counts) {
+		where, args = where+` AND event_type IN (?`+strings.Repeat(",?", len(types)-1)+`)`, append(args, types...)
+	}
+	rows, err := s.store.DB.Query(`SELECT id,event_type,event_data,ip,user_agent,created_at FROM audit_logs WHERE `+where+
+		` ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`, append(args, limit, offset)...)
+	if err != nil {
+		return
+	}
 	for rows.Next() {
 		var a auditRow
 		var d string
 		if rows.Scan(&a.ID, &a.EventType, &d, &a.IP, &a.UA, &a.Timestamp) == nil {
 			_ = json.Unmarshal([]byte(d), &a.EventData)
-			out = append(out, a)
+			list = append(list, a)
 		}
 	}
-	return out
+	rows.Close()
+	names := s.serverNames()
+	for _, a := range list { // 记录里只有节点编号，补上名称
+		if sid, _ := a.EventData["sid"].(string); names[sid] != "" && a.EventData["server"] == nil {
+			a.EventData["server"] = names[sid]
+		}
+	}
+	return
 }
 
 func qmap(r *http.Request) map[string]string {
@@ -129,20 +188,6 @@ func qmap(r *http.Request) map[string]string {
 func (s *Server) auditRoutes(a func(string, http.HandlerFunc)) {
 	a("GET /api/admin/audit/logs", func(w http.ResponseWriter, r *http.Request) {
 		q := qmap(r)
-		all := s.auditQuery(q)
-		group := q["eventGroup"]
-		var list []auditRow
-		counts := map[string]int{}
-		for _, x := range all {
-			for _, g := range []string{"important", "ai", "auth", "security", "all"} {
-				if auditInGroup(g, x.EventType) {
-					counts[g]++
-				}
-			}
-			if auditInGroup(group, x.EventType) {
-				list = append(list, x)
-			}
-		}
 		page, _ := strconv.Atoi(q["page"])
 		size, _ := strconv.Atoi(q["pageSize"])
 		if page < 1 {
@@ -151,24 +196,26 @@ func (s *Server) auditRoutes(a func(string, http.HandlerFunc)) {
 		if size < 1 || size > 100 {
 			size = 20
 		}
-		total := len(list)
-		from := min((page-1)*size, total)
-		to := min(from+size, total)
-		out := map[string]any{"success": true, "logs": nonNilAudit(list[from:to]),
+		list, total, byType := s.auditQuery(q, size, (page-1)*size)
+		out := map[string]any{"success": true, "logs": list,
 			"pagination": map[string]any{"page": page, "pageSize": size, "total": total, "totalPages": (total + size - 1) / size}}
 		if q["includeCounts"] == "1" {
+			counts := map[string]int{}
+			for _, g := range []string{"important", "ai", "auth", "security", "all"} {
+				counts[g] = 0
+				for t, n := range byType {
+					if auditInGroup(g, t) {
+						counts[g] += n
+					}
+				}
+			}
 			out["groupCounts"] = counts
 		}
 		writeJSON(w, 200, out)
 	})
 	a("GET /api/admin/audit/export", func(w http.ResponseWriter, r *http.Request) {
 		q := qmap(r)
-		var list []auditRow
-		for _, x := range s.auditQuery(q) {
-			if auditInGroup(q["eventGroup"], x.EventType) {
-				list = append(list, x)
-			}
-		}
+		list, _, _ := s.auditQuery(q, 50000, 0)
 		name := fmt.Sprintf("audit-logs-%s", time.Now().Format("20060102-150405"))
 		if q["format"] == "csv" {
 			var buf bytes.Buffer
@@ -186,7 +233,7 @@ func (s *Server) auditRoutes(a func(string, http.HandlerFunc)) {
 		} else {
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			w.Header().Set("Content-Disposition", `attachment; filename="`+name+`.json"`)
-			_ = json.NewEncoder(w).Encode(nonNilAudit(list))
+			_ = json.NewEncoder(w).Encode(list)
 		}
 		s.audit(r, "admin_logs_exported", map[string]any{"file": "audit", "format": q["format"]})
 	})
@@ -198,13 +245,6 @@ func csvSafe(v string) string {
 		return "'" + v
 	}
 	return v
-}
-
-func nonNilAudit(a []auditRow) []auditRow {
-	if a == nil {
-		return []auditRow{}
-	}
-	return a
 }
 
 // ---------- 运行日志 ----------

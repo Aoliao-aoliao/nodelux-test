@@ -356,7 +356,7 @@ function ReauthDialogBody({ request }) {
   return (
     <D_1
       title="验证管理员身份"
-      description={`${request.reason} · 通过后 2 小时内免重复验证`}
+      description={`${request.reason} · 通过后 10 分钟内免重复验证`}
       busy={k}
       onClose={() => u(false)}
       footer={

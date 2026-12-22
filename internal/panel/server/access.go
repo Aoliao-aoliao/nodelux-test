@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"net"
 	"net/http"
 	"net/url"
@@ -28,6 +29,7 @@ type accessConf struct {
 	Passphrase string `json:"passphrase"` // 加密保存
 	Secret     string `json:"secret"`     // 访客 Cookie 签名密钥；改口令 / 一键收回时更换
 	GuestTTL   int    `json:"guestTtl"`
+	failed     bool   // 这次没读出设置，先按严格私有处理，不能存回去
 }
 
 var (
@@ -40,7 +42,9 @@ func (s *Server) accessConf() accessConf {
 	defer accMu.Unlock()
 	if accCache == nil {
 		c := accessConf{Mode: "public", GuestTTL: 86400}
-		_, _ = s.store.GetSetting("access.control", &c)
+		if found, err := s.store.GetSetting("access.control", &c); err != nil { // 读不出来时按严格私有处理，下次再读
+			return accessConf{Mode: "private", GuestTTL: 86400, failed: !found}
+		}
 		if c.Secret == "" {
 			c.Secret = randHex(32)
 			_ = s.store.SetSetting("access.control", c)
@@ -51,6 +55,12 @@ func (s *Server) accessConf() accessConf {
 }
 
 func (s *Server) saveAccess(c accessConf) error {
+	if c.failed {
+		return errors.New("访问设置暂时读不出来")
+	}
+	if c.Secret == "" {
+		c.Secret = randHex(32)
+	}
 	accMu.Lock()
 	defer accMu.Unlock()
 	if err := s.store.SetSetting("access.control", c); err != nil {
@@ -267,9 +277,11 @@ func (s *Server) shareAllows(r *http.Request) bool {
 // ---------- 入口拦截 ----------
 
 var gateOpen = []string{"/admin", "/api/admin/", "/login", "/logout", "/verify-2fa", "/send-login-path", "/status", "/health",
+	"/me", "/api/inbound/", "/_plugin/", "/plugin-ui-sdk/", "/api/db/restore-status",
 	"/api/agent/", "/nodelux/", "/_nlx/", "/img/", "/bgsvg/", "/favicon.ico", "/manifest.json",
-	"/access/", "/api/site-access/", "/media/", "/api/public/bootstrap", "/api/version", "/api/personalization-settings",
+	"/access/", "/api/site-access/", "/media/", "/api/public/bootstrap", "/api/version",
 	"/api/auth/refresh", "/api/captcha/", "/vendor/", "/github/", "/mcp", "/theme-assets/", "/_t/", "/_theme-sdk/", "/globe/", "/oauth/",
+	"/secure-input/", // 页面自己会要求登录
 	"/.well-known/oauth-protected-resource", "/.well-known/oauth-authorization-server"}
 
 func isPagePath(p string) bool {
@@ -315,16 +327,17 @@ func (s *Server) accessGate(h http.Handler) http.Handler {
 			}
 			return
 		}
-		if c.Mode == "public" && !s.detailHidden(p) || s.currentSession(r) != nil || s.guestOK(r, c) && !s.detailHidden(p) {
-			h.ServeHTTP(w, r)
-			return
-		}
-		if s.shareAllows(r) {
+		if s.mayView(r, c) {
 			h.ServeHTTP(w, r)
 			return
 		}
 		s.deny(w, r, c)
 	})
+}
+
+// mayView 按现在的访问设置能不能看这个地址（进站检查、实时连接的复查共用）。
+func (s *Server) mayView(r *http.Request, c accessConf) bool {
+	return s.accessOpen(r, c) && !s.detailHidden(r.URL.Path) || s.currentSession(r) != nil || s.shareAllows(r)
 }
 
 // detailHidden 公开 / 口令模式下，个性化里关闭了"访客查看节点详情"时，节点详情只能凭分享链接看。
@@ -458,7 +471,12 @@ func (s *Server) accessRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 		_ = readJSON(r, &b)
 		c := s.accessConf()
 		want := s.passphrase(c)
-		if c.Mode != "passphrase" || want == "" {
+		if c.Mode == "passphrase" && want == "" { // 换过 data/ssh.key，存着的口令解不开
+			s.loginLimit.refund(ip)
+			fail(w, 409, "PASSPHRASE_UNREADABLE", "站点口令读不出来，请联系管理员重新设置")
+			return
+		}
+		if c.Mode != "passphrase" {
 			s.loginLimit.refund(ip)
 			ok(w, map[string]any{"returnTo": safeReturn(b.ReturnTo)})
 			return
@@ -475,7 +493,8 @@ func (s *Server) accessRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 	view := func() map[string]any {
 		c := s.accessConf()
 		p := s.passphrase(c)
-		return map[string]any{"mode": c.Mode, "guestSessionTtlSec": c.GuestTTL, "hasPassphrase": p != "", "currentPassphrase": p}
+		return map[string]any{"mode": c.Mode, "guestSessionTtlSec": c.GuestTTL, "hasPassphrase": p != "", "currentPassphrase": p,
+			"passphraseUnreadable": p == "" && c.Passphrase != ""}
 	}
 	a("GET /api/admin/v1/access-control", func(w http.ResponseWriter, r *http.Request) { ok(w, view()) })
 	a("POST /api/admin/v1/access-control/mode", func(w http.ResponseWriter, r *http.Request) {
@@ -531,7 +550,10 @@ func (s *Server) accessRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 			return
 		}
 		c.Passphrase, c.Secret = "", randHex(32)
-		_ = s.saveAccess(c)
+		if err := s.saveAccess(c); err != nil {
+			fail(w, 500, "SAVE_FAILED", "保存失败")
+			return
+		}
 		s.audit(r, "access_passphrase_cleared", nil)
 		okMsg(w, "站点口令已清除", view())
 	})
@@ -687,6 +709,7 @@ func (s *Server) accessRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 						continue
 					}
 					okI = s.store.DeleteSession(v.ID) == nil && okI
+					s.dropSessionSecrets(v.ID + "|")
 				}
 				if !b.KeepCurrent {
 					kept = false
@@ -700,15 +723,7 @@ func (s *Server) accessRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 				_, err := s.store.DB.Exec(`UPDATE share_tokens SET revoked_at=? WHERE revoked_at=0`, time.Now().Unix())
 				okI = err == nil
 			case "mcp":
-				mcpTokMu.Lock()
-				okI = s.store.SetSetting(settingMCPTokens, []mcpToken{}) == nil
-				mcpTokMu.Unlock()
-				oauthMu.Lock()
-				d := s.oauthLoad()
-				d.Grants = nil
-				okI = s.oauthSave(d) == nil && okI
-				oauthMu.Unlock()
-				mcpCancelCred("")
+				okI = s.mcpRevokeAll()
 			case "sshSessions":
 				keep := ""
 				if b.KeepCurrent && cur != nil {

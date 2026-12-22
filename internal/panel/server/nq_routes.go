@@ -51,17 +51,6 @@ func (s *Server) nqPublicRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/network-quality/target/{id}", s.cached(s.apiLegacyTarget))
 	m.HandleFunc("GET /api/wallpaper-proxy", s.apiWallpaperProxy)
 	m.HandleFunc("POST /api/stats/batch-traffic", s.apiBatchTraffic)
-	// 经典页依赖：个性化设置（取页面内置的那份）
-	m.HandleFunc("GET /api/personalization-settings", func(w http.ResponseWriter, r *http.Request) {
-		p := s.personalization()
-		if s.currentSession(r) == nil { // 不是给所有人看的自定义链接，名称和网址都不告诉访客
-			if pub := mm(mm(p["navigation"])["public"]); pub != nil {
-				links, _ := pub["links"].([]any)
-				pub["links"] = slices.DeleteFunc(links, func(x any) bool { v := mm(x)["visibility"]; return v != nil && v != "all" })
-			}
-		}
-		writeJSON(w, 200, map[string]any{"code": 1, "msg": "获取设置成功", "data": p})
-	})
 }
 
 // 路由检测（MTR）、流媒体检测的部分接口：没配置时返回"未配置"的真实结构，页面不报错。

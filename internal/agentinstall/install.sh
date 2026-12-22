@@ -15,6 +15,22 @@ warn() { printf '\033[1;33m[nodelux]\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31m[nodelux]\033[0m %s\n' "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
+# 按命令行内容找探针进程、停掉它们。精简系统没有 pgrep，就翻 /proc。service.sh 里也要用，所以放在变量里
+PROC_FN='pids() { # 命令行里带 $1 的进程号
+  if command -v pgrep >/dev/null 2>&1; then pgrep -f "$1" || :; return 0; fi
+  for p in /proc/[0-9]*; do
+    case "$( { tr "\000" " " < "$p/cmdline"; } 2>/dev/null )" in *"$1"*) echo "${p#/proc/}" ;; esac
+  done
+}
+stop_pids() { # 停掉命令行里带 $1 的进程，5 秒还没退出就强制结束
+  n=0
+  while p="$(pids "$1")"; [ -n "$p" ] && [ $n -lt 8 ]; do
+    case $n in 0) kill $p ;; 5) kill -9 $p ;; esac 2>/dev/null || :
+    n=$((n+1)); sleep 1
+  done
+}'
+eval "$PROC_FN"
+
 OSNAME="$(uname -s)"
 IS_ROOT=0; [ "$(id -u)" = "0" ] && IS_ROOT=1
 
@@ -32,9 +48,9 @@ fi
 SCOPE=system
 if [ "$PLATFORM" = "macos" ]; then
   if [ "${NODELUX_INSTALL_SCOPE:-}" = "system" ]; then
-    [ "$IS_ROOT" = 1 ] || die "系统级安装要 root：先 sudo -i 再运行（或去掉 NODELUX_INSTALL_SCOPE 装在当前用户下）"
+    [ "$IS_ROOT" = 1 ] || die "系统级安装要 root：把安装命令里的 bash 换成 sudo NODELUX_INSTALL_SCOPE=system bash 再运行"
   else
-    [ "$IS_ROOT" = 1 ] && die "macOS 默认装在当前用户下，请去掉 sudo 直接运行（开机未登录也要运行时先 export NODELUX_INSTALL_SCOPE=system 再用 sudo）"
+    [ "$IS_ROOT" = 1 ] && [ "${1:-}" != uninstall ] && die "macOS 默认装在当前用户下，请去掉 sudo 直接运行（开机未登录也要运行：把安装命令里的 bash 换成 sudo NODELUX_INSTALL_SCOPE=system bash）"
     SCOPE=user
   fi
 elif [ "$IS_ROOT" != 1 ]; then
@@ -50,11 +66,38 @@ fi
 BIN="$BIN_DIR/nodelux-agent"
 HELPER="$CONF_DIR/service.sh"
 
+# ---------- 各账号下的用户级探针（root 才用得到） ----------
+user_agents() { # 每行一个：账号 家目录
+  local h u
+  { cut -d: -f6 /etc/passwd; ls -d /home/* /Users/*; } 2>/dev/null | sort -u | while read -r h; do
+    [ -f "$h/.nodelux/agent.json" ] && [ ! -L "$h/.nodelux" ] || continue
+    u="$(ls -ld "$h/.nodelux" | awk '{print $3}')"
+    [ "$u" = root ] || ! id "$u" >/dev/null 2>&1 || echo "$u $h"
+  done || true
+}
+drop_user_agent() { # 账号 家目录。那里的脚本是用户自己能改的，只能以他的身份运行
+  local uid c; uid="$(id -u "$1")"
+  c="cd /; HOME='$2' XDG_RUNTIME_DIR=/run/user/$uid sh '$2/.nodelux/service.sh' remove"
+  if [ "$OSNAME" = Darwin ]; then launchctl bootout "gui/$uid/com.nodelux.agent" >/dev/null 2>&1 || true; fi
+  if have runuser; then runuser -u "$1" -- sh -c "$c"; elif have sudo; then sudo -u "$1" sh -c "$c"; else su -s /bin/sh -c "$c" "$1"; fi </dev/null >/dev/null 2>&1 || true
+  stop_pids "$2/.nodelux/nodelux-agent run"
+  rm -rf "$2/.nodelux"
+}
+
 # ---------- 卸载 ----------
 uninstall() {
-  local d
+  local d u h p
+  if [ "$IS_ROOT" = 1 ]; then
+    user_agents | while read -r u h; do
+      if [ "$u" = "${SUDO_USER:-}" ]; then drop_user_agent "$u" "$h"
+      else warn "账号 $u 下还有一个探针，没有动它；要卸载就切到那个账号再运行一次"; fi
+    done || true
+  elif [ -e /usr/local/bin/nodelux-agent ]; then
+    [ -d "$HOME/.nodelux" ] || die "这台机器装的是系统级探针，卸载要 root：把命令里的 bash 换成 sudo bash 再运行"
+    warn "这台机器还装了系统级探针，没有动它；要卸载得用 root"
+  fi
   for d in /etc/nodelux /boot/config/plugins/nodelux-agent "$HOME/.nodelux"; do
-    [ -f "$d/service.sh" ] && sh "$d/service.sh" remove >/dev/null 2>&1 || true
+    [ -O "$d/service.sh" ] && sh "$d/service.sh" remove >/dev/null 2>&1 || true
   done
   if have systemctl; then
     if [ "$IS_ROOT" = 1 ] && [ -f /etc/systemd/system/$SVC.service ]; then
@@ -67,9 +110,13 @@ uninstall() {
     fi
   fi
   if have crontab; then (crontab -l 2>/dev/null | grep -v 'nodelux-agent' || true) | crontab - 2>/dev/null || true; fi
-  pkill -f "nodelux-agent run" 2>/dev/null || true
+  for d in "$HOME/.nodelux" /usr/local/bin; do
+    p="$(pids "$d/nodelux-agent run")"; [ -z "$p" ] || kill $p 2>/dev/null || true
+  done
   if [ "$IS_ROOT" = 1 ]; then
-    rm -f /usr/local/bin/nodelux-agent /usr/local/bin/nlxa /etc/init.d/$SVC /usr/local/etc/rc.d/nodelux-agent.sh \
+    # .old 是在线升级留下的旧版本
+    rm -f /usr/local/bin/nodelux-agent /usr/local/bin/nodelux-agent.old /usr/local/bin/nodelux-agent.new /usr/local/bin/nlxa \
+      /var/log/nodelux-agent.log /etc/init.d/$SVC /usr/local/etc/rc.d/nodelux-agent.sh \
       /boot/config/plugins/nodelux-agent.plg /Library/LaunchDaemons/com.nodelux.agent.plist
     rm -rf /etc/nodelux /boot/config/plugins/nodelux-agent
   fi
@@ -92,8 +139,11 @@ case "$MODE" in
     LISTEN="$PORT" ;;
   *) die "未知模式: $MODE（可用 active-report 或 passive）" ;;
 esac
+if [ "$SCOPE" = user ] && [ -e /usr/local/bin/nodelux-agent ]; then   # /etc/nodelux 普通账号看不到里面，只能看程序在不在
+  [ "$PLATFORM" = macos ] && die "这台机器已经装了系统级探针，重装要 root：把安装命令里的 bash 换成 sudo NODELUX_INSTALL_SCOPE=system bash 再运行"
+  die "这台机器已经装了系统级探针，当前账号权限不足：请用 root（sudo -i）重新运行"
+fi
 if [ "$SCOPE" = user ] && [ "$PLATFORM" != macos ]; then
-  [ -f /etc/nodelux/agent.json ] && die "这台机器已经装了系统级探针，当前账号权限不足：请用 root（sudo -i）重新运行"
   warn "不是 root：探针装在当前用户下（$CONF_DIR），基础监控正常；开机自启、网络质量检测和 nlxa 命令受限。用 root 重装会自动转成系统级"
 fi
 
@@ -105,8 +155,8 @@ case "$(uname -m)" in
   armv6*|armv5*|arm) ARCH=armv6 ;;
   i386|i686) ARCH=386 ;;
   mips)
-    # uname 不分大小端：看 ELF 头（第 6 字节 1 = 小端）
-    if [ "$(od -An -tx1 -j5 -N1 /bin/sh 2>/dev/null | tr -d ' ')" = "01" ]; then ARCH=mipsle; else die "暂不支持 MIPS 大端设备"; fi ;;
+    # uname 不分大小端：看 ELF 头（第 6 字节 1 = 小端）。OpenWrt 默认没有 od，用 dd
+    if [ "$(dd if=/bin/sh bs=1 skip=5 count=1 2>/dev/null)" = "$(printf '\001')" ]; then ARCH=mipsle; else die "暂不支持 MIPS 大端设备"; fi ;;
   mipsel|mipsle) ARCH=mipsle ;;
   *) die "暂不支持此架构: $(uname -m)" ;;
 esac
@@ -115,16 +165,26 @@ esac
 
 # ---------- 下载 ----------
 mkdir -p "$BIN_DIR" "$CONF_DIR"; chmod 700 "$CONF_DIR"
-TMP="$(mktemp)"
+TMP="$(mktemp)"; NEW="$BIN.tmp"
+STOPPED=0
+finish() { # 没装成（包括中途按 Ctrl+C）：清掉临时文件，把停掉的旧探针重新拉起来
+  rm -f "$TMP" "$NEW" || true
+  rmdir "$CONF_DIR" 2>/dev/null || true   # 第一次装就失败时留下的空目录
+  [ "$STOPPED" = 1 ] || return 0
+  if [ "$SCOPE" = system ] && have systemctl && [ -f /etc/systemd/system/$SVC.service ]; then systemctl start $SVC
+  else sh "$HELPER" start; fi >/dev/null 2>&1 </dev/null \
+    && warn "这次没有装成，已把原来的探针重新启动" || warn "这次没有装成，原来的探针也没能启动，请再运行一次安装命令"
+}
+trap finish EXIT
 if [ -n "${NODELUX_AGENT_FILE:-}" ]; then
   # 手动上传的探针文件（下载不了时用）：同目录有 SHA256SUMS 就校验
   [ -f "$NODELUX_AGENT_FILE" ] || die "找不到探针文件：$NODELUX_AGENT_FILE"
   SUMS="$(dirname "$NODELUX_AGENT_FILE")/SHA256SUMS"
   if [ -f "$SUMS" ] && have sha256sum; then
-    WANT="$(grep " \*\?$(basename "$NODELUX_AGENT_FILE")\$" "$SUMS" | awk '{print $1}' | head -1)"
+    WANT="$(grep " \*\?$(basename "$NODELUX_AGENT_FILE")\$" "$SUMS" | awk '{print $1}' | head -1 || true)"
     GOT="$(sha256sum "$NODELUX_AGENT_FILE" | awk '{print $1}')"
     [ -z "$WANT" ] || [ "$WANT" = "$GOT" ] || die "探针文件校验不通过（SHA256SUMS 对不上），请重新下载"
-    [ -z "$WANT" ] || say "探针文件校验通过"
+    if [ -n "$WANT" ]; then say "探针文件校验通过"; else warn "SHA256SUMS 里没有 $(basename "$NODELUX_AGENT_FILE") 这个文件名（改过名？），跳过校验"; fi
   fi
   say "使用本机探针文件：$NODELUX_AGENT_FILE"
   cp -f "$NODELUX_AGENT_FILE" "$TMP"
@@ -141,22 +201,26 @@ else
     die "没有 curl / wget，装一个再试（OpenWrt：opkg update && opkg install curl）"
   fi
 fi
-# 先停掉旧进程再替换（正在运行的文件有的系统不让覆盖）
-[ -f "$HELPER" ] && sh "$HELPER" stop >/dev/null 2>&1 || true
-if [ "$SCOPE" = system ] && have systemctl && [ -f /etc/systemd/system/$SVC.service ]; then systemctl stop $SVC >/dev/null 2>&1 || true; fi
-cp -f "$TMP" "$BIN.new" && chmod 0755 "$BIN.new" && mv -f "$BIN.new" "$BIN"; rm -f "$TMP"
-"$BIN" version >/dev/null 2>&1 || die "探针程序在这台设备上运行不了（架构 $(uname -m)），请确认系统与架构"
+# 先放成临时文件试运行：文件不对、磁盘满了，都不影响正在跑的旧探针
+cp -f "$TMP" "$NEW" && chmod 0755 "$NEW" || die "写不进 $BIN_DIR：磁盘空间不足或目录只读"
+rm -f "$TMP"
+"$NEW" version >/dev/null 2>&1 || die "探针程序在这台设备上运行不了（架构 $(uname -m)），请确认系统与架构"
 
 say "向面板注册 ..."
+# 先停掉旧探针再注册：它还连着时去注册，面板可能把这台当成另一台机器
+if [ -f "$HELPER" ]; then STOPPED=1; sh "$HELPER" stop >/dev/null 2>&1 </dev/null || true; fi
+if [ "$SCOPE" = system ] && have systemctl && [ -f /etc/systemd/system/$SVC.service ]; then STOPPED=1; systemctl stop $SVC >/dev/null 2>&1 || true; fi
+have pkill || stop_pids "$BIN run"   # 以前装的 service.sh 只会用 pkill 停
 EXEC_ARG=""
 [ "${NODELUX_ALLOW_EXEC:-0}" = "1" ] && EXEC_ARG="--allow-exec"
-"$BIN" register --panel "$PANEL" --key "$KEY" --config "$CONF_DIR/agent.json" --listen "$LISTEN" $EXEC_ARG
+"$NEW" register --panel "$PANEL" --key "$KEY" --config "$CONF_DIR/agent.json" --listen "$LISTEN" $EXEC_ARG
+mv -f "$NEW" "$BIN"
 RUN="$BIN run --config $CONF_DIR/agent.json"
 
 # ---------- 服务（开机自启） ----------
 # service.sh：nlxa 在不是 systemd 的系统上用它重启 / 停止 / 查看 / 卸载
 write_helper() { # $1 管理方式，其余从标准输入读 case 分支
-  { echo "#!/bin/sh"; echo "# nodelux-agent 服务管理（安装脚本生成；nlxa 会调用）"; echo "case \"\$1\" in"
+  { echo "#!/bin/sh"; echo "# nodelux-agent 服务管理（安装脚本生成；nlxa 会调用）"; printf '%s\n' "$PROC_FN"; echo "case \"\$1\" in"
     echo "  manager) echo $1 ;;"; cat; echo "esac"; } > "$HELPER"
   chmod 700 "$HELPER"
 }
@@ -183,11 +247,12 @@ EOF
   MANAGER=systemd
 }
 setup_cron() { # 没有服务管理器：后台运行 + 开机 @reboot
+  local pat="nodelux-agent run --config $CONF_DIR/"
   write_helper cron <<EOF
-  start) pgrep -f "nodelux-agent run --config $CONF_DIR/" >/dev/null 2>&1 || nohup $RUN >>"$LOG" 2>&1 & ;;
-  stop) pkill -f "nodelux-agent run --config $CONF_DIR/" 2>/dev/null; true ;;
-  restart) sh "\$0" stop; sleep 1; sh "\$0" start ;;
-  status) pgrep -f "nodelux-agent run --config $CONF_DIR/" >/dev/null 2>&1 ;;
+  start) [ -n "\$(pids "$pat")" ] || { nohup $RUN >>"$LOG" 2>&1 </dev/null & } ;;
+  stop) stop_pids "$pat" ;;
+  restart) sh "\$0" stop; sh "\$0" start ;;
+  status) [ -n "\$(pids "$pat")" ] ;;
   remove) sh "\$0" stop; (crontab -l 2>/dev/null | grep -v 'nodelux-agent' || true) | crontab - 2>/dev/null; true ;;
 EOF
   if have crontab; then
@@ -198,6 +263,15 @@ EOF
   fi
   sh "$HELPER" restart
   MANAGER=cron
+}
+boot_launchd() { # 域 配置文件。旧的刚停下时马上启动会报错，多试几次
+  local i
+  launchctl bootout "$1/com.nodelux.agent" >/dev/null 2>&1 || true
+  for i in 1 2 3 4 5; do
+    if launchctl bootstrap "$1" "$2" 2>/dev/null; then return 0; fi
+    sleep 1
+  done
+  launchctl bootstrap "$1" "$2" || die "launchd 没能启动探针（装在当前用户下时，这个用户要先登录桌面）"
 }
 
 case "$SCOPE:$PLATFORM" in
@@ -227,7 +301,7 @@ EOF
     MANAGER=procd ;;
   system:unraid)
     # Unraid 的系统盘在内存里：程序和配置放 U 盘（/boot），装成插件，开机由插件拷回来启动；「Plugins」页能看到、能卸载
-    cp -f "$BIN" "$CONF_DIR/nodelux-agent"
+    cp -f "$BIN" "$CONF_DIR/nodelux-agent.new" && mv -f "$CONF_DIR/nodelux-agent.new" "$CONF_DIR/nodelux-agent" || die "写不进 U 盘（$CONF_DIR）：空间不足或只读"
     cat > /boot/config/plugins/nodelux-agent.plg <<'EOF'
 <?xml version='1.0' standalone='yes'?>
 <!DOCTYPE PLUGIN [
@@ -255,10 +329,10 @@ rm -rf /boot/config/plugins/nodelux-agent /etc/nodelux /usr/local/bin/nodelux-ag
 </PLUGIN>
 EOF
     write_helper unraid <<EOF
-  start) pgrep -f "nodelux-agent run" >/dev/null 2>&1 || nohup /usr/local/bin/nodelux-agent run --config /etc/nodelux/agent.json >>/var/log/nodelux-agent.log 2>&1 & ;;
-  stop) pkill -f "nodelux-agent run" 2>/dev/null; true ;;
-  restart) sh "\$0" stop; sleep 1; sh "\$0" start ;;
-  status) pgrep -f "nodelux-agent run" >/dev/null 2>&1 ;;
+  start) [ -n "\$(pids "nodelux-agent run")" ] || { nohup /usr/local/bin/nodelux-agent run --config /etc/nodelux/agent.json >>/var/log/nodelux-agent.log 2>&1 </dev/null & } ;;
+  stop) stop_pids "nodelux-agent run" ;;
+  restart) sh "\$0" stop; sh "\$0" start ;;
+  status) [ -n "\$(pids "nodelux-agent run")" ] ;;
   remove) sh "\$0" stop; rm -f /boot/config/plugins/nodelux-agent.plg ;;
 EOF
     ln -sfn "$CONF_DIR" /etc/nodelux
@@ -280,7 +354,7 @@ case "\$1" in
 esac
 EOF
     chmod 755 /usr/local/etc/rc.d/nodelux-agent.sh
-    write_helper synology <<EOF
+    have systemctl && write_helper synology <<EOF
   start|stop|restart) systemctl "\$1" $SVC ;;
   status) systemctl is-active --quiet $SVC ;;
   remove) rm -f /usr/local/etc/rc.d/nodelux-agent.sh ;;
@@ -298,8 +372,7 @@ EOF
   <key>StandardOutPath</key><string>$LOG</string><key>StandardErrorPath</key><string>$LOG</string>
 </dict></plist>
 EOF
-    launchctl bootout system/com.nodelux.agent >/dev/null 2>&1 || true
-    launchctl bootstrap system "$PL"
+    boot_launchd system "$PL"
     write_helper launchd <<EOF
   start) launchctl kickstart system/com.nodelux.agent ;;
   stop) launchctl kill TERM system/com.nodelux.agent ;;
@@ -321,8 +394,7 @@ EOF
 </dict></plist>
 EOF
     U="gui/$(id -u)"
-    launchctl bootout "$U/com.nodelux.agent" >/dev/null 2>&1 || true
-    launchctl bootstrap "$U" "$PL"
+    boot_launchd "$U" "$PL"
     write_helper launchd <<EOF
   start) launchctl kickstart $U/com.nodelux.agent ;;
   stop) launchctl kill TERM $U/com.nodelux.agent ;;
@@ -391,11 +463,24 @@ EOF
       setup_cron
     fi ;;
 esac
+STOPPED=0   # 新探针已经跑起来了
 
 if [ "$SCOPE" = system ] && [ "$PLATFORM" != unraid ]; then
   ln -sf "$BIN" "$BIN_DIR/nlxa"   # 节点上的管理命令：sudo nlxa
 fi
 [ "$PLATFORM" = unraid ] && ln -sf /usr/local/bin/nodelux-agent /usr/local/bin/nlxa
+
+# 以前用普通账号装过的：系统级已经在跑，停掉旧的，免得同一台机器在面板上有两个节点
+if [ "$SCOPE" = system ]; then
+  user_agents | while read -r u h; do
+    if grep -qF "\"$PANEL\"" "$h/.nodelux/agent.json"; then
+      drop_user_agent "$u" "$h"
+      say "已停用账号 $u 下的旧探针。面板上如果还留着它原来的节点（离线），可以删掉"
+    else
+      warn "账号 $u 下还有一个连着其他面板地址的探针，没有动它；不用了就切到那个账号运行卸载命令"
+    fi
+  done || true
+fi
 
 case "$MANAGER" in
   systemd) say "安装完成，探针已启动（systemctl status $SVC 查看状态）" ;;

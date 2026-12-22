@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -106,6 +107,39 @@ func upgradeSelf(ctx context.Context, panel string, u protocol.Upgrade, log *slo
 		return "", fmt.Errorf("替换失败：%w", err)
 	}
 	return exe, nil
+}
+
+// unraidBin Unraid 的系统盘在内存里，开机时插件从 U 盘的这个文件拷出探针。
+const unraidBin = "/boot/config/plugins/nodelux-agent/nodelux-agent"
+
+// syncUnraid 在线升级只换掉了内存盘里的程序：和 U 盘上的不一样就写回去，不然重启后又变回旧版。
+func syncUnraid(exe, usb string) error {
+	old, err := os.ReadFile(usb)
+	if err != nil {
+		return nil // 不是 Unraid
+	}
+	cur, err := os.ReadFile(exe)
+	if err != nil || bytes.Equal(old, cur) {
+		return err
+	}
+	tmp := usb + ".new"
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
+	if err != nil {
+		return err
+	}
+	if _, err = f.Write(cur); err == nil {
+		err = f.Sync()
+	}
+	if e := f.Close(); err == nil {
+		err = e
+	}
+	if err == nil {
+		err = os.Rename(tmp, usb)
+	}
+	if err != nil {
+		os.Remove(tmp)
+	}
+	return err
 }
 
 // verifyAgentSig 下载 <文件>.sig 并用内置公钥验签

@@ -30,11 +30,19 @@ type githubConf struct {
 	ClientSecret string `json:"clientSecret"`
 	BoundID      string `json:"boundId"`
 	BoundLogin   string `json:"boundLogin"`
-	Trust2FA     *bool  `json:"trust2fa,omitempty"` // 默认信任
+	Trust2FA     *bool  `json:"trust2fa,omitempty"`   // 默认信任
+	Unverified   bool   `json:"unverified,omitempty"` // 改过应用配置、还没成功授权过一次：这期间密码登录保持可用
 }
 
 func (g githubConf) configured() bool { return g.ClientID != "" && g.ClientSecret != "" }
 func (g githubConf) trust() bool      { return g.Trust2FA == nil || *g.Trust2FA }
+
+// verified 用 used 这套应用配置授权成功过一次（期间配置又被改过就不算）
+func (g *githubConf) verified(used githubConf) {
+	if g.ClientID == used.ClientID && g.ClientSecret == used.ClientSecret {
+		g.Unverified = false
+	}
+}
 
 type authOpts struct {
 	PasswordLoginDisabled bool `json:"passwordLoginDisabled"`
@@ -58,9 +66,38 @@ func (s *Server) githubLoginReady() bool {
 	return g.configured() && g.BoundID != ""
 }
 
-// passwordLoginOff 密码登录被关掉（且 GitHub 登录可用；GitHub 配置失效时自动恢复密码登录，防止锁死）
+// passwordLoginOff 密码登录是否真的关着：GitHub 登不进来的时候自动恢复密码登录，防止锁死
 func (s *Server) passwordLoginOff() bool {
-	return s.authOpts().PasswordLoginDisabled && s.githubLoginReady()
+	return s.authOpts().PasswordLoginDisabled && s.githubStuck() == ""
+}
+
+// githubStuck 只靠 GitHub 登录会进不来的原因；进得来返回空
+func (s *Server) githubStuck() string {
+	g := s.githubConf()
+	switch {
+	case !g.configured() || g.BoundID == "":
+		return "还没有其他登录方式：先配置 GitHub 并授权绑定账号，才能关闭密码登录"
+	case g.Unverified:
+		return "GitHub 应用配置改过，还没确认能用：先重新授权绑定，才能关闭密码登录"
+	case !g.trust() && s.hasTwoFA():
+		return "开着两步验证、又没有信任 GitHub 的 2FA，用 GitHub 也登不进来：先打开「信任 GitHub 的 2FA」，才能关闭密码登录"
+	}
+	return ""
+}
+
+func (s *Server) hasTwoFA() bool {
+	a, err := s.adminAuth()
+	return err == nil && a.anyTwoFA()
+}
+
+var ghMu sync.Mutex // GitHub 设置「读取 → 修改 → 保存」串行
+
+func (s *Server) updateGitHub(f func(g *githubConf)) error {
+	ghMu.Lock()
+	defer ghMu.Unlock()
+	g := s.githubConf()
+	f(&g)
+	return s.store.SetSetting(settingGitHub, g)
 }
 
 func githubBase() (oauth, api string) {
@@ -89,6 +126,7 @@ type ghState struct {
 	remember bool
 	popup    bool
 	redirect string
+	ip       string
 	exp      time.Time
 }
 
@@ -115,17 +153,9 @@ func (s *Server) githubRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 	newState := func(st ghState) string {
 		mu.Lock()
 		defer mu.Unlock()
-		now := time.Now()
-		for k, v := range states {
-			if now.After(v.exp) {
-				delete(states, k)
-			}
-		}
-		if len(states) > 1000 {
-			return ""
-		}
+		evictOldest(states, st.ip, 20, 1000, func(v ghState) (string, time.Time) { return v.ip, v.exp })
 		k := randHex(20)
-		st.exp = now.Add(10 * time.Minute)
+		st.exp = time.Now().Add(10 * time.Minute)
 		states[k] = st
 		return k
 	}
@@ -136,16 +166,12 @@ func (s *Server) githubRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 		delete(states, k) // 只能用一次
 		return st, ok && time.Now().Before(st.exp)
 	}
-	authURL := func(r *http.Request, g githubConf, st ghState) (string, bool) {
-		st.redirect = origin(r) + "/github/callback"
-		k := newState(st)
-		if k == "" {
-			return "", false
-		}
+	authURL := func(r *http.Request, g githubConf, st ghState) string {
+		st.redirect, st.ip = origin(r)+"/github/callback", limitKey(clientIP(r))
 		o, _ := githubBase()
 		q := url.Values{"client_id": {g.ClientID}, "redirect_uri": {st.redirect}, "scope": {"read:user user:email"},
-			"state": {k}, "allow_signup": {"false"}}
-		return o + "/login/oauth/authorize?" + q.Encode(), true
+			"state": {newState(st)}, "allow_signup": {"false"}}
+		return o + "/login/oauth/authorize?" + q.Encode()
 	}
 
 	// ---------- 后台设置 ----------
@@ -168,17 +194,27 @@ func (s *Server) githubRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 			return
 		}
 		b.ClientID, b.ClientSecret = strings.TrimSpace(b.ClientID), strings.TrimSpace(b.ClientSecret)
+		if b.ClientSecret == "" { // 留空保持不变
+			b.ClientSecret = s.githubConf().ClientSecret
+		}
 		if !githubClientIDRe.MatchString(b.ClientID) || len(b.ClientSecret) < 16 || len(b.ClientSecret) > 128 || strings.Contains(b.ClientSecret, "*") {
 			legacyFail(w, 400, "INVALID_CONFIG", "Client ID 或 Client Secret 格式不对")
 			return
 		}
-		g := s.githubConf()
-		g.ClientID, g.ClientSecret = b.ClientID, b.ClientSecret
-		if err := s.store.SetSetting(settingGitHub, g); err != nil {
+		off := s.passwordLoginOff()
+		if err := s.updateGitHub(func(g *githubConf) {
+			if g.ClientID != b.ClientID || g.ClientSecret != b.ClientSecret {
+				g.ClientID, g.ClientSecret, g.Unverified = b.ClientID, b.ClientSecret, true
+			}
+		}); err != nil {
 			legacyFail(w, 500, "INTERNAL", "保存失败")
 			return
 		}
-		s.audit(r, "github_config", map[string]any{"clientId": maskMiddle(g.ClientID)})
+		s.audit(r, "github_config", map[string]any{"clientId": maskMiddle(b.ClientID)})
+		if off && !s.passwordLoginOff() { // 填错了也还能用密码进来
+			legacyOK(w, "GitHub OAuth 配置已保存。密码登录先恢复，重新授权绑定成功后再关闭")
+			return
+		}
 		legacyOK(w, "GitHub OAuth 配置已保存")
 	})
 	a("GET /api/admin/github/whitelist", func(w http.ResponseWriter, r *http.Request) {
@@ -196,9 +232,11 @@ func (s *Server) githubRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 		if *b.GithubTrust2fa && s.needReauth(w, r) { // 放宽要再验证；收紧不用
 			return
 		}
-		g := s.githubConf()
-		g.Trust2FA = b.GithubTrust2fa
-		if err := s.store.SetSetting(settingGitHub, g); err != nil {
+		if !*b.GithubTrust2fa && s.passwordLoginOff() && s.hasTwoFA() {
+			legacyFail(w, 400, "PASSWORD_LOGIN_DISABLED", "密码登录已关闭，又开着两步验证，取消信任后会登不进来：先启用密码登录")
+			return
+		}
+		if err := s.updateGitHub(func(g *githubConf) { g.Trust2FA = b.GithubTrust2fa }); err != nil {
 			legacyFail(w, 500, "INTERNAL", "保存失败")
 			return
 		}
@@ -222,25 +260,19 @@ func (s *Server) githubRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 		if s.needReauth(w, r) {
 			return
 		}
-		u, ok := authURL(r, g, ghState{purpose: "bind", sessID: s.currentSession(r).ID, popup: true})
-		if !ok {
-			legacyFail(w, 429, "TOO_MANY", "请求太频繁，请稍后再试")
-			return
-		}
-		legacyOK(w, map[string]any{"authUrl": u})
+		legacyOK(w, map[string]any{"authUrl": authURL(r, g, ghState{purpose: "bind", sessID: s.currentSession(r).ID, popup: true})})
 	})
 	a("POST /api/admin/github/binding/unbind", func(w http.ResponseWriter, r *http.Request) {
 		if s.passwordLoginOff() {
 			legacyFail(w, 400, "PASSWORD_LOGIN_DISABLED", "密码登录已关闭，先开启密码登录再解绑，免得登不进来")
 			return
 		}
-		g := s.githubConf()
-		old := g.BoundLogin
-		g.BoundID, g.BoundLogin = "", ""
-		if err := s.store.SetSetting(settingGitHub, g); err != nil {
+		old := ""
+		if err := s.updateGitHub(func(g *githubConf) { old, g.BoundID, g.BoundLogin = g.BoundLogin, "", "" }); err != nil {
 			legacyFail(w, 500, "INTERNAL", "保存失败")
 			return
 		}
+		_ = s.store.DeleteSetting(settingAuthOpts) // 解绑后密码登录就是唯一方式，以后再绑定也不自动关掉
 		s.audit(r, "github_unbind", map[string]any{"user": old})
 		legacyOK(w, "已解绑")
 	})
@@ -254,8 +286,8 @@ func (s *Server) githubRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 		var b struct{ PasswordLoginDisabled bool }
 		_ = readJSON(r, &b)
 		if b.PasswordLoginDisabled {
-			if !s.githubLoginReady() {
-				fail(w, 400, "NO_OTHER_LOGIN", "还没有其他登录方式：先配置 GitHub 并授权绑定账号，才能关闭密码登录")
+			if why := s.githubStuck(); why != "" {
+				fail(w, 400, "NO_OTHER_LOGIN", why)
 				return
 			}
 			if s.needReauth(w, r) {
@@ -283,12 +315,7 @@ func (s *Server) githubRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 			return
 		}
 		q := r.URL.Query()
-		u, ok := authURL(r, g, ghState{purpose: "login", remember: q.Get("rememberDevice") == "1", popup: q.Get("popup") == "1"})
-		if !ok {
-			legacyFail(w, 429, "TOO_MANY", "请求太频繁，请稍后再试")
-			return
-		}
-		legacyOK(w, map[string]any{"authUrl": u})
+		legacyOK(w, map[string]any{"authUrl": authURL(r, g, ghState{purpose: "login", remember: q.Get("rememberDevice") == "1", popup: q.Get("popup") == "1"})})
 	}))
 	m.HandleFunc("GET /github/callback", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
@@ -339,8 +366,7 @@ func (s *Server) githubRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 				done(false, "登录状态已变化，请回到后台重新绑定", "")
 				return
 			}
-			g.BoundID, g.BoundLogin = id, login
-			if err := s.store.SetSetting(settingGitHub, g); err != nil {
+			if err := s.updateGitHub(func(c *githubConf) { c.BoundID, c.BoundLogin = id, login; c.verified(g) }); err != nil {
 				done(false, "保存失败", "")
 				return
 			}
@@ -372,6 +398,9 @@ func (s *Server) githubRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 		if err := s.startSession(w, r, st.remember); err != nil {
 			done(false, "创建会话失败", "")
 			return
+		}
+		if g.Unverified {
+			_ = s.updateGitHub(func(c *githubConf) { c.verified(g) })
 		}
 		s.audit(r, "github_login", map[string]any{"user": login})
 		done(true, "", login)

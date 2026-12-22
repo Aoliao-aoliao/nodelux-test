@@ -4084,9 +4084,9 @@ const SETTINGS_INDEX = [
     id: "http-network-security",
     domain: "security",
     title: "HTTPS、域名分离、CSP 与 SSH 凭据加密",
-    description: "安全响应头、前后台分域、外部脚本白名单与凭据密钥轮转",
+    description: "安全响应头、前后台分域、外部脚本白名单与 SSH 凭据加密",
     href: "/admin/security-settings#security-access",
-    keywords: "https hsts csp 白名单 域名分离 ssh 加密 轮转",
+    keywords: "https hsts csp 白名单 域名分离 ssh 加密",
   },
   {
     id: "db-engine",

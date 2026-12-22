@@ -187,7 +187,7 @@ func TestPlanDue(t *testing.T) {
 	if late.LastStat == nil || *late.LastStat != "skipped" || *late.NextRunAt != cn("2026-01-11 04:00").Unix() {
 		t.Errorf("错过太久的脚本应该跳过并排下一次：%+v", late)
 	}
-	if runs := s.loadRuns(); len(runs) != 1 || runs[0].TaskID != "late" || runs[0].Status != "skipped" {
+	if runs, _ := s.loadRuns(200); len(runs) != 1 || runs[0].TaskID != "late" || runs[0].Status != "skipped" {
 		t.Errorf("要留一条跳过的记录：%+v", runs)
 	}
 }
@@ -210,7 +210,7 @@ func TestTaskLeftovers(t *testing.T) {
 	if got[0].Enabled || got[0].NextRunAt != nil || got[0].LastError == nil {
 		t.Errorf("节点删了，任务应该停用：%+v", got[0])
 	}
-	if !got[1].Enabled || *got[1].LastStat != "failed" || len(s.loadRuns()) != 1 {
+	if runs, _ := s.loadRuns(200); !got[1].Enabled || *got[1].LastStat != "failed" || len(runs) != 1 {
 		t.Errorf("中途重启的应该记成失败：%+v", got[1])
 	}
 	if !got[2].Enabled {

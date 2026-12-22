@@ -17,3 +17,23 @@ func TestWinNeedsReinstall(t *testing.T) {
 		}
 	}
 }
+
+func TestAutoUpgradeQueue(t *testing.T) {
+	if !claimUpgrade("q1") || !claimUpgrade("q2") {
+		t.Fatal("第一次应该能排上")
+	}
+	if claimUpgrade("q1") {
+		t.Fatal("已经在排队的节点又排了一次")
+	}
+	releaseUpgrade("q1", false) // 轮到时已经断线，没试
+	if !claimUpgrade("q1") {
+		t.Fatal("没试过的节点重新连上后应该能马上再排")
+	}
+	releaseUpgrade("q1", true)
+	if claimUpgrade("q1") {
+		t.Fatal("30 分钟内试过的不该再试")
+	}
+	if claimUpgrade("q2") {
+		t.Fatal("q1 的结果不该影响还在排队的 q2")
+	}
+}

@@ -175,9 +175,32 @@ func (s *Server) mcpGroupRows(c mcpSettings) []any {
 	return out
 }
 
+// widerGroups 权限有没有从关变成开（「查看数据」始终开着，不算）。
+func widerGroups(was, now map[string]bool) bool {
+	for k, v := range now {
+		if v && !was[k] && k != "view" {
+			return true
+		}
+	}
+	return false
+}
+
+var errNotVerified = errors.New("需要重新验证身份")
+
 // mcpSetCredGroups 设置单个凭据的自定义权限：mode=default 改回默认；否则在当前（自定义或默认）基础上合并。
-func (s *Server) mcpSetCredGroups(kind, id string, mode string, patch map[string]bool) (map[string]bool, error) {
+// 权限变宽时先调 ask：返回 true 表示还没验证身份（已经回复了页面），不保存。
+func (s *Server) mcpSetCredGroups(kind, id string, mode string, patch map[string]bool, ask func() bool) (map[string]bool, error) {
 	c := s.mcpSettings()
+	deny := func(was, now map[string]bool) bool {
+		def := s.mcpDefaultGroups(c)
+		if was == nil {
+			was = def
+		}
+		if now == nil {
+			now = def
+		}
+		return widerGroups(was, now) && ask()
+	}
 	merge := func(cur map[string]bool) map[string]bool {
 		if mode == "default" {
 			return nil
@@ -205,8 +228,12 @@ func (s *Server) mcpSetCredGroups(kind, id string, mode string, patch map[string
 		ts := s.mcpTokens()
 		for i := range ts {
 			if ts[i].ID == id {
-				ts[i].ToolGroups = merge(ts[i].ToolGroups)
-				return ts[i].ToolGroups, s.store.SetSetting(settingMCPTokens, ts)
+				tg := merge(ts[i].ToolGroups)
+				if deny(ts[i].ToolGroups, tg) {
+					return nil, errNotVerified
+				}
+				ts[i].ToolGroups = tg
+				return tg, s.store.SetSetting(settingMCPTokens, ts)
 			}
 		}
 	case "oauth-grants":
@@ -215,15 +242,19 @@ func (s *Server) mcpSetCredGroups(kind, id string, mode string, patch map[string
 		d := s.oauthLoad()
 		for i := range d.Grants {
 			if d.Grants[i].ID == id {
-				d.Grants[i].ToolGroups = merge(d.Grants[i].ToolGroups)
-				return d.Grants[i].ToolGroups, s.oauthSave(d)
+				tg := merge(d.Grants[i].ToolGroups)
+				if deny(d.Grants[i].ToolGroups, tg) {
+					return nil, errNotVerified
+				}
+				d.Grants[i].ToolGroups = tg
+				return tg, s.oauthSave(d)
 			}
 		}
 	}
 	return nil, errors.New("授权不存在")
 }
 
-var mcpTokMu sync.Mutex
+var mcpTokMu, mcpSetMu sync.Mutex
 
 // ---------- 调用记录 ----------
 
@@ -360,10 +391,11 @@ func (s *Server) mcpDropNetworks(cred string) {
 var errNoExecPath = errors.New("这台节点没有保存 SSH 认证，也没有允许面板运行脚本：在服务器编辑页保存 SSH，或在节点上执行 sudo nlxa exec on")
 
 // nodeExec 在节点上执行一段脚本：有 SSH 认证（含安全输入提供的）走 SSH，否则在允许运行脚本时经探针执行。
-// 返回合并后的输出、退出码、走的通道。
-func (s *Server) nodeExec(ctx context.Context, cred string, v *store.Server, script string, to time.Duration, maxOut int) (string, int, string, error) {
+// 返回结果和走的通道；超时、取消时的错误同 sshScript。
+func (s *Server) nodeExec(ctx context.Context, cred string, v *store.Server, script string, to time.Duration, maxOut int) (protocol.ExecResult, string, error) {
+	none := protocol.ExecResult{ExitCode: -1}
 	if s.misc().WebSSHOff {
-		return "", -1, "", errors.New("需先在安全访问开启「网页终端与命令执行」")
+		return none, "", errors.New("需先在安全访问开启「网页终端与命令执行」")
 	}
 	au, okA := s.savedAuth(v)
 	if !okA {
@@ -372,8 +404,8 @@ func (s *Server) nodeExec(ctx context.Context, cred string, v *store.Server, scr
 	}
 	if okA {
 		defer au.wipe()
-		out, code, err := s.sshRun(ctx, v, au, "bash -s", script, to, maxOut)
-		return out, code, "ssh", err
+		res, err := s.sshScript(ctx, v.SID, au, script, to, maxOut)
+		return res, "ssh", err
 	}
 	state, _ := s.execStateOf(v)
 	if state == "on" && s.agent(v.SID) != nil && hasFeature(v, protocol.FeatureExec) {
@@ -382,21 +414,12 @@ func (s *Server) nodeExec(ctx context.Context, cred string, v *store.Server, scr
 			sec = 1
 		}
 		res, err := s.agentExec(ctx, v.SID, script, sec, maxOut)
-		if err != nil {
-			return res.Output, -1, "agent", err
-		}
-		if res.TimedOut {
-			return res.Output, -1, "agent", context.DeadlineExceeded
-		}
-		if res.Error != "" {
-			return res.Output, -1, "agent", errors.New(res.Error)
-		}
-		return res.Output, res.ExitCode, "agent", nil
+		return res, "agent", err
 	}
 	if state == "on" && s.agent(v.SID) == nil {
-		return "", -1, "", errors.New("节点不在线，且没有保存 SSH 认证")
+		return none, "", errors.New("节点不在线，且没有保存 SSH 认证")
 	}
-	return "", -1, "", errNoExecPath
+	return none, "", errNoExecPath
 }
 
 // ---------- 安全输入 ----------
@@ -408,6 +431,7 @@ type secureEntry struct {
 	Kind      string // password / private_key / secret
 	SID       string
 	Value     string
+	Pass      string // 私钥自己的口令
 	Filled    bool
 	Saved     bool // 已加密保存到面板（作为节点 SSH 认证）
 	CreatedAt time.Time
@@ -423,7 +447,7 @@ func secureGC() {
 	now := time.Now()
 	for k, e := range secureMap {
 		if now.After(e.Expires) {
-			e.Value = ""
+			e.Value, e.Pass = "", ""
 			delete(secureMap, k)
 		}
 	}
@@ -494,7 +518,7 @@ func (s *Server) secureSSHAuth(cred string, v *store.Server) (sshAuth, bool) {
 	if best.Kind == "password" {
 		a.Password = best.Value
 	} else {
-		a.PrivateKey = best.Value
+		a.PrivateKey, a.Passphrase = best.Value, best.Pass
 	}
 	return a, a.hasSecret()
 }
@@ -547,7 +571,8 @@ label.ck{display:flex;gap:8px;align-items:center;margin-top:12px;font-size:14px;
 		field := `<input type="password" name="value" autocomplete="off" required autofocus>`
 		label := map[string]string{"password": "SSH 密码", "private_key": "SSH 私钥", "secret": "密码 / 密钥"}[e.Kind]
 		if e.Kind == "private_key" {
-			field = `<textarea name="value" required autofocus spellcheck="false" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>`
+			field = `<textarea name="value" required autofocus spellcheck="false" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
+<p>私钥口令（没设过就留空）</p><input type="password" name="passphrase" autocomplete="off">`
 		}
 		save := ""
 		if e.SID != "" && (e.Kind == "password" || e.Kind == "private_key") {
@@ -577,37 +602,41 @@ label.ck{display:flex;gap:8px;align-items:center;margin-top:12px;font-size:14px;
 			page(w, 404, `<h1>链接已失效或已填写</h1>`)
 			return
 		}
-		e.Filled, e.Expires = true, time.Now().Add(2*time.Hour)
-		saveIt := r.FormValue("save") == "1" && e.SID != "" && (e.Kind == "password" || e.Kind == "private_key")
+		pass := ""
 		if e.Kind == "private_key" {
-			val = strings.TrimSpace(val) + "\n"
+			val, pass = strings.TrimSpace(strings.ReplaceAll(val, "\r\n", "\n"))+"\n", r.FormValue("passphrase") // 浏览器提交的换行是 \r\n，OpenSSH 不认
+			if err := checkKey(val, pass); err != nil { // 现在就检查，免得 AI 连接时才发现用不了
+				secureMu.Unlock()
+				page(w, 400, `<h1>私钥用不了</h1><p>`+html.EscapeString(err.Error())+`</p><p><a href="">重新填写</a></p>`)
+				return
+			}
 		}
+		e.Filled, e.Expires, e.Value, e.Pass = true, time.Now().Add(2*time.Hour), val, pass
+		saveIt := r.FormValue("save") == "1" && e.SID != "" && (e.Kind == "password" || e.Kind == "private_key")
 		sid, kind := e.SID, e.Kind
-		if !saveIt {
-			e.Value = val
-		}
 		secureMu.Unlock()
+		note := ""
 		if saveIt {
 			v, err := s.store.Server(sid)
 			if err == nil {
-				f := map[string]any{}
-				if kind == "password" {
-					f["password"] = val
-				} else {
-					f["privateKey"] = val
+				f := map[string]any{"password": val}
+				if kind == "private_key" {
+					f = map[string]any{"privateKey": val, "passphrase": pass}
 				}
 				err = s.saveCredFromForm(v, f)
 			}
-			secureMu.Lock()
-			if err != nil {
-				e.Value = val // 保存失败就只放内存
+			if err == nil {
+				secureMu.Lock()
+				e.Saved, e.Value, e.Pass = true, "", "" // 已加密存库，内存里不再留
+				secureMu.Unlock()
+				note = `<p>已加密保存为这台节点的 SSH 认证。</p>`
 			} else {
-				e.Saved = true
+				saveIt = false
+				note = `<p><b>没有保存到主控：` + html.EscapeString(err.Error()) + `</b>。这次填的只放在内存里，最长 2 小时。</p>`
 			}
-			secureMu.Unlock()
 		}
 		s.audit(r, "mcp_secure_input_filled", map[string]any{"id": e.ID, "kind": kind, "sid": sid, "saved": saveIt})
-		page(w, 200, `<h1>已提交</h1><p>可以关闭本页，回到 AI 对话继续。</p>`)
+		page(w, 200, `<h1>已提交</h1>`+note+`<p>可以关闭本页，回到 AI 对话继续。</p>`)
 	})
 }
 
@@ -621,6 +650,7 @@ type mcpJob struct {
 	Command  string // 用于显示（代号未替换）
 	Status   string // queued / running / done / failed / cancelled
 	Output   string
+	Lost     string // 输出不完整的原因；空 = 完整
 	ExitCode int
 	Via      string
 	Error    string
@@ -648,15 +678,14 @@ func (j *mcpJob) view(maxBytes, offset int) map[string]any {
 	}
 	trunc := false
 	if len(out) > maxBytes {
-		out, trunc = out[:maxBytes], true
-		for !utf8.ValidString(out) && len(out) > 0 {
-			out = out[:len(out)-1]
-		}
+		out, trunc = trimRune(out[:maxBytes]), true
 	}
 	v := map[string]any{"jobId": j.ID, "sid": j.SID, "server": j.Server, "status": j.Status, "output": out, "outputBytes": len(j.Output),
 		"startedAt": j.Started.UnixMilli()}
 	if trunc {
 		v["truncated"], v["nextOffset"] = true, offset+len(out)
+	} else if j.Lost != "" {
+		v["truncated"], v["note"] = true, j.Lost
 	}
 	if j.Status == "done" || j.Status == "failed" {
 		v["exitCode"], v["via"] = j.ExitCode, j.Via
@@ -674,6 +703,39 @@ func jobGC(ttl time.Duration) {
 			delete(mcpJobs, k)
 		}
 	}
+}
+
+// jobTrim 命令输出都放在内存里：合计超过 32MB 时，从最早结束的命令开始清掉。
+func jobTrim(keep *mcpJob) {
+	total := 0
+	var old []*mcpJob
+	for _, j := range mcpJobs {
+		total += len(j.Output)
+		if j != keep && j.Output != "" {
+			old = append(old, j)
+		}
+	}
+	sort.Slice(old, func(a, b int) bool { return old[a].Finished.Before(old[b].Finished) })
+	for _, j := range old {
+		if total <= 32<<20 {
+			return
+		}
+		total -= len(j.Output)
+		j.Output, j.Lost = "", "这条命令的输出已被后来的命令挤掉，需要的话重新执行"
+	}
+}
+
+// trimRune 去掉末尾被切断的半个字（UTF-8 一个字最多 4 字节）。
+func trimRune[T string | []byte](b T) T {
+	for i := 1; i < utf8.UTFMax && i <= len(b); i++ {
+		if utf8.RuneStart(b[len(b)-i]) {
+			if !utf8.FullRuneInString(string(b[len(b)-i:])) {
+				return b[:len(b)-i]
+			}
+			break
+		}
+	}
+	return b
 }
 
 // slotAcquire 并发 / 排队上限：有空位直接跑；没有就排队（队列满报错）。
@@ -747,12 +809,17 @@ func (s *Server) mcpStartJob(mc *mcpCaller, v *store.Server, display, cmd string
 	go func() {
 		defer close(j.done)
 		defer cancel()
-		fin := func(status string, out string, code int, via string, err error) {
+		fin := func(status string, res protocol.ExecResult, via string, err error) {
+			out, code := maskCommandOutput(secureMask(ansiRe.ReplaceAllString(res.Output, ""), used)), res.ExitCode
 			jobMu.Lock()
-			j.Status, j.Output, j.ExitCode, j.Via, j.Finished = status, maskCommandOutput(secureMask(ansiRe.ReplaceAllString(out, ""), used)), code, via, time.Now()
+			j.Status, j.Output, j.ExitCode, j.Via, j.Finished = status, out, code, via, time.Now()
+			if res.Truncated {
+				j.Lost = "输出太长，后面的内容没有保留：请把输出写进文件，再用 read_file 分段读取"
+			}
 			if err != nil {
 				j.Error = secureMask(err.Error(), used)
 			}
+			jobTrim(j)
 			jobMu.Unlock()
 			s.mcpRecord(mc, "run_command", "执行命令", display, v.SID, status == "done" && code == 0, false)
 			s.audit(nil, "mcp_exec", map[string]any{"via": "mcp", "mcpClient": mc.Name, "sid": v.SID, "server": v.Name,
@@ -763,23 +830,24 @@ func (s *Server) mcpStartJob(mc *mcpCaller, v *store.Server, display, cmd string
 			if errors.Is(err, context.Canceled) {
 				st, err = "cancelled", errors.New("已取消")
 			}
-			fin(st, "", -1, "", err)
+			fin(st, protocol.ExecResult{ExitCode: -1}, "", err)
 			return
 		}
 		defer slotRelease(mc.CredKey)
 		jobMu.Lock()
 		j.Status = "running"
 		jobMu.Unlock()
-		out, code, via, err := s.nodeExec(ctx, mc.CredKey, v, cmd, to, c.OutputReadBytes)
+		// 收集上限比单次返回的大，后面的可以用 offset 接着读
+		res, via, err := s.nodeExec(ctx, mc.CredKey, v, cmd, to, min(max(4*c.OutputReadBytes, 1<<20), 16<<20))
 		switch {
+		case err == nil:
+			fin("done", res, via, nil)
 		case errors.Is(ctx.Err(), context.Canceled):
-			fin("cancelled", out, -1, via, errors.New("已取消"))
+			fin("cancelled", res, via, errors.New("已取消"+stopNote(err)))
 		case errors.Is(err, context.DeadlineExceeded):
-			fin("failed", out, -1, via, fmt.Errorf("命令执行超时（%d 秒）", int(to/time.Second)))
-		case err != nil:
-			fin("failed", out, code, via, err)
+			fin("failed", res, via, fmt.Errorf("命令执行超时（%d 秒）%s", int(to/time.Second), stopNote(err)))
 		default:
-			fin("done", out, code, via, nil)
+			fin("failed", res, via, err)
 		}
 	}()
 	return j
@@ -799,35 +867,41 @@ tail -c +%d "$p" 2>/dev/null | head -c %d | base64 | tr -d '\n'
 echo`, shQuote(path), offset+1, n)
 }
 
+// fileScriptWrite 覆盖前先备份。备份名 = 路径（/ 换成 _，原有的 _ 写成 %5F，免得两个文件撞名）+ 14 位时间；
+// 清理只认这个文件自己的备份，按名字里的时间排（cp -p 会保留原文件的修改时间，不能拿它排）。
 func fileScriptWrite(path, b64 string, appendMode bool) string {
-	op := ">"
-	if appendMode {
-		op = ">>"
+	op, old := ">", `[ -f "$p" ]`
+	if appendMode { // 追加不会丢掉原内容；分段上传大文件时每段都备份，反而会把真正的原文件挤掉
+		op, old = ">>", "false"
 	}
 	return fmt.Sprintf(`set -e
 p=%s
 d=$(dirname "$p")
 [ -d "$p" ] && { echo "NLX_ERR:这是一个目录"; exit 3; }
-if [ -f "$p" ]; then
+if %s; then
   bd="${HOME:-/root}/.nodelux/file-backups"; mkdir -p "$bd"; chmod 700 "$(dirname "$bd")" "$bd" 2>/dev/null || true
-  key=$(printf '%%s' "$p" | sed 's#/#_#g')
+  key=$(printf '%%s' "$p" | sed 's/_/%%5F/g; s#/#_#g')
   b="$bd/$key.$(date +%%Y%%m%%d%%H%%M%%S)"
+  while [ -e "$b" ]; do sleep 1; b="$bd/$key.$(date +%%Y%%m%%d%%H%%M%%S)"; done
   cp -p "$p" "$b"
-  ls -1t "$bd/$key".* 2>/dev/null | tail -n +4 | while read -r old; do rm -f "$old"; done
+  n=[0-9][0-9]; ls -1r "$bd/$key".$n$n$n$n$n$n$n 2>/dev/null | tail -n +4 | while read -r old; do rm -f "$old"; done
   echo "NLX_BACKUP:$b"
 fi
 mkdir -p "$d"
 printf '%%s' %s | base64 -d %s "$p"
-echo "NLX_SIZE:$(wc -c < "$p")"`, shQuote(path), shQuote(b64), op)
+echo "NLX_SIZE:$(wc -c < "$p")"`, shQuote(path), old, shQuote(b64), op)
 }
+
+const maxListItems = 1000
 
 func fileScriptList(path string) string {
 	return fmt.Sprintf(`p=%s
 [ -d "$p" ] || { echo "NLX_ERR:目录不存在"; exit 3; }
-cd "$p" && for f in .* *; do [ "$f" = . ] || [ "$f" = .. ] || [ ! -e "$f" ] && [ ! -L "$f" ] && continue
+[ -r "$p" ] && cd "$p" 2>/dev/null || { echo "NLX_ERR:没有权限查看这个目录"; exit 3; }
+for f in .* *; do [ "$f" = . ] || [ "$f" = .. ] || [ ! -e "$f" ] && [ ! -L "$f" ] && continue
   if [ -L "$f" ]; then t=l; elif [ -d "$f" ]; then t=d; else t=f; fi
   printf '%%s\t%%s\t%%s\t%%s\n' "$t" "$(stat -c %%s "$f" 2>/dev/null || echo 0)" "$(stat -c %%Y "$f" 2>/dev/null || echo 0)" "$f"
-done | head -n 1000`, shQuote(path))
+done | head -n %d`, shQuote(path), maxListItems+1) // 多取一条，用来判断有没有列全
 }
 
 func scanMarker(out, key string) (string, bool) {
@@ -875,6 +949,7 @@ func mcpExtraToolDefs() []any {
 	ro := map[string]any{"readOnlyHint": true, "openWorldHint": false}
 	wr := map[string]any{"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
 	dz := map[string]any{"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false}
+	ex := map[string]any{"readOnlyHint": false, "destructiveHint": true, "openWorldHint": true} // 能对节点做任何事
 	t := func(name, title, desc string, ann map[string]any, schema map[string]any) map[string]any {
 		mcpToolTitle[name] = title
 		return map[string]any{"name": name, "title": title, "description": desc, "annotations": ann, "inputSchema": schema}
@@ -888,12 +963,12 @@ func mcpExtraToolDefs() []any {
 		t("idle_servers", "疑似闲置节点", "近 30 天 CPU 和流量都很低的节点，附月费和到期提醒。", ro, obj(map[string]any{})),
 		t("list_discoveries", "自动发现待审核", "列出自动发现里等待审核的节点。", ro, obj(map[string]any{})),
 		t("alert_rules", "告警规则", "列出告警规则及启用状态。", ro, obj(map[string]any{})),
-		t("list_scheduled_tasks", "定时任务", "列出定时任务、上次执行结果和下次执行时间。", ro, obj(map[string]any{})),
+		t("list_scheduled_tasks", "定时任务", "列出定时任务、上次执行结果和下次执行时间。传 id 再看这个任务的脚本正文和最近一次输出（需要「执行命令」权限）。", ro, obj(map[string]any{"id": str("任务 ID，可不填")})),
 		t("billing_summary", "账单汇总", "按币种汇总月度 / 年度花费和即将到期的节点。", ro, obj(map[string]any{})),
 		t("list_plugins", "插件", "列出插件及启用状态。", ro, obj(map[string]any{})),
 
 		t("run_command", "执行命令", "在单台（sid）或多台（sids，并行）节点上执行非交互 shell 命令。前台最多等 30 秒，没跑完会转后台并返回 jobId，用 command_output 查询输出，不要重复提交。"+
-			"需要密码时先用 secure_input 让管理员在浏览器里填写，再把返回的代号（如 {{secure:xxxx}}）写进命令，面板会替换成加了引号的真实值，输出里会遮回代号。", wr,
+			"需要密码时先用 secure_input 让管理员在浏览器里填写，再把返回的代号（如 {{secure:xxxx}}）写进命令，面板会替换成加了引号的真实值，输出里会遮回代号。", ex,
 			obj(map[string]any{"sid": str("节点 ID"), "sids": sids, "command": str("要执行的命令（bash，非交互）"),
 				"timeoutMs": map[string]any{"type": "integer", "minimum": 1000, "maximum": 3600000, "description": "单条命令超时，默认取面板设置"}}, "command")),
 		t("command_output", "查看命令输出", "按 jobId 查询后台命令的状态和输出；输出太长时用 offset 分段读取。", ro,
@@ -909,7 +984,7 @@ func mcpExtraToolDefs() []any {
 		t("read_file", "读取文件", "读取节点上的文件。文本直接返回；二进制（或 encoding=base64，即下载）返回 base64。大文件用 offset / maxBytes 分段。", ro,
 			obj(map[string]any{"sid": str("节点 ID"), "path": str("绝对路径"), "offset": map[string]any{"type": "integer", "minimum": 0},
 				"maxBytes": map[string]any{"type": "integer", "minimum": 1, "maximum": 1048576}, "encoding": map[string]any{"type": "string", "enum": []string{"auto", "base64"}}}, "sid", "path")),
-		t("write_file", "写入文件", "写入（或 append 追加）节点上的文件，最大 1MB；encoding=base64 用于上传二进制。覆盖前自动备份到节点的 ~/.nodelux/file-backups/（每个文件留最近 3 份）。", wr,
+		t("write_file", "写入文件", "写入（或 append 追加）节点上的文件，最大 1MB；encoding=base64 用于上传二进制。覆盖前自动备份到节点的 ~/.nodelux/file-backups/（每个文件留最近 3 份，追加不备份）。", ex,
 			obj(map[string]any{"sid": str("节点 ID"), "path": str("绝对路径"), "content": str("文件内容"),
 				"encoding": map[string]any{"type": "string", "enum": []string{"text", "base64"}}, "append": map[string]any{"type": "boolean"}}, "sid", "path", "content")),
 
@@ -919,7 +994,7 @@ func mcpExtraToolDefs() []any {
 			"trafficLimitBytes": map[string]any{"type": "integer", "minimum": 0, "description": "每月流量上限（字节），0 = 不限"}}, "sid")),
 		t("approve_discovery", "批准自动发现", "批准自动发现里等待审核的节点。", wr, obj(map[string]any{"sid": str("节点 ID")}, "sid")),
 		t("reject_discovery", "拒绝自动发现", "拒绝自动发现里等待审核的节点。", wr, obj(map[string]any{"sid": str("节点 ID")}, "sid")),
-		t("upgrade_agents", "升级探针", "让在线节点的探针升级到面板自带的最新版本。", wr, obj(map[string]any{"sids": sids}, "sids")),
+		t("upgrade_agents", "升级探针", "让节点的探针升级到面板自带的最新版本，多台同时进行。45 秒内没完成的返回 running，面板在后台继续；过一会儿用同样的 sids 再调用一次就能看到结果，不会重复升级。", wr, obj(map[string]any{"sids": sids}, "sids")),
 		t("create_group", "新建分组", "新建节点分组。", wr, obj(map[string]any{"name": str("分组名称")}, "name")),
 		t("delete_server", "删除节点", "删除节点，监控历史随之删除且无法恢复（服务器本身和上面的 Agent 不受影响）。", dz, obj(map[string]any{"sid": str("节点 ID")}, "sid")),
 
@@ -1045,11 +1120,18 @@ func (s *Server) mcpCallOp(ctx context.Context, mc *mcpCaller, name string, a ma
 	case "idle_servers":
 		return apiResult(s.mcpAPI(ctx, mc, "GET", "/api/admin/v1/dashboard/idle", nil))
 	case "list_discoveries":
-		return map[string]any{"pending": s.discoveryList("pending")}, nil
+		list := s.discoveryList("pending")
+		if !mc.Groups["nodes"] { // 待审核节点的 IP 和名称（默认就是主机名）只给能管理节点的客户端
+			for i, v := range list {
+				list[i] = map[string]any{"sid": v["sid"], "system": v["system"], "stat": v["stat"], "last_online_time": v["last_online_time"]}
+			}
+			return map[string]any{"pending": list, "note": "名称、IP 和主机名需要「节点与分组」权限才能看"}, nil
+		}
+		return map[string]any{"pending": list}, nil
 	case "alert_rules":
 		return apiResult(s.mcpAPI(ctx, mc, "GET", "/api/admin/v1/notification/alert-rules", nil))
 	case "list_scheduled_tasks":
-		return apiResult(s.mcpAPI(ctx, mc, "GET", "/api/admin/scheduled-tasks", nil))
+		return s.mcpSchedList(argStr(a, "id"), mc.Groups["terminal"])
 	case "billing_summary":
 		return apiResult(s.mcpAPI(ctx, mc, "GET", "/api/admin/billing-report/summary", nil))
 	case "list_plugins":
@@ -1137,7 +1219,17 @@ func (s *Server) mcpCallOp(ctx context.Context, mc *mcpCaller, name string, a ma
 		if !okJ {
 			return nil, mcpError("没有可取消的命令（可能已结束）")
 		}
-		return map[string]any{"ok": true, "message": "已取消"}, nil
+		select { // 等命令真的停下，把确认的结果告诉它
+		case <-j.done:
+		case <-ctx.Done():
+		case <-time.After(20 * time.Second):
+		}
+		jobMu.Lock()
+		defer jobMu.Unlock()
+		if j.Status == "running" || j.Status == "queued" {
+			return map[string]any{"ok": true, "message": "已通知节点停止，还没确认停下：稍后用 command_output 查看"}, nil
+		}
+		return map[string]any{"ok": j.Status == "cancelled", "status": j.Status, "message": firstNonEmpty(j.Error, "命令在取消之前已经执行完")}, nil
 	case "secure_input":
 		kind := argStr(a, "kind")
 		if kind != "password" && kind != "private_key" && kind != "secret" {
@@ -1199,13 +1291,17 @@ func (s *Server) mcpCallOp(ctx context.Context, mc *mcpCaller, name string, a ma
 			return nil, mcpError("path 需要是绝对路径")
 		}
 		var script string
+		wantSize := -1 // 写完应有的大小；追加时不核对
 		switch name {
 		case "list_files":
 			script = fileScriptList(path)
 		case "read_file":
 			script = fileScriptRead(path, argInt(a, "offset", 0, 0, 1<<40), argInt(a, "maxBytes", 256<<10, 1, 1<<20))
 		case "write_file":
-			content, _ := a["content"].(string)
+			content, okC := a["content"].(string)
+			if !okC { // 漏传或传成对象时不能当成空内容，否则会把文件清空
+				return nil, mcpError("content 必须是字符串：写 JSON 时先转成文本；确实要清空文件就传空字符串")
+			}
 			raw := []byte(content)
 			if argStr(a, "encoding") == "base64" {
 				raw, err = base64.StdEncoding.DecodeString(strings.TrimSpace(content))
@@ -1218,19 +1314,34 @@ func (s *Server) mcpCallOp(ctx context.Context, mc *mcpCaller, name string, a ma
 			}
 			ap, _ := argBool(a, "append")
 			script = fileScriptWrite(path, base64.StdEncoding.EncodeToString(raw), ap)
+			if !ap {
+				wantSize = len(raw)
+			}
 		}
 		cctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 		defer cancel()
-		out, code, via, err := s.nodeExec(cctx, mc.CredKey, v, script, 60*time.Second, 3<<20)
-		detail := path
-		if err == nil && code != 0 {
+		run, via, err := s.nodeExec(cctx, mc.CredKey, v, script, 60*time.Second, 3<<20)
+		out := run.Output
+		sz, _ := scanMarker(out, "NLX_SIZE:")
+		sz = strings.TrimSpace(sz)
+		size, errSz := strconv.Atoi(sz)
+		bk, hasBk := scanMarker(out, "NLX_BACKUP:")
+		switch {
+		case errors.Is(err, context.DeadlineExceeded):
+			err = errors.New("操作超时" + stopNote(err))
+		case err == nil && run.ExitCode != 0:
 			if m, okM := scanMarker(out, "NLX_ERR:"); okM {
 				err = errors.New(m)
 			} else {
-				err = fmt.Errorf("执行失败（退出码 %d）：%s", code, cutUTF8(strings.TrimSpace(out), 300))
+				err = fmt.Errorf("执行失败（退出码 %d）：%s", run.ExitCode, cutUTF8(strings.TrimSpace(out), 300))
 			}
+		case err == nil && errSz == nil && size < wantSize:
+			err = fmt.Errorf("没有写完整：应为 %d 字节，实际 %d 字节，请检查节点磁盘空间", wantSize, size)
 		}
-		rec(v.SID, detail, err) // 文件操作（含读取 / 下载）都记录
+		if err != nil && hasBk {
+			err = errors.New(err.Error() + "。原文件备份在 " + bk)
+		}
+		rec(v.SID, path, err) // 文件操作（含读取 / 下载）都记录
 		if err != nil {
 			return nil, mcpError(err.Error())
 		}
@@ -1246,17 +1357,28 @@ func (s *Server) mcpCallOp(ctx context.Context, mc *mcpCaller, name string, a ma
 				mt, _ := strconv.ParseInt(f[2], 10, 64)
 				items = append(items, map[string]any{"type": f[0], "size": size, "modifiedAt": mt * 1000, "name": f[3]})
 			}
-			return map[string]any{"path": path, "items": items, "via": via}, nil
+			res := map[string]any{"path": path, "items": items, "via": via}
+			if len(items) > maxListItems || run.Truncated {
+				items = items[:min(len(items), maxListItems)]
+				res["items"], res["truncated"] = items, true
+				res["note"] = fmt.Sprintf("文件太多，只列出前 %d 项，没列出的不代表不存在", len(items))
+			}
+			return res, nil
 		case "read_file":
-			sz, _ := scanMarker(out, "NLX_SIZE:")
 			lines := strings.Split(strings.TrimSpace(out), "\n")
 			b64 := strings.TrimSpace(lines[len(lines)-1])
 			if strings.HasPrefix(b64, "NLX_SIZE:") {
 				b64 = ""
 			}
-			raw, _ := base64.StdEncoding.DecodeString(b64)
-			total, _ := strconv.Atoi(strings.TrimSpace(sz))
-			off := argInt(a, "offset", 0, 0, 1<<40)
+			b64 = b64[:len(b64)/4*4] // 输出到上限被切断时，只取完整的部分，剩下的用 nextOffset 接着读
+			raw, errB := base64.StdEncoding.DecodeString(b64)
+			if errB != nil {
+				return nil, mcpError("读取失败：节点返回的内容不完整，请重试")
+			}
+			total, off := size, argInt(a, "offset", 0, 0, 1<<40)
+			if t := trimRune(raw); argStr(a, "encoding") != "base64" && off+len(raw) < total && len(t) > 0 && utf8.Valid(t) {
+				raw = t // 末尾切开的半个字留到下一段
+			}
 			res := map[string]any{"path": path, "size": total, "offset": off, "bytes": len(raw), "via": via}
 			if off+len(raw) < total {
 				res["nextOffset"] = off + len(raw)
@@ -1268,9 +1390,7 @@ func (s *Server) mcpCallOp(ctx context.Context, mc *mcpCaller, name string, a ma
 			}
 			return res, nil
 		default:
-			sz, _ := scanMarker(out, "NLX_SIZE:")
-			bk, hasBk := scanMarker(out, "NLX_BACKUP:")
-			res := map[string]any{"ok": true, "path": path, "size": strings.TrimSpace(sz), "via": via}
+			res := map[string]any{"ok": true, "path": path, "size": sz, "via": via}
 			if hasBk {
 				res["backup"] = bk
 			}
@@ -1326,18 +1446,29 @@ func (s *Server) mcpCallOp(ctx context.Context, mc *mcpCaller, name string, a ma
 		if len(ids) == 0 || len(ids) > 20 {
 			return nil, mcpError("sids 需要 1–20 台")
 		}
-		out := []any{}
-		for _, sid := range ids {
-			res, err := api("POST", "/admin/servers/"+url.PathEscape(sid)+"/probe-upgrade", map[string]any{})
-			rec(sid, "升级探针", err)
-			item := map[string]any{"sid": sid, "ok": err == nil}
-			if err != nil {
-				item["error"] = err.Error()
-			} else {
-				item["result"] = res
-			}
-			out = append(out, item)
+		out := make([]any, len(ids))
+		var wg sync.WaitGroup
+		for i, sid := range ids {
+			item := map[string]any{"sid": sid, "ok": false}
+			out[i] = item
+			wg.Go(func() {
+				defer guard(s.log, "升级探针")
+				code, raw := s.mcpAPI(ctx, mc, "POST", "/admin/servers/"+url.PathEscape(sid)+"/probe-upgrade", map[string]any{})
+				if raw["pending"] == true {
+					item["running"], item["note"] = true, "还在升级，过一会儿再调用一次查看结果"
+					rec(sid, "升级探针（转后台继续）", nil)
+					return
+				}
+				res, err := apiResult(code, raw)
+				rec(sid, "升级探针", err)
+				if item["ok"] = err == nil; err != nil {
+					item["error"] = err.Error()
+				} else {
+					item["result"] = res
+				}
+			})
 		}
+		wg.Wait()
 		return map[string]any{"results": out}, nil
 	case "create_group":
 		n := argStr(a, "name")

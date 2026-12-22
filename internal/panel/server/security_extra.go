@@ -11,7 +11,10 @@ import (
 	"regexp"
 	"strings"
 	"sync/atomic"
+	"time"
 )
+
+const settingHTTPSec = "security.http"
 
 type httpSec struct {
 	HSTS          bool `json:"hsts"`
@@ -26,6 +29,7 @@ type cspConf struct {
 
 var (
 	httpSecCur atomic.Pointer[httpSec]
+	httpSecAt  atomic.Int64 // 上次从数据库读的时间
 	cspExtra   atomic.Pointer[string]
 )
 
@@ -40,11 +44,24 @@ func cookieSecure(r *http.Request) bool {
 
 func (s *Server) loadSecurity() {
 	h := httpSec{}
-	_, _ = s.store.GetSetting("security.http", &h)
+	_, _ = s.store.GetSetting(settingHTTPSec, &h)
 	httpSecCur.Store(&h)
+	httpSecAt.Store(time.Now().Unix())
 	c := cspConf{}
 	_, _ = s.store.GetSetting("security.csp", &c)
 	applyCSP(c)
+}
+
+// refreshHTTPSec 隔几秒重读一次：命令行救援关掉强制 HTTPS 后，运行中的面板很快就能看到，不用重启。
+func (s *Server) refreshHTTPSec() {
+	at, now := httpSecAt.Load(), time.Now().Unix()
+	if now-at < 3 || !httpSecAt.CompareAndSwap(at, now) {
+		return
+	}
+	h := httpSec{}
+	if _, err := s.store.GetSetting(settingHTTPSec, &h); err == nil {
+		httpSecCur.Store(&h)
+	}
 }
 
 func applyCSP(c cspConf) {
@@ -70,8 +87,7 @@ func (s *Server) securityExtraRoutes(a func(string, http.HandlerFunc)) {
 
 	httpView := func() map[string]any {
 		h := httpSecCur.Load()
-		return map[string]any{"enableHelmet": true, "enableHSTS": h.HSTS, "forceHTTPS": h.ForceHTTPS, "hstsMaxAge": 31536000,
-			"forceSecureCookies": h.SecureCookies, "forceSecureCookiesSource": "db"}
+		return map[string]any{"enableHSTS": h.HSTS, "forceHTTPS": h.ForceHTTPS, "forceSecureCookies": h.SecureCookies}
 	}
 	a("GET /api/admin/security/http-settings", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"success": true, "data": httpView()})
@@ -80,10 +96,6 @@ func (s *Server) securityExtraRoutes(a func(string, http.HandlerFunc)) {
 		var b map[string]any
 		_ = readJSON(r, &b)
 		h := *httpSecCur.Load()
-		if v, okV := b["enableHelmet"].(bool); okV && !v {
-			fail(w, 400, "HELMET_REQUIRED", "安全响应头始终开启，不能关闭")
-			return
-		}
 		set := func(k string, dst *bool) {
 			if v, okV := b[k].(bool); okV {
 				*dst = v
@@ -96,7 +108,7 @@ func (s *Server) securityExtraRoutes(a func(string, http.HandlerFunc)) {
 			fail(w, 400, "HTTPS_REQUIRED", "当前不是通过 HTTPS 访问后台，开启后会无法登录。请先配置好 HTTPS 再开启")
 			return
 		}
-		if err := s.store.SetSetting("security.http", h); err != nil {
+		if err := s.store.SetSetting(settingHTTPSec, h); err != nil {
 			fail(w, 500, "SAVE_FAILED", "保存失败")
 			return
 		}
@@ -148,11 +160,9 @@ func (s *Server) securityExtraRoutes(a func(string, http.HandlerFunc)) {
 	})
 
 	sshStats := func() map[string]any {
-		rows, err := s.store.DB.Query(`SELECT password,private_key,passphrase FROM ssh_credentials`)
-		stable, broken, keyBroken, total := 0, 0, 0, 0
-		if err == nil {
-			type rec struct{ pw, key, pp string }
-			var list []rec
+		type rec struct{ pw, key, pp string }
+		var list []rec
+		if rows, err := s.store.DB.Query(`SELECT password,private_key,passphrase FROM ssh_credentials`); err == nil {
 			for rows.Next() {
 				var x rec
 				if rows.Scan(&x.pw, &x.key, &x.pp) == nil {
@@ -160,38 +170,26 @@ func (s *Server) securityExtraRoutes(a func(string, http.HandlerFunc)) {
 				}
 			}
 			rows.Close()
-			for _, x := range list {
-				if x.pw == "" && x.key == "" && x.pp == "" {
+		}
+		total, broken := 0, 0
+		for _, x := range list {
+			if x.pw == "" && x.key == "" && x.pp == "" {
+				continue
+			}
+			total++
+			for _, v := range []string{x.pw, x.key, x.pp} {
+				if v == "" {
 					continue
 				}
-				total++
-				bad := false
-				for _, v := range []string{x.pw, x.pp} {
-					if v != "" {
-						if _, e := s.unseal(v); e != nil {
-							bad = true
-						}
-					}
-				}
-				if x.key != "" {
-					if _, e := s.unseal(x.key); e != nil {
-						keyBroken++
-						continue
-					}
-				}
-				if bad {
+				if _, err := s.unseal(v); err != nil {
 					broken++
-				} else {
-					stable++
+					break
 				}
 			}
 		}
-		st := map[string]any{"stable": stable, "legacy": 0, "plain": 0, "broken": broken}
-		return map[string]any{"withoutUndecryptablePrivateKey": st, "stable": stable, "legacy": 0, "plain": 0, "broken": broken,
-			"dataParseError": 0, "privateKey": map[string]any{"broken": keyBroken}, "withSsh": total, "changed": 0, "errors": 0}
+		return map[string]any{"withSsh": total, "broken": broken}
 	}
 	a("GET /api/admin/security/ssh-encryption/status", func(w http.ResponseWriter, r *http.Request) {
-		host, _ := os.Hostname()
 		src, fp := "none", ""
 		if _, err := s.sshCipher(); err == nil {
 			if k, err := os.ReadFile(filepath.Join(s.cfg.DataDir, "ssh.key")); err == nil {
@@ -199,14 +197,8 @@ func (s *Server) securityExtraRoutes(a func(string, http.HandlerFunc)) {
 				src, fp = "file", "SHA256:"+base64.RawStdEncoding.EncodeToString(h[:])[:16]
 			}
 		}
-		ok(w, map[string]any{"stats": sshStats(), "oldHostnamesApplied": []any{}, "hostname": host, "keySource": src,
-			"keyFingerprint": fp, "algorithm": "AES-256-GCM", "keyFile": "data/ssh.key"})
+		ok(w, map[string]any{"stats": sshStats(), "keySource": src, "keyFingerprint": fp, "algorithm": "AES-256-GCM", "keyFile": "data/ssh.key"})
 	})
-	rot := func(w http.ResponseWriter, r *http.Request) {
-		okMsg(w, "SSH 密码和私钥已统一用 AES-256-GCM 加密，无需轮转", map[string]any{"stats": sshStats(), "items": []any{}})
-	}
-	a("POST /api/admin/security/ssh-encryption/preview", rot)
-	a("POST /api/admin/security/ssh-encryption/rotate", rot)
 }
 
 // applyHTTPSec 安全响应头之外的 HSTS 和强制 HTTPS。返回 true 表示已重定向。
@@ -219,9 +211,10 @@ func applyHTTPSec(w http.ResponseWriter, r *http.Request) bool {
 	if h.HSTS && https {
 		w.Header().Set("Strict-Transport-Security", "max-age=31536000")
 	}
-	if h.ForceHTTPS && !https && !strings.HasPrefix(r.URL.Path, "/api/agent/") && r.URL.Path != "/health" &&
-		!strings.HasPrefix(r.URL.Path, "/nodelux/") && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
-		http.Redirect(w, r, "https://"+reqHost(r)+r.URL.RequestURI(), http.StatusMovedPermanently)
+	// 探针、外部消息和心跳用 http 地址也要能到；从服务器本机直连不跳，留条后路
+	if h.ForceHTTPS && !https && !strings.HasPrefix(r.URL.Path, "/api/agent/") && !strings.HasPrefix(r.URL.Path, "/api/inbound/") &&
+		r.URL.Path != "/health" && !strings.HasPrefix(r.URL.Path, "/nodelux/") && !localDirect(r) && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		http.Redirect(w, r, "https://"+reqHost(r)+r.URL.RequestURI(), http.StatusTemporaryRedirect) // 不用 301：浏览器会一直记住，关掉以后还跳
 		return true
 	}
 	return false

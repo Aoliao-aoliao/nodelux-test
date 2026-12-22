@@ -37,7 +37,7 @@ cp $D/data/agents/nodelux-agent-linux-amd64 $D/agent
 $D/agent register --panel $B --key "$ET" --config $D/agent.json --allow-exec >/dev/null 2>&1
 SA=$(J1 'd["sid"]' < $D/agent.json)
 ( cd $D; nohup $D/agent run --config $D/agent.json > $D/agent.log 2>&1 < /dev/null & )
-SB=$(post -d '{"name":"没有执行通道","status":1}' $B/admin/servers/add | grep -oE '"sid":"[a-z0-9]+"' | cut -d'"' -f4)
+SB=$(post -d "{\"name\":\"没有执行通道\",\"status\":1,\"expire_time\":$(( $(date +%s) + 10*86400 ))}" $B/admin/servers/add | grep -oE '"sid":"[a-z0-9]+"' | cut -d'"' -f4)
 post -d '{"secret":"Test-Pass-123"}' $B/api/admin/v1/auth/reauth >/dev/null
 R=$(post -d '{"name":"Claude Code"}' $B/api/admin/v1/mcp/tokens); TK=$(echo "$R" | J1 'd["data"]["token"]'); TID=$(echo "$R" | J1 'd["data"]["id"]')
 put -d '{"enabled":true}' $B/api/admin/v1/mcp/settings >/dev/null

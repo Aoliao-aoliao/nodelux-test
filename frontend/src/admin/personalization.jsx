@@ -726,26 +726,8 @@ const MAX_CUSTOM_CSS_BYTES = 128 * 1024;
 const MAX_CUSTOM_LINKS = 5;
 const MAX_FOOTER_TEXT = 500;
 const MAX_LINK_TEXT = 30;
-const maxLength = 24;
 const MAX_NAV_LINKS = 5;
 const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
-const REFERRAL_CODE_RE = /^[A-Za-z0-9_-]{3,24}$/;
-function normalizeReferralCode(referralCode) {
-  if (typeof referralCode !== "string") {
-    return "";
-  }
-  return referralCode.trim().toUpperCase();
-}
-function referralCodeError(referralCode) {
-  const a = referralCode.trim();
-  if (a) {
-    if (REFERRAL_CODE_RE.test(a)) {
-      return "";
-    }
-    return "页脚推广码仅支持 3–24 位字母、数字、下划线或短横线";
-  }
-  return "";
-}
 const WALLPAPER_PRESETS = [
   {
     id: "starry-night",
@@ -1014,7 +996,6 @@ function defaultFooter() {
     showCredits: true,
     customLinks: [],
     customText: "",
-    referralCode: "",
   };
 }
 function defaultSettings(t = "") {
@@ -1324,7 +1305,6 @@ function normalizeSettings(t, a = "") {
           }))
         : [],
       customText: typeof p.customText === "string" ? p.customText : "",
-      referralCode: normalizeReferralCode(p.referralCode),
     },
     publicUserCustomCss: {
       enabled: S.enabled === true,
@@ -1445,7 +1425,11 @@ function randomId(t = "") {
   return `${t}${l}`;
 }
 function deepEqual(t, a) {
-  return JSON.stringify(t) === JSON.stringify(a);
+  if (!t || !a || typeof t !== "object" || typeof a !== "object" || Array.isArray(t) !== Array.isArray(a)) {
+    return Object.is(t, a);
+  }
+  const l = [...new Set([...Object.keys(t), ...Object.keys(a)])];
+  return t.length === a.length && l.every((n) => deepEqual(t[n], a[n])); // 不管字段先后顺序
 }
 function changedFields(t, a) {
   const l = {};
@@ -1594,21 +1578,13 @@ function settingsPatch(t, a, l) {
       settings: a.themeSettings.themes.homeShowcase.settings,
     };
   }
-  const u = normalizeReferralCode(t.footer.referralCode);
-  const C = normalizeReferralCode(a.footer.referralCode);
   {
     const h = l.savedFooterLinks ?? t.footer.customLinks;
     const x = {
       ...a.footer,
-      referralCode: C,
       customLinks: cleanCustomLinks(a.footer.customLinks, h),
     };
-    const T = {
-      ...t.footer,
-      referralCode: u,
-      customLinks: t.footer.customLinks,
-    };
-    if (!deepEqual(T, x)) {
+    if (!deepEqual(t.footer, x)) {
       n.footer = x;
     }
   }
@@ -1769,12 +1745,9 @@ function sectionSummaries(t, a) {
         .join(" · ") || "按默认显示";
   }
   let footer = "默认";
-  const g = normalizeReferralCode(t.footer.referralCode) !== "";
   if (t.footer.showFooter) {
     if (t.footer.customLinks.length > 0) {
       footer = `${t.footer.customLinks.length} 个链接`;
-    } else if (g) {
-      footer = "已设推广码";
     }
   } else {
     footer = "已隐藏";
@@ -3720,7 +3693,6 @@ function FooterDrawer({
   onUpdate,
 }) {
   const settings_footer = settings.footer;
-  const m = referralCodeError(settings_footer.referralCode);
   const d = (f, c) =>
     onUpdate(
       (u) => ({
@@ -3765,46 +3737,6 @@ function FooterDrawer({
   return (
     <Drawer open={open} title="页脚" size="normal" onClose={onClose}>
       <div className="admin-form-stack">
-        <Field label={<label htmlFor="pz-footer-referral-code">页脚推广码</label>}>
-          <Input
-            id="pz-footer-referral-code"
-            size="sm"
-            maxLength={maxLength}
-            placeholder="选填，例如 NODELUX"
-            autoComplete="off"
-            spellCheck={false}
-            value={settings_footer.referralCode}
-            aria-invalid={m ? "true" : undefined}
-            onChange={(f) =>
-              d(
-                {
-                  referralCode: f.target.value.toUpperCase(),
-                },
-                {
-                  textDelay: true,
-                },
-              )
-            }
-            onBlur={(f) => {
-              const c = f.target.value.trim().toUpperCase();
-              if (c !== settings_footer.referralCode) {
-                d({
-                  referralCode: c,
-                });
-              }
-            }}
-          />
-          {m ? (
-            <p className="m-0 flex items-center gap-1.5 text-theme-error text-xs" role="alert">
-              <I_2 name="warning" size="xs" tone="danger" />
-              <span>{m}</span>
-            </p>
-          ) : (
-            <p className="m-0 text-xs text-theme-secondary">
-              开启 Nodelux 链接时，将自动附带该推广码跳转至官网
-            </p>
-          )}
-        </Field>
         <fieldset className="border-0 p-0 m-0 admin-form-stack min-w-0">
           <div className="pz-rows">
             <SettingRow
@@ -4435,14 +4367,6 @@ function PersonalizationPage(t) {
             });
             return;
           }
-          const _ = referralCodeError(N.footer.referralCode);
-          if (_) {
-            Z("settings", {
-              state: "failed",
-              message: _,
-            });
-            return;
-          }
           const M = settingsPatch(i, N, {
             savedFooterLinks: i.footer.customLinks,
           });
@@ -4469,12 +4393,10 @@ function PersonalizationPage(t) {
             M.footer && typeof M.footer === "object" && "customLinks" in M.footer
               ? (M.footer.customLinks ?? i.footer.customLinks)
               : i.footer.customLinks;
-          const referralCode = normalizeReferralCode(N.footer.referralCode);
           k.current = {
             ...N,
             footer: {
               ...N.footer,
-              referralCode,
               customLinks,
             },
           };
@@ -5513,7 +5435,7 @@ function PersonalizationPage(t) {
             />
             <SettingsCell
               title="页面切换动画"
-              description="控制访客前台页面切换时的过渡动效"
+              description="只对支持它的第三方主题有效，官方前台没有切换动画"
               loading={loading}
               loadingSlot="switch"
               control={

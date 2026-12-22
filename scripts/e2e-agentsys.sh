@@ -94,6 +94,31 @@ P1=$(C nlx-sys-plain pgrep -f "nodelux-agent run"); C nlx-sys-plain nlxa restart
 check "nlxa restart 走 service.sh（换了进程）" '[[ -n $P2 && $P1 != $P2 ]]' "$P1 $P2"
 OUT=$(C nlx-sys-plain bash -c "curl -fsSL $B/nodelux/install-nodelux-agent.sh | bash -s -- uninstall" 2>&1); sleep 1
 check "脚本卸载：进程停了、文件删了" '[[ $OUT == *已卸载* && -z $(C nlx-sys-plain pgrep -f "nodelux-agent run") && -z $(C nlx-sys-plain sh -c "ls /etc/nodelux /usr/local/bin/nlxa 2>/dev/null") ]]' "$OUT"
+# 重装、换账号、精简系统。runin：第一个参数是 docker exec 的选项，后面是安装脚本的参数；PRE 先执行
+runin(){ local o="$1"; shift; C $o nlx-sys-plain bash -c "${PRE:-}curl -fsSL $B/nodelux/install-nodelux-agent.sh | bash -s -- $*" 2>&1; }
+agents(){ C nlx-sys-plain pgrep -fc "nodelux-agent run"; }
+NU="-u nlxu -e HOME=/home/nlxu"
+C nlx-sys-plain useradd -m -s /bin/bash nlxu; N0=$(online)
+OUT=$(runin "$NU" "$(enroll)" $B active-report); P1=$(C nlx-sys-plain pgrep -u nlxu -f "nodelux-agent run")
+OUT=$(runin "" "$(enroll)" $B active-report); sleep 1
+check "普通账号装过再用 root 装：旧的停掉、删掉，只剩一个探针" '[[ -n $P1 && $OUT == *"已停用账号 nlxu"* && $(agents) == 1 && -z $(C nlx-sys-plain pgrep -u nlxu -f "nodelux-agent run") && -z $(C nlx-sys-plain ls -d /home/nlxu/.nodelux 2>/dev/null) ]] && waiton $((N0+1))' "$P1 $OUT"
+OUT=$(runin "$NU" "$(enroll)" $B active-report)
+check "已有系统级探针：普通账号再装会被拦下" '[[ $OUT == *已经装了系统级探针* && $(agents) == 1 ]]' "$OUT"
+OUT=$(runin "" nlx_expired $B active-report); sleep 1
+check "安装授权无效时重装：没装成，原来的探针重新跑起来" '[[ $OUT == *已把原来的探针重新启动* && $(agents) == 1 && -z $(C nlx-sys-plain ls /usr/local/bin/nodelux-agent.tmp 2>/dev/null) ]] && waiton $((N0+1))' "$OUT"
+P1=$(C nlx-sys-plain pgrep -f "nodelux-agent run"); OUT=$(PRE="cp(){ return 1; }; export -f cp; " runin "" "$(enroll)" $B active-report)
+check "磁盘满、写不进程序：说明原因，正在跑的探针没停过" '[[ $OUT == *磁盘空间不足* && $OUT != *安装完成* && $(C nlx-sys-plain pgrep -f "nodelux-agent run") == $P1 ]]' "$OUT"
+C nlx-sys-plain sh -c 'mkdir -p /tmp/up; cp /usr/local/bin/nodelux-agent /tmp/up/my-agent; echo "0000  other" > /tmp/up/SHA256SUMS'
+OUT=$(runin "-e NODELUX_AGENT_FILE=/tmp/up/my-agent" "$(enroll)" $B active-report)
+check "手动上传、文件改过名：提示跳过校验，照样装完" '[[ $OUT == *跳过校验* && $OUT == *安装完成* && $(agents) == 1 ]]' "$OUT"
+C nlx-sys-plain sh -c "cd /usr/bin; mv pkill pkill.off; mv pgrep pgrep.off"
+C nlx-sys-plain nlxa restart >/dev/null 2>&1; C nlx-sys-plain nlxa restart >/dev/null 2>&1; OUT=$(runin "" "$(enroll)" $B active-report); sleep 1
+C nlx-sys-plain sh -c "cd /usr/bin; mv pgrep.off pgrep; mv pkill.off pkill"
+check "没有 pgrep / pkill 的精简系统：重启、重装后还是一个探针" '[[ $OUT == *安装完成* && $(agents) == 1 ]]' "$(C nlx-sys-plain pgrep -af nodelux-agent) $OUT"
+C nlx-sys-plain touch /usr/local/bin/nodelux-agent.old; runin "" uninstall >/dev/null; sleep 1
+check "卸载：在线升级留下的旧版本和日志也删了" '[[ $(agents) == 0 && -z $(C nlx-sys-plain sh -c "ls -d /usr/local/bin/nodelux-agent* /usr/local/bin/nlxa /etc/nodelux /var/log/nodelux-agent.log 2>/dev/null") ]]' ""
+runin "$NU" "$(enroll)" $B active-report >/dev/null; P1=$(agents); OUT=$(runin "-e SUDO_USER=nlxu" uninstall); sleep 1
+check "普通账号装的，用 sudo 卸载：也能卸干净" '[[ $P1 == 1 && $OUT == *已卸载* && $(agents) == 0 && -z $(C nlx-sys-plain ls -d /home/nlxu/.nodelux 2>/dev/null) ]]' "$P1 $OUT"
 
 echo "== 5 Unraid（模拟）"
 docker run -d --init --name nlx-sys-unraid --network host debian:stable-slim sleep infinity >/dev/null
@@ -110,6 +135,9 @@ C nlx-sys-unraid sh -c 'pkill -f "nodelux-agent run"; rm -rf /usr/local/bin/node
 python3 -c "import xml.etree.ElementTree as E;r=E.parse('$D/agent.plg').getroot();print([f for f in r.findall('FILE') if not f.get('Method')][0].find('INLINE').text)" > $D/boot.sh
 docker cp $D/boot.sh nlx-sys-unraid:/tmp/boot.sh >/dev/null; C nlx-sys-unraid bash /tmp/boot.sh >/dev/null 2>&1; sleep 2
 check "模拟重启：插件把探针拷回来并启动" '[[ -n $(C nlx-sys-unraid pgrep -f "nodelux-agent run") && -n $(C nlx-sys-unraid ls /usr/local/bin/nlxa) ]]' ""
+# 模拟在线升级：内存盘里换成另一份程序再重启，U 盘上的要跟着换
+C nlx-sys-unraid sh -c 'cp /usr/local/bin/nodelux-agent /tmp/a; printf x >> /tmp/a; mv -f /tmp/a /usr/local/bin/nodelux-agent; nlxa restart' >/dev/null 2>&1; sleep 3
+check "在线升级后写回 U 盘，重启 Unraid 不会变回旧版" 'C nlx-sys-unraid cmp -s /usr/local/bin/nodelux-agent /boot/config/plugins/nodelux-agent/nodelux-agent' "$(C nlx-sys-unraid sh -c 'ls -l /usr/local/bin/nodelux-agent /boot/config/plugins/nodelux-agent/; tail -5 /var/log/nodelux-agent.log')"
 C nlx-sys-unraid nlxa uninstall --yes >/dev/null 2>&1; sleep 1
 check "卸载：插件文件和 U 盘目录都删了" '[[ -z $(C nlx-sys-unraid sh -c "ls /boot/config/plugins/ 2>/dev/null") && -z $(C nlx-sys-unraid pgrep -f "nodelux-agent run") ]]' "$(C nlx-sys-unraid ls /boot/config/plugins/)"
 

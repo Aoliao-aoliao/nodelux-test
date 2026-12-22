@@ -151,7 +151,8 @@ function linuxUninstallCommand(n) {
   const i = normalizeInstallScriptUrl(n);
   const a = `curl -fsSL ${i} | bash -s -- uninstall`;
   const l = `curl -fsSL ${i} | sudo bash -s -- uninstall`;
-  return `if [ "$(uname -s)" = "Darwin" ]; then ${a}; else ${l}; fi`;
+  // 已经是 root、没装 sudo、或是 macOS（默认装在当前用户下）时不加 sudo
+  return `if [ "$(uname -s)" = "Darwin" ] || [ "$(id -u)" = 0 ] || ! command -v sudo >/dev/null; then ${a}; else ${l}; fi`;
 }
 function windowsUninstallCommand(n) {
   const i = windowsScriptUrl(n);

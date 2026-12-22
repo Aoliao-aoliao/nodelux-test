@@ -40,6 +40,8 @@ R=$(curl -s -b $J $B/api/admin/v1/mcp)
 check "默认关闭，接入端点是 /mcp，8 类工具权限（删除节点默认关）" '[[ $R == *"\"enabled\":false"* && $R == *"\"endpoint\":\"http://127.0.0.1:18117/mcp\""* && $(echo "$R" | J1 "len(d[\"data\"][\"toolGroups\"]), d[\"data\"][\"settings\"][\"toolGroups\"][\"node_delete\"]") == "8 False" ]]' "${R:0:300}"
 R=$(post -d '{"name":"Claude"}' $B/api/admin/v1/mcp/tokens)
 check "生成 Token 前要再验证身份" '[[ $R == *REAUTH_REQUIRED* ]]' "$R"
+R=$(curl -s -b $J -X PUT -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF" -d '{"enabled":true}' $B/api/admin/v1/mcp/settings)
+check "启用前要再验证身份" '[[ $R == *REAUTH_REQUIRED* ]]' "$R"
 post -d '{"secret":"Test-Pass-123"}' $B/api/admin/v1/auth/reauth >/dev/null
 R=$(post -d '{"name":""}' $B/api/admin/v1/mcp/tokens); check "名称不能为空" '[[ $R == *INVALID_NAME* ]]' "$R"
 R=$(post -d '{"name":"Claude"}' $B/api/admin/v1/mcp/tokens); TK=$(echo "$R" | J1 'd["data"]["token"]'); TID=$(echo "$R" | J1 'd["data"]["id"]')

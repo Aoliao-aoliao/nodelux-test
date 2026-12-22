@@ -67,7 +67,7 @@ type Server struct {
 	tfPending  map[string]*pending2FA
 
 	ticketMu sync.Mutex
-	tickets  map[string]time.Time
+	tickets  map[string]wsTicket
 
 	pushMs  atomic.Int64
 	metrics *metrics.Recorder
@@ -100,7 +100,7 @@ type adminPage struct {
 }
 
 func New(cfg Config, st *store.Store, h *hub.Hub, g *geo.Geo, m *metrics.Recorder, e *nq.Engine, log *slog.Logger) (*Server, error) {
-	s := &Server{cfg: cfg, store: st, hub: h, geo: g, metrics: m, nq: e, log: log, agents: map[string]*agentConn{}, runs: pendingRuns{m: map[string]chan protocol.ProbeResult{}}, tfPending: map[string]*pending2FA{}, tickets: map[string]time.Time{}}
+	s := &Server{cfg: cfg, store: st, hub: h, geo: g, metrics: m, nq: e, log: log, agents: map[string]*agentConn{}, runs: pendingRuns{m: map[string]chan protocol.ProbeResult{}}, tfPending: map[string]*pending2FA{}, tickets: map[string]wsTicket{}}
 	if m != nil {
 		m.Split = s.trafficSplit
 	}
@@ -272,6 +272,7 @@ func (s *Server) Handler() http.Handler {
 	s.pluginThemeRoutes(m, adm)
 	adm("GET /api/admin/v1/servers/{sid}/manual-diagnosis/tasks/{task}", s.apiDiagTask)
 	m.HandleFunc("GET /status", s.handleStatus)
+	m.HandleFunc("GET /me", s.handleStatus) // 后台页从浏览器缓存恢复时，用它确认还在登录
 	// 前端收到 401 后用它确认登录是否还有效：有效 200，失效 401（随后跳去登录页）
 	m.HandleFunc("POST /api/auth/refresh", func(w http.ResponseWriter, r *http.Request) {
 		if s.currentSession(r) == nil {
@@ -291,8 +292,8 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("GET /api/servers/billing", s.apiServersBilling)
 	m.HandleFunc("GET /api/version", s.apiVersion)
 	m.HandleFunc("/api/inbound/{token}", s.handleInbound) // 接收外部消息 / 心跳上报（凭专属地址）
-	m.HandleFunc("GET /ws/stats", s.wsStats)
-	m.HandleFunc("GET /ws/stats/{sid}", s.wsStatsNode)
+	m.HandleFunc("GET /ws/stats", wsHost(s.wsStats))
+	m.HandleFunc("GET /ws/stats/{sid}", wsHost(s.wsStatsNode))
 
 	// 后台接口
 	s.adminRoutes(m)
@@ -320,7 +321,7 @@ func (s *Server) Handler() http.Handler {
 	s.demoRoutes(m)
 	s.preferenceRoutes(m)
 	s.apiMux = m
-	return securityHeaders(s.demoGate(s.splitGate(s.accessGate(s.pageNotFound(m)))))
+	return s.securityHeaders(s.demoGate(s.splitGate(s.accessGate(s.pageNotFound(m)))))
 }
 
 // noList 不列出静态目录的文件清单。
@@ -376,8 +377,9 @@ func (c *cacheWriter) Write(b []byte) (int, error) {
 
 func (c *cacheWriter) Unwrap() http.ResponseWriter { return c.ResponseWriter }
 
-func securityHeaders(h http.Handler) http.Handler {
+func (s *Server) securityHeaders(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.refreshHTTPSec()
 		hd := w.Header()
 		hd.Set("X-Content-Type-Options", "nosniff")
 		hd.Set("Referrer-Policy", "no-referrer")

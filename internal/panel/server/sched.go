@@ -187,12 +187,6 @@ func (s *Server) loadTasks() []*schedTask {
 
 func (s *Server) saveTasks(v []*schedTask) error { return s.store.SetSetting("sched.tasks", v) }
 
-func (s *Server) loadRuns() []schedRun {
-	var v []schedRun
-	_, _ = s.store.GetSetting("sched.runs", &v)
-	return v
-}
-
 // setTask 改一个任务的记录并保存；任务已删除就不动。调用方持有 schedMu。
 func (s *Server) setTask(id string, f func(*schedTask)) {
 	tasks := s.loadTasks()
@@ -203,15 +197,6 @@ func (s *Server) setTask(id string, f func(*schedTask)) {
 			return
 		}
 	}
-}
-
-// addRun 记一条执行记录，最多留 200 条。调用方持有 schedMu。
-func (s *Server) addRun(r schedRun) {
-	runs := append([]schedRun{r}, s.loadRuns()...)
-	if len(runs) > 200 {
-		runs = runs[:200]
-	}
-	_ = s.store.SetSetting("sched.runs", runs)
 }
 
 func i64p(v int64) *int64 { return &v }
@@ -489,6 +474,7 @@ func (s *Server) RunScheduler(ctx context.Context) {
 
 func (s *Server) schedRoutes(a func(string, http.HandlerFunc)) {
 	const base = "/api/admin/scheduled-tasks"
+	s.schedRunRoutes(a)
 	a("GET "+base, func(w http.ResponseWriter, r *http.Request) {
 		limit, _ := strconv.Atoi(r.URL.Query().Get("runLimit"))
 		if limit <= 0 || limit > 200 {
@@ -496,15 +482,13 @@ func (s *Server) schedRoutes(a func(string, http.HandlerFunc)) {
 		}
 		schedMu.Lock()
 		tasks := s.loadTasks()
-		runs := s.loadRuns()
 		inFl := len(schedInFl)
 		lastTick := schedLastTik
 		schedMu.Unlock()
-		if len(runs) > limit {
-			runs = runs[:limit]
-		}
-		if runs == nil {
-			runs = []schedRun{}
+		runs, err := s.loadRuns(limit)
+		if err != nil {
+			legacyFail(w, 500, "DB_ERROR", "读取执行记录失败")
+			return
 		}
 		tv := []map[string]any{}
 		due := 0

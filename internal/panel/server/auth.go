@@ -112,6 +112,12 @@ func NewFirstLoginCode(st *store.Store) (string, error) {
 	return code, err
 }
 
+// HasPassword 设过管理员密码没有；设过以后登录码就不能用了
+func HasPassword(st *store.Store) bool {
+	a, err := rescueAuth(st)
+	return err == nil && a.PasswordHash != ""
+}
+
 // ResetAdmin 清空管理员密码和 2FA，回到首次登录状态。
 func ResetAdmin(st *store.Store) error {
 	if err := st.DeleteSetting(settingAuth); err != nil {
@@ -119,11 +125,8 @@ func ResetAdmin(st *store.Store) error {
 	}
 	_ = st.DeleteSetting(settingAuthOpts) // 恢复密码登录
 	_ = st.DeleteSetting(settingPasskeys) // 通行密钥也一起清掉
-	var ds domainSplit                    // 关闭前后台分离，防止域名配错进不了后台
-	if okD, _ := st.GetSetting(settingDomainSplit, &ds); okD && ds.Enabled {
-		ds.Enabled = false
-		_ = st.SetSetting(settingDomainSplit, ds)
-	}
+	_, _ = rescueSplitOff(st)             // 关闭前后台分离，防止域名配错进不了后台
+	_ = RescueHTTPSOff(st) // 关闭强制 HTTPS，证书坏了也能用 http 地址进来
 	return st.DeleteAllSessions()
 }
 
@@ -184,8 +187,20 @@ const (
 	loginMax  = 10 // 每个 IP
 	twoFAMax  = 20 // 两步验证码：全站合计，防止知道密码的人换着 IP 猜验证码
 	twoFAKey  = "2fa:all"
+	fwdMax    = 100 // 来源地址由转发头给出的密码登录：全站合计，见 spoofable
+	fwdKey    = "fwd:all"
 	limitSpan = 10 * time.Minute
 )
+
+// spoofable 来源地址是转发头里写的，而且最近没有从这个地址登录过。
+// 有的网络环境里面板看到的来源都是网关，转发头能伪造，每次换一个假地址就绕过了按 IP 的限制，所以这类登录再按全站合计限一次。
+func (s *Server) spoofable(r *http.Request, ip string) bool {
+	if ip == remoteHost(r) {
+		return false
+	}
+	list, _ := s.store.ListSessions()
+	return !slices.ContainsFunc(list, func(v store.SessionRow) bool { return limitKey(v.IP) == limitKey(ip) })
+}
 
 // limitKey IPv6 按 /64 计：一个用户通常拿到整个 /64，按单个地址计等于没限制。key 可以带 "agent:" 这类前缀。
 func limitKey(key string) string {
@@ -274,6 +289,34 @@ func (l *limiter) reset(key string) {
 	l.mu.Unlock()
 }
 
+// evictOldest 放新的一条之前腾位置：先清过期的；同一来源（ip）满 perIP 条时挤掉它自己最旧的，总数满 max 时挤掉全部里最旧的。
+// 这样外人刷再多请求，也不会让别人登录不了。
+func evictOldest[T any](m map[string]T, ip string, perIP, max int, info func(T) (string, time.Time)) {
+	now, n := time.Now(), 0
+	var mine, old string
+	var mineAt, oldAt time.Time
+	for k, v := range m {
+		from, exp := info(v)
+		if now.After(exp) {
+			delete(m, k)
+			continue
+		}
+		if old == "" || exp.Before(oldAt) {
+			old, oldAt = k, exp
+		}
+		if from == ip {
+			if n++; mine == "" || exp.Before(mineAt) {
+				mine, mineAt = k, exp
+			}
+		}
+	}
+	if n >= perIP {
+		delete(m, mine)
+	} else if len(m) >= max {
+		delete(m, old)
+	}
+}
+
 // ---------- 两步验证临时票据 ----------
 
 type pending2FA struct {
@@ -288,6 +331,7 @@ type pending2FA struct {
 	tgNonce     string     // Telegram 一键确认按钮编号
 	tgState     string     // "" / approved / denied
 	tgMsgs      []tgMsgRef // 已发出的确认消息
+	sendState   map[string]string // 渠道 → sent / send_failed；没有就是还在发
 }
 
 func (s *Server) newTwoFactorTicket(remember, forceChange bool) (string, time.Time) {
@@ -321,6 +365,7 @@ func (s *Server) loginView() map[string]any {
 		"mode":                 mode,
 		"captcha":              s.loginCaptcha(),
 		"passkeyHosts":         s.passkeyHosts(),
+		"passwordLoginDisabled": s.passwordLoginOff(),
 		"preferPasskey":        s.hasPasskeys(),
 		"showGitHubButton":     s.githubLoginReady(),
 		"showSendButton":       false,
@@ -389,10 +434,20 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		legacyFail(w, 429, "TOO_MANY_ATTEMPTS", "尝试次数过多，请 10 分钟后再试")
 		return
 	}
+	shared := s.spoofable(r, ip)
+	if shared && !s.loginLimit.take(fwdKey, fwdMax) {
+		s.loginLimit.refund(ip)
+		s.accountLocked("")
+		legacyFail(w, 429, "TOO_MANY_ATTEMPTS", "尝试次数过多，请 10 分钟后再试")
+		return
+	}
 	if !checkPassword(req.Password, a.PasswordHash) {
 		s.loginFailed(ip)
 		legacyFail(w, 200, "INVALID_PASSWORD", "密码错误")
 		return
+	}
+	if shared {
+		s.loginLimit.refund(fwdKey)
 	}
 	if a.anyTwoFA() && !s.trustedOK(r, a) { // 次数等两步验证通过后才清零
 		tok, exp := s.newTwoFactorTicket(req.Remember, a.ForceChange)
@@ -402,6 +457,13 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		s.tfMu.Unlock()
 		if a.TGEnabled || a.MailEnabled {
 			go s.sendLoginCodes(p, a, "")
+		}
+		auto := []string{} // 已经自动发出验证码的渠道，登录页切过去时不用再发
+		if a.TGEnabled {
+			auto = append(auto, "telegram")
+		}
+		if a.MailEnabled {
+			auto = append(auto, "email")
 		}
 		ms := a.methods()
 		primary := a.Preferred
@@ -415,7 +477,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		legacyOK(w, map[string]any{
 			"requireTwoFactor": true, "tempToken": tok, "methods": ms, "primaryMethod": primary,
 			"expiresAt": exp.UTC().Format(time.RFC3339), "rememberDevice": req.Remember, "loginPolicy": pol,
-			"forceChangePassword": a.ForceChange, "preferredMethod": a.Preferred,
+			"forceChangePassword": a.ForceChange, "preferredMethod": a.Preferred, "autoChannels": auto,
 		})
 		return
 	}
@@ -454,7 +516,7 @@ func (s *Server) handleFirstCode(w http.ResponseWriter, r *http.Request) {
 	found, _ := s.store.GetSetting(settingFirstKey, &fc)
 	code := strings.ToUpper(strings.TrimSpace(req.Code))
 	if !found || time.Now().Unix() > fc.ExpiresAt || !checkPassword(code, fc.Hash) {
-		legacyFail(w, 200, "INVALID_CODE", "登录码无效或已过期，请在服务器上重新执行 nodelux-panel login")
+		legacyFail(w, 200, "INVALID_CODE", "登录码无效或已过期，请在服务器上重新执行 nlx login")
 		return
 	}
 	s.loginLimit.reset(ip)
@@ -578,6 +640,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if sess := s.currentSession(r); sess != nil {
 		_ = s.store.DeleteSession(sess.ID)
+		s.dropSessionSecrets(sess.ID + "|") // 临时 SSH 密码、文件管理连接一起清掉
 		s.audit(r, "logout", map[string]any{"method": "manual"})
 	}
 	clearSessionCookie(w, r)
@@ -595,6 +658,7 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		Old     string          `json:"oldPassword"`
 		New     string          `json:"newPassword"`
 		Passkey json.RawMessage `json:"passkeyResponse"`
+		MCP     bool            `json:"revokeMcp"` // 同时收回远程 MCP 授权
 	}
 	_ = readJSON(r, &req)
 	if len(req.New) < 8 {
@@ -647,9 +711,18 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	s.audit(r, "password_changed", nil)
 	// 改密码后所有会话失效（与演示站提示一致）
 	_ = s.store.DeleteAllSessions()
+	s.dropSessionSecretsExcept("")
 	clearSessionCookie(w, r)
-	writeJSON(w, 200, map[string]any{"status": 1, "code": 1, "success": true,
-		"message": "密码已修改，所有登录会话已失效，需用新密码重新登录", "data": map[string]any{"changed": true}})
+	msg := "密码已修改，所有登录会话已失效，需用新密码重新登录"
+	if req.MCP {
+		if s.mcpRevokeAll() {
+			msg += "；远程 MCP 授权已全部收回"
+		} else {
+			msg += "；远程 MCP 授权没有收回成功，登录后请到「安全访问」里收回"
+		}
+		s.audit(r, "revoke_all", map[string]any{"items": []string{"mcp"}, "username": "admin"})
+	}
+	writeJSON(w, 200, map[string]any{"status": 1, "code": 1, "success": true, "message": msg, "data": map[string]any{"changed": true}})
 }
 
 var errNoAuth = errors.New("unauthorized")

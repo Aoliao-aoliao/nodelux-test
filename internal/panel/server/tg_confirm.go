@@ -327,7 +327,14 @@ func (s *Server) verify2FAStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st := p.tgState
-	sent := len(p.tgMsgs) > 0
+	chans := map[string]any{"state": "pending"} // 各渠道的验证码发出去没有
+	for _, ch := range []string{"telegram", "email"} {
+		c := map[string]any{"sent": p.sendState[ch] == "sent"}
+		if p.sendState[ch] == "send_failed" {
+			c["error"] = "send_failed"
+		}
+		chans[ch] = c
+	}
 	if st != "" {
 		delete(s.tfPending, b.TempToken) // 只能用一次
 	}
@@ -342,11 +349,13 @@ func (s *Server) verify2FAStatus(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if p.remember {
+			s.authMu.Lock()
 			s.rememberBrowser(w, r)
+			s.authMu.Unlock()
 		}
 		s.audit(r, "login", map[string]any{"method": "telegram_confirm"})
 		legacyOK(w, map[string]any{"accessToken": "cookie", "forceChangePassword": p.forceChange})
 	default:
-		legacyOK(w, map[string]any{"state": "pending", "telegram": map[string]any{"sent": sent}})
+		legacyOK(w, chans)
 	}
 }

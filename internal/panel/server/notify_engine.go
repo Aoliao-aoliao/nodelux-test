@@ -1417,7 +1417,11 @@ func (s *Server) accountLocked(ip string) {
 	n.mu.Unlock()
 	if fire {
 		s.audit(nil, "login_rate_limited", map[string]any{"ip": ip})
-		s.securityEvent("accountLocked", "登录尝试次数过多", "来自 "+ip+" 的登录失败次数过多，已暂停该地址登录 10 分钟")
+		msg := "来自 " + ip + " 的登录失败次数过多，已暂停该地址登录 10 分钟"
+		if ip == "" {
+			msg = "很多不同地址的登录失败次数过多，最近没登录过的地址暂停用密码登录 10 分钟"
+		}
+		s.securityEvent("accountLocked", "登录尝试次数过多", msg)
 	}
 }
 
@@ -1453,6 +1457,9 @@ func (s *Server) pushLoginPath(base, path string) int {
 	site, siteURL := s.site2()
 	if siteURL != "" {
 		base = strings.TrimRight(siteURL, "/")
+	}
+	if c := s.splitConf(); c.Enabled && c.AdminDomain != "" { // 前后台分离时，站点网址是前台域名，打不开登录页
+		base = "https://" + c.AdminDomain
 	}
 	body := "登录地址：" + base + path
 	if base == "" {

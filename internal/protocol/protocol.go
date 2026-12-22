@@ -79,9 +79,10 @@ type Hello struct {
 	Features        []string `json:"features,omitempty"` // 探针支持的能力，如 "upgrade"
 	AllowExec       *bool    `json:"allowExec,omitempty"`   // 运行脚本开关的当前状态（支持 FeatureExec 时才有）
 	AutoUpgrade     *bool    `json:"autoUpgrade,omitempty"` // 在节点上用 nlxa 设过自动升级时带上，面板随之更新
+	Execs           []string `json:"execs,omitempty"`       // 正在跑、或跑完但结果还没送到的脚本编号
 }
 
-// ExecReq 面板要探针在本机执行一段脚本（bash -s，脚本从标准输入读）。
+// ExecReq 面板要探针在本机执行一段脚本（执行方式见 ScriptRunner）。
 type ExecReq struct {
 	ID         string `json:"id"`
 	Script     string `json:"script"`
@@ -89,7 +90,10 @@ type ExecReq struct {
 	MaxOutput  int    `json:"maxOutput"` // 输出最多保留的字节数
 }
 
-// ExecResult 脚本执行结果。
+// MaxExecOutput 脚本输出经探针最多带回这么多字节：结果要装进一条 WebSocket 消息（上限 4MB），留足余量。
+const MaxExecOutput = 900 << 10
+
+// ExecResult 脚本执行结果。面板收到后回 exec_ack，探针没等到就在重连后再送一次。
 type ExecResult struct {
 	ID        string `json:"id"`
 	ExitCode  int    `json:"exitCode"`

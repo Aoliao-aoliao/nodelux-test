@@ -253,6 +253,17 @@ func (s *Server) usedTargets(ts []*nq.Target, nodes []nqNode) []*nq.Target {
 	})
 }
 
+// usedGroups 给定节点在用的分组；默认分组总是算。
+func usedGroups(nodes []nqNode) map[string]bool {
+	m := map[string]bool{"default": true}
+	for _, n := range nodes {
+		for _, id := range n.v.GroupIDs {
+			m[id] = true
+		}
+	}
+	return m
+}
+
 // targetName 双栈目标的 IPv6 那条和 IPv4 同名，显示时标出来。
 func targetName(t *nq.Target) string {
 	if t.DualParentID != "" {

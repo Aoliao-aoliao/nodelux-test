@@ -57,6 +57,39 @@ func (s *Server) needReauth(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
+// verifyIdentity 用管理员密码、动态码或备用码验证身份，通过后 10 分钟内有效；没通过时返回状态码、错误码和说明（status 为 0 表示通过）。
+func (s *Server) verifyIdentity(r *http.Request, input string) (exp time.Time, status int, code, msg string) {
+	key := "reauth:" + clientIP(r)
+	if !s.loginLimit.take(key, loginMax) {
+		return exp, 429, "TOO_MANY_ATTEMPTS", "尝试次数过多，请稍后再试"
+	}
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	a, err := s.adminAuth()
+	if err != nil {
+		return exp, 500, "INTERNAL", "读取管理员信息失败"
+	}
+	secret := strings.TrimSpace(input)
+	passed := secret != "" && a.PasswordHash != "" && checkPassword(input, a.PasswordHash)
+	if !passed && a.TOTPEnabled && sixDigits.MatchString(secret) {
+		passed = s.checkTOTP(a, secret)
+	}
+	if !passed && useBackupCode(a, secret) { // 备用码用过就作废，没存成不算通过
+		passed = s.saveAdminAuth(a) == nil
+	}
+	sess := s.currentSession(r)
+	if !passed || sess == nil {
+		s.audit(r, "reauth_failed", nil)
+		return exp, 400, "REAUTH_INVALID", "密码、动态码或备用码不正确"
+	}
+	s.loginLimit.reset(key)
+	exp = time.Now().Add(reauthTTL)
+	reauthMu.Lock()
+	reauthMap[sess.ID] = exp
+	reauthMu.Unlock()
+	return exp, 0, "", ""
+}
+
 func (s *Server) reauthRoutes(a func(string, http.HandlerFunc)) {
 	a("GET /api/admin/v1/auth/reauth", func(w http.ResponseWriter, r *http.Request) {
 		fresh, exp := s.reauthFresh(r)
@@ -71,34 +104,11 @@ func (s *Server) reauthRoutes(a func(string, http.HandlerFunc)) {
 			Secret string `json:"secret"`
 		}
 		_ = readJSON(r, &body)
-		key := "reauth:" + clientIP(r)
-		if !s.loginLimit.take(key, loginMax) {
-			fail(w, 429, "TOO_MANY_ATTEMPTS", "尝试次数过多，请稍后再试")
+		exp, status, code, msg := s.verifyIdentity(r, body.Secret)
+		if status != 0 {
+			fail(w, status, code, msg)
 			return
 		}
-		s.authMu.Lock()
-		defer s.authMu.Unlock()
-		a, err := s.adminAuth()
-		if err != nil {
-			fail(w, 500, "INTERNAL", "读取管理员信息失败")
-			return
-		}
-		secret := strings.TrimSpace(body.Secret)
-		passed := secret != "" && a.PasswordHash != "" && checkPassword(body.Secret, a.PasswordHash)
-		if !passed && a.TOTPEnabled && sixDigits.MatchString(secret) {
-			passed = s.checkTOTP(a, secret)
-		}
-		if !passed {
-			s.audit(r, "reauth_failed", nil)
-			fail(w, 400, "REAUTH_INVALID", "密码或动态码不正确")
-			return
-		}
-		s.loginLimit.reset(key)
-		sess := s.currentSession(r)
-		exp := time.Now().Add(reauthTTL)
-		reauthMu.Lock()
-		reauthMap[sess.ID] = exp
-		reauthMu.Unlock()
 		ok(w, map[string]any{"fresh": true, "expiresAt": exp.UTC().Format(time.RFC3339)})
 	})
 	a("POST /api/admin/v1/auth/reauth/start", func(w http.ResponseWriter, r *http.Request) {

@@ -2,12 +2,15 @@
 package store
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -70,6 +73,7 @@ func Open(dir string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	hashOldSessions(db)
 	for _, f := range []string{"nodelux.db", "nodelux.db-wal", "nodelux.db-shm"} {
 		_ = os.Chmod(filepath.Join(dir, f), 0o600)
 	}
@@ -101,6 +105,7 @@ func openPG(dir string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	hashOldSessions(db)
 	return &Store{DB: db, Kind: KindPG, Dir: dir}, nil
 }
 
@@ -457,6 +462,35 @@ func (s *Store) SetAgentInfo(sid, version string, hostInfo json.RawMessage, host
 }
 
 // ---------- sessions ----------
+//
+// 库里只存会话编号的哈希：拿到数据库或备份文件的人，不能直接拿里面的编号登录。
+// 除了 CreateSession 和 Session 收的是 Cookie 里的原始编号，其余地方的 ID 都是库里这个。
+
+const sessPrefix = "h:"
+
+func sessionKey(raw string) string {
+	h := sha256.Sum256([]byte(raw))
+	return sessPrefix + hex.EncodeToString(h[:])
+}
+
+// hashOldSessions 把以前明文存的会话编号换成哈希，升级后不用重新登录。
+func hashOldSessions(db *sql.DB) {
+	rows, err := db.Query(`SELECT id FROM sessions`)
+	if err != nil {
+		return
+	}
+	var old []string
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil && !strings.HasPrefix(id, sessPrefix) {
+			old = append(old, id)
+		}
+	}
+	rows.Close()
+	for _, id := range old {
+		_, _ = db.Exec(`UPDATE sessions SET id=? WHERE id=?`, sessionKey(id), id)
+	}
+}
 
 type Session struct {
 	ID        string
@@ -468,13 +502,13 @@ type Session struct {
 
 func (s *Store) CreateSession(v Session, ip, ua string) error {
 	_, err := s.DB.Exec(`INSERT INTO sessions(id,csrf,created_at,expires_at,ip,ua,demo) VALUES(?,?,?,?,?,?,?)`,
-		v.ID, v.CSRF, v.CreatedAt, v.ExpiresAt, ip, ua, v.Demo)
+		sessionKey(v.ID), v.CSRF, v.CreatedAt, v.ExpiresAt, ip, ua, v.Demo)
 	return err
 }
 
-func (s *Store) Session(id string) (*Session, error) {
+func (s *Store) Session(raw string) (*Session, error) {
 	var v Session
-	err := s.DB.QueryRow(`SELECT id,csrf,created_at,expires_at,demo FROM sessions WHERE id=?`, id).
+	err := s.DB.QueryRow(`SELECT id,csrf,created_at,expires_at,demo FROM sessions WHERE id=?`, sessionKey(raw)).
 		Scan(&v.ID, &v.CSRF, &v.CreatedAt, &v.ExpiresAt, &v.Demo)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -483,10 +517,17 @@ func (s *Store) Session(id string) (*Session, error) {
 		return nil, err
 	}
 	if v.ExpiresAt < time.Now().Unix() {
-		_ = s.DeleteSession(id)
+		_ = s.DeleteSession(v.ID)
 		return nil, ErrNotFound
 	}
 	return &v, nil
+}
+
+// SessionOK 这个会话（库里的 ID）还在不在、过期没有。
+func (s *Store) SessionOK(id string) bool {
+	var n int
+	err := s.DB.QueryRow(`SELECT count(*) FROM sessions WHERE id=? AND expires_at>=?`, id, time.Now().Unix()).Scan(&n)
+	return err == nil && n > 0
 }
 
 func (s *Store) DeleteSession(id string) error {

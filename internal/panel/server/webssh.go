@@ -162,7 +162,7 @@ func (s *Server) websshRoutes(a func(string, http.HandlerFunc)) {
 		s.audit(r, "webssh_tmux_install", map[string]any{"sid": v.SID})
 		ok(w, map[string]any{"bin": strings.TrimSpace(lastLine(out))})
 	})
-	a("GET "+base+"/servers/{sid}/ws", s.websshWS)
+	a("GET "+base+"/servers/{sid}/ws", wsHost(s.websshWS))
 }
 
 const tmuxInstallScript = `set -e
@@ -223,7 +223,7 @@ func (s *Server) execFail(w http.ResponseWriter, err error, out, errOut string) 
 	case errors.Is(err, errNoSSHCred):
 		fail(w, 400, "SSH_CONFIG_MISSING", "该节点还没有 SSH 认证，请在服务器编辑页保存，或在终端「连接设置」中填写")
 	case errors.Is(err, context.DeadlineExceeded):
-		writeJSON(w, 200, map[string]any{"success": false, "errorCode": "SSH_TIMEOUT", "message": "命令执行超时",
+		writeJSON(w, 200, map[string]any{"success": false, "errorCode": "SSH_TIMEOUT", "message": "命令执行超时，可能还在服务器上运行",
 			"data": map[string]any{"stdout": out, "stderr": errOut, "exitCode": nil}})
 	default:
 		fail(w, 424, "SSH_FAILED", err.Error())
@@ -231,6 +231,16 @@ func (s *Server) execFail(w http.ResponseWriter, err error, out, errOut string) 
 }
 
 // ---------- WebSocket 终端 ----------
+
+// wsHost 实时连接只接受本站页面发起的。反代没保留 Host 时按 X-Forwarded-Host 认，和普通接口一样。
+func wsHost(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if sameOrigin(r) {
+			r.Host = reqHost(r)
+		}
+		h(w, r)
+	}
+}
 
 func (s *Server) websshWS(w http.ResponseWriter, r *http.Request) {
 	v, err := s.store.Server(r.PathValue("sid"))

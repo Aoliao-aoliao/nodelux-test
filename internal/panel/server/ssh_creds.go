@@ -27,34 +27,57 @@ import (
 // 备份文件里只有密文；换机器恢复时需要把 ssh.key 一起带走，否则要重新填写认证。
 
 var (
-	sshKeyOnce sync.Once
-	sshAEAD    cipher.AEAD
-	sshKeyErr  error
+	sshKeyMu sync.Mutex
+	sshAEAD  cipher.AEAD
 )
 
 func (s *Server) sshCipher() (cipher.AEAD, error) {
-	sshKeyOnce.Do(func() {
-		p := filepath.Join(s.cfg.DataDir, "ssh.key")
-		k, err := os.ReadFile(p)
-		if err != nil || len(k) != 32 {
-			k = make([]byte, 32)
-			if _, err = rand.Read(k); err != nil {
-				sshKeyErr = err
-				return
-			}
-			if err = os.WriteFile(p, k, 0o600); err != nil {
-				sshKeyErr = err
-				return
-			}
-		}
-		b, err := aes.NewCipher(k)
-		if err != nil {
-			sshKeyErr = err
-			return
-		}
-		sshAEAD, sshKeyErr = cipher.NewGCM(b)
-	})
-	return sshAEAD, sshKeyErr
+	sshKeyMu.Lock()
+	defer sshKeyMu.Unlock()
+	if sshAEAD != nil {
+		return sshAEAD, nil
+	}
+	k, err := loadSSHKey(filepath.Join(s.cfg.DataDir, "ssh.key"))
+	if err != nil {
+		return nil, fmt.Errorf("读不了密钥文件 data/ssh.key：%w", err)
+	}
+	b, err := aes.NewCipher(k)
+	if err != nil {
+		return nil, err
+	}
+	sshAEAD, err = cipher.NewGCM(b)
+	return sshAEAD, err
+}
+
+// loadSSHKey 读密钥，没有就生成。文件在、只是读不出来（权限、硬盘出错）时报错，不能生成新的盖掉它：
+// 盖掉以后，存着的 SSH 密码、站点口令、外部消息地址就都解不开了。
+func loadSSHKey(p string) ([]byte, error) {
+	k, err := os.ReadFile(p)
+	if err == nil && len(k) == 32 {
+		return k, nil
+	}
+	if err == nil { // 内容不完整（多半是写的时候断电）：原件改名留着
+		err = os.Rename(p, p+".bad")
+	} else if errors.Is(err, os.ErrNotExist) {
+		err = nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	k = make([]byte, 32)
+	if _, err = rand.Read(k); err != nil {
+		return nil, err
+	}
+	f, err := os.CreateTemp(filepath.Dir(p), ".ssh.key-*") // 写完整了再改名，不会留下半截的密钥
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(k)
+	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
+		return nil, err
+	}
+	return k, os.Rename(f.Name(), p)
 }
 
 func (s *Server) seal(plain string) (string, error) {
@@ -442,49 +465,39 @@ func shortNetErr(err error) string {
 
 // runSSH 执行一条非交互命令，返回 stdout/stderr/退出码（输出各最多 1MB）。
 func runSSH(ctx context.Context, c *ssh.Client, cmd string) (string, string, int, error) {
-	sess, err := c.NewSession()
-	if err != nil {
-		return "", "", -1, err
-	}
-	defer sess.Close()
-	var out, errb capBuf
-	out.max, errb.max = 1<<20, 1<<20
-	sess.Stdout, sess.Stderr = &out, &errb
-	done := make(chan error, 1)
-	go func() { done <- sess.Run(cmd) }()
-	select {
-	case <-ctx.Done():
-		_ = sess.Signal(ssh.SIGKILL)
-		sess.Close()
-		return out.String(), errb.String(), -1, ctx.Err()
-	case err = <-done:
-	}
-	code := 0
-	var ee *ssh.ExitError
-	if errors.As(err, &ee) {
-		code, err = ee.ExitStatus(), nil
-	} else if err != nil {
-		code = -1
-	}
+	out, errb := &capBuf{max: 1 << 20}, &capBuf{max: 1 << 20}
+	code, err := sshExec(ctx, c, cmd, "", out, errb)
 	return out.String(), errb.String(), code, err
 }
 
 type capBuf struct {
-	b   []byte
-	max int
+	mu   sync.Mutex // 标准输出和错误输出是两个协程同时在写
+	b    []byte
+	max  int
+	over bool
 }
 
 func (c *capBuf) Write(p []byte) (int, error) {
-	if room := c.max - len(c.b); room > 0 {
-		if len(p) > room {
-			c.b = append(c.b, p[:room]...)
-		} else {
-			c.b = append(c.b, p...)
-		}
-	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	keep := p[:min(len(p), max(c.max-len(c.b), 0))]
+	c.b = append(c.b, keep...)
+	c.over = c.over || len(keep) < len(p)
 	return len(p), nil
 }
-func (c *capBuf) String() string { return string(c.b) }
+
+func (c *capBuf) String() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return string(c.b)
+}
+
+// truncated 输出超过上限、后面的被丢掉了
+func (c *capBuf) truncated() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.over
+}
 
 // ---------- 编辑页用到的接口 ----------
 
@@ -560,6 +573,7 @@ func (s *Server) sshCredRoutes(a func(string, http.HandlerFunc)) {
 		var b struct {
 			sshAuth
 			ServerID string `json:"serverId"`
+			KeyFrom  string `json:"sshKeySourceSid"` // 复用这台节点已存的私钥
 		}
 		_ = readJSON(r, &b)
 		if b.Port == 0 {
@@ -591,6 +605,17 @@ func (s *Server) sshCredRoutes(a func(string, http.HandlerFunc)) {
 					}
 					sa.wipe()
 				}
+			}
+		}
+		if b.KeyFrom != "" && !b.hasSecret() { // 只借私钥，不借那台节点的密码
+			if v, err := s.store.Server(b.KeyFrom); err == nil {
+				sa, _ := s.savedAuth(v)
+				b.PrivateKey, b.Passphrase = sa.PrivateKey, sa.Passphrase
+				sa.wipe()
+			}
+			if b.PrivateKey == "" {
+				legacyFail(w, 400, "SSH_CONFIG_MISSING", "所选节点没有可用的私钥")
+				return
 			}
 		}
 		if b.Password == sentinelPw || b.PrivateKey == sentinelKey {

@@ -8841,8 +8841,8 @@ const SORT_SAVER = {
         },
       }),
     });
-    if (n?.code !== 1) {
-      throw Object.assign(new Error(n?.msg || ""), {
+    if (n?.success !== true) {
+      throw Object.assign(new Error(n?.message || ""), {
         kind: "failed",
       });
     }

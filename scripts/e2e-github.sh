@@ -107,7 +107,14 @@ echo "== 6 关闭密码登录"
 R=$(post -d '{"passwordLoginDisabled":true}' $B/api/admin/security/auth-settings)
 check "绑好 GitHub 后可以关密码登录" '[[ $R == *"\"passwordLoginDisabled\":true"* && $(curl -s -b $J $B/api/admin/security/auth-settings) == *"\"passwordLoginDisabled\":true"* ]]' "$R"
 check "密码登录被拒绝" '[[ $(pwlogin) == *PASSWORD_LOGIN_DISABLED* ]]' ""
-check "登录页仍有 GitHub 登录（密码由服务器拒绝）" '[[ $(curl -s $B/login) == *'"'"'"showGitHubButton":true'"'"'* ]]' ""
+R=$(post -d '{"clientId":"Iv1.abcdef123456","clientSecret":"wrong-secret-0123456789"}' $B/api/admin/github/config)
+check "关着密码登录时改了 GitHub 配置 → 密码登录先恢复（填错了也进得来）" '[[ $R == *密码登录先恢复* && $(pwlogin) == *accessToken* ]]' "$R"
+R=$(post -d '{"passwordLoginDisabled":true}' $B/api/admin/security/auth-settings)
+check "新配置还没授权成功过，不能再关密码登录" '[[ $R == *重新授权绑定* ]]' "$R"
+post -d '{"clientId":"Iv1.abcdef123456","clientSecret":"gh-secret-0123456789abcdef"}' $B/api/admin/github/config >/dev/null
+S=$(state "$(curl -s "$B/github/login?popup=1" | J1 'd["data"]["authUrl"]')"); cb $S c-1001-alice -c $D/g2 >/dev/null
+check "GitHub 登录成功一次后，密码登录又关上" '[[ $(pwlogin) == *PASSWORD_LOGIN_DISABLED* ]]' ""
+check "登录页仍有 GitHub 登录，不显示密码框" '[[ $(curl -s $B/login) == *'"'"'"showGitHubButton":true'"'"'* && $(curl -s $B/login) == *'"'"'"passwordLoginDisabled":true'"'"'* ]]' ""
 R=$(post -d '{}' $B/api/admin/github/binding/unbind)
 check "关着密码登录时不能解绑（防止锁死）" '[[ $R == *PASSWORD_LOGIN_DISABLED* ]]' "$R"
 post -d '{"passwordLoginDisabled":false}' $B/api/admin/security/auth-settings >/dev/null

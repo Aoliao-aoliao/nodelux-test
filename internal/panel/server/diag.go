@@ -79,7 +79,7 @@ func (s *Server) diagRoutes(a func(string, http.HandlerFunc)) {
 		case b.Port < 1 || b.Port > 65535:
 			fail(w, 400, "INVALID_PORT", "端口不合法（范围 1-65535）")
 		case b.Time < 1 || b.Time > 3600:
-			fail(w, 400, "INVALID_TIME", "次数不合法（范围 1-3600）")
+			fail(w, 400, "INVALID_TIME", "时长不合法（范围 1-3600 秒）")
 		case b.Time > 60 && !b.ConfirmLong:
 			fail(w, 400, "CONFIRM_REQUIRED", "超过 60 秒的测试需要二次确认")
 		case b.Parallel < 1 || b.Parallel > 10:

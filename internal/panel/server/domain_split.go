@@ -23,6 +23,7 @@ type domainSplit struct {
 	PublicDomain   string `json:"publicDomain"`
 	AdminDomain    string `json:"adminDomain"`
 	OriginHostPort string `json:"originHostPort"`
+	HostOnly       bool   `json:"hostOnly"` // 启用时反代传来的 Host 就是后台域名：之后只认 Host
 }
 
 type splitCached struct {
@@ -39,6 +40,7 @@ var (
 // adminPaths 分离后只允许在后台域名访问的路径前缀
 var adminPaths = []string{"/admin", "/api/admin/", "/login", "/logout", "/verify-2fa", "/send-login-path", "/api/analytics/",
 	"/github/", "/mcp", "/api/captcha/", "/api/storage/", "/api/settings/", "/api/system/", "/demo", "/oauth/",
+	"/secure-input/",
 	"/.well-known/oauth-authorization-server", "/.well-known/oauth-protected-resource"}
 
 func (s *Server) splitConf() domainSplit {
@@ -98,10 +100,14 @@ func localDirect(r *http.Request) bool {
 // adminHidden 这次请求所在的域名是否看不到后台
 func (s *Server) adminHidden(r *http.Request) bool {
 	c := s.splitConf()
-	if !c.Enabled || c.AdminDomain == "" {
+	if !c.Enabled || c.AdminDomain == "" || localDirect(r) {
 		return false
 	}
-	return !sameHost(reqHost(r), c.AdminDomain) && !localDirect(r)
+	if c.HostOnly {
+		return !sameHost(r.Host, c.AdminDomain)
+	}
+	// 有的反代会改写 Host，用 X-Forwarded-Host 传原来的域名；但这个头访客自己也能写，Host 明明是前台域名时不能信
+	return sameHost(r.Host, c.PublicDomain) || !sameHost(reqHost(r), c.AdminDomain)
 }
 
 func (s *Server) splitGate(h http.Handler) http.Handler {
@@ -188,11 +194,11 @@ func (s *Server) splitSnippets(c domainSplit) map[string]any {
 	if o == "" {
 		o = s.defaultOrigin()
 	}
-	re := `^/(admin|api/admin|login|logout|verify-2fa|send-login-path|api/analytics|github|mcp|api/captcha|api/storage|api/settings|api/system|demo|oauth|\.well-known/oauth-)`
+	re := `^/(admin|api/admin|login|logout|verify-2fa|send-login-path|api/analytics|github|mcp|api/captcha|api/storage|api/settings|api/system|demo|oauth|secure-input|\.well-known/oauth-)`
 	proxy := `    location / {
         proxy_pass http://` + o + `;
         proxy_http_version 1.1;
-        proxy_set_header Host $host;
+        proxy_set_header Host $http_host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -200,14 +206,14 @@ func (s *Server) splitSnippets(c domainSplit) map[string]any {
         proxy_set_header Connection "upgrade";
         proxy_buffering off;
         proxy_read_timeout 3600s;
-        client_max_body_size 64m;
+        client_max_body_size 128m;
     }
 `
 	block := "    # 前台域名不提供后台（面板自身也会拦，这里再拦一层）\n    location ~ " + re + " { return 404; }\n"
 	wrap := func(domain, body string) string {
 		return "server {\n    listen 443 ssl;\n    http2 on;\n    server_name " + domain + ";\n    # ssl_certificate     /path/to/fullchain.pem;\n    # ssl_certificate_key /path/to/privkey.pem;\n\n" + body + "}\n"
 	}
-	caddyAdmin := "/admin* /api/admin/* /login* /logout* /verify-2fa* /send-login-path* /api/analytics/* /github/* /mcp* /api/captcha/* /api/storage/* /api/settings/* /api/system/* /demo* /oauth/* /.well-known/oauth-*"
+	caddyAdmin := "/admin* /api/admin/* /login* /logout* /verify-2fa* /send-login-path* /api/analytics/* /github/* /mcp* /api/captcha/* /api/storage/* /api/settings/* /api/system/* /demo* /oauth/* /secure-input/* /.well-known/oauth-*"
 	caddy := c.PublicDomain + " {\n    @admin path " + caddyAdmin + "\n    respond @admin 404\n    reverse_proxy " + o + "\n}\n\n" +
 		c.AdminDomain + " {\n    reverse_proxy " + o + "\n}\n"
 	return map[string]any{
@@ -264,6 +270,7 @@ func (s *Server) domainSplitRoutes(a func(string, http.HandlerFunc)) {
 					return
 				}
 			}
+			c.HostOnly = c.Enabled && sameHost(r.Host, c.AdminDomain)
 			if err := s.saveSplit(c); err != nil {
 				reply(false, "保存失败", cur, nil)
 				return
@@ -283,7 +290,7 @@ func (s *Server) domainSplitRoutes(a func(string, http.HandlerFunc)) {
 				reply(false, "预检未通过，没有启用", cur, map[string]any{"checks": ch})
 				return
 			}
-			c.Enabled = true
+			c.Enabled, c.HostOnly = true, sameHost(r.Host, c.AdminDomain)
 			if err := s.saveSplit(c); err != nil {
 				reply(false, "保存失败", cur, nil)
 				return

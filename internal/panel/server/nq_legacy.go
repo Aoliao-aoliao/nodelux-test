@@ -207,6 +207,10 @@ func (s *Server) legacyOverview(w http.ResponseWriter, r *http.Request, admin bo
 	all := s.nqNodes(admin)
 	groupsMap := s.groupNames()
 	targets := s.latencyTargets()
+	used := usedGroups(all)
+	if !admin { // 只用在私有节点上的线路和分组，名称不告诉访客
+		targets = s.usedTargets(targets, all)
+	}
 	order := []string{}
 	for _, t := range targets {
 		order = append(order, t.ID)
@@ -364,7 +368,9 @@ func (s *Server) legacyOverview(w http.ResponseWriter, r *http.Request, admin bo
 		if inc("maps") {
 			gm := map[string]string{}
 			for id, nm := range groupsMap {
-				gm[id] = safeText(nm)
+				if admin || used[id] {
+					gm[id] = safeText(nm)
+				}
 			}
 			data["maps"] = map[string]any{"groups": gm, "regions": rmap}
 		}

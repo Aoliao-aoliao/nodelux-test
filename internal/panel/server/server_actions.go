@@ -195,6 +195,9 @@ func (s *Server) apiBulkEdit(w http.ResponseWriter, r *http.Request) {
 		}
 		results = append(results, res)
 	}
+	if okN > 0 {
+		s.audit(r, "servers_bulk_updated", map[string]any{"count": okN})
+	}
 	out := map[string]any{"success": true, "status": 1, "data": map[string]any{
 		"total": len(results), "successCount": okN, "failedCount": len(results) - okN, "results": results}}
 	if portKept > 0 {
@@ -357,7 +360,8 @@ func (s *Server) previewServer(old *store.Server, b map[string]any) *store.Serve
 
 // skipIfaceName 与探针一致：虚拟网卡默认不计入流量。
 func skipIfaceName(n string) bool {
-	for _, p := range []string{"lo", "docker", "veth", "br-", "virbr", "vnet", "tun", "tap", "cni", "flannel", "cali", "kube", "ifb", "wg", "zt"} {
+	for _, p := range []string{"lo", "docker", "veth", "br-", "virbr", "vnet", "tun", "tap", "cni", "flannel", "cali", "kube", "ifb", "wg", "zt",
+		"utun", "warp", "CloudflareWARP", "tailscale", "Tailscale", "sit", "gre", "ip6tnl", "he-ipv6"} {
 		if strings.HasPrefix(n, p) {
 			return true
 		}

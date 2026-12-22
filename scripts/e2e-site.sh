@@ -64,8 +64,19 @@ check "服务在跑；没加 --ip 只监听本机" '[[ $(systemctl is-active nod
 check "探针安装包放进了数据目录，nodelux 命令可用" '[[ $(ls $IDIR/data/agents | wc -l) -ge 7 && $(nodelux login --data $IDIR/data 2>&1) == *登录码* ]]' ""
 check "nlx 命令可用：nlx login 给登录码，nlx status 显示服务" '[[ -x /usr/local/bin/nlx && $(nlx login 2>&1) == *登录码* && $(nlx status 2>&1) == *nodelux* && $(nlx help 2>&1) == *reset-password* ]]' "$(nlx login 2>&1 | head -2)"
 echo "e2e-$RANDOM$RANDOM" > $IDIR/data/e2e-mark; INST=$(cat $IDIR/data/e2e-mark)   # 数据保留的记号
-OUT=$(curl -fsSL $T/install-native.sh | bash -s -- --ip --port=1 2>&1)
-check "再次安装（不带目录参数）按升级处理，原来的目录、设置和数据不动" '[[ $OUT == *"已经安装在 $IDIR"* && $(grep -c "$IDIR" /etc/systemd/system/nodelux.service) -ge 1 && $OUT == *已升级* && $(cat $IDIR/data/e2e-mark) == $INST && $(grep -c "127.0.0.1:18108" /etc/systemd/system/nodelux.service) == 1 ]]' "$OUT"
+U=/etc/systemd/system/nodelux.service
+nat() { curl -fsSL $T/install-native.sh | bash -s -- "$@" 2>&1; }
+up()  { for i in $(seq 1 20); do curl -fs http://127.0.0.1:$1/health | grep -q ok && return 0; sleep 0.5; done; return 1; }
+OUT=$(nat)
+check "再次安装（不带参数）按升级处理，原来的目录、设置和数据不动；还没设密码，照样给登录码" '[[ $OUT == *"已经安装在 $IDIR"* && $(grep -c "$IDIR" $U) -ge 1 && $OUT == *已升级* && $OUT == *首次登录码* && $(cat $IDIR/data/e2e-mark) == $INST && $(grep -c "127.0.0.1:18108" $U) == 1 ]]' "$OUT"
+OUT=$(nat --ip --port=18109)
+check "再次运行时写了 --ip、--port：监听地址跟着改" '[[ $OUT == *"监听地址已改为 :18109"* && $(grep -c -- "--listen :18109 " $U) == 1 ]] && up 18109' "$OUT"
+OUT=$(nat --no-ip --port=18108 --force)
+check "再改回只监听本机 18108" '[[ $(grep -c -- "--listen 127.0.0.1:18108 " $U) == 1 ]] && up 18108' "$OUT"
+OUT=$(nlx ip on; nlx ip)
+check "nlx ip on / off" '[[ $OUT == *设置已生效* && $OUT == *已允许（端口\ 18108）* && $(grep -c -- "--listen :18108 " $U) == 1 && $(nlx ip off) == *设置已生效* && $(nlx ip) == *只允许本机* ]] && up 18108' "$OUT"
+OUT=$(nat --install-dir=/opt/nodelux-e2e2 --port=18109)
+check "想装第二套：直接拒绝，原来那套不动" '[[ $OUT == *只能装一套* && $(grep -c -- "--listen 127.0.0.1:18108 " $U) == 1 && ! -e /opt/nodelux-e2e2 ]]' "$OUT"
 
 echo "== 3.5 失败自动换回"
 mkdir -p $D/bad/releases/9.9.8 $D/bad/pkg/agents; printf '#!/bin/sh\nexit 1\n' > $D/bad/pkg/nodelux-panel; chmod 755 $D/bad/pkg/nodelux-panel; echo x > $D/bad/pkg/agents/e2e-new
@@ -75,6 +86,15 @@ tar czf $D/bad/releases/9.9.8/$BF -C $D/bad/pkg nodelux-panel agents; (cd $D/bad
 OUT=$(curl -fsSL http://127.0.0.1:18112/install-native.sh | bash -s -- --update --image-tag=9.9.8 2>&1)
 check "新版本起不来：自动换回原来的程序，数据还在" '[[ $OUT == *已换回原来的版本* && $(curl -s http://127.0.0.1:18108/health) == *ok* && $(cat $IDIR/data/e2e-mark) == $INST && ! -e $IDIR/.prev ]]' "$OUT"
 pkill -f "listen 127.0.0.1:18112" 2>/dev/null
+( python3 -m http.server 18113 --bind 127.0.0.1 --directory $D >/dev/null 2>&1 & ); sleep 0.5
+OUT=$(nat --port=18113)
+check "改到被占用的端口：换回原来的端口，面板照常运行" '[[ $OUT == *已换回原来的版本* && $(grep -c -- "--listen 127.0.0.1:18108 " $U) == 1 ]] && up 18108' "$OUT"
+pkill -f "http.server 18113" 2>/dev/null
+PID=$(systemctl show -p MainPID --value nodelux)
+OUT=$(cp(){ return 1; }; export -f cp; nat --update)
+check "磁盘满、备份不了：不动正在跑的面板" '[[ $OUT == *备份原来的程序失败* && $PID -gt 0 && $(systemctl show -p MainPID --value nodelux) == $PID && -z $(ls -d $IDIR/.prev $IDIR/.new.* 2>/dev/null) ]]' "$OUT"
+OUT=$(ln(){ return 1; }; export -f ln; nat --update)
+check "替换到一半出错：换回原来的版本并重新启动" '[[ $OUT == *换回原来的版本* && -z $(ls -d $IDIR/.prev $IDIR/.new.* 2>/dev/null) && $(systemctl is-active nodelux) == active ]] && up 18108' "$OUT"
 
 echo "== 4 卸载"
 OUT=$(curl -fsSL $T/install-native.sh | bash -s -- --uninstall 2>&1)

@@ -30,8 +30,10 @@ CS=$(post -d '{"newPassword":"Test-Pass-123"}' $B/admin/change-password | grep -
 post -H "X-CSRF-Token: $CS" -d '{"newPassword":"Test-Pass-123"}' $B/admin/change-password >/dev/null
 curl -s -c $J -b $J -H "Content-Type: application/json" -d '{"originalPassword":"Test-Pass-123"}' $B/login >/dev/null; csrf
 
-post -X PUT -d '{"enabled":true}' $B/api/admin/v1/mcp/settings >/dev/null
+R=$(post -X PUT -d '{"enabled":true}' $B/api/admin/v1/mcp/settings)
+check "启用远程 MCP 前要再验证身份" '[[ $R == *REAUTH_REQUIRED* ]]' "$R"
 post -d '{"secret":"Test-Pass-123"}' $B/api/admin/v1/auth/reauth >/dev/null
+post -X PUT -d '{"enabled":true}' $B/api/admin/v1/mcp/settings >/dev/null
 TK=$(post -d '{"name":"t"}' $B/api/admin/v1/mcp/tokens | J1 'd["data"]["token"]')
 post -X PUT -d '{"enabled":false}' $B/api/admin/v1/mcp/settings >/dev/null
 RU="https://claude.ai/api/mcp/auth_callback"
@@ -85,6 +87,15 @@ check "点拒绝 → 回调 access_denied 并带 state" '[[ $L == *error=access_
 L=$(loc -b $J -H "Origin: $B" -d "$FORM&csrf=$PC&decision=allow" $B/oauth/authorize)
 AC=$(qp "$L" code)
 check "点允许 → 回调带授权码、state、iss" '[[ $L == $RU?* && -n $AC && $L == *state=st123* && $L == *iss=* ]]' "$L"
+# 另一个浏览器：登录了但最近没验证过身份
+J2=$D/jar2
+curl -s -c $J2 -b $J2 -H "Content-Type: application/json" -d '{"originalPassword":"Test-Pass-123"}' $B/login >/dev/null
+R=$(curl -s -b $J2 "$AU"); PC2=$(echo "$R" | grep -oE 'name="csrf" value="[0-9a-f]+"' | cut -d'"' -f4)
+check "最近没验证过身份 → 授权页要求填密码（验证过的不用）" '[[ $R == *name=\"secret\"* && $(curl -s -b $J "$AU") != *name=\"secret\"* ]]' "${R:0:200}"
+R=$(curl -s -b $J2 -H "Origin: $B" -d "$FORM&csrf=$PC2&decision=allow&secret=wrong" $B/oauth/authorize)
+check "密码不对 → 不给授权码" '[[ $R == *不正确* ]]' "${R:0:200}"
+L2=$(loc -b $J2 -H "Origin: $B" -d "$FORM&csrf=$PC2&decision=allow&secret=Test-Pass-123" $B/oauth/authorize)
+check "密码正确 → 给授权码" '[[ -n $(qp "$L2" code) ]]' "$L2"
 
 echo "== 5 换令牌"
 R=$(curl -s -d "grant_type=authorization_code&code=$AC&client_id=$CID&redirect_uri=$(enc $RU)&code_verifier=wrongwrongwrongwrongwrongwrongwrongwrongwrong" $B/oauth/token)
@@ -115,8 +126,12 @@ AT2=$(echo "$R" | J1 'd.get("access_token","")'); RT2=$(echo "$R" | J1 'd.get("r
 check "刷新拿到新令牌" '[[ -n $AT2 && $AT2 != $AT && $RT2 != $RT ]]' "$R"
 check "旧访问令牌作废、新的可用" '[[ $(mcp $AT) == *无效* && $(mcp $AT2) == *result* ]]' ""
 R=$(curl -s -d "grant_type=refresh_token&refresh_token=$RT&client_id=$CID" $B/oauth/token)
-check "旧刷新令牌不能再用" '[[ $R == *invalid_grant* ]]' "$R"
-check "旧刷新令牌被重复使用 → 整个授权作废（凭证重放保护），新令牌也失效" '[[ $R == *已被使用过* && $(curl -s -b $J $B/api/admin/v1/mcp | J1 "len(d[\"data\"][\"oauthGrants\"])") == 0 && $(mcp $AT2) == *无效* ]]' "$R"
+check "刚换掉的刷新令牌马上重试 → 给回同一对，授权不作废" '[[ $R == *"$AT2"* && $R == *"$RT2"* && $(mcp $AT2) == *result* ]]' "$R"
+R=$(curl -s -d "grant_type=refresh_token&refresh_token=$RT2&client_id=$CID" $B/oauth/token)
+AT2=$(echo "$R" | J1 'd.get("access_token","")')
+R=$(curl -s -d "grant_type=refresh_token&refresh_token=$RT&client_id=$CID" $B/oauth/token)
+check "更早的旧刷新令牌不能再用" '[[ $R == *invalid_grant* ]]' "$R"
+check "更早的旧刷新令牌被重复使用 → 整个授权作废（凭证重放保护），新令牌也失效" '[[ $R == *已被使用过* && $(curl -s -b $J $B/api/admin/v1/mcp | J1 "len(d[\"data\"][\"oauthGrants\"])") == 0 && $(mcp $AT2) == *无效* ]]' "$R"
 check "重放写入审计" '[[ $(curl -s -b $J "$B/api/admin/audit/logs?page=1&pageSize=50") == *mcp_credential_replayed* ]]' ""
 # 重新授权一次，给后面的撤销测试用
 L=$(loc -b $J -H "Origin: $B" -d "$FORM&csrf=$PC&decision=allow" $B/oauth/authorize); AC=$(qp "$L" code)

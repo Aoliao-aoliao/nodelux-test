@@ -116,6 +116,7 @@ R=$(post -d "{\"name\":\"enc\",\"data\":{\"ssh\":{\"host\":\"127.0.0.1\",\"priva
 R=$(post -d "{\"host\":\"127.0.0.1\",\"port\":2222,\"username\":\"root\",\"privateKey\":\"••••••••[已隐藏私钥内容]••••••••\",\"serverId\":\"$SA\"}" $B/admin/test-ssh); check "用已保存认证测试连接" '[[ $R == *连接成功* && $R == *root* ]]' "$R"
 R=$(post -d "{\"host\":\"127.0.0.1\",\"port\":2222,\"username\":\"root\",\"privateKey\":$OTHER}" $B/admin/test-ssh); check "错误私钥测试失败" '[[ $R == *认证失败* ]]' "$R"
 R=$(post -d "{\"host\":\"127.0.0.1\",\"port\":2299,\"username\":\"root\",\"privateKey\":$KEY}" $B/admin/test-ssh); check "端口不通给出原因" '[[ $R == *拒绝* ]]' "$R"
+R=$(post -d "{\"host\":\"127.0.0.1\",\"port\":2222,\"username\":\"root\",\"sshKeySourceSid\":\"$SA\"}" $B/admin/test-ssh); check "用其他节点的私钥测试连接" '[[ $R == *连接成功* ]]' "$R"
 SB=$(post -d "{\"name\":\"reuse\",\"data\":{\"ssh\":{\"host\":\"127.0.0.1\",\"port\":\"2222\",\"username\":\"root\",\"sshKeySourceSid\":\"$SA\"}}}" $B/admin/servers/add | grep -oE '"sid":"[a-z0-9]+"' | cut -d'"' -f4)
 R=$(curl -s -b $J $B/api/admin/v1/servers/$SB/detail); check "复用其他节点私钥" '[[ $R == *'"'"'"hasSavedPrivateKey":true'"'"'* ]]' "$(echo $R | head -c 200)"
 R=$(curl -s -b $J "$B/api/admin/v1/servers/ssh-key-sources?excludeSid=$SB"); check "私钥来源列表" '[[ $R == *ssh-test* && $R != *reuse* ]]' "$R"

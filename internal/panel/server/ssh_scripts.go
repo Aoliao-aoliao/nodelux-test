@@ -75,7 +75,7 @@ var builtinScripts = []sshScript{
 	{Name: "监听端口", Category: "network", Description: "列出正在监听的 TCP/UDP 端口和进程", Tags: "网络",
 		Content: "#!/bin/bash\nss -tulpn 2>/dev/null || netstat -tulpn\n"},
 	{Name: "清理旧日志", Category: "system", Description: "清理 N 天前的 systemd 日志", Tags: "日志, 清理",
-		Content: "#!/bin/bash\njournalctl --vacuum-time=${DAYS}d\n",
+		Content: "#!/bin/bash\njournalctl --vacuum-time=${DAYS:-7}d\n",
 		Variables: json.RawMessage(`[{"name":"DAYS","description":"保留天数","default":"7"}]`)},
 	{Name: "最近登录失败", Category: "security", Description: "最近 20 条 SSH 登录失败记录", Tags: "安全, SSH",
 		Content: "#!/bin/bash\n(journalctl -u ssh -u sshd --since '-7 days' 2>/dev/null || cat /var/log/auth.log 2>/dev/null) | grep -iE 'failed|invalid' | tail -n 20\n"},
@@ -108,6 +108,9 @@ type scriptVar struct {
 }
 
 func (s *Server) scriptRoutes(a func(string, http.HandlerFunc)) {
+	// 旧版自带的「清理旧日志」没带默认值，直接运行会报错；没改过的换成新写法
+	_, _ = s.store.DB.Exec(`UPDATE ssh_scripts SET content=? WHERE content=?`,
+		"#!/bin/bash\njournalctl --vacuum-time=${DAYS:-7}d\n", "#!/bin/bash\njournalctl --vacuum-time=${DAYS}d\n")
 	a("GET /api/admin/v1/ssh-scripts", func(w http.ResponseWriter, r *http.Request) {
 		s.seedScripts()
 		list := s.scripts()
@@ -218,7 +221,11 @@ func (s *Server) scriptRoutes(a func(string, http.HandlerFunc)) {
 		if update {
 			res, err := s.store.DB.Exec(`UPDATE ssh_scripts SET name=?,category=?,description=?,tags=?,content=?,variables=?,examples=?,updated_at=? WHERE id=?`,
 				name, cat, desc, tags, content, string(vb), ex, now, id)
-			if n, _ := res.RowsAffected(); err != nil || n == 0 {
+			if err != nil {
+				scriptFail(w, 500, "保存失败")
+				return
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
 				scriptFail(w, 404, "脚本不存在")
 				return
 			}
@@ -237,7 +244,11 @@ func (s *Server) scriptRoutes(a func(string, http.HandlerFunc)) {
 	a("POST /admin/ssh_scripts/upd", func(w http.ResponseWriter, r *http.Request) { save(w, r, true) })
 	a("POST /admin/ssh_scripts/del", func(w http.ResponseWriter, r *http.Request) {
 		id, _ := idOf(r)
-		res, _ := s.store.DB.Exec(`DELETE FROM ssh_scripts WHERE id=?`, id)
+		res, err := s.store.DB.Exec(`DELETE FROM ssh_scripts WHERE id=?`, id)
+		if err != nil {
+			scriptFail(w, 500, "删除失败")
+			return
+		}
 		if n, _ := res.RowsAffected(); n == 0 {
 			scriptFail(w, 404, "脚本不存在")
 			return

@@ -208,6 +208,7 @@ func (s *Server) buildFrame(admin, ws bool) map[string]any {
 	mm := s.merchantMap()
 	order := make([]string, 0, len(servers))
 	data := make(map[string]any, len(servers))
+	brief := !admin && !s.guestVisible("nodeDetail")
 	for _, v := range servers {
 		if v.Status == 0 || (v.Status == 2 && !admin) {
 			continue
@@ -218,7 +219,11 @@ func (s *Server) buildFrame(admin, ws bool) map[string]any {
 			lp = &l
 		}
 		order = append(order, v.SID)
-		data[v.SID] = decorate(redact(nodeView(v, lp, groups, traffic[v.SID], now), admin), v, mm, admin)
+		n := decorate(redact(nodeView(v, lp, groups, traffic[v.SID], now), admin), v, mm, admin)
+		if st, okS := n["stat"].(protocol.Stat); okS && brief {
+			n["stat"] = cardStat(st)
+		}
+		data[v.SID] = n
 	}
 	f := map[string]any{"success": true, "timestamp": now.Unix(), "order": order, "data": data, "pushIntervalMs": s.pushMs.Load()}
 	if ws {
@@ -253,8 +258,13 @@ func (s *Server) apiGroups(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "INTERNAL", "读取分组失败")
 		return
 	}
+	admin := s.currentSession(r) != nil
+	used := usedGroups(s.nqNodes(admin))
 	out := make([]map[string]any, 0, len(gs))
 	for _, g := range gs {
+		if !admin && !used[g.ID] { // 只有私有节点在用的分组，名称不告诉访客
+			continue
+		}
 		d := 0
 		if g.IsDefault {
 			d = 1
@@ -320,29 +330,58 @@ func (s *Server) apiVersion(w http.ResponseWriter, r *http.Request) {
 
 // ---------- 浏览器实时推送 ----------
 
-func (s *Server) consumeTicket(t string) bool {
+// wsTicket 一次性的实时连接凭证，记着是哪个登录会话要的
+type wsTicket struct {
+	sess string
+	exp  time.Time
+}
+
+// consumeTicket 返回凭证属于哪个会话；无效、过期返回空
+func (s *Server) consumeTicket(t string) string {
 	if t == "" {
-		return false
+		return ""
 	}
 	s.ticketMu.Lock()
 	defer s.ticketMu.Unlock()
-	exp, okT := s.tickets[t]
+	k := s.tickets[t]
 	delete(s.tickets, t)
-	return okT && time.Now().Before(exp)
+	if time.Now().After(k.exp) {
+		return ""
+	}
+	return k.sess
 }
 
-func (s *Server) issueTicket() string {
+func (s *Server) issueTicket(sess string) string {
 	s.ticketMu.Lock()
 	defer s.ticketMu.Unlock()
 	now := time.Now()
 	for k, v := range s.tickets {
-		if now.After(v) {
+		if now.After(v.exp) {
 			delete(s.tickets, k)
 		}
 	}
 	t := randHex(24)
-	s.tickets[t] = now.Add(30 * time.Second)
+	s.tickets[t] = wsTicket{sess, now.Add(30 * time.Second)}
 	return t
+}
+
+const wsCheckEvery = 5 * time.Second
+
+// wsSession 实时连接是哪个登录会话开的；访客为空
+func (s *Server) wsSession(r *http.Request) string {
+	id := s.consumeTicket(r.URL.Query().Get("ds_ws_ticket"))
+	if cur := s.currentSession(r); cur != nil {
+		id = cur.ID
+	}
+	return id
+}
+
+// wsStillOK 实时连接每隔几秒复查一次：退出、被踢、改密码、切到口令或私有模式、撤销分享以后，开着的页面不能再收到数据
+func (s *Server) wsStillOK(r *http.Request, sess string) bool {
+	if sess != "" {
+		return s.store.SessionOK(sess)
+	}
+	return s.mayView(r, s.accessConf())
 }
 
 func deflate(b []byte) []byte {
@@ -362,7 +401,8 @@ func (s *Server) wsStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.wsRelease(ip)
-	admin := s.consumeTicket(r.URL.Query().Get("ds_ws_ticket")) || s.currentSession(r) != nil
+	sess := s.wsSession(r)
+	admin := sess != ""
 	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: []string{r.Host}})
 	if err != nil {
 		return
@@ -397,11 +437,18 @@ func (s *Server) wsStats(w http.ResponseWriter, r *http.Request) {
 	}
 	sub := s.hub.Subscribe(admin)
 	defer s.hub.Unsubscribe(sub)
+	chk := time.NewTicker(wsCheckEvery)
+	defer chk.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			c.Close(websocket.StatusNormalClosure, "")
 			return
+		case <-chk.C:
+			if !s.wsStillOK(r, sess) {
+				c.Close(websocket.StatusNormalClosure, "")
+				return
+			}
 		case f := <-sub.C:
 			if send(f) != nil {
 				return
@@ -427,7 +474,8 @@ func (s *Server) wsStatsNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.wsRelease(ip)
-	admin := s.consumeTicket(r.URL.Query().Get("ds_ws_ticket")) || s.currentSession(r) != nil
+	sess := s.wsSession(r)
+	admin := sess != ""
 	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: []string{r.Host}})
 	if err != nil {
 		return
@@ -468,11 +516,18 @@ func (s *Server) wsStatsNode(w http.ResponseWriter, r *http.Request) {
 	}
 	sub := s.hub.Subscribe(admin)
 	defer s.hub.Unsubscribe(sub)
+	chk := time.NewTicker(wsCheckEvery)
+	defer chk.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			c.Close(websocket.StatusNormalClosure, "")
 			return
+		case <-chk.C:
+			if !s.wsStillOK(r, sess) {
+				c.Close(websocket.StatusNormalClosure, "")
+				return
+			}
 		case <-sub.C:
 			if push() != nil {
 				return
@@ -648,9 +703,23 @@ func redact(n map[string]any, admin bool) map[string]any {
 			d.TopProcesses = nil
 			st.Diagnostics = &d
 		}
-		// 访客看不到主机名、网卡明细与磁盘设备名
+		// 访客看不到主机名、网卡明细与磁盘设备名；统计用的网卡名只留开头两个字符，和页面上显示的一样
 		st.Host.Hostname = ""
 		st.Net.Devices = nil
+		if sel := st.Net.DeviceSelection; sel != nil {
+			names := strings.FieldsFunc(sel.Selected, func(c rune) bool { return c == ',' || c == ' ' })
+			for i, x := range names {
+				if names[i] = "**"; len(x) > 2 {
+					names[i] = x[:2] + "***"
+				}
+			}
+			st.Net.DeviceSelection = &protocol.DeviceSelection{Source: sel.Source, Selected: strings.Join(names, ",")}
+		}
+		st.Disks = slices.Clone(st.Disks)
+		for i := range st.Disks {
+			st.Disks[i].Device = ""
+		}
+		st.DisksDisplay, st.DisksOther = hideDevice(st.DisksDisplay), hideDevice(st.DisksOther)
 		if st.DiskIO != nil {
 			io := *st.DiskIO
 			io.Devices = nil
@@ -659,6 +728,26 @@ func redact(n map[string]any, admin bool) map[string]any {
 		n["stat"] = st
 	}
 	return n
+}
+
+func hideDevice(in []protocol.DiskDisplay) []protocol.DiskDisplay {
+	out := slices.Clone(in)
+	for i := range out {
+		out[i].Device, out[i].Raw = "", nil
+	}
+	return out
+}
+
+// cardStat 关了「访客查看节点详情」时，首页只给卡片上要显示的数据。
+func cardStat(st protocol.Stat) protocol.Stat {
+	out := protocol.Stat{CPU: st.CPU, Load: st.Load, Mem: st.Mem, Uptime: st.Uptime, DiskSummary: st.DiskSummary, FullestDisk: st.FullestDisk,
+		ObservedAt: st.ObservedAt, Offline: st.Offline}
+	out.Net.Delta, out.Net.Total = st.Net.Delta, st.Net.Total
+	out.Host = protocol.Host{Uptime: st.Host.Uptime, Platform: st.Host.Platform, PlatformVersion: st.Host.PlatformVersion}
+	if d := st.Diagnostics; d != nil {
+		out.Diagnostics = &protocol.Diagnostics{LoadStatus: d.LoadStatus, TemperatureSensors: d.TemperatureSensors, FanSensors: d.FanSensors}
+	}
+	return out
 }
 
 // decorate 补上购买入口（aff）和商家后台链接（merchant，仅管理员）。

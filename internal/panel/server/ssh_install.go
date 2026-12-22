@@ -14,8 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/crypto/ssh"
-
 	"nodelux/internal/panel/store"
 	"nodelux/internal/protocol"
 )
@@ -75,35 +73,11 @@ func (s *Server) sshRun(ctx context.Context, v *store.Server, a sshAuth, cmd, st
 		return "", -1, err
 	}
 	defer c.Close()
-	sess, err := c.NewSession()
-	if err != nil {
-		return "", -1, err
-	}
-	defer sess.Close()
-	var out capBuf
-	out.max = max
-	sess.Stdout, sess.Stderr = &out, &out
-	if stdin != "" {
-		sess.Stdin = strings.NewReader(stdin)
-	}
-	done := make(chan error, 1)
-	go func() { done <- sess.Run(cmd) }()
+	out := &capBuf{max: max}
 	rctx, cancel := context.WithTimeout(ctx, to)
 	defer cancel()
-	select {
-	case <-rctx.Done():
-		_ = sess.Signal(ssh.SIGKILL)
-		return out.String(), -1, context.DeadlineExceeded
-	case err = <-done:
-	}
-	var ee *ssh.ExitError
-	if errors.As(err, &ee) {
-		return out.String(), ee.ExitStatus(), nil
-	}
-	if err != nil {
-		return out.String(), -1, err
-	}
-	return out.String(), 0, nil
+	code, err := sshExec(rctx, c, cmd, stdin, out, out)
+	return out.String(), code, err
 }
 
 func shQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
@@ -149,10 +123,6 @@ func (s *Server) sshInstallRoutes(a func(string, http.HandlerFunc)) {
 		Override        map[string]any `json:"sshAuthOverride"`
 		AllowRemoteExec bool           `json:"allowRemoteExec"`
 	}
-	sshFail := func(w http.ResponseWriter, code, msg, log string, unknown bool) {
-		writeJSON(w, 200, map[string]any{"success": false, "status": 0, "code": 0, "errorCode": code, "message": msg, "msg": msg,
-			"log": log, "resultUnknown": unknown})
-	}
 	a("POST /admin/servers/{sid}/probe-install-ssh", func(w http.ResponseWriter, r *http.Request) {
 		v, err := s.store.Server(r.PathValue("sid"))
 		if err != nil {
@@ -164,40 +134,46 @@ func (s *Server) sshInstallRoutes(a func(string, http.HandlerFunc)) {
 		au, okA := s.authFor(r, v, b.Override)
 		defer au.wipe()
 		if !okA {
-			sshFail(w, "SSH_CONFIG_MISSING", "该节点没有 SSH 认证，请先在编辑页保存，或输入一次性认证", "", false)
+			writeJSON(w, 200, sshFailed("SSH_CONFIG_MISSING", "该节点没有 SSH 认证，请先在编辑页保存，或输入一次性认证", "", false))
 			return
 		}
-		e := store.Enrollment{ID: randID(12), Token: "nlx_" + randHex(20), TargetSID: v.SID, GroupID: v.GroupIDs[0],
-			CreatedAt: time.Now().Unix(), ExpiresAt: time.Now().Add(10 * time.Minute).Unix()}
-		if err := s.store.CreateEnrollment(e); err != nil {
-			sshFail(w, "INTERNAL", "生成安装授权失败", "", false)
-			return
-		}
-		panel := s.reportURL(r, v)
-		args := shQuote(e.Token) + " " + shQuote(panel) + modeArgs(v)
-		var env []string
-		if b.AllowRemoteExec { // "允许面板在这台机器上运行脚本"：安装时一并打开
-			env = append(env, "NODELUX_ALLOW_EXEC=1")
-		}
-		log, code, err := s.runScript(r.Context(), v, au, args, 5*time.Minute, env...)
-		log = cleanLog(log, e.Token)
-		s.audit(r, "agent_install_ssh", map[string]any{"sid": v.SID, "exitCode": code, "ok": err == nil && code == 0, "allowExec": b.AllowRemoteExec})
-		switch {
-		case errors.Is(err, context.DeadlineExceeded):
-			sshFail(w, "SSH_TIMEOUT", "安装超时（5 分钟），脚本可能仍在节点上运行", log, true)
-		case err != nil:
-			sshFail(w, "SSH_FAILED", err.Error(), log, false)
-		case code != 0:
-			msg := "安装脚本执行失败（退出码 " + strconv.Itoa(code) + "）"
-			if strings.Contains(log, "sudo") && au.Username != "root" {
-				msg += "：当前 SSH 用户不是 root，且没有免密 sudo"
+		cred, panel := au, s.reportURL(r, v)
+		s.remoteRun(w, v.SID, "安装 Agent", func() map[string]any {
+			defer cred.wipe()
+			gid := "default"
+			if len(v.GroupIDs) > 0 {
+				gid = v.GroupIDs[0]
 			}
-			sshFail(w, "INSTALL_FAILED", msg, log, false)
-		default:
-			writeJSON(w, 200, map[string]any{"success": true, "status": 1, "code": 1, "message": "Agent 安装脚本已执行，正在等待节点上线",
-				"msg": "Agent 安装脚本已执行", "log": log, "mode": map[string]any{"desiredMode": "active", "effectiveMode": "active"}})
-		}
+			e := store.Enrollment{ID: randID(12), Token: "nlx_" + randHex(20), TargetSID: v.SID, GroupID: gid,
+				CreatedAt: time.Now().Unix(), ExpiresAt: time.Now().Add(10 * time.Minute).Unix()}
+			if err := s.store.CreateEnrollment(e); err != nil {
+				return sshFailed("INTERNAL", "生成安装授权失败", "", false)
+			}
+			args := shQuote(e.Token) + " " + shQuote(panel) + modeArgs(v)
+			var env []string
+			if b.AllowRemoteExec { // "允许面板在这台机器上运行脚本"：安装时一并打开
+				env = append(env, "NODELUX_ALLOW_EXEC=1")
+			}
+			log, code, err := s.runScript(context.Background(), v, cred, args, 5*time.Minute, env...)
+			log = cleanLog(log, e.Token)
+			s.audit(r, "agent_install_ssh", map[string]any{"sid": v.SID, "exitCode": code, "ok": err == nil && code == 0, "allowExec": b.AllowRemoteExec})
+			switch {
+			case errors.Is(err, context.DeadlineExceeded):
+				return sshFailed("SSH_TIMEOUT", "安装超时（5 分钟），脚本可能仍在节点上运行", log, true)
+			case err != nil:
+				return sshFailed("SSH_FAILED", err.Error(), log, errors.Is(err, errSSHLost))
+			case code != 0:
+				return sshFailed("INSTALL_FAILED", installErr("安装", code, log, cred.Username), log, false)
+			}
+			mode := "active"
+			if passive, _, _ := apiInfo(v); passive {
+				mode = "passive"
+			}
+			return map[string]any{"success": true, "status": 1, "code": 1, "message": "Agent 安装脚本已执行，正在等待节点上线",
+				"msg": "Agent 安装脚本已执行", "log": log, "mode": map[string]any{"desiredMode": mode, "effectiveMode": mode}}
+		})
 	})
+	s.remoteJobRoutes(a)
 	a("POST /admin/servers/{sid}/remove", func(w http.ResponseWriter, r *http.Request) {
 		v, err := s.store.Server(r.PathValue("sid"))
 		if err != nil {
@@ -209,23 +185,26 @@ func (s *Server) sshInstallRoutes(a func(string, http.HandlerFunc)) {
 		au, okA := s.authFor(r, v, b.Override)
 		defer au.wipe()
 		if !okA {
-			sshFail(w, "SSH_CONFIG_MISSING", "该节点没有 SSH 认证；也可以在节点上执行：curl -fsSL "+origin(r)+"/nodelux/install.sh | bash -s -- uninstall", "", false)
+			writeJSON(w, 200, sshFailed("SSH_CONFIG_MISSING", "该节点没有 SSH 认证；也可以在节点上执行：curl -fsSL "+origin(r)+"/nodelux/install.sh | bash -s -- uninstall", "", false))
 			return
 		}
-		log, code, err := s.runScript(r.Context(), v, au, "uninstall", 2*time.Minute)
-		log = cleanLog(log, "")
-		s.audit(r, "agent_uninstall_ssh", map[string]any{"sid": v.SID, "exitCode": code, "ok": err == nil && code == 0})
-		switch {
-		case errors.Is(err, context.DeadlineExceeded):
-			sshFail(w, "SSH_TIMEOUT", "卸载超时，结果未知", log, true)
-		case err != nil:
-			sshFail(w, "SSH_FAILED", err.Error(), log, false)
-		case code != 0:
-			sshFail(w, "UNINSTALL_FAILED", "卸载脚本执行失败（退出码 "+strconv.Itoa(code)+"）", log, false)
-		default:
+		cred := au
+		s.remoteRun(w, v.SID, "卸载 Agent", func() map[string]any {
+			defer cred.wipe()
+			log, code, err := s.runScript(context.Background(), v, cred, "uninstall", 2*time.Minute)
+			log = cleanLog(log, "")
+			s.audit(r, "agent_uninstall_ssh", map[string]any{"sid": v.SID, "exitCode": code, "ok": err == nil && code == 0})
+			switch {
+			case errors.Is(err, context.DeadlineExceeded):
+				return sshFailed("SSH_TIMEOUT", "卸载超时，结果未知", log, true)
+			case err != nil:
+				return sshFailed("SSH_FAILED", err.Error(), log, errors.Is(err, errSSHLost))
+			case code != 0:
+				return sshFailed("UNINSTALL_FAILED", installErr("卸载", code, log, cred.Username), log, false)
+			}
 			s.hub.Kick(v.SID, "uninstalled")
-			writeJSON(w, 200, map[string]any{"success": true, "status": 1, "code": 1, "message": "已卸载 Agent", "msg": "已卸载 Agent", "log": log})
-		}
+			return map[string]any{"success": true, "status": 1, "code": 1, "message": "已卸载 Agent", "msg": "已卸载 Agent", "log": log}
+		})
 	})
 	// 编辑页"显示已保存密码"：需要重新验证身份
 	a("POST /admin/servers/{sid}/reveal-secret", func(w http.ResponseWriter, r *http.Request) {
@@ -261,7 +240,7 @@ func (s *Server) sshInstallRoutes(a func(string, http.HandlerFunc)) {
 
 // ---------- 定时任务：在节点上执行脚本 ----------
 
-// runAgentScript 用编辑页保存的认证登录节点，把脚本交给 bash 执行，输出最多保留 64KB。
+// runAgentScript 在节点上执行脚本（经探针，或用编辑页保存的认证登录），输出最多保留 64KB。
 func (s *Server) runAgentScript(p map[string]any) (map[string]any, error) {
 	sid, _ := p["sid"].(string)
 	script, _ := p["script"].(string)
@@ -277,79 +256,38 @@ func (s *Server) runAgentScript(p map[string]any) (map[string]any, error) {
 		return map[string]any{"message": "节点已删除"}, errors.New("节点已删除")
 	}
 	via, why := s.canRunScript(v)
-	switch via {
-	case "":
+	if via == "" {
 		return map[string]any{"message": why}, errors.New(why)
-	case "agent":
-		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(to)*time.Second+60*time.Second)
-		defer cancel()
-		res, err := s.agentExec(ctx, v.SID, script, to, 64<<10)
-		ar := map[string]any{"output": ansiRe.ReplaceAllString(res.Output, ""), "truncated": res.Truncated, "via": "agent"}
-		switch {
-		case err != nil:
-			ar["message"] = err.Error()
-			return ar, err
-		case res.TimedOut:
-			ar["timedOut"], ar["message"] = true, "脚本执行超时（"+strconv.Itoa(to)+" 秒）"
-			return ar, errors.New(ar["message"].(string))
-		case res.Error != "":
-			ar["message"] = res.Error
-			return ar, errors.New(res.Error)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(to)*time.Second+60*time.Second)
+	defer cancel()
+	var res protocol.ExecResult
+	if via == "agent" {
+		res, err = s.agentExec(ctx, v.SID, script, to, 64<<10)
+	} else {
+		au, okA := s.savedAuth(v)
+		defer au.wipe()
+		if !okA {
+			return map[string]any{"message": "节点没有保存 SSH 认证"}, errors.New("节点没有保存 SSH 认证，请在服务器编辑页填写")
 		}
+		res, err = s.sshScript(ctx, v.SID, au, script, time.Duration(to)*time.Second, 64<<10)
+	}
+	ar := map[string]any{"output": ansiRe.ReplaceAllString(res.Output, ""), "truncated": res.Truncated, "via": via}
+	msg := ""
+	switch {
+	case res.TimedOut:
+		ar["timedOut"], msg = true, "脚本执行超时（"+strconv.Itoa(to)+" 秒）"+stopNote(err)
+	case err != nil:
+		msg = err.Error()
+	default:
 		ar["exitCode"] = res.ExitCode
 		if res.ExitCode != 0 {
-			ar["message"] = "脚本退出码 " + strconv.Itoa(res.ExitCode)
-			return ar, errors.New(ar["message"].(string))
+			msg = "脚本退出码 " + strconv.Itoa(res.ExitCode)
 		}
-		return ar, nil
 	}
-	au, okA := s.savedAuth(v)
-	defer au.wipe()
-	if !okA {
-		return map[string]any{"message": "节点没有保存 SSH 认证"}, errors.New("节点没有保存 SSH 认证，请在服务器编辑页填写")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(to)*time.Second+20*time.Second)
-	defer cancel()
-	c, err := s.dialSSH(ctx, v.SID, au)
-	if err != nil {
-		return map[string]any{"message": err.Error()}, err
-	}
-	defer c.Close()
-	sess, err := c.NewSession()
-	if err != nil {
-		return map[string]any{"message": "打开会话失败"}, err
-	}
-	defer sess.Close()
-	var out capBuf
-	out.max = 64 << 10
-	sess.Stdout, sess.Stderr = &out, &out
-	sess.Stdin = strings.NewReader(script)
-	done := make(chan error, 1)
-	go func() { done <- sess.Run("bash -s") }()
-	rctx, rcancel := context.WithTimeout(ctx, time.Duration(to)*time.Second)
-	defer rcancel()
-	ar := map[string]any{}
-	select {
-	case <-rctx.Done():
-		_ = sess.Signal(ssh.SIGKILL)
-		ar["timedOut"], ar["output"], ar["truncated"] = true, ansiRe.ReplaceAllString(out.String(), ""), len(out.b) >= out.max
-		ar["message"] = "脚本执行超时（" + strconv.Itoa(to) + " 秒）"
-		return ar, errors.New(ar["message"].(string))
-	case err = <-done:
-	}
-	code := 0
-	var ee *ssh.ExitError
-	if errors.As(err, &ee) {
-		code, err = ee.ExitStatus(), nil
-	}
-	ar["output"], ar["truncated"], ar["exitCode"] = ansiRe.ReplaceAllString(out.String(), ""), len(out.b) >= out.max, code
-	if err != nil {
-		ar["message"] = err.Error()
-		return ar, err
-	}
-	if code != 0 {
-		ar["message"] = "脚本退出码 " + strconv.Itoa(code)
-		return ar, errors.New(ar["message"].(string))
+	if msg != "" {
+		ar["message"] = msg
+		return ar, errors.New(msg)
 	}
 	return ar, nil
 }

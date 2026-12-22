@@ -49,13 +49,14 @@ cat <<'M'
 
   1) 重置管理员密码              设置新密码，同时重新启用密码登录
   2) 重置密码并恢复登录入口到 /login
-  3) 仅恢复登录入口到 /login       关闭随机入口，同时重新启用密码登录
+  3) 仅恢复登录入口到 /login       关闭随机入口和前后台域名分离，同时重新启用密码登录
   4) 仅检查状态                   查看密码登录、随机入口、通知渠道与 2FA，不改数据库
   5) 关闭 2FA（两步验证）          关闭全部验证方式，清空已记住的浏览器，作废全部备用码
+  6) 关闭强制 HTTPS               证书坏了打不开后台时用，关掉后可以用 http 地址登录
 
 M
-CH="$(ask "选择操作 [1-5]：")"
-case "$CH" in 1|2|3|4|5) ;; *) red "请输入 1–5"; exit 1 ;; esac
+CH="$(ask "选择操作 [1-6]：")"
+case "$CH" in 1|2|3|4|5|6) ;; *) red "请输入 1–6"; exit 1 ;; esac
 
 if [ "$CH" = 4 ]; then
   op status
@@ -76,11 +77,24 @@ C="$(ask "将修改面板数据库，输入「继续」确认：")"
 [ "$C" = "继续" ] || { echo "已取消"; exit 1; }
 
 # 备份（SQLite）
-if [ -f "$DIR/data/nodelux.db" ]; then
-  B="$DIR/data/nodelux.db.rescue-$(date +%Y%m%d%H%M%S)"
-  if command -v sqlite3 >/dev/null 2>&1; then sqlite3 "$DIR/data/nodelux.db" ".backup '$B'"; else cp -p "$DIR/data/nodelux.db" "$B"; fi
-  chmod 600 "$B" 2>/dev/null
+DB="$DIR/data/nodelux.db"
+backup() { # 没有 sqlite3 时主库和 -wal（最近的改动在里面）一起拷；拷的时候面板刚好把 -wal 并进主库就重拷，免得两边对不上
+  if command -v sqlite3 >/dev/null 2>&1; then sqlite3 "$DB" ".backup '$B'"; return; fi
+  local i m
+  for i in 1 2 3 4 5; do
+    m="$(stat -c %y "$DB")"; rm -f "$B-wal"
+    cp -p "$DB" "$B" || return 1
+    if [ -f "$DB-wal" ]; then cp -p "$DB-wal" "$B-wal" || return 1; fi
+    [ "$(stat -c %y "$DB")" = "$m" ] && return 0
+  done
+  return 1
+}
+if [ -f "$DB" ]; then
+  B="$DB.rescue-$(date +%Y%m%d%H%M%S)"
+  { backup && [ -s "$B" ]; } || { rm -f "$B" "$B-wal"; red "数据库备份失败（看看磁盘空间够不够），没有做任何修改"; exit 1; }
+  chmod 600 "$B" "$B-wal" 2>/dev/null
   green "已备份数据库：$B"
+  [ ! -f "$B-wal" ] || echo "（旁边的 $(basename "$B")-wal 是同一份备份的一部分，恢复时要一起放回去）"
 else
   echo "（使用 PostgreSQL：不做文件备份，如需请先自行备份）"
 fi
@@ -91,5 +105,6 @@ case "$CH" in
   2) setpw; op login-path-off ;;
   3) op login-path-off ;;
   5) op disable-2fa ;;
+  6) op https-off ;;
 esac
 green "完成。回浏览器登录（选 2 或 3 时打开 /login）。"

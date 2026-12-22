@@ -47,6 +47,8 @@ func (s *Server) twoFactorRoutes(a func(string, http.HandlerFunc)) {
 			c := strings.ToUpper(randID(8))
 			codes[i] = c[:4] + "-" + c[4:]
 		}
+		s.authMu.Lock()
+		defer s.authMu.Unlock()
 		au, _ := s.adminAuth()
 		au.TOTPPending = key.Secret()
 		_ = s.saveAdminAuth(au)
@@ -60,6 +62,8 @@ func (s *Server) twoFactorRoutes(a func(string, http.HandlerFunc)) {
 			BackupCodes []string `json:"backupCodes"`
 		}
 		_ = readJSON(r, &req)
+		s.authMu.Lock()
+		defer s.authMu.Unlock()
 		au, _ := s.adminAuth()
 		if au.TOTPPending == "" || req.Secret != au.TOTPPending {
 			fail(w, 400, "SECRET_MISMATCH", "密钥已失效，请重新生成")

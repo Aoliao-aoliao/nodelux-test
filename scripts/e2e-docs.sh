@@ -87,10 +87,28 @@ check "两次输入不一致：拒绝" '[[ $R == *两次输入不一致* ]]' "$R
 R=$(rp "1\nNew-Pass-456\nNew-Pass-456\n继续\n" --install-dir $D/inst)
 check "1 重置密码：先备份数据库，再改" '[[ $R == *已备份数据库* && $R == *已重置管理员密码* && -n $(ls $D/inst/data | grep nodelux.db.rescue-) ]]' "$R"
 check "新密码能用（还在随机入口、还要 2FA），旧密码不行" '[[ $(login New-Pass-456 $ENTRY) == *requireTwoFactor\":true* && $(login Old-Pass-123 $ENTRY) != *requireTwoFactor\":true* ]]' "$(login New-Pass-456 $ENTRY)"
+# 没装 sqlite3 时主库和 -wal 一起拷；备份不了就停下，不改数据
+nosql(){ ( command(){ [ "${2:-}" = sqlite3 ] && return 1; builtin command "$@"; }; export -f command; rp "$@" ); }
+pwhash(){ python3 -c "import sqlite3,json,sys; print(json.loads(sqlite3.connect(sys.argv[1]).execute(\"select v from settings where k='admin.auth'\").fetchone()[0])['passwordHash'])" $1; }
+rm -f $D/inst/data/*.rescue-*; H=$(pwhash $D/inst/data/nodelux.db)
+R=$(nosql "1\nNew-Pass-456\nNew-Pass-456\n继续\n" --install-dir $D/inst); BK=$(ls $D/inst/data/nodelux.db.rescue-* | grep -v -- -wal)
+check "没有 sqlite3：备份里是改之前的最新数据" '[[ -n $H && $R == *已备份数据库* && $(pwhash $BK) == $H && $(pwhash $D/inst/data/nodelux.db) != $H ]]' "$R"
+H=$(pwhash $D/inst/data/nodelux.db)
+R=$(cp(){ return 1; }; export -f cp; nosql "1\nOther-Pass-1\nOther-Pass-1\n继续\n" --install-dir $D/inst)
+check "备份失败：停下来，不改数据" '[[ $R == *数据库备份失败* && $(pwhash $D/inst/data/nodelux.db) == $H ]]' "$R"
 R=$(rp "5\n继续\n" --install-dir $D/inst)
 R2=$(rp "4\n" --install-dir $D/inst)
 check "5 关闭 2FA：动态码关、备用码和记住的浏览器清空" '[[ $R == *已关闭全部两步验证* && $R2 == *动态码\ 关闭* && $R2 == *备用码\ 0\ 个* && $R2 == *记住的浏览器\ 0\ 个* ]]' "$R2"
 check "关掉 2FA 后直接用密码登录" '[[ $(login New-Pass-456 $ENTRY) == *'"'"'"success":true'"'"'* && $(login New-Pass-456 $ENTRY) != *requireTwoFactor\":true* ]]' "$(login New-Pass-456 $ENTRY)"
+python3 - $D/inst/data/nodelux.db <<'PY'
+import sqlite3,sys,json
+c=sqlite3.connect(sys.argv[1]); c.execute("insert or replace into settings(k,v) values('security.http',?)",(json.dumps({"forceHttps":True}),)); c.commit()
+PY
+sleep 3.5
+hc(){ curl -s -o /dev/null -w "%{http_code}" -H "Host: panel.example.com" $B/; }
+check "准备：开着强制 HTTPS，用 http 地址打不开" '[[ $(hc) == 307 ]]' "$(hc)"
+R=$(rp "6\n继续\n" --install-dir $D/inst); sleep 3.5
+check "6 关闭强制 HTTPS：几秒后 http 地址又能打开" '[[ $R == *已关闭强制\ HTTPS* && $(hc) == 200 ]]' "$R $(hc)"
 R=$(rp "3\n继续\n" --install-dir $D/inst)
 check "3 恢复 /login：随机入口关掉，/login 能登录" '[[ $R == *恢复为\ /login* && $(login New-Pass-456) == *'"'"'"success":true'"'"'* ]]' "$R $(login New-Pass-456)"
 $D/inst/nodelux-panel login-path --data $D/inst/data random >/dev/null

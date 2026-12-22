@@ -110,6 +110,12 @@ async function fetchJob(t, n) {
   });
   return unwrapResponse(a, "GET");
 }
+async function fetchRun(t) {
+  const n = await a_1(`${TASKS_API}/runs/${encodeURIComponent(t)}`, {
+    cache: "no-store",
+  });
+  return unwrapResponse(n, "GET");
+}
 async function validateCron(expr, signal) {
   const a = await a_1(`${TASKS_API}/cron/validate?expr=${encodeURIComponent(expr)}`, {
     cache: "no-store",
@@ -522,7 +528,7 @@ function nodeLabel(t, n) {
   const i = String(r?.name || "").trim();
   if (i) {
     if (r?.execDisabled) {
-      return `${i}（未允许运行脚本）`;
+      return `${i}（${r.reason || "未允许运行脚本"}）`;
     }
     return i;
   }
@@ -752,9 +758,14 @@ function execDisabledNote(t, agentSid) {
     return "";
   }
   const s = a.find((o) => String(o.sid || "") === String(agentSid || ""));
-  const r = a.some((o) => o.openGuide?.canUseSsh);
-  const i = a[0]?.openGuide?.command || "sudo nlxa exec on";
-  return `${s ? "所选节点现在不能运行脚本，到点不会执行。" : "标「未允许运行脚本」的节点需要先处理："}节点脚本经 SSH 执行，请在服务器编辑页保存 SSH 认证${r ? "；已保存 SSH 但关闭了运行脚本的节点，可在服务器编辑页「高级」里重新打开" : ""}`;
+  const off = (s ? [s] : a).filter((o) => o.openGuide?.command); // 关着开关的；离线、版本旧等原因写在节点名后面
+  const how = off.length
+    ? `到节点上运行 ${off[0].openGuide.command} 打开${off.some((o) => o.openGuide.canUseSsh) ? "；存了 SSH 的节点也可以在服务器编辑页「高级」里打开" : ""}`
+    : "";
+  if (s) {
+    return `所选节点现在不能运行脚本（${s.reason || "未允许运行脚本"}），到点不会执行。${how}`;
+  }
+  return how && `标「未允许运行脚本」的节点，${how}`;
 }
 function toDraft(t, n, taskTypeOptions) {
   const s = String(t?.type || n || "database_backup").trim() || "database_backup";
@@ -1432,7 +1443,7 @@ function firstLine(t) {
 function hasRunDetail(t) {
   const n = t.agentRun || null;
   const a = (n?.error || t.error || "").trim();
-  return !!(n?.output || n?.truncated || n?.timedOut || n?.message || (a && isLongOutput(a)));
+  return !!(n?.output || n?.hasOutput || n?.truncated || n?.timedOut || n?.message || (a && isLongOutput(a)));
 }
 function RunHistory({ task, runs }) {
   const a = runs.slice(0, 30);
@@ -1464,8 +1475,46 @@ function RunHistory({ task, runs }) {
       }
     }
   }, [s, runs]);
+  const [outputs, setOutputs] = useState({}); // 输出可能很大，列表里没带，展开时才读
+  useEffect(() => {
+    for (const { id, agentRun } of a) {
+      if (!i.has(id) || !agentRun?.hasOutput || outputs[id]) {
+        continue;
+      }
+      const put = (v) =>
+        setOutputs((h) => ({
+          ...h,
+          [id]: v,
+        }));
+      put({
+        note: "正在读取输出…",
+      });
+      fetchRun(id).then(
+        (v) =>
+          put({
+            text: v?.agentRun?.output || "",
+          }),
+        (error) =>
+          put({
+            failed: true,
+            note:
+              d_1(error, "读取输出日志", {
+                read: true,
+                method: "GET",
+                object: "输出日志",
+              }).message || "读取输出日志失败",
+          }),
+      );
+    }
+  }, [i, runs, outputs]);
   const b = (c) => {
     d.current = true;
+    if (outputs[c]?.failed) {
+      setOutputs((h) => ({
+        ...h,
+        [c]: undefined,
+      }));
+    }
     m((h) => {
       const v = new Set(h);
       if (v.has(c)) {
@@ -1510,7 +1559,9 @@ function RunHistory({ task, runs }) {
             const H = formatRunDuration(c.startedAt, c.finishedAt);
             const M = hasRunDetail(c);
             const $ = i.has(c.id);
-            const C = [S?.output || "", E].filter(Boolean).join(`
+            const O = outputs[c.id];
+            const T = S?.output || O?.text || "";
+            const C = [T, E].filter(Boolean).join(`
 `);
             return (
               <li className="st-run-item surface-tile" key={c.id}>
@@ -1573,11 +1624,16 @@ function RunHistory({ task, runs }) {
                     </div>
                     {$ ? (
                       <div className="st-run-log-body">
-                        {S?.output ? <pre className="st-run-log-pre">{S.output}</pre> : null}
+                        {T ? <pre className="st-run-log-pre">{T}</pre> : null}
+                        {O?.note ? (
+                          <div className="st-run-log-note" data-tone={O.failed ? "warning" : undefined}>
+                            <span>{O.note}</span>
+                          </div>
+                        ) : null}
                         {S?.timedOut ? (
                           <div className="st-run-log-note" data-tone="warning">
                             <I name="warning" size="xs" tone="warning" />
-                            <span>脚本执行超时，已终止进程组</span>
+                            <span>{S.message || "脚本执行超时"}</span>
                           </div>
                         ) : null}
                         {S?.truncated ? (
@@ -1586,7 +1642,7 @@ function RunHistory({ task, runs }) {
                             <span>输出已在 64 KiB 处截断</span>
                           </div>
                         ) : null}
-                        {S?.message ? (
+                        {S?.message && !S.timedOut ? (
                           <div className="st-run-log-note">
                             <I name="info" size="xs" tone="muted" />
                             <span>{S.message}</span>
@@ -1693,7 +1749,7 @@ function TaskDrawer({
     const l = L.some((w) => String(w.sid || "") === f);
     const N = L.map((w) => ({
       value: String(w.sid || ""),
-      label: `${String(w.name || "").trim() || "未命名节点"}${w.execDisabled ? "（未允许运行脚本）" : ""}`,
+      label: `${String(w.name || "").trim() || "未命名节点"}${w.execDisabled ? `（${w.reason || "未允许运行脚本"}）` : ""}`,
       disabled: w.execDisabled === true && String(w.sid || "") !== f,
     }));
     if (f && !l) {
@@ -2040,7 +2096,7 @@ function TaskDrawer({
                       }))
                     }
                   />
-                  <p className="st-field-hint">显示在线的 Linux 节点；主动和被动模式均支持</p>
+                  <p className="st-field-hint">只列 Linux 节点，灰色的现在不能运行脚本；主动和被动模式均支持</p>
                 </div>
                 <div className="st-field">
                   <label htmlFor="st-agent-timeout-input" className="st-field-label">
@@ -2101,7 +2157,7 @@ function TaskDrawer({
                   }
                 />
                 <p className="st-field-hint">
-                  使用 bash 非交互执行，UTF-8 编码大小上限 32 KiB。到点时面板没在运行，超过 5 分钟就跳过这次，不补跑
+                  使用 bash（节点没装就用 sh）非交互执行，UTF-8 编码大小上限 32 KiB。到点时面板没在运行，超过 5 分钟就跳过这次，不补跑
                 </p>
               </div>
             </div>
@@ -3059,14 +3115,10 @@ function ScheduledTasksPage(t) {
                 _.delete(u);
                 return _;
               });
-              if (y.type === "agent_script" && y.status === "completed") {
-                n_1(y.result?.skip ? "已有脚本任务未结束，本次已跳过" : "已提交脚本任务到节点", "info");
-              } else {
-                n_1(
-                  y.status === "completed" ? "已完成任务执行" : y.error || "任务执行失败",
-                  y.status === "completed" ? "success" : "error",
-                );
-              }
+              n_1(
+                y.status === "completed" ? "已完成任务执行" : y.error || "任务执行失败",
+                y.status === "completed" ? "success" : "error",
+              );
               invalidatePageData("/admin/scheduled-tasks");
               D({
                 silent: true,

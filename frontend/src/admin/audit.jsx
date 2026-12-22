@@ -34,195 +34,285 @@ import "../app/traffic-libs";
 import "../app/shared-libs";
 import "../app/runtime";
 const EVENT_LABELS = {
+  // 登录与认证
   login_success: "登录成功",
   login_failure: "登录失败",
+  login_rate_limited: "登录失败太多，暂停登录",
+  login: "Telegram 确认后登录",
   logout: "退出登录",
-  admin_reverified: "再次验证管理员身份",
-  sensitive_action_reauth: "再次验证身份",
-  account_locked: "账户锁定",
-  account_unlocked: "账户解锁",
-  rate_limited: "请求触发限流",
-  login_rate_limited: "登录触发限流",
-  "2fa_rate_limited": "2FA 验证过于频繁",
-  "2fa_token_revoked": "2FA 验证次数过多，登录作废",
-  refresh_token_revoked: "刷新令牌已吊销",
-  login_second_factor_denied: "拒绝新设备登录",
-  password_login_disabled_attempt: "尝试已停用的密码登录",
-  captcha_verification_failed: "验证码校验未通过",
-  legacy_auth_blocked: "拦截旧版认证",
-  legacy_auth_warning: "旧版认证告警",
-  legacy_auth_auto_migrated: "旧版认证自动迁移",
-  agent_task_auth_failed: "节点任务认证失败",
-  send_login_path: "发送登录入口",
-  send_login_path_rate_limited: "发送登录入口触发限流",
-  github_login_started: "发起 GitHub 登录",
-  github_login_succeeded: "GitHub 登录成功",
-  github_login_failed: "GitHub 登录失败",
+  reauth_failed: "再次验证身份失败",
   password_changed: "修改密码",
-  password_login_disabled: "停用密码登录",
-  password_login_enabled: "启用密码登录",
-  "2fa_enabled": "开启动态码 App",
-  "2fa_disabled": "关闭动态码 App",
-  second_factor_enabled: "开启 2FA 验证方式",
-  second_factor_disabled: "关闭 2FA 验证方式",
-  second_factor_login_policy_changed: "修改登录时验证",
-  second_factor_preferred_method_changed: "修改首选验证方式",
-  second_factor_trusted_devices_cleared: "清除已记住的浏览器",
-  second_factor_backup_codes_regenerated: "重新生成备用码",
+  password_login: "开关密码登录",
+  passkey_login: "通行密钥登录",
+  passkey_login_failed: "通行密钥登录失败",
   passkey_added: "添加通行密钥",
-  passkey_renamed: "通行密钥改名",
-  passkey_removed: "删除通行密钥",
-  login_path_changed: "登录入口变更",
-  login_path_config_change: "修改登录入口配置",
-  github_oauth_config_updated: "更新 GitHub OAuth 配置",
-  github_whitelist_updated: "更新 GitHub 白名单",
-  github_admin_bound: "绑定 GitHub 管理员账号",
+  passkey_add_failed: "添加通行密钥失败",
+  passkey_deleted: "删除通行密钥",
+  "2fa_enabled": "开启两步验证",
+  "2fa_disabled": "关闭两步验证",
+  "2fa_login_policy": "修改登录时验证",
+  "2fa_trusted_cleared": "清除已记住的浏览器",
+  "2fa_backup_regenerated": "重新生成备用码",
+  telegram_login_confirm: "在 Telegram 确认登录",
+  telegram_login_denied: "在 Telegram 拒绝登录",
+  github_login: "GitHub 登录",
+  github_login_denied: "拒绝 GitHub 登录",
+  github_bind: "绑定 GitHub 账号",
   github_unbind: "解绑 GitHub 账号",
-  ai_config_changed: "修改 AI 配置",
-  csp_whitelist_updated: "更新安全策略白名单",
-  captcha_settings_updated: "修改验证码设置",
-  legacy_auth_disabled: "旧版认证已停用",
-  legacy_auth_disable_blocked_by_env: "环境变量阻止停用旧版认证",
-  security_critical_empty_admin_table: "管理员表为空告警",
-  telegram_exec_granted: "Telegram 执行授权",
-  telegram_exec_grant_failed: "Telegram 执行授权验证未通过",
-  telegram_exec_revoked: "收回 Telegram 执行授权",
-  access_revoked_all: "一键收回全部权限",
+  github_config: "修改 GitHub 登录配置",
+  github_trust2fa: "修改是否信任 GitHub 两步验证",
+  send_login_path: "发送登录入口",
+  login_path_changed: "修改登录入口",
+  session_revoked: "踢出登录会话",
+  captcha_settings: "修改人机验证设置",
+  // 远程操作
+  webssh_connect: "打开终端",
+  webssh_execute: "终端执行命令",
+  webssh_tmux_install: "安装 tmux",
+  sftp_upload: "上传文件",
+  sftp_download: "下载文件",
+  sftp_delete: "删除文件",
+  sftp_rename: "重命名文件",
+  sftp_mkdir: "新建文件夹",
+  ssh_script_created: "新增脚本",
+  ssh_script_updated: "修改脚本",
+  ssh_script_deleted: "删除脚本",
+  mcp_exec: "远程 MCP 执行命令",
+  mcp_file_write: "远程 MCP 写文件",
+  mcp_secure_input_filled: "填写远程 MCP 要的密码",
+  agent_install_ssh: "经 SSH 安装 Agent",
+  agent_uninstall_ssh: "经 SSH 卸载 Agent",
+  agent_upgrade: "升级 Agent",
+  agent_exec_disable: "禁止节点运行脚本",
+  agent_exec_cancel: "取消禁止节点运行脚本",
+  agent_exec_open_ssh: "允许节点运行脚本",
+  plugin_tool: "远程 MCP 调用插件工具",
+  tcping_diagnose: "TCPing 诊断",
+  iperf3_diagnose: "iperf3 测速",
+  mtr_diagnose: "路由检测",
+  // 安全与设置变更
+  access_mode_changed: "修改访问模式",
+  access_passphrase_changed: "修改访问口令",
+  access_passphrase_cleared: "清除访问口令",
+  site_token_created: "创建临时访问令牌",
+  share_link_created: "创建分享链接",
+  share_link_revoked: "撤销分享链接",
+  revoke_all: "一键收回权限",
+  http_security_updated: "修改 HTTP 安全设置",
+  csp_domains_updated: "修改安全策略白名单",
+  domain_split_save: "保存前后台域名",
+  domain_split_enable: "开启前后台域名分离",
+  domain_split_disable: "关闭前后台域名分离",
   ssh_secret_revealed: "查看已保存的 SSH 密码",
   ssh_credentials_exported: "导出 SSH 凭据到本地保险箱",
   ssh_credentials_cleared: "清除服务器保存的 SSH 凭据",
-  admin_logs_changed: "日志文件操作",
-  admin_logs_exported: "下载或导出日志",
-  database_backups_pruned: "清理旧备份",
+  ssh_host_key_reset: "重置 SSH 主机指纹",
+  mcp_settings: "修改远程 MCP 设置",
+  mcp_token_create: "创建 MCP Token",
+  mcp_token_revoke: "撤销 MCP Token",
+  mcp_credential_tool_groups: "修改 MCP 凭证权限",
+  mcp_credential_replayed: "MCP 凭证被重复使用",
+  mcp_oauth_grant: "授权 MCP 客户端",
+  mcp_oauth_denied: "拒绝 MCP 客户端",
+  mcp_oauth_revoke: "撤销 MCP 客户端授权",
+  mcp_new_network: "MCP 从新网络连入",
+  agent_key_rotated: "更换节点密钥",
+  agent_mode_change: "切换节点连接模式",
+  agent_report_server_change: "修改节点上报地址",
+  agent_strategy_updated: "修改 Agent 安装与升级设置",
+  autodiscovery_config_updated: "修改自动发现设置",
+  autodiscovery_approved: "通过待审核节点",
+  autodiscovery_rejected: "拒绝待审核节点",
+  autodiscovery_deleted: "删除自动发现的节点",
+  autodiscovery_clear_pending: "清空待审核节点",
+  autodiscovery_clear_offline: "清理离线节点",
+  server_added: "新增服务器",
+  server_updated: "修改服务器",
+  server_deleted: "删除服务器",
+  servers_bulk_updated: "批量修改服务器",
+  server_renewed: "节点续费",
+  server_auto_renewed: "节点自动续期",
+  settings_updated: "修改系统设置",
+  personalization_updated: "修改个性化设置",
+  public_file_uploaded: "上传公开素材",
+  public_file_deleted: "删除公开素材",
+  frontend_theme: "切换主题",
+  frontend_theme_upload: "安装主题",
+  frontend_theme_delete: "删除主题",
+  frontend_theme_settings: "修改主题设置",
+  frontend_theme_settings_reset: "主题恢复默认设置",
+  plugin_install: "安装插件",
+  plugin_uninstall: "卸载插件",
+  plugin_toggle: "启用或停用插件",
+  plugin_approve: "授予插件权限",
+  plugin_settings: "修改插件设置",
+  plugin_data_clear: "清空插件数据",
+  plugin_dev_mode: "开关插件开发模式",
+  plugin_dev_install: "安装开发中的插件",
+  mtr_policy_created: "新增路由监控方案",
+  mtr_policy_updated: "修改路由监控方案",
+  mtr_policy_deleted: "删除路由监控方案",
+  mtr_policy_bind_nodes: "路由监控方案绑定节点",
+  mtr_schedule_created: "新增路由检测计划",
+  mtr_schedules_batch: "批量修改路由检测计划",
+  streaming_plan_saved: "保存流媒体检测计划",
+  scheduled_task_created: "新增定时任务",
+  scheduled_task_updated: "修改定时任务",
+  scheduled_task_deleted: "删除定时任务",
+  scheduled_task_run: "手动运行定时任务",
   notification_inbound_endpoint_created: "新增通知接收入口",
   notification_inbound_endpoint_updated: "更新通知接收入口",
   notification_inbound_endpoint_deleted: "删除通知接收入口",
   notification_inbound_token_regenerated: "重置通知接收令牌",
   notification_webhook_config_upserted: "保存 Webhook 通知配置",
   notification_webhook_config_deleted: "删除 Webhook 通知配置",
-  notification_webhook_test_sent: "发送 Webhook 测试",
   notification_logs_mode_updated: "切换投递日志记录方式",
-  ai_webssh_execute: "AI 执行命令",
-  ai_write_action: "AI 写操作",
-  global_ai_webssh_execute: "AI 执行命令（旧版）",
-  tg_ai_webssh_execute: "Telegram 手动执行命令",
-  global_ai_approval_accepted: "确认 AI 操作",
-  global_ai_approval_denied: "拒绝 AI 操作",
-  global_ai_approval_expired: "AI 操作确认已过期",
-  global_ai_approval_invalid: "AI 操作确认已失效",
-  global_ai_approval_binding_mismatch: "AI 操作与确认内容不一致",
-  session_issued: "签发会话",
-  token_refresh: "刷新令牌",
-  token_refreshed: "令牌已刷新",
-  refresh_token_missing: "缺少刷新令牌",
-  http_auth_restore: "恢复登录状态",
-  ai_webssh_ws_open: "AI 终端连接",
-  ai_webssh_ws_close: "AI 终端断开",
+  database_backup_created: "立即备份",
+  database_backup_deleted: "删除备份",
+  database_backup_downloaded: "下载备份",
+  database_backups_pruned: "清理旧备份",
+  database_exported: "导出数据库",
+  database_restored: "恢复数据库",
+  database_pg_config_saved: "保存 PostgreSQL 连接",
+  database_switch_started: "切换数据库",
+  database_switch_failed: "切换数据库失败",
+  retention_updated: "修改数据保留时间",
+  storage_cleanup: "清理历史数据",
+  storage_optimize: "整理数据库",
+  expired_records_cleaned: "清理过期记录",
+  orphans_cleaned: "清理遗留数据",
+  admin_logs_changed: "日志文件操作",
+  admin_logs_exported: "下载或导出日志",
 };
 const DETAIL_KEY_LABELS = {
   source: "来源",
-  method: "方法",
-  outcome: "结果",
+  method: "方式",
   result: "结果",
   reason: "原因",
-  pathKind: "路径",
   action: "操作",
   file: "文件",
   username: "用户",
-  remembered: "记住登录",
-  actor: "操作者",
-  operator: "操作者",
+  user: "账号",
   keep: "保留份数",
-  deletedCount: "删除数",
-  errorCode: "错误码",
-  sid: "节点",
+  deleted: "删除数",
+  removed: "移除数",
+  created: "新增数",
+  updated: "修改数",
+  count: "数量",
+  total: "总数",
+  nodes: "节点数",
+  sid: "节点 ID",
+  server: "节点",
+  host: "地址",
+  port: "端口",
   command: "命令",
-  actorType: "操作者类型",
-  authMode: "认证方式",
-  authState: "登录状态",
-  durationMs: "耗时",
-  channel: "入口",
-  approval: "确认方式",
-  mode: "执行档位",
-  title: "用途",
-  commandPreview: "执行命令",
-  status: "状态",
+  via: "途径",
+  mcpClient: "MCP 客户端",
+  client: "客户端",
+  credential: "凭证",
+  network: "网段",
+  cancelledJobs: "取消的命令数",
+  mode: "模式",
   ok: "结果",
   exitCode: "退出码",
-  timedOut: "是否超时",
-  params: "参数",
   path: "文件路径",
+  backup: "原文件备份",
   backupPath: "原文件备份",
-  message: "说明",
-  days: "有效期（天）",
-  renewed: "重新授权",
-  wasActive: "收回前有效",
+  size: "大小（字节）",
+  dir: "是文件夹",
+  recursive: "连同里面的内容",
+  from: "原来",
+  to: "改为",
   expiresAt: "到期时间",
   keepCurrent: "保留本浏览器",
-  kept: "本浏览器继续使用",
-  failed: "未完成",
-  endpointId: "入口 ID",
+  self: "本浏览器",
   name: "名称",
-  origin: "页面地址",
-  items: "收回项",
+  id: "编号",
+  kind: "类型",
+  enabled: "启用",
+  disabled: "停用",
+  provider: "验证服务",
+  policy: "登录时验证",
+  trust: "信任",
+  public: "前台域名",
+  admin: "后台域名",
+  hsts: "HSTS",
+  forceHttps: "强制 HTTPS",
+  secureCookies: "强制 Secure Cookie",
+  database: "数据库",
+  error: "错误",
+  version: "版本",
+  plugin: "插件",
+  active: "使用的主题",
+  data: "数据",
+  reset: "恢复默认",
+  period: "周期",
+  format: "格式",
+  field: "查看内容",
+  authSource: "SSH 登录方式",
+  requireApproval: "需要审核",
+  defaultGroup: "默认分组",
+  autoUpgrade: "自动升级",
+  allowExec: "允许运行脚本",
+  reportServer: "上报地址",
+  includeBilling: "包含账单",
+  retainHistory: "保留历史",
+  saved: "已保存",
+  cron: "时间表",
+};
+const ACCESS_MODE_LABELS = {
+  public: "公开模式",
+  passphrase: "口令模式",
+  private: "严格私有",
+  sqlite: "SQLite",
+  postgresql: "PostgreSQL",
 };
 const DETAIL_VALUE_LABELS = {
-  channel: {
-    web: "网页（旧版 AI）",
-    app: "App",
-    telegram: "Telegram",
+  via: {
     mcp: "远程 MCP",
-    terminal: "终端",
-    unknown: "未知",
   },
-  approval: {
-    confirmed: "用户确认",
-    yolo: "YOLO 自动执行",
-    auto: "按规则免确认",
-    client: "由 MCP 客户端确认",
-    manual: "人工执行",
-    unknown: "未知",
-  },
-  mode: {
-    ask: "需确认",
-    yolo: "YOLO",
-  },
+  from: ACCESS_MODE_LABELS,
+  to: ACCESS_MODE_LABELS,
   method: {
-    password: "管理员密码",
+    password: "密码",
     passkey: "通行密钥",
     totp: "动态码",
-    backup_code: "备用码",
-    click: "网页点击授权",
-    upgrade: "升级自动授权",
-    github: "GitHub",
+    email: "邮箱",
     telegram: "Telegram",
-    manual: "手动退出",
-    automatic: "自动退出",
-    forced: "强制下线",
+    telegram_confirm: "Telegram 确认",
+    manual: "手动",
+    random: "随机生成",
+    enabled: "开启",
+    disabled: "关闭",
+    ssh: "SSH",
+    agent: "Agent 自己升级",
   },
-  status: {
-    completed: "已完成",
-    failed: "失败",
-    canceled: "已停止",
-    running: "正在运行",
-    queued: "排队中",
-    canceling: "正在停止",
+  mode: {
+    active: "主动模式",
+    passive: "被动模式",
+    direct: "直接连接",
+    tmux: "tmux",
   },
-  outcome: {
-    success: "成功",
-    failure: "失败",
+  policy: {
+    every: "每次登录",
+    new_device: "仅新设备",
   },
-  result: {
-    success: "成功",
-    failure: "失败",
+  file: {
+    audit: "审计日志",
+    "support-bundle": "排障信息",
   },
-};
-const ACTOR_TYPE_LABELS = {
-  admin: "管理员",
-  "app-device": "App",
-  mcp: "远程 MCP",
-  telegram: "Telegram",
-  pat: "API 令牌",
+  action: {
+    rotate: "轮转",
+    clean: "清空",
+    installed: "安装",
+    reinstalled: "重新安装",
+    upgraded: "升级",
+    updated: "更新",
+  },
+  authSource: {
+    session: "临时填写",
+    server: "已保存的密码或密钥",
+  },
 };
 const EVENT_GROUPS = [
   {
@@ -267,103 +357,42 @@ const TIME_RANGES = [
 const PAGE_SIZES = [10, 20, 50, 100];
 const HIDDEN_DETAIL_KEYS =
   /digest|token|secret|password|userAgent|ip$|actorId|cols|rows|closeCode|cookieAction|responseState|sha256|execId|timeoutMs|forwardedFor|^tool$|^sessionId$|^timestamp$|^socketIp$|^reportedClientIp$/i;
-const COMMAND_EVENTS = new Set([
-  "ai_webssh_execute",
-  "ai_write_action",
-  "tg_ai_webssh_execute",
-  "global_ai_webssh_execute",
-]);
-const APPROVAL_EVENT_RE = /^global_ai_approval_/;
-const COMMAND_HIDDEN_KEYS = new Set([
-  "actorType",
-  "actorName",
-  "username",
-  "authMode",
-  "source",
-  "bytes",
-  "created",
-  "replaced",
-  "realPath",
-  "stdoutPreview",
-  "stderrPreview",
-  "jobId",
-  "approvalId",
-]);
-const COMMAND_KEY_ORDER = [
-  "channel",
-  "approval",
-  "mode",
-  "target",
-  "action",
-  "title",
-  "status",
-  "ok",
-  "exitCode",
-  "errorCode",
-  "timedOut",
-  "durationMs",
-  "path",
-  "backupPath",
-  "message",
-];
+const COMMAND_EVENTS = new Set(["webssh_execute", "mcp_exec", "mcp_file_write"]);
+const COMMAND_HIDDEN_KEYS = new Set(["username", "via", "mcpClient"]);
+const COMMAND_KEY_ORDER = ["server", "exitCode", "ok", "path", "backup"];
 const GROUP_IDS = new Set(["important", "ai", "auth", "security", "all"]);
 function isCommandEvent(e) {
-  return COMMAND_EVENTS.has(e) || APPROVAL_EVENT_RE.test(String(e || ""));
+  return COMMAND_EVENTS.has(e);
 }
-function eventTitle(e, t) {
-  const r = t ?? {};
-  if (r.approval === "manual") {
-    if (e === "ai_webssh_execute") {
-      if (r.channel === "telegram") {
-        return "Telegram 手动执行命令";
-      }
-      return "终端执行单条命令";
-    }
-    if (e === "ai_write_action" && r.channel === "telegram") {
-      return "Telegram 手动写文件";
-    }
-  }
+function eventTitle(e) {
   return EVENT_LABELS[e] || e || "-";
 }
 function eventTone(e, t) {
   const r = t ?? {};
   const i = String(e || "");
   if (
-    /failure|failed|locked|denied|expired|invalid|mismatch|blocked|error|rate_limited|critical/.test(i) ||
-    r.ok === false ||
-    r.status === "failed" ||
-    r.outcome === "failure"
+    /failure|failed|denied|rate_limited|replayed/.test(i) ||
+    r.ok === false
   ) {
     return "danger";
   }
-  if (/disabled|revoked|cleared|pruned|changed|updated|deleted|regenerated|unbind/.test(i)) {
+  if (/disable|revoke|clear|pruned|changed|updated|delete|regenerated|unbind|rejected|reset|uninstall|new_network/.test(i)) {
     return "warning";
   }
   if (isCommandEvent(i)) {
     return "info";
   }
-  if (/login_success|enabled|accepted|granted|reverified|reauth|unlocked|bound|succeeded/.test(i)) {
+  if (/login_success|^login$|(passkey|github)_login$|login_confirm|enable|approved|restored/.test(i)) {
     return "success";
   }
   return "neutral";
 }
 function actorText(e, t, r) {
   const i = t ?? {};
-  if (isCommandEvent(e) && i.actorType) {
-    const c = ACTOR_TYPE_LABELS[i.actorType] || i.actorType;
-    const s =
-      i.actorName ||
-      (i.actorType === "admin"
-        ? i.username
-        : i.actorType === "telegram"
-          ? `对话 ${i.actorId ?? ""}`.trim()
-          : "");
-    if (s) {
-      return `${c} · ${s}`;
-    }
-    return c;
+  if (i.mcpClient) {
+    return `远程 MCP · ${i.mcpClient}`;
   }
-  return i.username || i.operator || i.actor || r?.user_id || "系统 / 自动";
+  return i.username || r?.user_id || "系统 / 自动";
 }
 function clientIp(e, t) {
   const r = e ?? {};
@@ -397,7 +426,7 @@ function formatDetailValue(e, t) {
     return formatDuration(t);
   }
   if (e === "expiresAt" && t) {
-    return formatAuditTime(t);
+    return formatAuditTime(t < 1e12 ? t * 1000 : t);
   }
   if (e === "ok" && typeof t === "boolean") {
     if (t) {
@@ -483,8 +512,14 @@ function buildQuery(e) {
   if (r) {
     urlSearchParams.set("startTime", String(r));
   }
-  if (e.keyword.trim()) {
-    urlSearchParams.set("keyword", e.keyword.trim());
+  const kw = e.keyword.trim();
+  if (kw) {
+    urlSearchParams.set("keyword", kw);
+    // 页面上显示的是中文名，搜的时候换成事件代号
+    const types = Object.keys(EVENT_LABELS).filter((k) => EVENT_LABELS[k].toLowerCase().includes(kw.toLowerCase()));
+    if (types.length) {
+      urlSearchParams.set("keywordTypes", types.join(","));
+    }
   }
   if (!e.forExport) {
     urlSearchParams.set("page", String(e.page ?? 1));

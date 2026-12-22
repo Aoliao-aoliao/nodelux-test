@@ -11,6 +11,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"sort"
@@ -144,20 +145,28 @@ func (s *Server) mcpRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)) {
 	s.mcpInitDB()
 	s.secureRoutes(m)
 
-	a("GET /api/admin/v1/mcp", func(w http.ResponseWriter, r *http.Request) { ok(w, s.mcpView(r)) })
+	a("GET /api/admin/v1/mcp", func(w http.ResponseWriter, r *http.Request) {
+		v := s.mcpView(r)
+		if sess := s.currentSession(r); sess != nil && sess.Demo { // 演示站的访客看不到站长自己的凭据
+			v["tokens"], v["oauthGrants"] = []any{}, []any{}
+		}
+		ok(w, v)
+	})
 	a("PUT /api/admin/v1/mcp/settings", func(w http.ResponseWriter, r *http.Request) {
-		c := s.mcpSettings()
 		var raw map[string]json.RawMessage
 		if readJSON(r, &raw) != nil {
 			fail(w, 400, "BAD_REQUEST", "请求格式错误")
 			return
 		}
+		mcpSetMu.Lock() // 连着点几个开关时，后一次不能把前一次盖回去
+		defer mcpSetMu.Unlock()
+		c := s.mcpSettings()
 		var tgPatch map[string]bool
 		if x, okX := raw["toolGroups"]; okX {
 			_ = json.Unmarshal(x, &tgPatch)
 			delete(raw, "toolGroups")
 		}
-		wasOn := c.Enabled
+		wasOn, was := c.Enabled, s.mcpDefaultGroups(c)
 		b, _ := json.Marshal(raw)
 		if json.Unmarshal(b, &c) != nil {
 			fail(w, 400, "BAD_REQUEST", "请求格式错误")
@@ -171,6 +180,9 @@ func (s *Server) mcpRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)) {
 			for k, v := range normGroups(tgPatch) {
 				c.ToolGroups[k] = v
 			}
+		}
+		if (!wasOn && c.Enabled || widerGroups(was, s.mcpDefaultGroups(c))) && s.needReauth(w, r) { // 启用、放宽权限前要再验证身份；关掉、收紧不用
+			return
 		}
 		if err := s.store.SetSetting(settingMCP, c); err != nil {
 			fail(w, 500, "INTERNAL", "保存失败")
@@ -254,7 +266,10 @@ func (s *Server) mcpRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)) {
 			fail(w, 400, "BAD_REQUEST", "请求格式错误")
 			return
 		}
-		tg, err := s.mcpSetCredGroups(r.PathValue("kind"), r.PathValue("id"), b.Mode, b.ToolGroups)
+		tg, err := s.mcpSetCredGroups(r.PathValue("kind"), r.PathValue("id"), b.Mode, b.ToolGroups, func() bool { return s.needReauth(w, r) })
+		if errors.Is(err, errNotVerified) {
+			return
+		}
 		if err != nil {
 			fail(w, 404, "NOT_FOUND", err.Error())
 			return

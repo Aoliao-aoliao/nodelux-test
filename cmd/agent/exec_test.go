@@ -4,8 +4,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,7 +29,11 @@ func TestExecCancelWhileQueued(t *testing.T) {
 	mark := filepath.Join(dir, "ran")
 	ctx, done := trackExec(context.Background(), "a")
 	res := make(chan protocol.ExecResult, 1)
-	go func() { defer done(); res <- runExec(ctx, protocol.ExecReq{ID: "a", Script: "touch " + mark}) }()
+	go func() {
+		r := runExec(ctx, protocol.ExecReq{ID: "a", Script: "touch " + mark})
+		done(r)
+		res <- r
+	}()
 	time.Sleep(100 * time.Millisecond)
 	cancelExec("a")
 	select {
@@ -43,9 +50,61 @@ func TestExecCancelWhileQueued(t *testing.T) {
 	if _, err := os.Stat(mark); err == nil {
 		t.Fatal("取消的脚本还是执行了")
 	}
-	ctx, done = trackExec(context.Background(), "b")
-	defer done()
-	if r := runExec(ctx, protocol.ExecReq{ID: "b", Script: "echo hi"}); r.ExitCode != 0 || r.Output != "hi\n" {
+	if r := runExec(context.Background(), protocol.ExecReq{ID: "b", Script: "echo hi"}); r.ExitCode != 0 || r.Output != "hi\n" {
 		t.Fatalf("正常执行不对：%+v", r)
+	}
+}
+
+// 脚本里读标准输入的命令不能吃掉后面的内容；留了后台进程照样算成功；输出上限传大了不能反而变小。
+func TestExecScript(t *testing.T) {
+	cfgFile = filepath.Join(t.TempDir(), "agent.json")
+	on := true
+	if err := saveConfig(cfgFile, config{APIKey: "k", AllowExec: &on}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name string
+		q    protocol.ExecReq
+		code int
+		out  string
+	}{
+		{"读标准输入", protocol.ExecReq{ID: "s1", Script: "cat >/dev/null\nread x\necho after\nexit 3"}, 3, "after\n"},
+		{"后台进程", protocol.ExecReq{ID: "s2", Script: "sleep 5 &\necho ok"}, 0, "ok\n"},
+		{"输出上限", protocol.ExecReq{ID: "s3", Script: "head -c 200000 /dev/zero | tr '\\0' a", MaxOutput: 3 << 20}, 0, strings.Repeat("a", 200000)},
+	} {
+		r := runExec(context.Background(), c.q)
+		if r.ExitCode != c.code || r.Output != c.out || r.Truncated || r.Error != "" {
+			t.Errorf("%s：退出码 %d，输出 %d 字节，截断 %v，错误 %q", c.name, r.ExitCode, len(r.Output), r.Truncated, r.Error)
+		}
+	}
+}
+
+// 断线时跑完的脚本，重连后要补送结果；面板确认收到后不再送。
+func TestExecResultResent(t *testing.T) {
+	execDone = nil // 清掉别的测试留下的结果
+	_, done := trackExec(context.Background(), "r1")
+	if !slices.Contains(execIDs(), "r1") {
+		t.Fatal("正在跑的脚本没有报给面板")
+	}
+	done(protocol.ExecResult{ID: "r1", Output: "x"})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	flushExec(ctx, func(protocol.ExecResult) error { return errors.New("断线") })
+	if !slices.Contains(execIDs(), "r1") {
+		t.Fatal("没送到的结果被丢掉了")
+	}
+	got := make(chan protocol.ExecResult, 4)
+	go flushExec(ctx, func(r protocol.ExecResult) error { got <- r; return nil })
+	select {
+	case r := <-got:
+		if r.ID != "r1" || r.Output != "x" {
+			t.Fatalf("补送的结果不对：%+v", r)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("重连后没有补送结果")
+	}
+	ackExec("r1")
+	if slices.Contains(execIDs(), "r1") {
+		t.Fatal("面板确认后结果还留着")
 	}
 }

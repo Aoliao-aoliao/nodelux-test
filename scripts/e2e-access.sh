@@ -38,6 +38,7 @@ R=$(curl -s $B/api/allnode_status); check "访客接口返回需要口令" '[[ $
 check "口令页能打开" '[[ $(gcode $B/access/passphrase) == 200* ]]' "$(gcode $B/access/passphrase)"
 check "登录页和静态资源不受影响" '[[ $(gcode $B/login) == 200* && $(gcode $B/health) == 200* ]]' ""
 check "管理员不受影响" '[[ $(curl -s -o /dev/null -w %{http_code} -b $J $B/) == 200 ]]' ""
+check "口令模式不拦外部消息、插件页面的资源" '[[ $(curl -s $B/api/inbound/nosuch) == *not_found* && $(curl -s -o /dev/null -w %{http_code} $B/plugin-ui-sdk/v1/kit.css) == 200 ]]' "$(curl -s $B/api/inbound/nosuch)"
 R=$(curl -s -b $G -c $G -H "Content-Type: application/json" -d '{"passphrase":"wrong","returnTo":"/"}' $B/api/site-access/validate-passphrase); check "错误口令被拒" '[[ $R == *PASSPHRASE_INVALID* ]]' "$R"
 R=$(curl -s -b $G -c $G -H "Content-Type: application/json" -d '{"passphrase":"open-sesame-1","returnTo":"//evil.example/x"}' $B/api/site-access/validate-passphrase)
 check "口令正确且外站跳转被改成 /" '[[ $R == *'"'"'"returnTo":"/"'"'"'* ]]' "$R"
@@ -52,6 +53,7 @@ post -d '{"mode":"private"}' $B/api/admin/v1/access-control/mode >/dev/null
 R=$(gcode $B/); check "私有模式首页跳登录" '[[ $R == 302*/login ]]' "$R"
 R=$(curl -s $B/api/allnode_status); check "私有模式接口拒绝" '[[ $R == *PRIVATE_MODE* ]]' "$R"
 R=$(curl -s $B/stats/$SA/latest); check "私有模式节点数据拒绝" '[[ $R == *PRIVATE_MODE* ]]' "$R"
+check "私有模式不拦外部消息和心跳" '[[ $(curl -s $B/api/inbound/nosuch) == *not_found* ]]' "$(curl -s $B/api/inbound/nosuch)"
 R=$(post -d '{"expiresInSec":60}' $B/api/admin/v1/access-control/tokens); check "令牌有效期校验" '[[ $R == *5\ 分钟* ]]' "$R"
 R=$(post -d '{"expiresInSec":3600,"remark":"临时看一下"}' $B/api/admin/v1/access-control/tokens)
 TURL=$(echo "$R" | J1 "d['data']['shareUrl']"); TID=$(echo "$R" | J1 "d['data']['id']")
@@ -97,9 +99,15 @@ R=$(post -d '{"personalization":{"wallpaper":{"url":"javascript:alert(1)"}}}' $B
 R=$(post -d '{"personalization":{"publicUserCustomCss":{"css":"</style><script>x</script>"}}}' $B/api/admin/personalization); check "CSS 注入被拒" '[[ $R == *INVALID_SETTINGS* ]]' "$R"
 R=$(post -d '{"personalization":{"branding":{"brandColor":"red"}}}' $B/api/admin/personalization); check "颜色格式校验" '[[ $R == *颜色* ]]' "$R"
 R=$(post -d '{"personalization":{"branding":{"brandColor":"#123abc"}}}' $B/api/admin/personalization); check "保存品牌色" '[[ $R == *123abc* ]]' "$R"
-check "前台页面带上新外观" '[[ $(curl -s $B/) == *123abc* && $(curl -s $B/api/personalization-settings) == *123abc* ]]' ""
+check "前台页面带上新外观" '[[ $(curl -s $B/) == *123abc* ]]' ""
 post -d '{"personalization":{"branding":{}},"action":"reset"}' $B/api/admin/personalization >/dev/null
-check "恢复默认" '[[ $(curl -s $B/api/personalization-settings) != *123abc* ]]' ""
+check "恢复默认" '[[ $(curl -s $B/) != *123abc* ]]' ""
+R=$(post -d '{"personalization":{"publicUserCustomCss":{"enabled":true,"css":"@media (width < 600px){a{color:#0a1b2c}}"}}}' $B/api/admin/personalization)
+check "自定义 CSS 前台生效，登录页不带" '[[ $R == *已保存* && $(curl -s $B/) == *0a1b2c* && $(curl -s $B/login) != *0a1b2c* ]]' "${R:0:200}"
+post -d '{"personalization":{"publicUserCustomCss":{"enabled":false},"navigation":{"admin":{"hidden":["analytics"],"order":{"tools":["log-management","scheduled-tasks"]}}}}}' $B/api/admin/personalization >/dev/null
+H=$(curl -s -b $J $B/admin/dashboard); check "后台菜单按设置隐藏和排序" '[[ $H != *'"'"'"id":"analytics"'"'"'* && ${H#*'"'"'"id":"log-management"'"'"'} == *'"'"'"id":"scheduled-tasks"'"'"'* ]]' "${#H}"
+post -d '{"personalization":{"navigation":{"admin":{"hidden":[]}}}}' $B/api/admin/personalization >/dev/null
+check "能查登录状态" '[[ $(curl -s $B/me) == *'"'"'"authenticated":false'"'"'* && $(curl -s -b $J $B/me) == *'"'"'"authenticated":true'"'"'* ]]' "$(curl -s $B/me)"
 post -d '{"personalization":{"nodeDetail":{"guestVisible":false}}}' $B/api/admin/personalization >/dev/null
 check "关闭访客看详情后访客被拦" '[[ $(gcode $B/stats/$SA/) == 302* && $(gcode $B/api/stats/$SA/bandwidth/history) == 403* ]]' "$(gcode $B/stats/$SA/)"
 check "首页仍对访客开放" '[[ $(gcode $B/) == 200* ]]' ""
@@ -112,6 +120,7 @@ echo "== 6 公开素材"
 printf '\x89PNG\r\n\x1a\nxxxx' > $D/a.png; printf '<html>' > $D/a.html
 up(){ curl -s -b $J -c $J -H "X-CSRF-Token: $CSRF" "$@" $B/api/admin/public-files/upload; }
 R=$(up -F "file=@$D/a.png"); check "上传图片" '[[ $R == *'"'"'"url":"/media/a.png"'"'"'* ]]' "$R"
+R=$(up -F "file=@$D/a.png"); check "同名素材不覆盖" '[[ $R == *FILE_EXISTS* ]]' "$R"
 R=$(up -F "file=@$D/a.html"); check "非媒体文件被拒" '[[ $R == *INVALID_NAME* ]]' "$R"
 R=$(up -F "file=@$D/a.png" -F "filename=../x.png"); check "路径穿越被拒" '[[ $R == *INVALID_NAME* ]]' "$R"
 R=$(curl -s -b $J $B/api/admin/public-files); check "素材列表" '[[ $R == *a.png* && $R == *'"'"'"type":"image"'"'"'* ]]' "$R"
