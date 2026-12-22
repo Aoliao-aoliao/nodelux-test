@@ -80,11 +80,11 @@ check "数据处理列出延迟和网页检测" '[[ $R == *延迟与丢包探测
 echo "== 新增能力"
 R=$(post -d "{\"region_id\":\"\",\"node_ids\":[\"$SID\"],\"test_type\":\"tcping\",\"port\":22,\"skip_duplicates\":true}" $B/api/admin/monitor/targets/batch)
 check "把节点加为监控目标" '[[ $(echo "$R" | pj "print(d[\"summary\"][\"created\"]+d[\"summary\"][\"failed\"])") == 1 ]]' "$(echo $R | head -c 300)"
-R=$(post -d '{"name":"双栈","host":"8.8.8.8","port":443,"test_type":"tcping","address_family":"dual","mode":"all"}' $B/api/admin/monitor/targets)
+R=$(post -d '{"name":"双栈","host":"9.9.9.9","port":443,"test_type":"tcping","address_family":"dual","mode":"all"}' $B/api/admin/monitor/targets)
 DID=$(echo "$R" | pj 'print(d["data"]["id"])'); check "新建双栈目标" '[[ -n $DID ]]' "$(echo $R | head -c 300)"
-R=$(get $B/api/admin/monitor/targets); check "IPv6 那条用的是 IPv6 地址" '[[ $R == *2001:4860:4860::8888* ]]' ""
+R=$(get $B/api/admin/monitor/targets); check "IPv6 那条用的是 IPv6 地址" '[[ $R == *2620:fe::fe* ]]' ""
 R=$(post -d '{"name":"x","host":"203.0.113.9","port":443,"test_type":"tcping","address_family":"dual"}' $B/api/admin/monitor/targets); check "只有 IPv4 的地址不能选双栈" '[[ $R == *INVALID_TARGET* ]]' "$R"
-R=$(curl -s -X DELETE -b $J -H "X-CSRF-Token: $CSRF" $B/api/admin/monitor/targets/$DID); check "删除双栈目标" '[[ $(get $B/api/admin/monitor/targets) != *2001:4860:4860::8888* ]]' "$R"
+R=$(curl -s -X DELETE -b $J -H "X-CSRF-Token: $CSRF" $B/api/admin/monitor/targets/$DID); check "删除双栈目标" '[[ $(get $B/api/admin/monitor/targets) != *2620:fe::fe* ]]' "$R"
 R=$(get "$B/api/network-quality/nodes-overview?view=series&timeRange=1h&sid=$SID&fields=range"); check "区间图有最低、最高延迟" '[[ $R == *"\"min\":["* && $R == *"\"max\":["* ]]' "$(echo $R | head -c 200)"
 check "平时不带区间数据" '[[ $(get "$B/api/network-quality/nodes-overview?view=series&timeRange=1h&sid=$SID") != *"\"min\":["* ]]' ""
 echo "== 绑定 / 排序 / 删除"

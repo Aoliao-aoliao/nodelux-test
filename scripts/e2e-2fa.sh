@@ -41,6 +41,8 @@ check "准备：设置密码并登录" '[[ -n $CSRF ]]' ""
 
 echo "== 1 渠道未配置"
 R=$(curl -s -b $J $B/api/admin/v1/auth/second-factor); check "默认未开启、Telegram 不可用" '[[ $R == *'"'"'"anyEnabled":false'"'"'* && $R == *需先在通知设置中启用* ]]' "$R"
+R=$(post -d '{}' $B/api/admin/v1/auth/second-factor/telegram/actions/start-enable); check "开启两步验证要先验证身份" '[[ $R == *REAUTH_REQUIRED* ]]' "$R"
+post -d '{"secret":"Test-Pass-123"}' $B/api/admin/v1/auth/reauth >/dev/null
 R=$(post -d '{}' $B/api/admin/v1/auth/second-factor/telegram/actions/start-enable); check "渠道没配好不能开启" '[[ $R == *SEND_FAILED* ]]' "$R"
 R=$(post -X PUT -d '{"loginPolicy":"new_device"}' $B/api/admin/v1/auth/second-factor); check "没开 2FA 不能改策略" '[[ $R == *TWO_FACTOR_DISABLED* ]]' "$R"
 R=$(post -d '{}' $B/api/admin/v1/auth/second-factor/sms/actions/start-enable); check "不支持的方式" '[[ $R == *NOT_FOUND* ]]' "$R"

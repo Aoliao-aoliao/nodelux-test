@@ -246,6 +246,8 @@ check "删除节点后探针被踢下线" 'grep -q "401" $D/agent.log || grep -q
 pkill -f "nlx-e2e/agent"
 
 echo "== 6 两步验证"
+R=$(post -H "X-CSRF-Token: $CSRF" -d '{}' $B/api/admin/2fa/generate); check "生成动态码密钥要先验证身份" '[[ $R == *REAUTH_REQUIRED* ]]' "$R"
+post -H "X-CSRF-Token: $CSRF" -d '{"secret":"Test-Pass-123"}' $B/api/admin/v1/auth/reauth >/dev/null
 G=$(post -H "X-CSRF-Token: $CSRF" -d '{}' $B/api/admin/2fa/generate); SEC=$(echo "$G" | grep -oE '"secret":"[A-Z2-7]+"' | cut -d'"' -f4)
 BC=$(echo "$G" | grep -oE '"backupCodes":\[[^]]+\]' | grep -oE '[A-Z0-9]{4}-[A-Z0-9]{4}' | head -1)
 check "生成动态码密钥和二维码" '[[ -n "$SEC" && $G == *data:image/png* ]]' "$G"

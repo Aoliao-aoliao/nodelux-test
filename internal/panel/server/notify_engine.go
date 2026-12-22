@@ -1243,24 +1243,24 @@ func (s *Server) saveDelivery(d *delivery) {
 
 // sendOne 发一次，返回错误。
 func (s *Server) sendOne(d delivery, msg outMsg) error {
-	text := msg.text(s.policy().SourceDisplay)
+	text, push := msg.text(s.policy().SourceDisplay), msg.Type == "inboundMessage"
 	switch d.Channel {
 	case "telegram":
 		chat, perMin := strings.TrimPrefix(d.RecipientKey, "chat:"), 40 // Telegram 的限制：一个私聊大约每秒 1 条，一个群每分钟 20 条
 		if len(privateChats([]string{chat})) == 0 {
 			perMin = 18
 		}
-		waitSendSlot(d.RecipientKey, perMin)
+		waitSendSlot(d.RecipientKey, perMin, push)
 		return s.sendTelegram(s.tgConf(), chat, text)
 	case "email":
 		c := s.emailConf()
-		waitSendSlot("email", c.RatePerMin)
+		waitSendSlot("email", c.RatePerMin, push)
 		return s.sendEmail(c, c.DefaultTo, "["+msg.Site+"] "+strings.TrimSpace(msg.Title), text)
 	case "webhook":
 		id := strings.TrimPrefix(d.RecipientKey, "webhook:")
 		for _, w := range s.webhooks() {
 			if w.ID == id {
-				waitSendSlot(d.RecipientKey, w.RateLimit)
+				waitSendSlot(d.RecipientKey, w.RateLimit, push)
 				_, err := s.sendWebhook(w, webhookVars(msg))
 				return err
 			}

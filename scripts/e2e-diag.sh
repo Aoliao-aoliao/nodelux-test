@@ -40,8 +40,8 @@ R=$(startdiag tcping '{"host":"127.0.0.1","port":18097,"count":3,"timeout":2}');
 R=$(poll $T); check "连得上的端口：3/3 成功" '[[ $(echo $R | J1 "d[\"data\"][\"result\"][\"successful\"]") == 3 && $R == *avg_time* ]]' "$R"
 R=$(startdiag tcping '{"host":"127.0.0.1","port":1,"count":2,"timeout":2}'); R=$(poll $(tid "$R"))
 check "关着的端口：0 成功，错误写明被拒绝" '[[ $(echo $R | J1 "d[\"data\"][\"result\"][\"successful\"]") == 0 && $R == *refused* ]]' "$R"
-R=$(poll $(tid "$(startdiag tcping '{"host":"localhost","port":18097,"count":2,"timeout":2,"addressFamily":"dual"}')")); check "双栈：IPv4、IPv6 各测一遍" '[[ $R == *"\"dual\":true"* && $R == *"\"ipv4\":"* && $R == *"\"ipv6\":"* ]]' "$R"
-R=$(poll $(tid "$(startdiag tcping '{"host":"127.0.0.1","port":18097,"count":2,"timeout":2,"addressFamily":"ipv6"}')")); check "目标没有 IPv6：说清楚" '[[ $R == *TCPING_TARGET_FAMILY_UNAVAILABLE* ]]' "$R"
+R=$(poll $(tid "$(startdiag tcping '{"host":"127.0.0.1","port":18097,"count":2,"timeout":2,"addressFamily":"dual"}')")); check "双栈：IPv4、IPv6 各测一遍，一边不行不影响另一边" '[[ $R == *"\"dual\":true"* && $R == *"\"ipv4\":"* && $R == *"\"ipv6\":"* ]]' "$R"
+R=$(poll $(tid "$(startdiag tcping '{"host":"127.0.0.1","port":18097,"count":2,"timeout":2,"addressFamily":"ipv6"}')")); check "目标没有 IPv6：说清楚" '[[ $R == *IP\ 协议不符* ]]' "$R"
 R=$(startdiag tcping '{"host":"bad host","port":80,"count":3}'); check "目标格式校验" '[[ $R == *INVALID_TARGET* ]]' "$R"
 R=$(startdiag tcping '{"host":"1.1.1.1","port":0,"count":3}'); check "端口范围校验" '[[ $R == *INVALID_PORT* ]]' "$R"
 R=$(startdiag tcping '{"host":"1.1.1.1","port":80,"count":101}'); check "次数范围校验" '[[ $R == *INVALID_COUNT* ]]' "$R"

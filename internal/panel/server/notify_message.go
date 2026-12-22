@@ -3,6 +3,7 @@ package server
 import (
 	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -177,23 +178,24 @@ var sendRate = struct {
 }{at: map[string][]time.Time{}}
 
 // waitSendSlot 一分钟内最多发 n 条，超出的排队等（最多等 10 分钟）。
-func waitSendSlot(key string, n int) {
-	for i := 0; n > 0 && i < 600; i++ {
-		now := time.Now()
-		sendRate.Lock()
-		keep := sendRate.at[key][:0]
-		for _, t := range sendRate.at[key] {
-			if now.Sub(t) < time.Minute {
-				keep = append(keep, t)
-			}
-		}
-		if len(keep) < n {
-			sendRate.at[key] = append(keep, now)
-			sendRate.Unlock()
-			return
-		}
-		sendRate.at[key] = keep
-		sendRate.Unlock()
+// 外部推送（push）只用四分之三的名额：推送刷屏时，掉线这类告警不用排在后面。
+func waitSendSlot(key string, n int, push bool) {
+	if push {
+		n -= n / 4
+	}
+	for i := 0; n > 0 && i < 600 && !takeSendSlot(key, n, time.Now()); i++ {
 		time.Sleep(time.Second)
 	}
+}
+
+func takeSendSlot(key string, n int, now time.Time) bool {
+	sendRate.Lock()
+	defer sendRate.Unlock()
+	keep := slices.DeleteFunc(sendRate.at[key], func(t time.Time) bool { return now.Sub(t) >= time.Minute })
+	free := len(keep) < n
+	if free {
+		keep = append(keep, now)
+	}
+	sendRate.at[key] = keep
+	return free
 }

@@ -41,12 +41,12 @@ echo "e2e-$RANDOM$RANDOM" > $IDIR/data/e2e-mark; INST=$(cat $IDIR/data/e2e-mark)
 
 echo "== 2 管理"
 OUT=$(nlx ip on)
-check "nlx ip on：允许 IP 访问" '[[ $OUT == *已升级* && $(bind) == 0.0.0.0:$P && $(nlx ip) == *已允许* ]]' "$OUT $(bind)"
+check "nlx ip on：允许 IP 访问" '[[ $OUT == *设置已生效* && $(bind) == 0.0.0.0:$P && $(nlx ip) == *已允许* ]]' "$OUT $(bind)"
 nlx ip off >/dev/null
 check "nlx ip off：回到只允许本机" '[[ $(bind) == 127.0.0.1:$P ]]' "$(bind)"
 printf 'services:\n  nodelux:\n    environment:\n      NLX_E2E_MARK: "keep-me"\n' > $IDIR/docker-compose.override.yml
 OUT=$(inst)
-check "再次运行安装（不带参数）按升级处理：目录、端口、数据都不变" '[[ $OUT == *"已经安装在 $IDIR"* && $OUT == *已升级* && $(cat $IDIR/data/e2e-mark) == $INST && $(bind) == 127.0.0.1:$P ]]' "$OUT"
+check "再次运行安装（不带参数）按升级处理：目录、端口、数据都不变" '[[ $OUT == *"已经安装在 $IDIR"* && $OUT == *设置已生效* && $(cat $IDIR/data/e2e-mark) == $INST && $(bind) == 127.0.0.1:$P ]]' "$OUT"
 check "自定义的 docker-compose.override.yml 更新后保留并生效" '[[ -f $IDIR/docker-compose.override.yml && $(docker exec nodelux printenv NLX_E2E_MARK) == keep-me ]]' ""
 OUT=$(nlx auto-update on)
 check "nlx auto-update on：每天自动检查新版本" '[[ $(systemctl is-active nodelux-update.timer) == active && $(nlx status) == *自动更新：已开启* ]]' "$OUT"

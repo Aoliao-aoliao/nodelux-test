@@ -196,11 +196,11 @@ func (s *Server) savePers(patch map[string]any, reset bool) (map[string]any, str
 	return cur, ""
 }
 
-// partOf v 是不是只包含 whole 的一部分子项。
+// partOf v 是不是只包含 whole 的一部分子项；什么都没给算整块。
 func partOf(v, whole any) bool {
 	a, okA := v.(map[string]any)
 	b, okB := whole.(map[string]any)
-	if !okA || !okB {
+	if !okA || !okB || len(a) == 0 {
 		return false
 	}
 	for k := range b {

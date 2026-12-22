@@ -275,3 +275,24 @@ func TestSplitItems(t *testing.T) {
 		}
 	}
 }
+
+// 外部推送刷屏时，告警还有名额可用。
+func TestSendSlotReserve(t *testing.T) {
+	now, sent := time.Now(), 0
+	for range 100 {
+		if takeSendSlot("t-reserve", 40-40/4, now) {
+			sent++
+		}
+	}
+	if sent != 30 {
+		t.Errorf("推送一分钟最多 30 条，发了 %d", sent)
+	}
+	for i := range 10 {
+		if !takeSendSlot("t-reserve", 40, now) {
+			t.Fatalf("第 %d 条告警不该排队", i+1)
+		}
+	}
+	if takeSendSlot("t-reserve", 40, now) || !takeSendSlot("t-reserve", 40, now.Add(time.Minute)) {
+		t.Error("满了要等，一分钟后恢复")
+	}
+}

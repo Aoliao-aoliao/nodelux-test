@@ -240,3 +240,21 @@ func TestRouteChangeRecords(t *testing.T) {
 		t.Fatalf("应该有 1 次变更：%v", list)
 	}
 }
+
+// 恢复默认：给整块或什么都不给，整块恢复；只给一部分，就只恢复那部分。
+func TestPersonalizationReset(t *testing.T) {
+	s := fullServer(t)
+	setPersonalization(t, s, map[string]any{})
+	save := func(p map[string]any, reset bool) map[string]any {
+		cur, msg := s.savePers(p, reset)
+		if msg != "" {
+			t.Fatal(msg)
+		}
+		return cur
+	}
+	save(map[string]any{"branding": map[string]any{"brandColor": "#123abc"}, "navigation": map[string]any{"node": map[string]any{"items": map[string]any{"ip-info": "admin"}}}}, false)
+	if c := save(map[string]any{"branding": map[string]any{}, "navigation": map[string]any{"scrollBehavior": "fixed"}}, true); mm(c["branding"])["brandColor"] == "#123abc" ||
+		mm(mm(mm(c["navigation"])["node"])["items"])["ip-info"] != "admin" {
+		t.Errorf("品牌色要恢复，导航里的权限要保留：%v %v", c["branding"], c["navigation"])
+	}
+}

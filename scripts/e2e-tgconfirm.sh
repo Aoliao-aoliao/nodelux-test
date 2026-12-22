@@ -68,6 +68,7 @@ CS=$(post -d '{"newPassword":"Test-Pass-123"}' $B/admin/change-password | grep -
 post -H "X-CSRF-Token: $CS" -d '{"newPassword":"Test-Pass-123"}' $B/admin/change-password >/dev/null
 curl -s -c $J -b $J -H "Content-Type: application/json" -d '{"originalPassword":"Test-Pass-123"}' $B/login >/dev/null; csrf
 post -d '{"enabled":true,"token":"123456:TEST","chatIds":["10001"],"webhook":false,"baseApiUrl":"http://127.0.0.1:18125"}' $B/api/admin/v1/notification/telegram/config >/dev/null
+post -d '{"secret":"Test-Pass-123"}' $B/api/admin/v1/auth/reauth >/dev/null
 post -d '{}' $B/api/admin/v1/auth/second-factor/telegram/actions/start-enable >/dev/null; C=$(lastcode 1)
 R=$(post -d "{\"code\":\"$C\"}" $B/api/admin/v1/auth/second-factor/telegram/actions/confirm-enable)
 check "准备：开启 Telegram 两步验证" '[[ $R == *success\":true* ]]' "$R"
