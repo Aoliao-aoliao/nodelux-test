@@ -142,7 +142,7 @@ post -d "{\"id\":$ID}" $B/admin/ssh_scripts/use >/dev/null
 R=$(post -d "{\"id\":$ID}" $B/admin/ssh_scripts/get); check "读取脚本与使用次数" '[[ $R == *我的脚本2* && $R == *'"'"'"usage_count":1'"'"'* ]]' "$R"
 R=$(post -d "{\"id\":$ID}" $B/admin/ssh_scripts/del); check "删除脚本" '[[ $R == *'"'"'"status":true'"'"'* ]]' "$R"
 
-R=$(curl -s -b $J "$B/api/admin/audit/logs?limit=100"); check "操作写入审计日志" '[[ $R == *ssh_credentials* ]]' "$(echo $R | head -c 200)"
+R=$(curl -s -b $J "$B/api/admin/audit/logs?pageSize=100"); check "操作写入审计日志" '[[ $R == *ssh_credentials* ]]' "$(echo $R | head -c 200)"
 pkill -f "listen :18087"
 kill $(pgrep -f "listen 127.0.0.1:18187") 2>/dev/null
 echo "结果：通过 $PASS，失败 $FAILN"

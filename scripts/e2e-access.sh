@@ -149,7 +149,7 @@ H=$(curl -s -D - -o /dev/null $B/); check "CSP 白名单生效" '[[ $H == *cdn.e
 post -d '{"enabled":false,"domains":[]}' $B/api/admin/security/csp-domains >/dev/null
 R=$(curl -s -b $J $B/api/admin/security/ssh-encryption/status); check "SSH 密文状态" '[[ $R == *withSsh* ]]' "$R"
 R=$(curl -s -b $J $B/api/admin/security/domain-split); check "分离域名显示未启用" '[[ $R == *未启用* ]]' "$R"
-R=$(curl -s "$B/api/admin/audit/logs?limit=100" -b $J); check "操作写入审计" '[[ $R == *access_mode_changed* && $R == *share_link_created* && $R == *revoke_all* ]]' "$(echo $R | head -c 200)"
+R=$(curl -s "$B/api/admin/audit/logs?pageSize=100" -b $J); check "操作写入审计" '[[ $R == *access_mode_changed* && $R == *share_link_created* && $R == *revoke_all* ]]' "$(echo $R | head -c 200)"
 C=$(curl -s -o /dev/null -w %{http_code} $B/api/admin/v1/stats-share-tokens); check "未登录不能管理" '[[ $C == 401 ]]' "$C"
 
 pkill -f "listen :18089"

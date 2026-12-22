@@ -80,7 +80,7 @@ R=$(post -d '{}' $B/api/admin/v1/servers/nosuchsid/manual-diagnosis/tasks/$T/can
 
 echo "== 5 权限、审计、旧探针"
 C=$(curl -s -o /dev/null -w %{http_code} -X POST -H "Content-Type: application/json" -d '{}' $B/api/admin/v1/servers/$SID/iperf3/diagnose); check "未登录不能发起" '[[ $C == 401 ]]' "$C"
-R=$(curl -s -b $J "$B/api/admin/audit/logs?limit=100"); check "写入审计" '[[ $R == *iperf3_diagnose* && $R == *tcping_diagnose* ]]' ""
+R=$(curl -s -b $J "$B/api/admin/audit/logs?pageSize=100"); check "写入审计" '[[ $R == *iperf3_diagnose* && $R == *tcping_diagnose* ]]' ""
 OLD=$(ls /usr/local/bin/nodelux-agent.old 2>/dev/null)
 if [[ -n $OLD && $($OLD version) == 0.3.0 ]]; then
   pkill -f "$D/bin/nodelux-agent run"; sleep 1; cp $OLD $D/bin/nodelux-agent

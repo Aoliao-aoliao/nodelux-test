@@ -297,7 +297,7 @@ C=$(curl -s -o /dev/null -w %{http_code} $B/theme/orbit); check "Orbit 大屏没
 C=$(curl -s -o /dev/null -w %{http_code} $B/img/themes/orbit-preview-n3.jpg); check "Orbit 预览图" '[[ $C == 200 ]]' "$C"
 H=$(curl -s $B/); check "页脚没有致谢行、默认显示 Nodelux 和 GitHub 链接" '! grep -q NekoNekoStatus <<<"$H" && grep -q "\"showGithub\":true" <<<"$H" && grep -q "\"showNodeluxLink\":true" <<<"$H"' "$(grep -o '"footer":{[^}]*' <<<"$H" | head -c 300)"
 C=$(curl -s -o /dev/null -w "%{http_code} %{redirect_url}" $B/stats/x/); check "不存在的节点：访客跳登录页" '[[ $C == "302 "*/login ]]' "$C"
-C=$(curl -s -H "Accept: text/html" -o $D/404.html -w %{http_code} $B/nope-404); check "页面 404：错误页带站名和 logo" '[[ $C == 404 ]] && grep -q "页面不存在" $D/404.html && grep -q "logo-DrLdE6jg-n2.png" $D/404.html' "$C"
+C=$(curl -s -H "Accept: text/html" -o $D/404.html -w %{http_code} $B/nope-404); check "页面 404：错误页带站名和 logo" '[[ $C == 404 ]] && grep -q "<title>页面不存在 - " $D/404.html && grep -q "rel=\"icon\"" $D/404.html' "$C"
 C=$(curl -s -o /dev/null -w %{http_code} $B/api/nope-404); check "接口 404 仍返回 JSON" '[[ $C == 404 ]]' "$C"
 C=$(curl -s -o /dev/null -w "%{http_code} %{redirect_url}" "$B/stats/x?range=7d"); check "详情页不带斜杠时跳转，参数保留" '[[ $C == "302 "*"/stats/x/?range=7d" ]]' "$C"
 C=$(curl -s -o /dev/null -w %{http_code} $B/nodelux/agent/..%2f..%2fnodelux.db); check "探针下载不能越权读文件" '[[ $C == 404 ]]' "$C"

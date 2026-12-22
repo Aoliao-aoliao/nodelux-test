@@ -348,7 +348,7 @@ check "重装后沿用旧数据" '[[ $(curl -s -b $J $B/api/admin/plugins/nlx-te
 del "$B/api/admin/packages/plugin/nlx-test?data=delete" >/dev/null
 R=$(post -d "{\"dir\":\"$PD\"}" $B/api/admin/packages/dev-install)
 check "卸载时删除数据：重装后是空的" '[[ $(curl -s -b $J $B/api/admin/plugins/nlx-test/data | J1 "d[\"data\"][\"records\"]") == 0 ]]' "$R"
-check "审计日志记下了插件操作" '[[ $(curl -s -b $J "$B/api/admin/audit/logs?limit=200") == *plugin_uninstall* ]]' ""
+check "审计日志记下了插件操作" '[[ $(curl -s -b $J "$B/api/admin/audit/logs?pageSize=200") == *plugin_uninstall* ]]' ""
 check "插件日志按来源 plugin:<id> 记" '[[ $(grep -c "plugin:nlx-test" $D/panel.log) -gt 0 ]]' ""
 
 pkill -f "listen :18200" 2>/dev/null

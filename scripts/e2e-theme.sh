@@ -148,7 +148,7 @@ R=$(put -d '{"settings":{"density":"comfortable"},"expectedRevision":0}' $B/api/
 check "访客页面拿到新设置（首屏 + 接口）" '[[ $(curl -s $B/ | boot "d[\"themeSettings\"][\"accentColor\"]") == "#ff0066" && $(curl -s $B/api/public/bootstrap | J1 "d[\"themeSettings\"][\"density\"]") == compact ]]' ""
 R=$(del $B/api/admin/frontend-theme/nlx-aurora/settings); check "恢复默认" '[[ $(echo "$R" | J1 "d[\"data\"][\"resolved\"][\"accentColor\"], d[\"data\"][\"revision\"]") == "('"'"'#2563eb'"'"', 2)" && $(curl -s $B/ | boot "d[\"themeSettings\"][\"accentColor\"]") == "#2563eb" ]]' "$R"
 put -d '{"settings":{"accentColor":"#123456","note":"旧项"},"expectedRevision":2}' $B/api/admin/frontend-theme/nlx-aurora/settings >/dev/null
-AU=$(curl -s -b $J "$B/api/admin/audit/logs?limit=50")
+AU=$(curl -s -b $J "$B/api/admin/audit/logs?pageSize=50")
 
 echo "== 5 更新、删除、数量上限、旧格式主题"
 R=$(upth $(mk nlx-aurora 1.1.0 'del m["description"]; s=0')); check "更新使用中的主题要先确认" '[[ $R == *THEME_ACTIVE_CONFIRM_REQUIRED* ]]' "$R"

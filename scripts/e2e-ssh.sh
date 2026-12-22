@@ -184,7 +184,7 @@ kill $(cat $D/sshd/pid); ssh-keygen -q -t ed25519 -N '' -f $D/sshd/host2 >/dev/n
 R=$(post -d "{\"sid\":\"$SA\",\"command\":\"whoami\"}" $B/api/admin/v1/ai/webssh/execute); check "主机指纹变化时拒绝连接" '[[ $R == *指纹* ]]' "$R"
 R=$(post -X DELETE $B/api/admin/v1/servers/$SA/ssh-credentials); check "清除认证" '[[ $R == *已清除* ]]' "$R"
 R=$(curl -s -b $J $B/api/admin/v1/servers/$SA/detail); check "清除后显示未保存" '[[ $R == *'"'"'"hasSavedPrivateKey":false'"'"'* ]]' "$(echo $R | head -c 200)"
-R=$(curl -s -b $J "$B/api/admin/audit/logs?limit=100"); check "操作写入审计日志" '[[ $R == *webssh* || $R == *sftp* ]]' "$(echo $R | head -c 200)"
+R=$(curl -s -b $J "$B/api/admin/audit/logs?pageSize=100"); check "操作写入审计日志" '[[ $R == *webssh* || $R == *sftp* ]]' "$(echo $R | head -c 200)"
 
 kill $(cat $D/sshd/pid) 2>/dev/null; pkill -f "listen :18087"
 echo "结果：通过 $PASS，失败 $FAILN"

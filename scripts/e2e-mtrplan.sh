@@ -77,7 +77,7 @@ R=$(curl -s -b $J -c $J -H "X-CSRF-Token: $CSRF" -X DELETE "$B/api/admin/v1/mtr/
 check "其他方案不受影响" '[[ $(nsch $SA $P2) == 1 ]]' ""
 post -d '{}' $B/admin/servers/$SA/del >/dev/null
 check "删除节点会一并删掉它的路由计划" '[[ $(nsch $SA $P2) == 0 ]]' "$(nsch $SA $P2)"
-R=$(curl -s "$B/api/admin/audit/logs?limit=100" -b $J); check "写入审计" '[[ $R == *mtr_policy_created* && $R == *mtr_policy_deleted* ]]' ""
+R=$(curl -s "$B/api/admin/audit/logs?pageSize=100" -b $J); check "写入审计" '[[ $R == *mtr_policy_created* && $R == *mtr_policy_deleted* ]]' ""
 C=$(curl -s -o /dev/null -w %{http_code} $B/api/admin/v1/mtr/policies); check "未登录不能看" '[[ $C == 401 ]]' "$C"
 
 pkill -f "listen :18093"

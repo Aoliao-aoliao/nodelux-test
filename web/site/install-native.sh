@@ -233,11 +233,16 @@ systemctl restart "$SERVICE"
 
 port() { sed -n 's#^ExecStart=.*--listen [^ ]*:\([0-9]*\) .*#\1#p' "$UNIT" | head -1; }
 P="$(port)"
+# 端口是不是被别的程序占着（它也可能应答 /health）；查不到是谁在监听时不下结论
+taken() {
+  local o; o="$(ss -ltnp "sport = :$P" 2>/dev/null || true)"
+  [[ $o == *pid=* && $o != *"pid=$(systemctl show -p MainPID --value "$SERVICE" 2>/dev/null || true),"* ]]
+}
 # 升级后第一次启动会先备份数据库，库大时要多等一会儿
 healthy() {
   local i n
   for i in $(seq 1 "$1"); do
-    curl -fs -m 2 "http://127.0.0.1:$P/health" >/dev/null 2>&1 && return 0
+    curl -fs -m 2 "http://127.0.0.1:$P/health" >/dev/null 2>&1 && ! taken && return 0
     n="$(systemctl show -p NRestarts --value "$SERVICE" 2>/dev/null || true)"
     [ "${n:-0}" -ge 4 ] 2>/dev/null && return 1   # 一直启动失败，不用等满
     sleep 1
@@ -247,6 +252,7 @@ healthy() {
 WAIT=30; [ "$MODE" = update ] && WAIT=300
 if ! healthy "$WAIT"; then
   red "面板没有正常启动，最近日志："; journalctl -u "$SERVICE" -n 20 --no-pager || true
+  if taken; then red "端口 $P 已被别的程序占用，换一个再试（加 --port=端口号）"; fi
   if [ "$SWAP" = 1 ]; then
     back; P="$(port)"
     healthy 60 && die "没有升级到 $VER，已换回原来的版本。按上面的日志处理后再运行 nlx update"

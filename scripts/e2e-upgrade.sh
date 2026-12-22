@@ -45,7 +45,7 @@ check "可执行文件已替换" '[[ $($D/bin/nodelux-agent version) == $NEWV ]]
 check "保留了旧版本" '[[ $($D/bin/nodelux-agent.old version) == 0.2.9 ]]' ""
 check "原地重启（进程号不变）" '[[ -n $P1 && $(apid) == $P1 ]]' "$P1 -> $(apid)"
 R=$(post -X POST $B/admin/servers/$SID/probe-upgrade); check "已是最新时不重复升级" '[[ $R == *ALREADY_LATEST* ]]' "$R"
-R=$(curl -s "$B/api/admin/audit/logs?limit=50" -b $J); check "写入审计" '[[ $R == *agent_upgrade* ]]' ""
+R=$(curl -s "$B/api/admin/audit/logs?pageSize=50" -b $J); check "写入审计" '[[ $R == *agent_upgrade* ]]' ""
 
 echo "== 3 坏安装包被拒"
 pkill -f "$D/bin/nodelux-agent run"; sleep 1; cp $D/old-0.2.9 $D/bin/nodelux-agent; startagent; waitver 0.2.9

@@ -350,13 +350,22 @@ else
 fi
 
 # ---------- 启动 ----------
-UP=1
-dc up -d --remove-orphans >/dev/null 2>&1 || dc up -d --remove-orphans || UP=0   # 失败时再跑一次，把原因显示出来
+# 失败了不重试：端口被占时，第二次会不带端口地"启动成功"
+UP=1; UPLOG="$(dc up -d --remove-orphans 2>&1)" || UP=0
+if [ "$UP" = 0 ]; then
+  printf '%s\n' "$UPLOG"
+  case "$UPLOG" in *"address already in use"*|*"port is already allocated"*) red "端口 $PORT 已被别的程序占用，换一个再试（加 --port=端口号）" ;; esac
+fi
+# 端口确实由面板容器在用才算：被别的程序占着时，它也可能应答 /health
+mapped() {
+  [ "$(docker inspect -f '{{.State.Running}} {{.HostConfig.NetworkMode}}' "$NAME" 2>/dev/null || true)" = "true host" ] || \
+    docker port "$NAME" 2>/dev/null | grep -q ":$1\$"
+}
 # 升级后第一次启动会先备份数据库，库大时要多等一会儿
 healthy() {
   local i n
   for i in $(seq 1 "$2"); do
-    curl -fs -m 2 "http://127.0.0.1:$1/health" >/dev/null 2>&1 && return 0
+    mapped "$1" && curl -fs -m 2 "http://127.0.0.1:$1/health" >/dev/null 2>&1 && return 0
     n="$(docker inspect -f '{{.RestartCount}}' "$NAME" 2>/dev/null || true)"
     [ "${n:-0}" -ge 4 ] 2>/dev/null && return 1   # 一直启动失败，不用等满
     sleep 1
@@ -366,6 +375,7 @@ healthy() {
 WAIT=60; [ "$MODE" = update ] && WAIT=300
 if [ "$UP" = 0 ] || ! healthy "$PORT" "$WAIT"; then
   red "面板没有正常启动，最近日志："; dc logs --tail 30 || true
+  [ "$UP" = 1 ] || docker rm -f "$NAME" >/dev/null 2>&1 || true   # 没启动成的空容器删掉（数据在 data 目录），下次重新建
   if [ -f "$COMPOSE_FILE.prev" ]; then
     mv -f "$COMPOSE_FILE.prev" "$COMPOSE_FILE"
     if [ -f "$CONF.prev" ]; then mv -f "$CONF.prev" "$CONF"; fi

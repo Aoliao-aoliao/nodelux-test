@@ -57,7 +57,7 @@ BK=$(echo "$R" | J1 "d['data']['backupCodes'][0]")
 check "正确验证码开启，并返回备用码" '[[ $R == *'"'"'"state":"enabled"'"'"'* && -n $BK ]]' "$R"
 R=$(post -d "{\"code\":\"$C\"}" $B/api/admin/v1/auth/second-factor/telegram/actions/confirm-enable); check "开启验证码只能用一次" '[[ $R == *INVALID_CODE* ]]' "$R"
 R=$(curl -s -b $J $B/api/admin/v1/auth/second-factor); check "状态显示已开启、8 个备用码" '[[ $R == *'"'"'"anyEnabled":true'"'"'* && $R == *'"'"'"backupCodes":8'"'"'* && $R == *'"'"'"deliverable":true'"'"'* ]]' "$R"
-R=$(curl -s -b $J "$B/api/admin/audit/logs?limit=50"); check "写入审计" '[[ $R == *2fa_enabled* ]]' ""
+R=$(curl -s -b $J "$B/api/admin/audit/logs?pageSize=50"); check "写入审计" '[[ $R == *2fa_enabled* ]]' ""
 
 echo "== 3 登录要验证码"
 rm -f $J; R=$(login); TT=$(echo "$R" | J1 "d['data']['tempToken']"); C=$(lastcode 2)
