@@ -8625,7 +8625,7 @@ function SshSection({
   credentialPresence,
   credentialWarning,
   localVaultEnabled,
-  recordOnlyMode,
+  hostOptional,
   onChange,
   onCredentialsCleared,
   onFocusPasswordRequired,
@@ -9166,9 +9166,11 @@ function SshSection({
           <FormField
             label="主机地址"
             htmlFor="srv-ssh-host"
-            required={!recordOnlyMode}
+            required={!hostOptional}
             hint={
-              recordOnlyMode ? "仅记录模式可留空" : "支持域名、IPv4 或 IPv6"
+              hostOptional
+                ? "支持域名、IPv4 或 IPv6；探针主动上报的节点可留空，要用网页终端时再填"
+                : "支持域名、IPv4 或 IPv6"
             }
           >
             <Input
@@ -10422,7 +10424,8 @@ function serverToForm(t) {
     locationCode: String(n.location?.code || ""),
     locationNameZh: String(n.location?.name_zh || ""),
     notes: String(n.notes || ""),
-    recordOnlyMode: !s.host && !z && !o.mode,
+    // 有主机地址的不算：以前没填 SSH 凭据添加的节点也被记成了仅记录
+    recordOnlyMode: !s.host && !z && (n.recordOnly === true || !o.mode),
     apiMode: o.mode === true,
     apiKey: String(o.key || (J ? apiKey : "")),
     apiKeyRotated: false,
@@ -11134,7 +11137,8 @@ function ServerFormPage({ mode, sid = "" }) {
       return null;
     }
     const d = l.ssh.host.trim();
-    if (!l.recordOnlyMode && l.installPlatform !== "windows" && !d) {
+    const hostOptional = isEdit && (l.apiMode || !!l.apiHost.trim()); // 探针会主动连上来，不需要主机地址
+    if (!l.recordOnlyMode && l.installPlatform !== "windows" && !d && !hostOptional) {
       n_2("填写主机地址，或开启仅记录模式", "warning");
       Z("basic");
       return null;
@@ -11151,12 +11155,6 @@ function ServerFormPage({ mode, sid = "" }) {
       Z("connection");
       return null;
     }
-    const C = !!(
-      l.ssh.password ||
-      l.ssh.privateKey.trim() ||
-      l.ssh.sshKeySourceSid
-    );
-    const re = l.recordOnlyMode || (!isEdit && !C);
     const ssh = {
       port: u,
       username: l.ssh.username.trim() || "root",
@@ -11480,9 +11478,7 @@ function ServerFormPage({ mode, sid = "" }) {
         public: l.billing.affPublic,
       },
     };
-    if (!isEdit || l.recordOnlyMode) {
-      Ti.recordOnly = re;
-    }
+    Ti.recordOnly = l.recordOnlyMode;
     const _r = {
       name: i,
       status: l.status,
@@ -14634,7 +14630,7 @@ ${tt.message}`
                           onChange={(recordOnlyMode) =>
                             Le({
                               recordOnlyMode,
-                              ...(recordOnlyMode
+                              ...(recordOnlyMode && !isEdit
                                 ? {
                                     apiMode: false,
                                   }
@@ -14655,7 +14651,7 @@ ${tt.message}`
                     credentialPresence={He}
                     credentialWarning={H?.sshCredentialWarning}
                     localVaultEnabled={localVaultEnabled}
-                    recordOnlyMode={l.recordOnlyMode}
+                    hostOptional={isEdit && (l.apiMode || !!l.apiHost.trim())}
                     onChange={(i) =>
                       Ve((d) => ({
                         ...d,
