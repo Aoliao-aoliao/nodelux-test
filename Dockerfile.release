@@ -1,0 +1,16 @@
+# Nodelux 发布镜像（scripts/build-images.sh 用）：直接放进编译好的面板和探针安装包，不在镜像里编译，
+# 也没有 RUN 步骤，所以 amd64 / arm64 都能在一台机器上直接打包。数据在 /data，以 10001 用户运行。
+# 底包用官方 node:26-alpine：第三方插件要用 Node.js 26 以上运行（自带权限隔离）。
+FROM node:26-alpine
+COPY nodelux-panel /app/nodelux-panel
+COPY agents/ /app/agents/
+COPY --chmod=755 entrypoint.sh /app/entrypoint.sh
+# 数据目录先建好并归 10001：用 Docker 数据卷（不是挂宿主目录）时，卷会继承这个属主，面板才能写
+COPY --chown=10001:10001 data/ /data/
+VOLUME ["/data"]
+ENV NODELUX_LISTEN=:8080 NODELUX_DATA=/data TZ=Asia/Shanghai
+EXPOSE 8080
+USER 10001:10001
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s CMD wget -qO- http://127.0.0.1:8080/health || exit 1
+ENTRYPOINT ["/bin/sh", "/app/entrypoint.sh"]
+CMD ["serve"]

@@ -1,0 +1,127 @@
+# 手动运行：编译后把所有 e2e 测试分到多台机器上同时跑。
+# 每台机器按 /opt/nodelux/... 的样子摆好程序。
+name: test
+
+# suites 填 all 跑全部测试（可加 e2e-upgrade：all e2e-upgrade）；留空跑核心 5 套。
+on:
+  workflow_dispatch:
+    inputs:
+      suites:
+        description: "要跑的测试（空格分开，如 e2e e2e-docs）；填 all 跑全部；留空只跑核心 5 套"
+        required: false
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      suites: ${{ steps.list.outputs.suites }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 版本号
+        run: echo "VER=$(sed -n 's/^const AppVersion = "\(.*\)"/\1/p' internal/panel/server/server.go)" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          check-latest: true
+      - name: 单元测试
+        run: go vet ./... && sudo env "PATH=$PATH" HOME=/root go test ./...
+      - name: 编译
+        run: |
+          # 测试用签名钥匙（每次新生成）：探针认这把公钥，安装包按它签名，在线升级才能验签通过
+          PUB=$(go run ./cmd/agentsign -gen "$RUNNER_TEMP/agent.key" | tail -1)
+          export NODELUX_AGENT_SIGN_KEY=$(cat "$RUNNER_TEMP/agent.key")
+          make -f Makefile -f website.mk all website AGENT_SIGN_PUB=$PUB
+          make release VERSION=$VER AGENT_SIGN_PUB=$PUB >/dev/null
+          echo "$PUB" > bin/agent-sign.pub
+          tar czf build.tgz bin dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build
+          path: build.tgz
+          retention-days: 3
+      - id: list
+        name: 列出要跑的测试
+        run: |
+          # e2e-route（路由追踪，GitHub 不放行 ICMP）、e2e-nq（诊断脚本，没有判定）、e2e-upgrade（耗时长）不在这里跑
+          IN="${{ github.event.inputs.suites }}"
+          # "all" 可以再跟几套平时不跑的，如 "all e2e-upgrade"
+          if [ "${IN%% *}" = all ]; then S="$(cd scripts && ls e2e*.sh | sed 's/\.sh$//' | grep -vxE 'e2e-(route|nq|upgrade)') ${IN#all}"
+          elif [ -n "$IN" ]; then S="$IN"
+          else S="e2e e2e-access e2e-demo e2e-docs e2e-site"; fi
+          echo "suites=$(printf '%s\n' $S | python3 -c 'import sys,json; print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))')" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJson(needs.build.outputs.suites) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 版本号
+        run: echo "VER=$(sed -n 's/^const AppVersion = "\(.*\)"/\1/p' internal/panel/server/server.go)" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          check-latest: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: build
+      - name: 插件测试要 Node 26（自带权限隔离）
+        if: startsWith(matrix.suite, 'e2e-plug') || matrix.suite == 'e2e-official'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - name: 摆好程序
+        run: |
+          tar xzf build.tgz
+          sudo apt-get update -qq >/dev/null && sudo apt-get install -y -qq sqlite3 iperf3 >/dev/null
+          sudo mkdir -p /opt/nodelux/data/agents /opt/nodelux-site/releases /usr/local/go/bin
+          sudo install -m755 bin/nodelux-panel /opt/nodelux/nodelux-panel
+          sudo install -m644 bin/agent-sign.pub /opt/nodelux/agent-sign.pub
+          sudo install -m755 bin/agents/* /opt/nodelux/data/agents/
+          sudo install -m755 bin/website /opt/nodelux-site/website
+          sudo ln -sf /opt/nodelux/nodelux-panel /usr/local/bin/nodelux-panel
+          sudo cp -r dist/$VER /opt/nodelux-site/releases/
+          echo "{\"stable\":\"$VER\",\"dev\":\"$VER\"}" | sudo tee /opt/nodelux-site/releases/manifest.json >/dev/null
+          sudo ln -sfn "$GITHUB_WORKSPACE" /opt/nodelux-src
+          sudo ln -sf "$(command -v go)" /usr/local/go/bin/go
+          sudo ln -sf "$(command -v gofmt)" /usr/local/go/bin/gofmt
+          # 官网 + 文档站服务（文档、官网测试要连 8092 / 8094），和正式部署同样的参数
+          printf '%s\n' '[Unit]' 'Description=Nodelux Website' 'After=network.target' '[Service]' \
+            'ExecStart=/opt/nodelux-site/website serve --listen :8092 --site-url https://www.cccw.xyz --demo-url https://demo.cccw.xyz --docs-url https://docs.cccw.xyz --docs-listen 127.0.0.1:8094 --releases /opt/nodelux-site/releases' \
+            'Restart=always' 'DynamicUser=true' '[Install]' 'WantedBy=multi-user.target' | sudo tee /etc/systemd/system/nodelux-site.service >/dev/null
+          # 常驻的面板（8080）和探针服务
+          unit(){ printf '%s\n' '[Unit]' "Description=$1" 'After=network.target' '[Service]' "ExecStart=$2" 'Restart=always' '[Install]' 'WantedBy=multi-user.target' | sudo tee /etc/systemd/system/$1.service >/dev/null; }
+          unit nodelux-panel '/opt/nodelux/nodelux-panel serve --listen :8080 --data /opt/nodelux/data'
+          unit nodelux-agent '/bin/sleep infinity'
+          sudo systemctl daemon-reload && sudo systemctl start nodelux-site nodelux-panel nodelux-agent
+          for p in 8080 8094; do for i in $(seq 1 30); do curl -s -o /dev/null http://127.0.0.1:$p/ && break; sleep 1; done; done
+      - name: Docker 镜像包（只有 Docker 相关测试要）
+        if: contains(matrix.suite, 'docker')
+        run: sudo bash scripts/build-images.sh $VER /opt/nodelux-site/releases
+      - name: 本地编的 Docker 镜像（e2e-docker 用 nodelux:test）
+        if: matrix.suite == 'e2e-docker'
+        run: |
+          # 和正式镜像同一种做法：用编好（并已签名）的安装包打镜像
+          C="$RUNNER_TEMP/img"; mkdir -p "$C"; tar xzf dist/$VER/nodelux-$VER-linux-amd64.tar.gz -C "$C"
+          cp deploy/entrypoint.sh Dockerfile.release "$C/" && mv "$C/Dockerfile.release" "$C/Dockerfile" && mkdir -p "$C/data" && touch "$C/data/.keep"
+          sudo docker build -q -t nodelux:test "$C" >/dev/null
+      - name: 这套测试要在没有 Docker 的机器上跑
+        if: matrix.suite == 'e2e-agentsys'
+        run: sudo systemctl disable --now docker docker.socket >/dev/null 2>&1 || true
+      - name: 跑 ${{ matrix.suite }}
+        run: |
+          set -o pipefail
+          sudo env "PATH=$PATH" HOME=/root GOCACHE=/root/.cache/go-build bash scripts/${{ matrix.suite }}.sh 2>&1 | tee out.log || true
+          echo "----"
+          grep -E "FAIL" out.log | head -40 || true
+          R=$(grep -E "结果" out.log | tail -1)
+          echo "$R"
+          [[ "$R" == *"失败 0"* || "$R" == *"FAIL 0"* ]] || { echo "::error title=${{ matrix.suite }}::${R:-没有输出结果行}"; exit 1; }

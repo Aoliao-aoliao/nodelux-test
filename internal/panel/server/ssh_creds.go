@@ -1,0 +1,562 @@
+package server
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"nodelux/internal/panel/store"
+)
+
+// SSH 认证：服务器编辑页保存的密码/私钥用 AES-256-GCM 加密后入库，密钥在 data/ssh.key（0600）。
+// 备份文件里只有密文；换机器恢复时需要把 ssh.key 一起带走，否则要重新填写认证。
+
+var (
+	sshKeyOnce sync.Once
+	sshAEAD    cipher.AEAD
+	sshKeyErr  error
+)
+
+func (s *Server) sshCipher() (cipher.AEAD, error) {
+	sshKeyOnce.Do(func() {
+		p := filepath.Join(s.cfg.DataDir, "ssh.key")
+		k, err := os.ReadFile(p)
+		if err != nil || len(k) != 32 {
+			k = make([]byte, 32)
+			if _, err = rand.Read(k); err != nil {
+				sshKeyErr = err
+				return
+			}
+			if err = os.WriteFile(p, k, 0o600); err != nil {
+				sshKeyErr = err
+				return
+			}
+		}
+		b, err := aes.NewCipher(k)
+		if err != nil {
+			sshKeyErr = err
+			return
+		}
+		sshAEAD, sshKeyErr = cipher.NewGCM(b)
+	})
+	return sshAEAD, sshKeyErr
+}
+
+func (s *Server) seal(plain string) (string, error) {
+	if plain == "" {
+		return "", nil
+	}
+	a, err := s.sshCipher()
+	if err != nil {
+		return "", err
+	}
+	nonce := make([]byte, a.NonceSize())
+	_, _ = rand.Read(nonce)
+	return "v1:" + base64.StdEncoding.EncodeToString(a.Seal(nonce, nonce, []byte(plain), nil)), nil
+}
+
+func (s *Server) unseal(enc string) (string, error) {
+	if enc == "" {
+		return "", nil
+	}
+	a, err := s.sshCipher()
+	if err != nil {
+		return "", err
+	}
+	b, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(enc, "v1:"))
+	if err != nil || len(b) < a.NonceSize() {
+		return "", errors.New("密文损坏")
+	}
+	p, err := a.Open(nil, b[:a.NonceSize()], b[a.NonceSize():], nil)
+	if err != nil {
+		return "", errors.New("无法解密（ssh.key 与数据库不匹配）")
+	}
+	return string(p), nil
+}
+
+// sshAuth 一次连接需要的全部信息。
+type sshAuth struct {
+	Host       string `json:"host"`
+	Port       int    `json:"port"`
+	Username   string `json:"username"`
+	Password   string `json:"password"`
+	PrivateKey string `json:"privateKey"`
+	Passphrase string `json:"passphrase"`
+}
+
+func (a *sshAuth) hasSecret() bool { return a.Password != "" || a.PrivateKey != "" }
+func (a *sshAuth) wipe()           { a.Password, a.PrivateKey, a.Passphrase = "", "", "" }
+func (a *sshAuth) addr() string    { return net.JoinHostPort(a.Host, strconv.Itoa(a.Port)) }
+func targetKey(host string, port int, user string) string {
+	return strings.ToLower(strings.TrimSpace(host)) + "|" + strconv.Itoa(port) + "|" + strings.TrimSpace(user)
+}
+
+// sshTarget 服务器编辑页里的 SSH 地址（data.ssh），没填就用节点 IP、22、root。
+func sshTarget(v *store.Server) sshAuth {
+	m, _ := v.Data2("ssh")
+	a := sshAuth{Port: 22, Username: "root"}
+	a.Host, _ = m["host"].(string)
+	if a.Host = strings.TrimSpace(a.Host); a.Host == "" {
+		a.Host = nodeIP(v.Host, v.IPv6)
+	}
+	switch p := m["port"].(type) {
+	case float64:
+		a.Port = int(p)
+	case int:
+		a.Port = p
+	case string:
+		if n, err := strconv.Atoi(strings.TrimSpace(p)); err == nil {
+			a.Port = n
+		}
+	}
+	if a.Port < 1 || a.Port > 65535 {
+		a.Port = 22
+	}
+	if u, _ := m["username"].(string); strings.TrimSpace(u) != "" {
+		a.Username = strings.TrimSpace(u)
+	}
+	return a
+}
+
+type savedCred struct{ password, key, passphrase, target string }
+
+func (s *Server) loadCred(sid string) (savedCred, bool) {
+	var c savedCred
+	err := s.store.DB.QueryRow(`SELECT password, private_key, passphrase, target FROM ssh_credentials WHERE sid=?`, sid).
+		Scan(&c.password, &c.key, &c.passphrase, &c.target)
+	return c, err == nil
+}
+
+// credState 编辑页显示用的"是否已保存"。
+func (s *Server) credState(sid string) map[string]any {
+	c, _ := s.loadCred(sid)
+	st := "ok"
+	if c.key != "" {
+		if _, err := s.unseal(c.key); err != nil {
+			st = "failed"
+		}
+	}
+	return map[string]any{"hasSavedPassword": c.password != "", "hasSavedPrivateKey": c.key != "",
+		"hasSavedPassphrase": c.passphrase != "", "privateKeyStatus": st}
+}
+
+// savedAuth 用保存的认证拼出完整连接信息。
+func (s *Server) savedAuth(v *store.Server) (sshAuth, bool) {
+	a := sshTarget(v)
+	c, ok := s.loadCred(v.SID)
+	if !ok {
+		return a, false
+	}
+	var err1, err2, err3 error
+	a.Password, err1 = s.unseal(c.password)
+	a.PrivateKey, err2 = s.unseal(c.key)
+	a.Passphrase, err3 = s.unseal(c.passphrase)
+	if err1 != nil || err2 != nil || err3 != nil {
+		a.wipe()
+		return a, false
+	}
+	return a, a.hasSecret()
+}
+
+// saveCredFromForm 编辑页保存时调用：新填的密码/私钥加密保存，留空保持不变；
+// 地址/端口/用户名变了就作废旧密码（私钥保留），和前端提示一致。
+func (s *Server) saveCredFromForm(v *store.Server, ssh map[string]any) error {
+	str := func(k string) string { x, _ := ssh[k].(string); return x }
+	pw, key, pp, src := str("password"), strings.TrimSpace(str("privateKey")), str("passphrase"), str("sshKeySourceSid")
+	delete(ssh, "password")
+	delete(ssh, "privateKey")
+	delete(ssh, "passphrase")
+	delete(ssh, "sshKeySourceSid")
+	if pw == sentinelPw {
+		pw = ""
+	}
+	if key == sentinelKey {
+		key = ""
+	}
+	if pp == sentinelPw {
+		pp = ""
+	}
+	if src != "" && src != v.SID { // 复用其他节点的私钥：服务端复制，不经过浏览器
+		sv, err := s.store.Server(src)
+		if err != nil {
+			return errors.New("复用私钥的节点不存在")
+		}
+		sa, okA := s.savedAuth(sv)
+		if !okA || sa.PrivateKey == "" {
+			return errors.New("所选节点没有可用的私钥")
+		}
+		key, pp = sa.PrivateKey, sa.Passphrase
+		sa.wipe()
+	}
+	if key != "" {
+		if err := checkKey(key, pp); err != nil {
+			return err
+		}
+	}
+	// 只用于计算 target，此时 data.ssh 已是新值
+	tmp := *v
+	tmp.Data = nil
+	tmp.SetData("ssh", ssh)
+	t := sshTarget(&tmp)
+	tk := targetKey(t.Host, t.Port, t.Username)
+	old, had := s.loadCred(v.SID)
+	if !had && pw == "" && key == "" {
+		return nil
+	}
+	encPw, encKey, encPP := old.password, old.key, old.passphrase
+	if had && old.target != "" && old.target != tk && pw == "" {
+		encPw = "" // 换了地址，旧密码不再可信
+	}
+	var err error
+	if pw != "" {
+		if encPw, err = s.seal(pw); err != nil {
+			return err
+		}
+	}
+	if key != "" {
+		if encKey, err = s.seal(key); err != nil {
+			return err
+		}
+		if encPP, err = s.seal(pp); err != nil {
+			return err
+		}
+	} else if pp != "" && encKey != "" {
+		if encPP, err = s.seal(pp); err != nil {
+			return err
+		}
+	}
+	if encPw == "" && encKey == "" {
+		_, err = s.store.DB.Exec(`DELETE FROM ssh_credentials WHERE sid=?`, v.SID)
+		return err
+	}
+	_, err = s.store.DB.Exec(`INSERT INTO ssh_credentials(sid,password,private_key,passphrase,target,updated_at) VALUES(?,?,?,?,?,?)
+		ON CONFLICT(sid) DO UPDATE SET password=excluded.password, private_key=excluded.private_key, passphrase=excluded.passphrase,
+		target=excluded.target, updated_at=excluded.updated_at`, v.SID, encPw, encKey, encPP, tk, time.Now().Unix())
+	return err
+}
+
+const (
+	sentinelPw  = "••••"
+	sentinelKey = "••••••••[已隐藏私钥内容]••••••••"
+)
+
+func checkKey(key, pass string) error {
+	var err error
+	if pass != "" {
+		_, err = ssh.ParsePrivateKeyWithPassphrase([]byte(key), []byte(pass))
+	} else {
+		_, err = ssh.ParsePrivateKey([]byte(key))
+	}
+	var pm *ssh.PassphraseMissingError
+	switch {
+	case err == nil:
+		return nil
+	case errors.As(err, &pm):
+		return errors.New("私钥已加密，请填写私钥口令")
+	case strings.Contains(err.Error(), "decryption"), strings.Contains(err.Error(), "password"):
+		return errors.New("私钥口令不正确")
+	}
+	return errors.New("私钥格式无法识别（支持 RSA / ED25519 / ECDSA / PKCS8）")
+}
+
+// ---------- 一次性认证（终端"连接设置"或本地保险箱，30 分钟有效，只在内存） ----------
+
+type sessionCred struct {
+	auth sshAuth
+	exp  time.Time
+}
+
+var (
+	sessCredMu sync.Mutex
+	sessCreds  = map[string]*sessionCred{}
+)
+
+func sessCredKey(r *http.Request, s *Server, sid string) string {
+	if ss := s.currentSession(r); ss != nil {
+		return ss.ID + "|" + sid
+	}
+	return ""
+}
+
+func (s *Server) sessionAuth(r *http.Request, sid string) (sshAuth, bool) {
+	k := sessCredKey(r, s, sid)
+	sessCredMu.Lock()
+	defer sessCredMu.Unlock()
+	now := time.Now()
+	for key, c := range sessCreds {
+		if now.After(c.exp) {
+			c.auth.wipe()
+			delete(sessCreds, key)
+		}
+	}
+	c, ok := sessCreds[k]
+	if !ok {
+		return sshAuth{}, false
+	}
+	return c.auth, true
+}
+
+// resolveAuth 优先用一次性认证，其次是编辑页保存的认证。
+func (s *Server) resolveAuth(r *http.Request, v *store.Server) (sshAuth, string, bool) {
+	if a, ok := s.sessionAuth(r, v.SID); ok {
+		return a, "session", true
+	}
+	if a, ok := s.savedAuth(v); ok {
+		return a, "server", true
+	}
+	return sshTarget(v), "", false
+}
+
+// ---------- 建立连接 ----------
+
+var errHostKeyChanged = errors.New("服务器 SSH 指纹与上次记录不一致，为防止中间人攻击已拒绝连接；确认服务器重装过后，可在编辑页清除认证并重新保存")
+
+// dialSSH 连接节点。主机指纹第一次见到时记录，之后不一致就拒绝。
+func (s *Server) dialSSH(ctx context.Context, sid string, a sshAuth) (*ssh.Client, error) {
+	var methods []ssh.AuthMethod
+	if a.PrivateKey != "" {
+		var sg ssh.Signer
+		var err error
+		if a.Passphrase != "" {
+			sg, err = ssh.ParsePrivateKeyWithPassphrase([]byte(a.PrivateKey), []byte(a.Passphrase))
+		} else {
+			sg, err = ssh.ParsePrivateKey([]byte(a.PrivateKey))
+		}
+		if err != nil {
+			return nil, checkKey(a.PrivateKey, a.Passphrase)
+		}
+		methods = append(methods, ssh.PublicKeys(sg))
+	}
+	if a.Password != "" {
+		pw := a.Password
+		methods = append(methods, ssh.Password(pw), ssh.KeyboardInteractive(func(_, _ string, qs []string, _ []bool) ([]string, error) {
+			ans := make([]string, len(qs))
+			for i := range ans {
+				ans[i] = pw
+			}
+			return ans, nil
+		}))
+	}
+	if len(methods) == 0 {
+		return nil, errNoSSHCred
+	}
+	if a.Host == "" {
+		return nil, errors.New("没有可用的 SSH 地址")
+	}
+	addr := a.addr()
+	cfg := &ssh.ClientConfig{User: a.Username, Auth: methods, Timeout: 10 * time.Second,
+		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
+			fp := ssh.FingerprintSHA256(key)
+			var known string
+			err := s.store.DB.QueryRow(`SELECT key FROM ssh_host_keys WHERE sid=? AND addr=?`, sid, addr).Scan(&known)
+			if err == nil && known != fp {
+				return errHostKeyChanged
+			}
+			if err != nil && !strings.HasPrefix(sid, "test:") {
+				_, _ = s.store.DB.Exec(`INSERT OR REPLACE INTO ssh_host_keys(sid,addr,key,seen_at) VALUES(?,?,?,?)`, sid, addr, fp, time.Now().Unix())
+			}
+			return nil
+		}}
+	d := net.Dialer{Timeout: 10 * time.Second}
+	conn, err := d.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("无法连接 %s：%s", addr, shortNetErr(err))
+	}
+	_ = conn.SetDeadline(time.Now().Add(20 * time.Second)) // 对方连上后不回应时，握手不会一直卡住
+	c, chans, reqs, err := ssh.NewClientConn(conn, addr, cfg)
+	_ = conn.SetDeadline(time.Time{})
+	if err != nil {
+		conn.Close()
+		if errors.Is(err, errHostKeyChanged) || strings.Contains(err.Error(), errHostKeyChanged.Error()) {
+			return nil, errHostKeyChanged
+		}
+		if strings.Contains(err.Error(), "unable to authenticate") {
+			return nil, errors.New("SSH 认证失败：用户名、密码或私钥不正确")
+		}
+		return nil, fmt.Errorf("SSH 握手失败：%s", shortNetErr(err))
+	}
+	return ssh.NewClient(c, chans, reqs), nil
+}
+
+var errNoSSHCred = errors.New("没有可用的 SSH 认证")
+
+func shortNetErr(err error) string {
+	m := err.Error()
+	switch {
+	case strings.Contains(m, "refused"):
+		return "连接被拒绝（端口未开放）"
+	case strings.Contains(m, "timeout"), strings.Contains(m, "i/o timeout"):
+		return "连接超时"
+	case strings.Contains(m, "no such host"):
+		return "域名无法解析"
+	}
+	if len(m) > 160 {
+		m = m[:160]
+	}
+	return m
+}
+
+// runSSH 执行一条非交互命令，返回 stdout/stderr/退出码（输出各最多 1MB）。
+func runSSH(ctx context.Context, c *ssh.Client, cmd string) (string, string, int, error) {
+	sess, err := c.NewSession()
+	if err != nil {
+		return "", "", -1, err
+	}
+	defer sess.Close()
+	var out, errb capBuf
+	out.max, errb.max = 1<<20, 1<<20
+	sess.Stdout, sess.Stderr = &out, &errb
+	done := make(chan error, 1)
+	go func() { done <- sess.Run(cmd) }()
+	select {
+	case <-ctx.Done():
+		_ = sess.Signal(ssh.SIGKILL)
+		sess.Close()
+		return out.String(), errb.String(), -1, ctx.Err()
+	case err = <-done:
+	}
+	code := 0
+	var ee *ssh.ExitError
+	if errors.As(err, &ee) {
+		code, err = ee.ExitStatus(), nil
+	} else if err != nil {
+		code = -1
+	}
+	return out.String(), errb.String(), code, err
+}
+
+type capBuf struct {
+	b   []byte
+	max int
+}
+
+func (c *capBuf) Write(p []byte) (int, error) {
+	if room := c.max - len(c.b); room > 0 {
+		if len(p) > room {
+			c.b = append(c.b, p[:room]...)
+		} else {
+			c.b = append(c.b, p...)
+		}
+	}
+	return len(p), nil
+}
+func (c *capBuf) String() string { return string(c.b) }
+
+// ---------- 编辑页用到的接口 ----------
+
+func (s *Server) sshCredRoutes(a func(string, http.HandlerFunc)) {
+	a("GET /api/admin/v1/servers/ssh-key-sources", func(w http.ResponseWriter, r *http.Request) {
+		ex, q := r.URL.Query().Get("excludeSid"), strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+		rows, err := s.store.DB.Query(`SELECT sid FROM ssh_credentials WHERE private_key != ''`)
+		var sids []string
+		if err == nil {
+			for rows.Next() {
+				var x string
+				if rows.Scan(&x) == nil {
+					sids = append(sids, x)
+				}
+			}
+			rows.Close()
+		}
+		items := []map[string]any{}
+		for _, sid := range sids {
+			if sid == ex {
+				continue
+			}
+			v, err := s.store.Server(sid)
+			if err != nil || (q != "" && !strings.Contains(strings.ToLower(v.Name), q)) {
+				continue
+			}
+			items = append(items, map[string]any{"sid": v.SID, "name": v.Name})
+		}
+		ok(w, map[string]any{"items": items})
+	})
+	a("DELETE /api/admin/v1/servers/{sid}/ssh-credentials", func(w http.ResponseWriter, r *http.Request) {
+		sid := r.PathValue("sid")
+		_, _ = s.store.DB.Exec(`DELETE FROM ssh_credentials WHERE sid=?`, sid)
+		_, _ = s.store.DB.Exec(`DELETE FROM ssh_host_keys WHERE sid=?`, sid)
+		s.audit(r, "ssh_credentials_cleared", map[string]any{"sid": sid})
+		okMsg(w, "已清除服务器保存的 SSH 认证", nil)
+	})
+	// 导出明文认证（给浏览器本地保险箱用），需要重新验证身份
+	a("POST /api/admin/v1/servers/{sid}/ssh-credentials/actions/export", func(w http.ResponseWriter, r *http.Request) {
+		if s.needReauth(w, r) {
+			return
+		}
+		v, err := s.store.Server(r.PathValue("sid"))
+		if err != nil {
+			fail(w, 404, "NOT_FOUND", "节点不存在")
+			return
+		}
+		a, okA := s.savedAuth(v)
+		if !okA {
+			fail(w, 404, "SSH_CONFIG_MISSING", "该节点没有保存 SSH 认证")
+			return
+		}
+		s.audit(r, "ssh_credentials_exported", map[string]any{"sid": v.SID})
+		ok(w, map[string]any{"auth": map[string]any{"password": a.Password, "privateKey": a.PrivateKey, "passphrase": a.Passphrase}})
+		a.wipe()
+	})
+	a("POST /admin/test-ssh", func(w http.ResponseWriter, r *http.Request) {
+		var b struct {
+			sshAuth
+			ServerID string `json:"serverId"`
+		}
+		_ = readJSON(r, &b)
+		if b.Port == 0 {
+			b.Port = 22
+		}
+		b.Host, b.Username = strings.TrimSpace(b.Host), strings.TrimSpace(b.Username)
+		if b.Host == "" || b.Username == "" {
+			legacyFail(w, 400, "BAD_REQUEST", "填写主机地址和用户名后测试连接")
+			return
+		}
+		sid := "test:" + b.Host
+		if b.ServerID != "" { // 占位符 = 用已保存的认证
+			if v, err := s.store.Server(b.ServerID); err == nil {
+				sid = v.SID
+				if sa, okA := s.savedAuth(v); okA {
+					if b.Password == sentinelPw {
+						b.Password = sa.Password
+					}
+					if b.PrivateKey == sentinelKey {
+						b.PrivateKey = sa.PrivateKey
+					}
+					if b.Passphrase == sentinelPw {
+						b.Passphrase = sa.Passphrase
+					}
+					sa.wipe()
+				}
+			}
+		}
+		if b.Password == sentinelPw || b.PrivateKey == sentinelKey {
+			legacyFail(w, 400, "SSH_CONFIG_MISSING", "没有已保存的认证，请重新输入")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+		defer cancel()
+		c, err := s.dialSSH(ctx, sid, b.sshAuth)
+		b.sshAuth.wipe()
+		if err != nil {
+			legacyFail(w, 400, "SSH_TEST_FAILED", err.Error())
+			return
+		}
+		defer c.Close()
+		out, _, _, _ := runSSH(ctx, c, "uname -sr 2>/dev/null; whoami")
+		legacyOK(w, "连接成功："+strings.Join(strings.Fields(out), " "))
+	})
+}

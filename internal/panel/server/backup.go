@@ -1,0 +1,598 @@
+package server
+
+import (
+	"context"
+	"compress/gzip"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// 数据库备份：用一条只读连接做 VACUUM INTO 拿一致的快照，不占主连接。
+// 备份列表放 data/backups，保护副本（恢复前自动保存）放 data/backups/protection。
+
+var (
+	backupNameRe  = regexp.MustCompile(`^nodelux-(?:auto-)?\d{8}-\d{6}(?:-\d+)?\.db(?:\.gz)?$`)
+	autoNameRe    = regexp.MustCompile(`^nodelux-auto-\d{8}-\d{6}(?:-\d+)?\.db\.gz$`)
+	protectNameRe = regexp.MustCompile(`^pre-(restore|upgrade|switch-database)-\d{8}-\d{6}\.db\.gz$`)
+)
+
+const protectLimit = 3
+
+func (s *Server) dbPath() string     { return filepath.Join(s.cfg.DataDir, "nodelux.db") }
+func (s *Server) backupDir() string  { return filepath.Join(s.cfg.DataDir, "backups") }
+func (s *Server) protectDir() string { return filepath.Join(s.cfg.DataDir, "backups", "protection") }
+
+// snapshotDB 把当前数据库一致地复制到 dst（未压缩）。
+func (s *Server) snapshotDB(dst string) error {
+	_ = os.Remove(dst)
+	if s.store.IsPG() { // PostgreSQL：整库导出成一个 SQLite 文件，备份文件两种数据库通用
+		return s.store.ExportSQLite(context.Background(), dst)
+	}
+	db, err := sql.Open("sqlite", "file:"+s.dbPath()+"?mode=ro&_pragma=busy_timeout(10000)")
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`VACUUM INTO '` + strings.ReplaceAll(dst, "'", "''") + `'`); err != nil {
+		return err
+	}
+	return os.Chmod(dst, 0o600)
+}
+
+// liteStrip 轻量备份：清空监控数据，只留表结构和业务配置。
+var liteTables = []string{"metrics_m", "metrics_h", "nq_m", "nq_5m", "nq_h", "nq_d", "nq_http", "disk_h", "node_events",
+	"notify_events", "notify_deliveries", "audit_logs", "sessions"}
+
+func liteStrip(path string) error {
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	for _, t := range liteTables {
+		_, _ = db.Exec(`DELETE FROM ` + t)
+	}
+	_, err = db.Exec(`VACUUM`)
+	return err
+}
+
+func gzipFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp := dst + ".part"
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	zw := gzip.NewWriter(out)
+	if _, err = io.Copy(zw, in); err == nil {
+		err = zw.Close()
+	}
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, dst)
+}
+
+func stamp(t time.Time) string { return t.In(cst).Format("20060102-150405") }
+
+// ---------- 备份任务 ----------
+
+type backupJob struct {
+	ID          string         `json:"id"`
+	Status      string         `json:"status"` // running / completed / failed
+	Progress    int            `json:"progress"`
+	Message     string         `json:"message"`
+	Description string         `json:"description"`
+	Error       string         `json:"error,omitempty"`
+	Backup      map[string]any `json:"backup,omitempty"`
+	StartedAt   int64          `json:"startedAt"`
+	FinishedAt  int64          `json:"finishedAt,omitempty"`
+}
+
+var (
+	bkMu   sync.Mutex
+	bkJobs = map[string]*backupJob{}
+	bkRun  sync.Mutex // 同一时间只跑一个备份
+)
+
+func setJob(j *backupJob, f func()) {
+	bkMu.Lock()
+	f()
+	bkMu.Unlock()
+}
+
+// createBackup 生成一份备份到列表；syncWebDav 时顺带上传。返回文件名。
+func (s *Server) createBackup(syncWebDav, auto bool, j *backupJob) (string, error) {
+	bkRun.Lock()
+	defer bkRun.Unlock()
+	if err := os.MkdirAll(s.backupDir(), 0o700); err != nil {
+		return "", err
+	}
+	pre := "nodelux-"
+	if auto {
+		pre = "nodelux-auto-" // 定时任务生成的，自动保留只清理这类
+	}
+	name := pre + stamp(time.Now()) + ".db.gz"
+	for i := 2; fileExists(filepath.Join(s.backupDir(), name)); i++ {
+		name = fmt.Sprintf("%s%s-%d.db.gz", pre, stamp(time.Now()), i)
+	}
+	tmp := filepath.Join(s.backupDir(), ".snap-"+randHex(6)+".db")
+	defer os.Remove(tmp)
+	if j != nil {
+		setJob(j, func() { j.Progress, j.Message = 20, "正在生成快照" })
+	}
+	if err := s.snapshotDB(tmp); err != nil {
+		return "", fmt.Errorf("生成快照失败：%w", err)
+	}
+	if j != nil {
+		setJob(j, func() { j.Progress, j.Message = 60, "正在压缩" })
+	}
+	if err := gzipFile(tmp, filepath.Join(s.backupDir(), name)); err != nil {
+		return "", fmt.Errorf("压缩失败：%w", err)
+	}
+	if syncWebDav {
+		if cfg := s.webdavCfg(); cfg.Enabled {
+			if j != nil {
+				setJob(j, func() { j.Progress, j.Message = 85, "正在同步 WebDAV" })
+			}
+			if err := s.webdavPut(cfg, name); err != nil {
+				s.log.Warn("WebDAV 同步失败", "err", err, "source", "system")
+			}
+		}
+	}
+	return name, nil
+}
+
+func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
+
+func (s *Server) startBackupJob(syncWebDav bool) *backupJob {
+	j := &backupJob{ID: randHex(8), Status: "running", Message: "排队中", Description: "数据库备份", StartedAt: time.Now().Unix()}
+	bkMu.Lock()
+	for id, o := range bkJobs {
+		if o.FinishedAt > 0 && time.Now().Unix()-o.FinishedAt > 3600 {
+			delete(bkJobs, id)
+		}
+	}
+	bkJobs[j.ID] = j
+	bkMu.Unlock()
+	go func() {
+		name, err := s.createBackup(syncWebDav, false, j)
+		setJob(j, func() {
+			j.FinishedAt = time.Now().Unix()
+			if err != nil {
+				j.Status, j.Error, j.Message = "failed", err.Error(), "备份失败"
+				return
+			}
+			j.Status, j.Progress, j.Message = "completed", 100, "备份完成"
+			j.Backup = map[string]any{"name": name}
+		})
+	}()
+	return j
+}
+
+func jobView(j *backupJob) backupJob {
+	bkMu.Lock()
+	defer bkMu.Unlock()
+	return *j
+}
+
+// ---------- 列表 ----------
+
+type fileItem struct {
+	Name  string
+	Size  int64
+	MTime time.Time
+}
+
+func listFiles(dir string, re *regexp.Regexp) []fileItem {
+	ents, _ := os.ReadDir(dir)
+	var out []fileItem
+	for _, e := range ents {
+		if e.IsDir() || !re.MatchString(e.Name()) {
+			continue
+		}
+		if fi, err := e.Info(); err == nil {
+			out = append(out, fileItem{e.Name(), fi.Size(), fi.ModTime()})
+		}
+	}
+	sort.Slice(out, func(a, b int) bool { return out[a].MTime.After(out[b].MTime) })
+	return out
+}
+
+func (s *Server) backupList() []map[string]any {
+	synced := s.webdavSynced()
+	cfg := s.webdavCfg()
+	var out []map[string]any
+	for _, f := range listFiles(s.backupDir(), backupNameRe) {
+		_, onDav := synced[f.Name]
+		out = append(out, map[string]any{"name": f.Name, "size": f.Size, "mtime": f.MTime.UnixMilli(), "dbType": s.store.Kind,
+			"downloadUrl": "/api/admin/database-backups/download/" + f.Name,
+			"storage":     map[string]any{"local": true, "webdav": cfg.Enabled && onDav}})
+	}
+	if out == nil {
+		out = []map[string]any{}
+	}
+	return out
+}
+
+// pruneBackups 只保留最近 keep 份本地备份。
+func (s *Server) pruneBackups(keep int, cleanDav, autoOnly bool) (deleted []string, freed int64, failed []string) {
+	re := backupNameRe
+	if autoOnly {
+		re = autoNameRe
+	}
+	files := listFiles(s.backupDir(), re)
+	if keep < 1 || len(files) <= keep {
+		return []string{}, 0, []string{}
+	}
+	for _, f := range files[keep:] {
+		if err := os.Remove(filepath.Join(s.backupDir(), f.Name)); err != nil {
+			failed = append(failed, f.Name)
+			continue
+		}
+		deleted = append(deleted, f.Name)
+		freed += f.Size
+		if cleanDav {
+			s.webdavDelete(f.Name)
+		}
+	}
+	if deleted == nil {
+		deleted = []string{}
+	}
+	if failed == nil {
+		failed = []string{}
+	}
+	return
+}
+
+// saveProtection 恢复前给当前库存一份保护副本，最多留 protectLimit 份。
+func (s *Server) saveProtection(kind string) (string, error) {
+	if err := os.MkdirAll(s.protectDir(), 0o700); err != nil {
+		return "", err
+	}
+	name := "pre-" + kind + "-" + stamp(time.Now()) + ".db.gz"
+	tmp := filepath.Join(s.protectDir(), ".snap-"+randHex(6)+".db")
+	defer os.Remove(tmp)
+	if err := s.snapshotDB(tmp); err != nil {
+		return "", err
+	}
+	if err := gzipFile(tmp, filepath.Join(s.protectDir(), name)); err != nil {
+		return "", err
+	}
+	trimProtection(s.protectDir())
+	return name, nil
+}
+
+// ---------- WebDAV ----------
+
+type webdavConfig struct {
+	Enabled  bool   `json:"enabled"`
+	BaseURL  string `json:"baseUrl"`
+	Username string `json:"username"`
+	Password string `json:"password"`
+	RootPath string `json:"rootPath"`
+}
+
+const davDefaultRoot = "/nodelux/database-backups"
+
+func (s *Server) webdavCfg() webdavConfig {
+	v := webdavConfig{RootPath: davDefaultRoot}
+	_, _ = s.store.GetSetting("backup.webdav", &v)
+	if v.RootPath == "" {
+		v.RootPath = davDefaultRoot
+	}
+	return v
+}
+
+func (s *Server) webdavSynced() map[string]int64 {
+	m := map[string]int64{}
+	_, _ = s.store.GetSetting("backup.webdav_synced", &m)
+	return m
+}
+
+var davMu sync.Mutex
+
+func (s *Server) markSynced(name string, on bool) {
+	davMu.Lock()
+	defer davMu.Unlock()
+	m := s.webdavSynced()
+	if on {
+		m[name] = time.Now().Unix()
+	} else {
+		delete(m, name)
+	}
+	_ = s.store.SetSetting("backup.webdav_synced", m)
+}
+
+func (s *Server) setDavError(e string) {
+	_ = s.store.SetSetting("backup.webdav_error", e)
+}
+
+func (s *Server) davError() string {
+	e := ""
+	_, _ = s.store.GetSetting("backup.webdav_error", &e)
+	return e
+}
+
+func davURL(cfg webdavConfig, parts ...string) string {
+	u := strings.TrimRight(cfg.BaseURL, "/")
+	for _, p := range strings.Split(strings.Trim(cfg.RootPath, "/"), "/") {
+		if p != "" {
+			u += "/" + url.PathEscape(p)
+		}
+	}
+	for _, p := range parts {
+		u += "/" + url.PathEscape(p)
+	}
+	return u
+}
+
+func davDo(cfg webdavConfig, method, u string, body io.Reader, size int64) (*http.Response, error) {
+	req, err := http.NewRequest(method, u, body)
+	if err != nil {
+		return nil, err
+	}
+	if size >= 0 {
+		req.ContentLength = size
+	}
+	if cfg.Username != "" || cfg.Password != "" {
+		req.SetBasicAuth(cfg.Username, cfg.Password)
+	}
+	c := &http.Client{Timeout: 10 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return c.Do(req)
+}
+
+// webdavPut 上传一份备份；远程目录不存在时逐级创建。
+func (s *Server) webdavPut(cfg webdavConfig, name string) error {
+	if cfg.BaseURL == "" {
+		return errors.New("未配置 WebDAV 地址")
+	}
+	base := strings.TrimRight(cfg.BaseURL, "/")
+	for _, p := range strings.Split(strings.Trim(cfg.RootPath, "/"), "/") {
+		if p == "" {
+			continue
+		}
+		base += "/" + url.PathEscape(p)
+		if resp, err := davDo(cfg, "MKCOL", base+"/", nil, 0); err == nil {
+			resp.Body.Close()
+		}
+	}
+	f, err := os.Open(filepath.Join(s.backupDir(), name))
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	fi, _ := f.Stat()
+	resp, err := davDo(cfg, http.MethodPut, davURL(cfg, name), f, fi.Size())
+	if err != nil {
+		s.setDavError(err.Error())
+		return err
+	}
+	resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		e := fmt.Sprintf("WebDAV 返回 HTTP %d", resp.StatusCode)
+		s.setDavError(e)
+		return errors.New(e)
+	}
+	s.setDavError("")
+	s.markSynced(name, true)
+	return nil
+}
+
+func (s *Server) webdavDelete(name string) {
+	cfg := s.webdavCfg()
+	if _, ok := s.webdavSynced()[name]; ok && cfg.Enabled && cfg.BaseURL != "" {
+		if resp, err := davDo(cfg, http.MethodDelete, davURL(cfg, name), nil, 0); err == nil {
+			resp.Body.Close()
+		}
+	}
+	s.markSynced(name, false)
+}
+
+// ---------- 下载 ----------
+
+func serveFileDownload(w http.ResponseWriter, path, name string) {
+	f, err := os.Open(path)
+	if err != nil {
+		fail(w, 404, "NOT_FOUND", "备份不存在")
+		return
+	}
+	defer f.Close()
+	fi, _ := f.Stat()
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+	w.Header().Set("Content-Length", fmt.Sprint(fi.Size()))
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = io.Copy(w, f)
+}
+
+// downloadCurrent 下载当前数据库：full 原始 .db，gz 压缩，lite 去掉监控数据后压缩。
+// exported 数据库被下载时发安全通知。
+func (s *Server) exported(r *http.Request, what string) {
+	go s.securityEvent("sensitiveExport", "数据库已被下载", what+" 已被管理员下载（来源 IP "+clientIP(r)+"）。不是你本人操作的话，请尽快修改密码")
+}
+
+func (s *Server) downloadCurrent(kind string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.needReauth(w, r) {
+			return
+		}
+		dir := filepath.Join(s.cfg.DataDir, "restore")
+		_ = os.MkdirAll(dir, 0o700)
+		tmp := filepath.Join(dir, ".dl-"+randHex(6)+".db")
+		defer os.Remove(tmp)
+		if err := s.snapshotDB(tmp); err != nil {
+			fail(w, 500, "BACKUP_FAILED", "生成快照失败："+err.Error())
+			return
+		}
+		name := "nodelux-" + stamp(time.Now())
+		if kind == "lite" && s.store.IsPG() {
+			fail(w, 400, "LITE_UNSUPPORTED", "PostgreSQL 不支持轻量备份，请选压缩备份或完整备份")
+			return
+		}
+		if kind == "lite" {
+			if err := liteStrip(tmp); err != nil {
+				fail(w, 500, "BACKUP_FAILED", "生成轻量备份失败")
+				return
+			}
+			name += "-lite"
+		}
+		s.audit(r, "database_exported", map[string]any{"kind": kind})
+		s.exported(r, "当前数据库")
+		if kind == "full" {
+			serveFileDownload(w, tmp, name+".db")
+			return
+		}
+		gz := tmp + ".gz"
+		defer os.Remove(gz)
+		if err := gzipFile(tmp, gz); err != nil {
+			fail(w, 500, "BACKUP_FAILED", "压缩失败")
+			return
+		}
+		serveFileDownload(w, gz, name+".db.gz")
+	}
+}
+
+// ---------- 路由 ----------
+
+func (s *Server) backupRoutes(a func(string, http.HandlerFunc)) {
+	a("GET /api/admin/database-backups", func(w http.ResponseWriter, r *http.Request) {
+		cfg := s.webdavCfg()
+		var e any
+		if cfg.Enabled {
+			if de := s.davError(); de != "" {
+				e = de
+			}
+		}
+		ok(w, map[string]any{"backups": s.backupList(), "webdav": map[string]any{"enabled": cfg.Enabled, "error": e}})
+	})
+	a("POST /api/admin/database-backups", func(w http.ResponseWriter, r *http.Request) {
+		j := s.startBackupJob(true)
+		s.audit(r, "database_backup_created", nil)
+		okMsg(w, "已开始备份", map[string]any{"jobId": j.ID, "job": jobView(j)})
+	})
+	a("GET /api/admin/database-backups/jobs/{id}", func(w http.ResponseWriter, r *http.Request) {
+		bkMu.Lock()
+		j := bkJobs[r.PathValue("id")]
+		bkMu.Unlock()
+		if j == nil {
+			fail(w, 404, "NOT_FOUND", "备份任务不存在或已过期")
+			return
+		}
+		ok(w, jobView(j))
+	})
+	a("GET /api/admin/database-backups/download/{name}", func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		if !backupNameRe.MatchString(name) {
+			fail(w, 404, "NOT_FOUND", "备份不存在")
+			return
+		}
+		if s.needReauth(w, r) {
+			return
+		}
+		s.audit(r, "database_backup_downloaded", map[string]any{"name": name})
+		s.exported(r, "备份文件 "+name)
+		serveFileDownload(w, filepath.Join(s.backupDir(), name), name)
+	})
+	a("GET /api/admin/database-backups/protection/download/{name}", func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		if !protectNameRe.MatchString(name) {
+			fail(w, 404, "NOT_FOUND", "备份不存在")
+			return
+		}
+		if s.needReauth(w, r) {
+			return
+		}
+		s.exported(r, "保护副本 "+name)
+		serveFileDownload(w, filepath.Join(s.protectDir(), name), name)
+	})
+	a("DELETE /api/admin/database-backups/{name}", func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		if !backupNameRe.MatchString(name) {
+			fail(w, 404, "NOT_FOUND", "备份不存在")
+			return
+		}
+		if err := os.Remove(filepath.Join(s.backupDir(), name)); err != nil {
+			fail(w, 404, "NOT_FOUND", "备份不存在")
+			return
+		}
+		s.webdavDelete(name)
+		s.audit(r, "database_backup_deleted", map[string]any{"name": name})
+		okMsg(w, "已删除备份", nil)
+	})
+	a("POST /api/admin/database-backups/{name}/sync-webdav", func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		if !backupNameRe.MatchString(name) || !fileExists(filepath.Join(s.backupDir(), name)) {
+			fail(w, 404, "NOT_FOUND", "备份不存在")
+			return
+		}
+		cfg := s.webdavCfg()
+		if !cfg.Enabled || cfg.BaseURL == "" {
+			fail(w, 400, "WEBDAV_DISABLED", "未启用 WebDAV")
+			return
+		}
+		if err := s.webdavPut(cfg, name); err != nil {
+			fail(w, 502, "WEBDAV_FAILED", "同步失败："+err.Error())
+			return
+		}
+		okMsg(w, "已同步到 WebDAV", map[string]any{"synced": true})
+	})
+	a("POST /api/admin/database-backups/actions/prune", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Keep int `json:"keep"`
+		}
+		_ = readJSON(r, &body)
+		if body.Keep < 1 || body.Keep > 1000 {
+			fail(w, 400, "INVALID_KEEP", "保留份数需为 1–1000")
+			return
+		}
+		del, freed, failed := s.pruneBackups(body.Keep, true, false)
+		s.audit(r, "database_backups_pruned", map[string]any{"keep": body.Keep, "deleted": len(del)})
+		ok(w, map[string]any{"deleted": del, "freedBytes": freed, "failed": failed})
+	})
+	a("GET /api/admin/database-backups/protection", func(w http.ResponseWriter, r *http.Request) {
+		list := []map[string]any{}
+		for _, f := range listFiles(s.protectDir(), protectNameRe) {
+			cat, reason := "pre-restore", "restore"
+			if strings.HasPrefix(f.Name, "pre-upgrade-") {
+				cat, reason = "pre-upgrade", "upgrade"
+			} else if strings.HasPrefix(f.Name, "pre-switch-database-") {
+				reason = "switch-database"
+			}
+			list = append(list, map[string]any{"name": f.Name, "size": f.Size, "createdAt": f.MTime.Unix(), "category": cat,
+				"dbType": s.store.Kind, "format": "sqlite", "reason": reason,
+				"downloadUrl": "/api/admin/database-backups/protection/download/" + f.Name})
+		}
+		ok(w, map[string]any{"backups": list, "limit": protectLimit, "spaceShort": false, "notice": nil})
+	})
+	a("GET /api/admin/db/export-preflight", func(w http.ResponseWriter, r *http.Request) {
+		ok(w, map[string]any{"passed": true, "items": []any{}})
+	})
+	a("POST /api/admin/db/export-preflight/handle", func(w http.ResponseWriter, r *http.Request) {
+		okMsg(w, "无需处理", map[string]any{"message": "无需处理", "preflight": map[string]any{"passed": true, "items": []any{}}})
+	})
+	a("GET /admin/db/backup", s.downloadCurrent("full"))
+	a("GET /admin/db/backup.gz", s.downloadCurrent("gz"))
+	a("GET /admin/db/backup-lite", s.downloadCurrent("lite"))
+}

@@ -1,0 +1,416 @@
+package server
+
+import (
+	"bytes"
+	"encoding/csv"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"nodelux/internal/panel/logs"
+)
+
+// SetLogs 接入运行日志存储（main 里创建）。
+func (s *Server) SetLogs(l *logs.Store) { s.logStore = l }
+
+// ---------- 审计日志 ----------
+
+// audit 记一条审计日志。r 可以为 nil（系统内部操作）。
+func (s *Server) audit(r *http.Request, eventType string, data map[string]any) {
+	if data == nil {
+		data = map[string]any{}
+	}
+	ip, ua := "", ""
+	if r != nil {
+		ip, ua = clientIP(r), r.UserAgent()
+		if mc := mcpCallerOf(r); mc != nil { // 远程 MCP 发起的操作：写明是哪个客户端
+			ip, ua = mc.IP, "remote-mcp"
+			data["via"], data["mcpClient"] = "mcp", mc.Name
+		}
+		if _, ok := data["username"]; !ok && s.currentSession(r) != nil {
+			data["username"] = "admin"
+		}
+	}
+	b, _ := json.Marshal(data)
+	_, err := s.store.DB.Exec(`INSERT INTO audit_logs(event_type,event_data,ip,user_agent,created_at) VALUES(?,?,?,?,?)`,
+		eventType, string(b), ip, truncate(ua, 300), time.Now().UnixMilli())
+	if err != nil {
+		s.log.Error("audit", "err", err)
+	}
+}
+
+func truncate(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
+}
+
+var auditGroups = map[string]func(string) bool{
+	"auth": func(t string) bool {
+		return regexp.MustCompile(`^(login_|logout|account_|2fa_|second_factor|send_login_path|password_|session_|passkey_|github_login)`).MatchString(t)
+	},
+	"security": func(t string) bool {
+		return regexp.MustCompile(`(_changed|_updated|_config|_deleted|_upserted|notification_|login_path|webhook|ssh_|access_|telegram_exec|database_|admin_logs|server_deleted|2fa_)`).MatchString(t)
+	},
+	"ai": func(t string) bool { return strings.HasPrefix(t, "ai_") || strings.Contains(t, "_ai_") || strings.HasPrefix(t, "tg_ai") },
+}
+
+func auditInGroup(group, t string) bool {
+	switch group {
+	case "", "all":
+		return true
+	case "important":
+		return t != "session_issued" && (auditGroups["auth"](t) || auditGroups["security"](t) || auditGroups["ai"](t))
+	}
+	if f := auditGroups[group]; f != nil {
+		return f(t)
+	}
+	return true
+}
+
+type auditRow struct {
+	ID        int64          `json:"id"`
+	EventType string         `json:"event_type"`
+	EventData map[string]any `json:"event_data"`
+	IP        string         `json:"ip_address"`
+	UA        string         `json:"user_agent"`
+	Timestamp int64          `json:"timestamp"`
+}
+
+func (s *Server) auditQuery(q map[string]string) []auditRow {
+	where, args := []string{"1=1"}, []any{}
+	if st, _ := strconv.ParseInt(q["startTime"], 10, 64); st > 0 {
+		where, args = append(where, "created_at>=?"), append(args, st)
+	}
+	if et := q["eventType"]; et != "" {
+		where, args = append(where, "event_type=?"), append(args, et)
+	}
+	if kw := strings.TrimSpace(q["keyword"]); kw != "" {
+		like := "%" + strings.NewReplacer("%", `\%`, "_", `\_`).Replace(kw) + "%"
+		where, args = append(where, `(event_type LIKE ? ESCAPE '\' OR event_data LIKE ? ESCAPE '\' OR ip LIKE ? ESCAPE '\')`), append(args, like, like, like)
+	}
+	rows, err := s.store.DB.Query(`SELECT id,event_type,event_data,ip,user_agent,created_at FROM audit_logs WHERE `+strings.Join(where, " AND ")+` ORDER BY created_at DESC, id DESC LIMIT 50000`, args...)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []auditRow
+	for rows.Next() {
+		var a auditRow
+		var d string
+		if rows.Scan(&a.ID, &a.EventType, &d, &a.IP, &a.UA, &a.Timestamp) == nil {
+			_ = json.Unmarshal([]byte(d), &a.EventData)
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func qmap(r *http.Request) map[string]string {
+	m := map[string]string{}
+	for k, v := range r.URL.Query() {
+		if len(v) > 0 {
+			m[k] = v[0]
+		}
+	}
+	return m
+}
+
+func (s *Server) auditRoutes(a func(string, http.HandlerFunc)) {
+	a("GET /api/admin/audit/logs", func(w http.ResponseWriter, r *http.Request) {
+		q := qmap(r)
+		all := s.auditQuery(q)
+		group := q["eventGroup"]
+		var list []auditRow
+		counts := map[string]int{}
+		for _, x := range all {
+			for _, g := range []string{"important", "ai", "auth", "security", "all"} {
+				if auditInGroup(g, x.EventType) {
+					counts[g]++
+				}
+			}
+			if auditInGroup(group, x.EventType) {
+				list = append(list, x)
+			}
+		}
+		page, _ := strconv.Atoi(q["page"])
+		size, _ := strconv.Atoi(q["pageSize"])
+		if page < 1 {
+			page = 1
+		}
+		if size < 1 || size > 100 {
+			size = 20
+		}
+		total := len(list)
+		from := min((page-1)*size, total)
+		to := min(from+size, total)
+		out := map[string]any{"success": true, "logs": nonNilAudit(list[from:to]),
+			"pagination": map[string]any{"page": page, "pageSize": size, "total": total, "totalPages": (total + size - 1) / size}}
+		if q["includeCounts"] == "1" {
+			out["groupCounts"] = counts
+		}
+		writeJSON(w, 200, out)
+	})
+	a("GET /api/admin/audit/export", func(w http.ResponseWriter, r *http.Request) {
+		q := qmap(r)
+		var list []auditRow
+		for _, x := range s.auditQuery(q) {
+			if auditInGroup(q["eventGroup"], x.EventType) {
+				list = append(list, x)
+			}
+		}
+		name := fmt.Sprintf("audit-logs-%s", time.Now().Format("20060102-150405"))
+		if q["format"] == "csv" {
+			var buf bytes.Buffer
+			buf.WriteString("\uFEFF")
+			cw := csv.NewWriter(&buf)
+			_ = cw.Write([]string{"时间", "事件", "IP", "User-Agent", "详情"})
+			for _, x := range list {
+				d, _ := json.Marshal(x.EventData)
+				_ = cw.Write([]string{time.UnixMilli(x.Timestamp).In(cst).Format("2006-01-02 15:04:05"), x.EventType, x.IP, x.UA, csvSafe(string(d))})
+			}
+			cw.Flush()
+			w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+			w.Header().Set("Content-Disposition", `attachment; filename="`+name+`.csv"`)
+			_, _ = w.Write(buf.Bytes())
+		} else {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.Header().Set("Content-Disposition", `attachment; filename="`+name+`.json"`)
+			_ = json.NewEncoder(w).Encode(nonNilAudit(list))
+		}
+		s.audit(r, "admin_logs_exported", map[string]any{"file": "audit", "format": q["format"]})
+	})
+}
+
+// csvSafe 防止表格软件把内容当公式执行。
+func csvSafe(v string) string {
+	if v != "" && strings.ContainsRune("=+-@\t\r", rune(v[0])) {
+		return "'" + v
+	}
+	return v
+}
+
+func nonNilAudit(a []auditRow) []auditRow {
+	if a == nil {
+		return []auditRow{}
+	}
+	return a
+}
+
+// ---------- 运行日志 ----------
+
+var nodeRe = regexp.MustCompile(`\bsid=([a-z0-9]{6,16})\b`)
+var numRe = regexp.MustCompile(`\d+(\.\d+)?`)
+
+func (s *Server) logEntries(r *http.Request) ([]logs.Entry, int) {
+	hours, _ := strconv.Atoi(r.URL.Query().Get("hours"))
+	if hours <= 0 || hours > 720 {
+		hours = 24
+	}
+	if s.logStore == nil {
+		return nil, hours
+	}
+	return s.logStore.Since(time.Now().Add(-time.Duration(hours) * time.Hour).UnixMilli()), hours
+}
+
+func (s *Server) logRoutes(a func(string, http.HandlerFunc)) {
+	const base = "/api/admin/v1/logs"
+	a("GET "+base+"/stats", func(w http.ResponseWriter, r *http.Request) {
+		if s.logStore == nil {
+			fail(w, 503, "UNAVAILABLE", "日志未启用")
+			return
+		}
+		files, total := s.logStore.Files()
+		if files == nil {
+			files = []logs.File{}
+		}
+		ok(w, map[string]any{"files": files, "totalSize": total, "fileOutput": map[string]any{"mode": s.logStore.Mode()},
+			"lifecycle": map[string]any{"thresholds": logs.Thresholds(), "retentionDays": logs.Retention, "maxFileSize": logs.MaxFileSize()}})
+	})
+	a("GET "+base+"/problems", func(w http.ResponseWriter, r *http.Request) {
+		ents, hours := s.logEntries(r)
+		src, kw := r.URL.Query().Get("source"), strings.ToLower(r.URL.Query().Get("q"))
+		now := time.Now().UnixMilli()
+		from := now - int64(hours)*3600*1000
+		const nb = 24
+		groups := map[string]map[string]any{}
+		names := s.serverNames()
+		for _, e := range ents {
+			if e.Level != "ERROR" && e.Level != "WARN" || (src != "" && e.Source != src) {
+				continue
+			}
+			if kw != "" && !strings.Contains(strings.ToLower(e.Message), kw) {
+				continue
+			}
+			title := strings.SplitN(e.Message, " ", 2)[0]
+			if msg, ok := e.Attrs["err"]; ok {
+				title += "：" + numRe.ReplaceAllString(fmt.Sprint(msg), "N")
+			}
+			key := e.Level + "|" + e.Source + "|" + title
+			g := groups[key]
+			if g == nil {
+				g = map[string]any{"key": fmt.Sprintf("%x", hashStr(key)), "title": title, "level": e.Level, "source": e.Source, "count": 0,
+					"firstAt": e.Timestamp, "lastAt": e.Timestamp, "nodes": []map[string]any{}, "samples": []map[string]any{}, "buckets": make([]int, nb)}
+				groups[key] = g
+			}
+			g["count"] = g["count"].(int) + 1
+			g["lastAt"] = e.Timestamp
+			if smp := g["samples"].([]map[string]any); len(smp) < 5 {
+				g["samples"] = append(smp, map[string]any{"timestamp": e.Timestamp, "message": e.Message})
+			}
+			if m := nodeRe.FindStringSubmatch(e.Message); m != nil {
+				ns := g["nodes"].([]map[string]any)
+				seen := false
+				for _, n := range ns {
+					seen = seen || n["sid"] == m[1]
+				}
+				if !seen && len(ns) < 20 {
+					g["nodes"] = append(ns, map[string]any{"sid": m[1], "name": firstNonEmpty(names[m[1]], m[1])})
+				}
+			}
+			if i := int((e.Timestamp - from) * nb / max(1, now-from)); i >= 0 && i < nb {
+				g["buckets"].([]int)[i]++
+			}
+		}
+		list := []map[string]any{}
+		live := 0
+		for _, g := range groups {
+			g["live"] = now-g["lastAt"].(int64) < 15*60*1000
+			if g["live"].(bool) {
+				live++
+			}
+			list = append(list, g)
+		}
+		sort.Slice(list, func(i, j int) bool { return list[i]["lastAt"].(int64) > list[j]["lastAt"].(int64) })
+		ok(w, map[string]any{"groups": list, "truncated": false, "liveCount": live})
+	})
+	a("GET "+base+"/entries", func(w http.ResponseWriter, r *http.Request) {
+		ents, _ := s.logEntries(r)
+		q := r.URL.Query()
+		levels := strings.Split(firstNonEmpty(q.Get("levels"), "ERROR,WARN,INFO"), ",")
+		limit, _ := strconv.Atoi(q.Get("limit"))
+		if limit <= 0 || limit > 5000 {
+			limit = 1000
+		}
+		kw, src := strings.ToLower(q.Get("q")), q.Get("source")
+		items := []logs.Entry{}
+		matched := 0
+		for i := len(ents) - 1; i >= 0; i-- {
+			e := ents[i]
+			if !contains(levels, e.Level) || (src != "" && e.Source != src) || (kw != "" && !strings.Contains(strings.ToLower(e.Message), kw)) {
+				continue
+			}
+			matched++
+			if len(items) < limit {
+				items = append(items, e)
+			}
+		}
+		ok(w, map[string]any{"items": items, "matched": matched, "truncated": matched > limit})
+	})
+	a("POST "+base+"/file-content", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			FilePath string `json:"filePath"`
+			Limit    int    `json:"limit"`
+		}
+		_ = readJSON(r, &req)
+		p, okP := s.logStore.SafePath(req.FilePath)
+		if !okP {
+			fail(w, 404, "NOT_FOUND", "日志文件不存在")
+			return
+		}
+		if req.Limit <= 0 || req.Limit > 2000 {
+			req.Limit = 300
+		}
+		out := []any{}
+		for _, ln := range logs.Tail(p, req.Limit) {
+			var e logs.Entry
+			if json.Unmarshal([]byte(ln), &e) == nil {
+				out = append(out, e)
+			} else {
+				out = append(out, map[string]any{"message": ln, "level": "INFO"})
+			}
+		}
+		ok(w, out)
+	})
+	a("GET "+base+"/files/download", func(w http.ResponseWriter, r *http.Request) {
+		p, okP := s.logStore.SafePath(r.URL.Query().Get("name"))
+		if !okP {
+			fail(w, 404, "NOT_FOUND", "日志文件不存在")
+			return
+		}
+		s.audit(r, "admin_logs_exported", map[string]any{"file": filepath.Base(p)})
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="`+filepath.Base(p)+`"`)
+		http.ServeFile(w, r, p)
+	})
+	a("GET "+base+"/support-bundle", func(w http.ResponseWriter, r *http.Request) {
+		ents, hours := s.logEntries(r)
+		var b strings.Builder
+		fmt.Fprintf(&b, "Nodelux 排障信息\n版本：%s\n生成时间：%s\n范围：最近 %d 小时（只含警告和错误）\n\n", AppVersion, time.Now().In(cst).Format("2006-01-02 15:04:05"), hours)
+		for _, e := range ents {
+			if e.Level == "ERROR" || e.Level == "WARN" {
+				fmt.Fprintf(&b, "%s [%s] %s %s\n", time.UnixMilli(e.Timestamp).In(cst).Format("01-02 15:04:05"), e.Level, e.Source, redactSecrets(e.Message))
+			}
+		}
+		s.audit(r, "admin_logs_exported", map[string]any{"file": "support-bundle"})
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="nodelux-support.txt"`)
+		_, _ = w.Write([]byte(b.String()))
+	})
+	a("POST "+base+"/actions/rotate", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			FilePath string `json:"filePath"`
+		}
+		_ = readJSON(r, &req)
+		if !s.logStore.Rotate(req.FilePath) {
+			fail(w, 400, "INVALID_FILE", "只能轮转当前正在写入的日志文件")
+			return
+		}
+		s.audit(r, "admin_logs_changed", map[string]any{"action": "rotate", "file": filepath.Base(req.FilePath)})
+		okMsg(w, "已轮转", nil)
+	})
+	a("POST "+base+"/actions/clean", func(w http.ResponseWriter, r *http.Request) {
+		s.logStore.Clean()
+		s.audit(r, "admin_logs_changed", map[string]any{"action": "clean"})
+		okMsg(w, "日志已清空", nil)
+	})
+}
+
+var secretRe = regexp.MustCompile(`(?i)(token|key|secret|password|pass)=\S+`)
+
+func redactSecrets(s string) string { return secretRe.ReplaceAllString(s, "$1=***") }
+
+func (s *Server) serverNames() map[string]string {
+	m := map[string]string{}
+	if vs, err := s.store.Servers(); err == nil {
+		for _, v := range vs {
+			m[v.SID] = v.Name
+		}
+	}
+	return m
+}
+
+func hashStr(s string) uint32 {
+	h := uint32(2166136261)
+	for i := 0; i < len(s); i++ {
+		h = (h ^ uint32(s[i])) * 16777619
+	}
+	return h
+}
+
+var _ = os.Stat
+
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}

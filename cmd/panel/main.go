@@ -1,0 +1,257 @@
+// nodelux-panel 主控程序。
+//
+//	nodelux-panel serve        启动面板（默认）
+//	nodelux-panel login        生成首次登录码（30 分钟有效）
+//	nodelux-panel reset-admin  清空管理员密码与两步验证，回到首次登录
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"nodelux/internal/panel/logs"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime/debug"
+	"strings"
+	"syscall"
+	"time"
+	_ "time/tzdata" // 精简镜像里没有时区库，编进程序（TZ=Asia/Shanghai 才生效）
+
+	"nodelux/internal/panel/geo"
+	"nodelux/internal/panel/hub"
+	"nodelux/internal/panel/metrics"
+	"nodelux/internal/panel/nq"
+	"nodelux/internal/panel/server"
+	"nodelux/internal/panel/store"
+)
+
+func env(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return def
+}
+
+// defaultDataDir 默认用程序所在目录下的 data（跟随软链接找到真实位置），
+// 这样在任何目录执行 nodelux-panel login 都读写同一个数据库。
+func defaultDataDir() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return "./data"
+	}
+	if real, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = real
+	}
+	return filepath.Join(filepath.Dir(exe), "data")
+}
+
+func main() {
+	cmd := "serve"
+	args := os.Args[1:]
+	if len(args) > 0 && args[0] != "" && args[0][0] != '-' {
+		cmd, args = args[0], args[1:]
+	}
+	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
+	listen := fs.String("listen", env("NODELUX_LISTEN", ":8080"), "监听地址")
+	dataDir := fs.String("data", env("NODELUX_DATA", defaultDataDir()), "数据目录")
+	_ = fs.Parse(args)
+
+	logStore := logs.New(*dataDir)
+	log := slog.New(logs.NewHandler(slog.NewTextHandler(os.Stdout, nil), logStore))
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(96 << 20) // 软上限 96MB：小内存机器上更积极回收
+	}
+	// 后台"恢复数据库"后会重启进程，在打开数据库前换上新库
+	var rollback func() error
+	if cmd == "serve" {
+		rid, rb, rerr := server.ApplyPendingRestore(*dataDir)
+		if rerr != nil {
+			log.Error("数据库恢复失败，继续使用原数据库", "err", rerr, "source", "system")
+		} else if rid != "" {
+			log.Info("已换上恢复的数据库", "restoreId", rid, "source", "system")
+		}
+		rollback = rb
+		if berr := server.BackupBeforeUpgrade(*dataDir, log); berr != nil {
+			fmt.Fprintln(os.Stderr, "升级前的数据库备份没有完成，面板没有启动，数据没有改动（常见原因是硬盘空间不够）:", berr)
+			os.Exit(1)
+		}
+	}
+	st, err := store.Open(*dataDir)
+	if err != nil && rollback != nil {
+		log.Error("恢复的数据库无法打开，换回原数据库", "err", err, "source", "system")
+		if rerr := rollback(); rerr == nil {
+			st, err = store.Open(*dataDir)
+		}
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "打开数据库失败:", err)
+		os.Exit(1)
+	}
+	if cmd == "serve" {
+		if merr := server.MarkAppVersion(st); merr != nil {
+			log.Warn("记录面板版本失败", "err", merr, "source", "system")
+		}
+	}
+	if cmd == "serve" && st.IsPG() {
+		if rid, rerr := server.ApplyPendingRestorePG(st); rerr != nil {
+			log.Error("数据库恢复失败，继续使用原数据库", "err", rerr, "source", "system")
+		} else if rid != "" {
+			log.Info("已把备份导入 PostgreSQL", "restoreId", rid, "source", "system")
+		}
+	}
+
+	switch cmd {
+	case "login":
+		code, err := server.NewFirstLoginCode(st)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "生成登录码失败:", err)
+			os.Exit(1)
+		}
+		fmt.Printf("首次登录码：%s（30 分钟内有效）\n打开 /login 输入登录码，然后设置管理员密码。\n", code)
+		return
+	case "reset-admin":
+		if err := server.ResetAdmin(st); err != nil {
+			fmt.Fprintln(os.Stderr, "重置失败:", err)
+			os.Exit(1)
+		}
+		fmt.Println("已清空管理员密码和两步验证。执行 nlx login 获取登录码重新登录。")
+		return
+	case "demo-seed":
+		// 演示站模拟节点：建 / 更新 15 台演示节点，把模拟上报清单（含通信密钥）打到标准输出。
+		// nodelux-panel demo-seed --data <目录> [replace] > sim.json；带 replace 会删掉其余节点。
+		nodes, err := server.DemoSeed(st, fs.Arg(0) == "replace")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "生成演示节点失败:", err)
+			os.Exit(1)
+		}
+		b, _ := json.MarshalIndent(nodes, "", "  ")
+		fmt.Println(string(b))
+		fmt.Fprintf(os.Stderr, "已生成 %d 台演示节点\n", len(nodes))
+		return
+	case "rescue":
+		// nodelux-panel rescue status | set-password | login-path-off | disable-2fa（救援脚本调用）
+		switch fs.Arg(0) {
+		case "status":
+			fmt.Print(server.RescueStatus(st))
+		case "set-password":
+			// 新密码从标准输入读第一行（空行 = 生成临时密码）
+			in, _ := bufio.NewReader(io.LimitReader(os.Stdin, 4096)).ReadString('\n')
+			in = strings.TrimRight(in, "\r\n")
+			pw, err := server.RescueSetPassword(st, in)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "重置失败:", err)
+				os.Exit(1)
+			}
+			if in == "" {
+				fmt.Printf("已重置管理员密码，临时密码：%s（登录后须修改），密码登录已启用\n", pw)
+			} else {
+				fmt.Println("已重置管理员密码，密码登录已启用")
+			}
+		case "login-path-off":
+			if err := server.RescueLoginPathOff(st); err != nil {
+				fmt.Fprintln(os.Stderr, "恢复失败:", err)
+				os.Exit(1)
+			}
+			fmt.Println("已关闭随机入口，登录地址恢复为 /login，密码登录已启用")
+		case "disable-2fa":
+			if err := server.RescueDisable2FA(st); err != nil {
+				fmt.Fprintln(os.Stderr, "关闭失败:", err)
+				os.Exit(1)
+			}
+			fmt.Println("已关闭全部两步验证，清空已记住的浏览器，备用码全部作废")
+		default:
+			fmt.Fprintln(os.Stderr, "用法：nodelux-panel rescue status|set-password|login-path-off|disable-2fa")
+			os.Exit(2)
+		}
+		return
+	case "login-path":
+		// nodelux-panel login-path            查看当前登录入口
+		// nodelux-panel login-path random     开启并随机生成新入口
+		// nodelux-panel login-path off        关闭动态入口（恢复 /login）
+		sub := fs.Arg(0)
+		switch sub {
+		case "random", "on":
+			e, err := server.SetLoginEntry(st, true, "")
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "设置失败:", err)
+				os.Exit(1)
+			}
+			fmt.Println("已开启动态登录入口：", e.Path)
+		case "off":
+			if _, err := server.SetLoginEntry(st, false, ""); err != nil {
+				fmt.Fprintln(os.Stderr, "设置失败:", err)
+				os.Exit(1)
+			}
+			fmt.Println("已关闭动态登录入口，登录地址恢复为 /login")
+		case "":
+			if e := server.GetLoginEntry(st); e.Enabled && e.Path != "" {
+				fmt.Println("当前登录入口：", e.Path)
+			} else {
+				fmt.Println("未开启动态登录入口，登录地址为 /login")
+			}
+		default:
+			fmt.Fprintln(os.Stderr, "用法：nodelux-panel login-path [random|off]")
+			os.Exit(2)
+		}
+		return
+	case "serve":
+	default:
+		fmt.Fprintln(os.Stderr, "未知命令:", cmd, "（可用：serve / login / login-path / reset-admin / rescue）")
+		os.Exit(2)
+	}
+
+	h := hub.New()
+	g := geo.New(*dataDir, log)
+	rec, err := metrics.New(st.DB, log)
+	if err != nil {
+		log.Error("metrics", "err", err)
+		os.Exit(1)
+	}
+	eng, err := nq.New(st.DB, log)
+	if err != nil {
+		log.Error("nq", "err", err)
+		os.Exit(1)
+	}
+	srv, err := server.New(server.Config{Listen: *listen, DataDir: *dataDir}, st, h, g, rec, eng, log)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "初始化失败:", err)
+		os.Exit(1)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go srv.RunPusher(ctx)
+	go srv.RunNotifier(ctx)
+	go srv.RunPassive(ctx)    // 被动模式节点：面板去连探针
+	go srv.RunStorage(ctx)
+	go srv.RunScheduler(ctx)
+	go srv.RunUnlockScheduler(ctx)
+	go srv.RunMTRScheduler(ctx)
+	go srv.RunPlugins(ctx) // 第三方插件：每个插件一个 Node 进程
+	srv.SetLogs(logStore)
+	go logStore.Run(ctx.Done())
+	go g.Run(ctx.Done())
+	go rec.Run(ctx.Done())
+	go eng.Run(ctx.Done())
+
+	hs := &http.Server{Addr: *listen, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 << 10}
+	go func() {
+		<-ctx.Done()
+		sc, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = hs.Shutdown(sc)
+	}()
+	log.Info("Nodelux panel started", "listen", *listen, "data", *dataDir, "version", server.AppVersion)
+	if err := hs.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Error("listen", "err", err)
+		os.Exit(1)
+	}
+}

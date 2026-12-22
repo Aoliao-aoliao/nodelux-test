@@ -1,0 +1,340 @@
+{
+ "v": 1,
+ "site": {
+  "name": "Nodelux",
+  "url": "/",
+  "logoUrl": "",
+  "iconUrl": "",
+  "version": "2.27.0"
+ },
+ "viewer": {
+  "admin": true,
+  "csrfToken": "06f05e4e767eab44cc4d2a7a3ca6180f2595ef8cb7ecd6b5247624ecda1c7a75",
+  "demoMode": true
+ },
+ "admin": {
+  "pages": [
+   "dashboard",
+   "scheduled-tasks",
+   "groups",
+   "merchants",
+   "file-management",
+   "ssh-scripts",
+   "log-management",
+   "audit",
+   "autodiscovery",
+   "plugins",
+   "plugin-page",
+   "analytics",
+   "billing-report",
+   "security-settings",
+   "personalization",
+   "notification",
+   "monitor",
+   "servers",
+   "settings"
+  ],
+  "menu": [
+   {
+    "id": "core",
+    "section": "核心管理",
+    "items": [
+     {
+      "id": "dashboard",
+      "path": "/admin/dashboard",
+      "icon": "layout-dashboard",
+      "text": "控制台",
+      "fixed": true,
+      "badge": null
+     },
+     {
+      "id": "servers",
+      "path": "/admin/servers",
+      "icon": "server",
+      "text": "服务器管理",
+      "fixed": false,
+      "badge": null,
+      "defaultChildId": "servers-list",
+      "children": [
+       {
+        "id": "servers-list",
+        "path": "/admin/servers#list",
+        "text": "服务器列表"
+       },
+       {
+        "id": "active-probes",
+        "path": "/admin/servers#active-probes",
+        "text": "主动模式节点"
+       },
+       {
+        "id": "groups",
+        "path": "/admin/groups",
+        "text": "分组管理"
+       },
+       {
+        "id": "merchants",
+        "path": "/admin/merchants",
+        "text": "商家管理"
+       },
+       {
+        "id": "autodiscovery",
+        "path": "/admin/autodiscovery",
+        "text": "自动发现"
+       }
+      ]
+     },
+     {
+      "id": "monitor",
+      "path": "/admin/monitor",
+      "icon": "activity",
+      "text": "网络监控",
+      "fixed": false,
+      "badge": null,
+      "defaultChildId": "monitor-targets",
+      "children": [
+       {
+        "id": "monitor-targets",
+        "path": "/admin/monitor#monitor-targets",
+        "text": "监控列表",
+        "activeHashes": [
+         "targets",
+         "monitor-list",
+         "list",
+         "monitor-route-detection",
+         "route-detection"
+        ]
+       },
+       {
+        "id": "monitor-nodes",
+        "path": "/admin/monitor#monitor-nodes",
+        "text": "节点视角",
+        "activeHashes": [
+         "nodes",
+         "monitor-streaming",
+         "streaming"
+        ]
+       },
+       {
+        "id": "monitor-settings",
+        "path": "/admin/monitor#monitor-settings",
+        "text": "监控设置",
+        "activeHashes": [
+         "settings"
+        ]
+       },
+       {
+        "id": "monitor-observability",
+        "path": "/admin/monitor#monitor-observability",
+        "text": "运行状态",
+        "activeHashes": [
+         "observability",
+         "status"
+        ]
+       }
+      ]
+     },
+     {
+      "id": "notification",
+      "path": "/admin/notification",
+      "icon": "bell",
+      "text": "通知管理",
+      "fixed": false,
+      "badge": null,
+      "defaultChildId": "notification-tasks",
+      "children": [
+       {
+        "id": "notification-tasks",
+        "path": "/admin/notification#tasks",
+        "text": "通知规则"
+       },
+       {
+        "id": "notification-inbound",
+        "path": "/admin/notification#inbound",
+        "text": "接收入口"
+       },
+       {
+        "id": "notification-events",
+        "path": "/admin/notification#events",
+        "text": "通知记录"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "system",
+    "section": "系统",
+    "items": [
+     {
+      "id": "settings-center",
+      "path": "/admin/settings",
+      "icon": "settings",
+      "text": "系统设置",
+      "fixed": true,
+      "badge": null,
+      "activePaths": [
+       "/admin/setting",
+       "/admin/advanced-settings",
+       "/admin/personalization",
+       "/admin/security-settings",
+       "/admin/access-control",
+       "/admin/stats-share-tokens",
+       "/admin/change-password"
+      ]
+     },
+     {
+      "id": "plugins",
+      "path": "/admin/plugins",
+      "icon": "extension",
+      "text": "插件",
+      "fixed": true,
+      "badge": "Beta"
+     }
+    ]
+   },
+   {
+    "id": "tools",
+    "section": "工具",
+    "items": [
+     {
+      "id": "scheduled-tasks",
+      "path": "/admin/scheduled-tasks",
+      "icon": "calendar-time",
+      "text": "定时任务",
+      "fixed": false,
+      "badge": null
+     },
+     {
+      "id": "file-management",
+      "path": "/admin/file-management",
+      "icon": "folder-open",
+      "text": "公开素材",
+      "fixed": false,
+      "badge": null
+     },
+     {
+      "id": "log-management",
+      "path": "/admin/log-management",
+      "icon": "file-text",
+      "text": "日志管理",
+      "fixed": false,
+      "badge": null
+     },
+     {
+      "id": "analytics",
+      "path": "/admin/analytics",
+      "icon": "chart-line",
+      "text": "高级分析",
+      "fixed": false,
+      "badge": null
+     },
+     {
+      "id": "billing-report",
+      "path": "/admin/billing-report",
+      "icon": "receipt",
+      "text": "账单报告",
+      "fixed": false,
+      "badge": null
+     },
+     {
+      "id": "ssh-scripts",
+      "path": "/admin/ssh_scripts",
+      "icon": "terminal",
+      "text": "SSH 脚本",
+      "fixed": false,
+      "badge": null
+     }
+    ]
+   }
+  ],
+  "bottomItems": [],
+  "currentMenuId": "servers",
+  "currentMenuContext": {
+   "id": "servers",
+   "path": "/admin/servers",
+   "icon": "server",
+   "text": "服务器管理",
+   "children": [
+    {
+     "id": "servers-list",
+     "path": "/admin/servers#list",
+     "text": "服务器列表"
+    },
+    {
+     "id": "active-probes",
+     "path": "/admin/servers#active-probes",
+     "text": "主动模式节点"
+    },
+    {
+     "id": "groups",
+     "path": "/admin/groups",
+     "text": "分组管理"
+    },
+    {
+     "id": "merchants",
+     "path": "/admin/merchants",
+     "text": "商家管理"
+    },
+    {
+     "id": "autodiscovery",
+     "path": "/admin/autodiscovery",
+     "text": "自动发现"
+    }
+   ],
+   "activeChild": {
+    "id": "servers-list",
+    "path": "/admin/servers#list",
+    "text": "服务器列表"
+   }
+  },
+  "websshEnabled": true
+ },
+ "plugins": {
+  "streaming-unlock": true,
+  "local-vault": false
+ },
+ "theme": {
+  "defaultMode": "dark",
+  "brandColor": "",
+  "surfaceColor": "",
+  "surfaceColorDark": "",
+  "darkAccentOverride": "",
+  "glass": {
+   "enabled": false,
+   "blur": 8,
+   "lightOpacity": 0.18,
+   "darkOpacity": 0.28,
+   "saturation": 100,
+   "dayAutoLift": true
+  },
+  "wallpaper": {
+   "enabled": true,
+   "url": "/bgsvg/day-arch.svg",
+   "dayUrl": "/bgsvg/day-arch.svg",
+   "nightUrl": "/bgsvg/night-arch.svg",
+   "device": {
+    "desktop": {
+     "dayUrl": "",
+     "nightUrl": ""
+    },
+    "mobile": {
+     "dayUrl": "",
+     "nightUrl": ""
+    }
+   },
+   "sourceMode": "static",
+   "brightness": 75,
+   "fixed": true,
+   "size": "cover",
+   "blur": {
+    "enabled": false,
+    "amount": 5
+   },
+   "dominantColor": ""
+  },
+  "pageTransitions": true,
+  "customCss": null,
+  "publicCustomCssAvailable": false,
+  "publicCustomCssEnabled": false
+ }
+}

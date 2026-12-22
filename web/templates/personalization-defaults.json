@@ -1,0 +1,728 @@
+{
+ "settings": {
+  "wallpaper": {
+   "enabled": true,
+   "url": "/bgsvg/day-arch.svg",
+   "brightness": 75,
+   "fixed": true,
+   "size": "cover",
+   "repeat": "repeat",
+   "blur": {
+    "enabled": false,
+    "amount": 5
+   },
+   "dayUrl": "/bgsvg/day-arch.svg",
+   "nightUrl": "/bgsvg/night-arch.svg",
+   "device": {
+    "desktop": {
+     "dayUrl": "",
+     "nightUrl": ""
+    },
+    "mobile": {
+     "dayUrl": "",
+     "nightUrl": ""
+    }
+   }
+  },
+  "theme": {
+   "defaultMode": "dark",
+   "pageTransitionsEnabled": true,
+   "enforceDefault": false,
+   "policyVersion": 2
+  },
+  "viewSettings": {
+   "defaultView": "card",
+   "desktopView": "",
+   "mobileView": "",
+   "listStyle": "framed"
+  },
+  "branding": {
+   "logo": "",
+   "brandColor": "",
+   "surfaceColor": "",
+   "surfaceColorDark": ""
+  },
+  "publicUserCustomCss": {
+   "enabled": false,
+   "css": ""
+  },
+  "glassmorphism": {
+   "enabled": false
+  },
+  "regionDisplay": {
+   "mapView": "3d",
+   "mapFlags": true,
+   "mapSpeed": true,
+   "mapArcs": true,
+   "hideMobileGlobe": true
+  },
+  "assetPreview": {
+   "enabled": false,
+   "guestVisible": false
+  },
+  "tagVisibility": {
+   "guestVisible": true
+  },
+  "speedUnit": "bits",
+  "homeFieldVisibility": {
+   "latency": true,
+   "packetLoss": true,
+   "expireTime": true,
+   "uptime": true,
+   "resourceValues": false
+  },
+  "footer": {
+   "version": 1,
+   "showFooter": true,
+   "showNodeluxLink": true,
+   "showGithub": true,
+   "showVersion": true,
+   "showCredits": true,
+   "customLinks": [],
+   "customText": "",
+   "referralCode": ""
+  },
+  "footerView": {
+   "showFooter": true,
+   "showNodeluxLink": true,
+   "nodeluxUrl": "https://www.cccw.xyz",
+   "showGithub": true,
+   "showVersion": true,
+   "showCredits": true,
+   "customLinks": [],
+   "customText": ""
+  },
+  "nodeDetail": {
+   "guestVisible": true
+  },
+  "nodesStatus": {
+   "enabled": true,
+   "offlineNodesLast": false
+  },
+  "networkStatus": {
+   "enabled": true
+  },
+  "homeShowcaseTheme": {
+   "enabled": false,
+   "settings": {
+    "background": {
+     "mode": "video",
+     "videoUrl": "/bgsvg/tron.mp4"
+    },
+    "glass": {
+     "blurPx": 8
+    },
+    "map": {
+     "globeTexture": "day",
+     "countryContrast": "balanced",
+     "useAccentForHealthyRegions": false
+    },
+    "appearance": {
+     "accentColor": "#ff2a3d",
+     "applyToGlobalDark": false
+    },
+    "panel": {
+     "redTint": true
+    }
+   }
+  },
+  "themeSettings": {
+   "version": 1,
+   "themes": {
+    "homeShowcase": {
+     "settings": {
+      "background": {
+       "mode": "video",
+       "videoUrl": "/bgsvg/tron.mp4"
+      },
+      "glass": {
+       "blurPx": 8
+      },
+      "map": {
+       "globeTexture": "day",
+       "countryContrast": "balanced",
+       "useAccentForHealthyRegions": false
+      },
+      "appearance": {
+       "accentColor": "#ff2a3d",
+       "applyToGlobalDark": false
+      },
+      "panel": {
+       "redTint": true
+      }
+     }
+    },
+    "orbit": {
+     "enabled": false,
+     "settings": {
+      "globe": {
+       "material": "glass"
+      },
+      "appearance": {
+       "accentColor": "#ff2a3d"
+      }
+     }
+    }
+   }
+  },
+  "navigation": {
+   "scrollBehavior": "fixed",
+   "public": {
+    "order": [
+     "network-quality",
+     "service-status",
+     "showcase"
+    ],
+    "items": {
+     "network-quality": "all",
+     "service-status": "hidden",
+     "showcase": "all"
+    },
+    "links": []
+   },
+   "node": {
+    "order": [
+     "ip-info",
+     "network-quality",
+     "mtr-monitor"
+    ],
+    "items": {
+     "ip-info": "all",
+     "network-quality": "all",
+     "mtr-monitor": "admin"
+    },
+    "toolOrder": [
+     "terminal",
+     "manual-diagnosis"
+    ],
+    "tools": {
+     "terminal": true,
+     "manual-diagnosis": true
+    }
+   },
+   "admin": {
+    "hidden": [],
+    "shown": [],
+    "order": {
+     "core": [
+      "servers",
+      "monitor",
+      "notification"
+     ],
+     "servers": [
+      "servers-list",
+      "active-probes",
+      "groups",
+      "merchants",
+      "autodiscovery"
+     ],
+     "monitor": [
+      "monitor-targets",
+      "monitor-nodes",
+      "monitor-settings",
+      "monitor-observability"
+     ],
+     "notification": [
+      "notification-tasks",
+      "notification-inbound",
+      "notification-events"
+     ],
+     "system": [],
+     "tools": [
+      "scheduled-tasks",
+      "file-management",
+      "log-management",
+      "analytics",
+      "billing-report",
+      "ssh-scripts"
+     ]
+    }
+   }
+  }
+ },
+ "navigationModel": {
+  "public": [
+   {
+    "id": "network-quality",
+    "label": "网络质量"
+   },
+   {
+    "id": "service-status",
+    "label": "服务状态"
+   },
+   {
+    "id": "showcase",
+    "label": "大屏"
+   }
+  ],
+  "node": [
+   {
+    "id": "ip-info",
+    "label": "IP 信息"
+   },
+   {
+    "id": "network-quality",
+    "label": "网络质量"
+   },
+   {
+    "id": "mtr-monitor",
+    "label": "路由监控"
+   }
+  ],
+  "tools": [
+   {
+    "id": "terminal",
+    "label": "终端"
+   },
+   {
+    "id": "manual-diagnosis",
+    "label": "手动诊断"
+   }
+  ],
+  "admin": [
+   {
+    "id": "core",
+    "section": "核心管理",
+    "items": [
+     {
+      "id": "dashboard",
+      "text": "控制台",
+      "fixed": true,
+      "defaultHidden": false,
+      "plugin": null,
+      "pluginName": null,
+      "location": "核心管理",
+      "feature": null
+     },
+     {
+      "id": "servers",
+      "text": "服务器管理",
+      "fixed": false,
+      "defaultHidden": false,
+      "plugin": null,
+      "pluginName": null,
+      "location": "核心管理",
+      "feature": null,
+      "children": [
+       {
+        "id": "servers-list",
+        "text": "服务器列表",
+        "fixed": false,
+        "defaultHidden": false,
+        "plugin": null,
+        "pluginName": null,
+        "location": "核心管理 › 服务器管理",
+        "feature": null
+       },
+       {
+        "id": "active-probes",
+        "text": "主动模式节点",
+        "fixed": false,
+        "defaultHidden": false,
+        "plugin": null,
+        "pluginName": null,
+        "location": "核心管理 › 服务器管理",
+        "feature": null
+       },
+       {
+        "id": "groups",
+        "text": "分组管理",
+        "fixed": false,
+        "defaultHidden": false,
+        "plugin": null,
+        "pluginName": null,
+        "location": "核心管理 › 服务器管理",
+        "feature": null
+       },
+       {
+        "id": "merchants",
+        "text": "商家管理",
+        "fixed": false,
+        "defaultHidden": false,
+        "plugin": null,
+        "pluginName": null,
+        "location": "核心管理 › 服务器管理",
+        "feature": null
+       },
+       {
+        "id": "autodiscovery",
+        "text": "自动发现",
+        "fixed": false,
+        "defaultHidden": false,
+        "plugin": null,
+        "pluginName": null,
+        "location": "核心管理 › 服务器管理",
+        "feature": null
+       }
+      ]
+     },
+     {
+      "id": "monitor",
+      "text": "网络监控",
+      "fixed": false,
+      "defaultHidden": false,
+      "plugin": null,
+      "pluginName": null,
+      "location": "核心管理",
+      "feature": null,
+      "children": [
+       {
+        "id": "monitor-targets",
+        "text": "监控列表",
+        "fixed": false,
+        "defaultHidden": false,
+        "plugin": null,
+        "pluginName": null,
+        "location": "核心管理 › 网络监控",
+        "feature": null
+       },
+       {
+        "id": "monitor-nodes",
+        "text": "节点视角",
+        "fixed": false,
+        "defaultHidden": false,
+        "plugin": null,
+        "pluginName": null,
+        "location": "核心管理 › 网络监控",
+        "feature": null
+       },
+       {
+        "id": "monitor-settings",
+        "text": "监控设置",
+        "fixed": false,
+        "defaultHidden": false,
+        "plugin": null,
+        "pluginName": null,
+        "location": "核心管理 › 网络监控",
+        "feature": null
+       },
+       {
+        "id": "monitor-observability",
+        "text": "运行状态",
+        "fixed": false,
+        "defaultHidden": false,
+        "plugin": null,
+        "pluginName": null,
+        "location": "核心管理 › 网络监控",
+        "feature": null
+       }
+      ]
+     },
+     {
+      "id": "notification",
+      "text": "通知管理",
+      "fixed": false,
+      "defaultHidden": false,
+      "plugin": null,
+      "pluginName": null,
+      "location": "核心管理",
+      "feature": null,
+      "children": [
+       {
+        "id": "notification-tasks",
+        "text": "通知规则",
+        "fixed": false,
+        "defaultHidden": false,
+        "plugin": null,
+        "pluginName": null,
+        "location": "核心管理 › 通知管理",
+        "feature": null
+       },
+       {
+        "id": "notification-inbound",
+        "text": "接收入口",
+        "fixed": false,
+        "defaultHidden": false,
+        "plugin": null,
+        "pluginName": null,
+        "location": "核心管理 › 通知管理",
+        "feature": null
+       },
+       {
+        "id": "notification-events",
+        "text": "通知记录",
+        "fixed": false,
+        "defaultHidden": false,
+        "plugin": null,
+        "pluginName": null,
+        "location": "核心管理 › 通知管理",
+        "feature": null
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "system",
+    "section": "系统",
+    "items": [
+     {
+      "id": "settings-center",
+      "text": "系统设置",
+      "fixed": true,
+      "defaultHidden": false,
+      "plugin": null,
+      "pluginName": null,
+      "location": "系统",
+      "feature": null
+     },
+     {
+      "id": "plugins",
+      "text": "插件",
+      "fixed": true,
+      "defaultHidden": false,
+      "plugin": null,
+      "pluginName": null,
+      "location": "系统",
+      "feature": null
+     }
+    ]
+   },
+   {
+    "id": "tools",
+    "section": "工具",
+    "items": [
+     {
+      "id": "scheduled-tasks",
+      "text": "定时任务",
+      "fixed": false,
+      "defaultHidden": false,
+      "plugin": null,
+      "pluginName": null,
+      "location": "工具",
+      "feature": null
+     },
+     {
+      "id": "file-management",
+      "text": "公开素材",
+      "fixed": false,
+      "defaultHidden": false,
+      "plugin": null,
+      "pluginName": null,
+      "location": "工具",
+      "feature": null
+     },
+     {
+      "id": "log-management",
+      "text": "日志管理",
+      "fixed": false,
+      "defaultHidden": false,
+      "plugin": null,
+      "pluginName": null,
+      "location": "工具",
+      "feature": null
+     },
+     {
+      "id": "analytics",
+      "text": "高级分析",
+      "fixed": false,
+      "defaultHidden": false,
+      "plugin": null,
+      "pluginName": null,
+      "location": "工具",
+      "feature": null
+     },
+     {
+      "id": "billing-report",
+      "text": "账单报告",
+      "fixed": false,
+      "defaultHidden": false,
+      "plugin": null,
+      "pluginName": null,
+      "location": "工具",
+      "feature": null
+     },
+     {
+      "id": "ssh-scripts",
+      "text": "SSH 脚本",
+      "fixed": false,
+      "defaultHidden": false,
+      "plugin": null,
+      "pluginName": null,
+      "location": "工具",
+      "feature": "webssh"
+     }
+    ]
+   }
+  ],
+  "showcase": {
+   "enabled": false,
+   "label": null
+  },
+  "websshEnabled": true,
+  "linkIcons": [
+   "link",
+   "world",
+   "server",
+   "users",
+   "info",
+   "alert",
+   "warning",
+   "check",
+   "x",
+   "trash",
+   "refresh",
+   "clock",
+   "login",
+   "inbox",
+   "copy",
+   "settings",
+   "plus",
+   "activity",
+   "mapPin",
+   "deviceDesktop",
+   "lock",
+   "key",
+   "shieldCheck",
+   "shieldOff",
+   "creditCard",
+   "brandGithub",
+   "heart",
+   "certificate",
+   "mail",
+   "phone"
+  ]
+ },
+ "footerIconKeys": [
+  "link",
+  "world",
+  "server",
+  "users",
+  "info",
+  "alert",
+  "warning",
+  "check",
+  "x",
+  "trash",
+  "refresh",
+  "clock",
+  "login",
+  "inbox",
+  "copy",
+  "settings",
+  "plus",
+  "activity",
+  "mapPin",
+  "deviceDesktop",
+  "lock",
+  "key",
+  "shieldCheck",
+  "shieldOff",
+  "creditCard",
+  "brandGithub",
+  "heart",
+  "certificate",
+  "mail",
+  "phone"
+ ],
+ "homeSortOptions": [
+  {
+   "type": "default",
+   "label": "默认排序",
+   "flat": "默认",
+   "direction": "desc"
+  },
+  {
+   "type": "name",
+   "label": "名称",
+   "flat": "名称",
+   "direction": "asc"
+  },
+  {
+   "type": "total-traffic",
+   "label": "开机以来流量",
+   "flat": "开机以来",
+   "direction": "desc"
+  },
+  {
+   "type": "expiration",
+   "label": "到期时间",
+   "flat": "到期",
+   "direction": "asc"
+  },
+  {
+   "type": "uptime",
+   "label": "在线时间",
+   "flat": "在线",
+   "direction": "desc"
+  },
+  {
+   "type": "latency",
+   "label": "延迟",
+   "flat": "延迟",
+   "direction": "desc"
+  },
+  {
+   "type": "packet-loss",
+   "label": "丢包率",
+   "flat": "丢包",
+   "direction": "desc"
+  },
+  {
+   "type": "cpu",
+   "label": "CPU使用率",
+   "flat": "CPU",
+   "direction": "desc"
+  },
+  {
+   "type": "memory",
+   "label": "内存使用率",
+   "flat": "内存",
+   "direction": "desc"
+  },
+  {
+   "type": "disk-usage",
+   "label": "硬盘使用率",
+   "flat": "硬盘",
+   "direction": "desc"
+  },
+  {
+   "type": "download",
+   "label": "下载速度",
+   "flat": "下载",
+   "direction": "desc"
+  },
+  {
+   "type": "upload",
+   "label": "上传速度",
+   "flat": "上传",
+   "direction": "desc"
+  },
+  {
+   "type": "remaining-traffic",
+   "label": "剩余流量",
+   "flat": "剩余",
+   "direction": "asc"
+  },
+  {
+   "type": "today-traffic",
+   "label": "今日流量",
+   "flat": "今日",
+   "direction": "desc"
+  }
+ ],
+ "homeShowcaseAccentPresets": [
+  {
+   "color": "#ff2a3d",
+   "label": "信号红"
+  },
+  {
+   "color": "#2f80ff",
+   "label": "赛博蓝"
+  },
+  {
+   "color": "#00d6c9",
+   "label": "荧光青"
+  },
+  {
+   "color": "#8b5cf6",
+   "label": "电光紫"
+  },
+  {
+   "color": "#ff8a00",
+   "label": "警戒橙"
+  }
+ ],
+ "homePreviewClosed": false,
+ "activeFrontendTheme": null
+}

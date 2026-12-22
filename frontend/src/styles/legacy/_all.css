@@ -1,0 +1,23 @@
+/* 前台样式，之后逐步改成 Tailwind 写法 */
+@import "./ThemeMenu.css";
+@import "./index.css";
+@import "./controls.css";
+@import "./HomePage.css";
+@import "./IPProfile.css";
+@import "./LoginPage.css";
+@import "./ManualDiagnosis.css";
+@import "./MtrMonitor.css";
+@import "./NetworkQualityPage-BL.css";
+@import "./NetworkQualityPanel.css";
+@import "./Panel.css";
+@import "./PassphrasePage-CdU.css";
+@import "./ProcessDiagnostics.css";
+@import "./RouteKit.css";
+@import "./SftpPanel-BH.css";
+@import "./StatPage.css";
+@import "./State.css";
+@import "./TagEditor-RFME.css";
+@import "./TerminalPanel.css";
+@import "./index-CpDkJw.css";
+@import "./stat-diagnosis-common.css";
+@import "./use-tooltips.css";

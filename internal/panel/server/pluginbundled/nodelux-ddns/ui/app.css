@@ -1,0 +1,17 @@
+/* 域名解析（DDNS）插件页面私有样式：只放布局，颜色与表面全部来自设计套件（kit.css）的 token 类 */
+.ddns-name { font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px; }
+.ddns-table td { vertical-align: top; }
+.ddns-actions { white-space: nowrap; }
+
+/* 窄屏：表格改成一行一卡，单元格前面带列名 */
+@media (max-width: 720px) {
+  .ddns-table thead { display: none; }
+  .ddns-table, .ddns-table tbody, .ddns-table tr, .ddns-table td { display: block; width: 100%; }
+  .ddns-table tr { border-bottom: 1px solid var(--border-color); padding: 8px 0; }
+  .ddns-table td { border-bottom: 0; padding: 4px 12px; display: flex; justify-content: space-between; gap: 12px; }
+  .ddns-table td[data-label]:not([data-label=""])::before { content: attr(data-label); color: var(--secondary-text-color); font-size: 12px; flex-shrink: 0; }
+  .ddns-table td > * { text-align: right; }
+  .ddns-table td .ds-stack-tight { align-items: flex-end; }
+  .ddns-actions .ds-row { justify-content: flex-end; flex-wrap: wrap; }
+  .ddns-name { max-width: 180px; }
+}

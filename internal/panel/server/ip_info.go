@@ -1,0 +1,258 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+)
+
+// IP 信息：节点公网 IP 的归属地、ASN、机房判断。数据来自 ipwho.is（免费、无需密钥），
+// 结果缓存在 nq_kv（ipinfo.<sid>），24 小时内复用；管理员可"立即查询"强制刷新。
+
+type ipInfoCache struct {
+	Data    map[string]any   `json:"data"`
+	History []map[string]any `json:"history"`
+}
+
+var ipInfoMu sync.Mutex
+
+var hostingWords = []string{"cloud", "host", "server", "data center", "datacenter", "idc", "vps", "amazon", "google", "microsoft",
+	"alibaba", "tencent", "huawei", "oracle", "digitalocean", "linode", "akamai", "vultr", "ovh", "hetzner", "contabo", "choopa",
+	"leaseweb", "cloudflare", "m247", "colo", "云", "数据"}
+
+func (s *Server) ipLookup(ctx context.Context, ip string) (map[string]any, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", "https://ipwho.is/"+ip+"?lang=zh-CN", nil)
+	req.Header.Set("User-Agent", "Nodelux-Panel")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	var w struct {
+		Success       bool    `json:"success"`
+		Message       string  `json:"message"`
+		Continent     string  `json:"continent"`
+		ContinentCode string  `json:"continent_code"`
+		Country       string  `json:"country"`
+		CountryCode   string  `json:"country_code"`
+		Region        string  `json:"region"`
+		City          string  `json:"city"`
+		Lat           float64 `json:"latitude"`
+		Lon           float64 `json:"longitude"`
+		IsEU          bool    `json:"is_eu"`
+		Postal        string  `json:"postal"`
+		Calling       string  `json:"calling_code"`
+		Flag          struct {
+			Emoji string `json:"emoji"`
+		} `json:"flag"`
+		Conn struct {
+			ASN    int    `json:"asn"`
+			Org    string `json:"org"`
+			ISP    string `json:"isp"`
+			Domain string `json:"domain"`
+		} `json:"connection"`
+		TZ struct {
+			ID string `json:"id"`
+		} `json:"timezone"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&w); err != nil {
+		return nil, err
+	}
+	if !w.Success {
+		return nil, fmt.Errorf("查询失败: %s", w.Message)
+	}
+	org := w.Conn.ISP
+	if org == "" {
+		org = w.Conn.Org
+	}
+	low := strings.ToLower(org + " " + w.Conn.Org + " " + w.Conn.Domain)
+	hosting := false
+	for _, k := range hostingWords {
+		if strings.Contains(low, k) {
+			hosting = true
+			break
+		}
+	}
+	typ := "isp"
+	if hosting {
+		typ = "hosting"
+	}
+	cc := strings.ToUpper(w.CountryCode)
+	zh := countryZh[cc]
+	asn := map[string]any{"asn": w.Conn.ASN, "name": w.Conn.Org, "route": ip, "domain": w.Conn.Domain, "type": typ}
+	now := time.Now().UnixMilli()
+	evidence := []map[string]any{}
+	threat := map[string]any{"isDatacenter": hosting, "isHosting": hosting}
+	providers := []map[string]any{{"name": "ipwho.is", "success": true}}
+	if px, hs, err := ipAPIFlags(ctx, ip); err == nil {
+		threat["isProxy"], threat["isVpn"], threat["isTor"] = px, px, px
+		threat["isHosting"], threat["isDatacenter"] = hs || hosting, hs || hosting
+		hosting = hs || hosting
+		providers = append(providers, map[string]any{"name": "ip-api.com", "success": true})
+		evidence = append(evidence, map[string]any{"provider": "ip-api.com", "field": "isProxy", "value": px},
+			map[string]any{"provider": "ip-api.com", "field": "isHosting", "value": hs})
+	} else {
+		providers = append(providers, map[string]any{"name": "ip-api.com", "success": false})
+	}
+	if hosting {
+		typ = "hosting"
+		asn["type"] = typ
+	}
+	return map[string]any{
+		"success": true, "geoStatus": "resolved", "cityConfidence": "normal", "geoSources": []string{"ipwho.is"}, "attributions": []any{},
+		"country": w.Country, "countryCode": cc, "countryNameZh": zh, "continent": w.Continent, "continentCode": w.ContinentCode,
+		"emojiFlag": nilIfEmpty(w.Flag.Emoji), "flag": nil, "city": w.City, "region": w.Region, "isEu": w.IsEU,
+		"latitude": w.Lat, "longitude": w.Lon, "postalCode": nilIfEmpty(w.Postal),
+		"asn": asn, "asnName": w.Conn.Org, "organization": org, "timezone": w.TZ.ID, "currency": nil, "callingCode": callingCode(w.Calling),
+		"languages": []any{}, "company": map[string]any{"name": org, "type": typ},
+		// 代理/VPN/机房来自 ip-api.com；风险分两家免费源都不提供，保持"未确定"，不编造。
+		"threat": threat,
+		"aggregatedScores": nil, "divergence": map[string]any{"hasConflict": false, "fields": []any{}},
+		"evidence": evidence, "providerStats": providerStats(providers),
+		"provider": "ipwho.is", "limited": false, "historyWarning": nil, "queriedAt": now, "queriedIP": ip,
+	}, nil
+}
+
+func nodeIP(hostField, ipv6 string) string {
+	if hostField != "" {
+		return hostField
+	}
+	return ipv6
+}
+
+// ipInfo 读缓存；没有缓存或过期（force 时总是）就重新查询。
+func (s *Server) ipInfo(ctx context.Context, sid, ip, name string, force bool) (map[string]any, error) {
+	ipInfoMu.Lock()
+	defer ipInfoMu.Unlock()
+	key := "ipinfo." + sid
+	var c ipInfoCache
+	has := s.nq.GetKV(key, &c) && c.Data != nil
+	if has && !force {
+		at, _ := c.Data["queriedAt"].(float64)
+		if c.Data["queriedIP"] == ip && time.Since(time.UnixMilli(int64(at))) < 24*time.Hour {
+			c.Data["serverName"] = name
+			c.Data["history"] = c.History
+			return c.Data, nil
+		}
+	}
+	if ip == "" {
+		return nil, fmt.Errorf("节点还没有上报公网 IP")
+	}
+	var d map[string]any
+	var err error
+	if demoEnabled() && demoReservedIP(ip) {
+		d = demoIPInfo(name, ip)
+	} else {
+		d, err = s.ipLookup(ctx, ip)
+	}
+	if err != nil {
+		if has { // 查询失败时保留上次结果
+			c.Data["history"] = c.History
+			c.Data["historyWarning"] = "IP 信息更新失败，已保留上次结果"
+			c.Data["serverName"] = name
+			return c.Data, nil
+		}
+		return nil, err
+	}
+	c.History = append(c.History, map[string]any{"queriedAt": d["queriedAt"], "riskScore": nil, "confidence": nil, "riskLevel": nil})
+	if len(c.History) > 30 {
+		c.History = c.History[len(c.History)-30:]
+	}
+	c.Data = d
+	_ = s.nq.SetKV(key, c)
+	d["serverName"] = name
+	d["history"] = c.History
+	return d, nil
+}
+
+// 访客看不到具体 IP、ASN、运营商等敏感字段（与演示站一致）。
+func redactIPInfo(d map[string]any) map[string]any {
+	out := map[string]any{}
+	for _, k := range []string{"success", "geoStatus", "cityConfidence", "geoSources", "attributions", "country", "countryCode", "countryNameZh",
+		"continent", "continentCode", "emojiFlag", "flag", "city", "region", "isEu", "latitude", "longitude", "threat", "aggregatedScores",
+		"divergence", "provider", "history", "historyWarning", "queriedAt", "serverName"} {
+		out[k] = d[k]
+	}
+	out["queriedIP"] = nil
+	out["limited"] = true
+	out["limitedReason"] = "非管理员权限，敏感信息已隐藏"
+	return out
+}
+
+func (s *Server) apiIPInfo(w http.ResponseWriter, r *http.Request) {
+	v, okV := s.statVisible(r, r.PathValue("sid"))
+	if !okV {
+		fail(w, 404, "NOT_FOUND", "节点不存在")
+		return
+	}
+	d, err := s.ipInfo(r.Context(), v.SID, nodeIP(v.Host, v.IPv6), v.Name, false)
+	if err != nil {
+		fail(w, 502, "IP_INFO_FAILED", "IP 信息读取失败："+err.Error())
+		return
+	}
+	if s.currentSession(r) == nil {
+		d = redactIPInfo(d)
+	}
+	ok(w, d)
+}
+
+func (s *Server) apiIPRefresh(w http.ResponseWriter, r *http.Request) {
+	v, err := s.store.Server(r.PathValue("sid"))
+	if err != nil {
+		fail(w, 404, "NOT_FOUND", "节点不存在")
+		return
+	}
+	d, err := s.ipInfo(r.Context(), v.SID, nodeIP(v.Host, v.IPv6), v.Name, true)
+	if err != nil {
+		fail(w, 502, "IP_INFO_FAILED", "IP 信息更新失败："+err.Error())
+		return
+	}
+	okMsg(w, "IP 信息已更新", d)
+}
+
+func callingCode(c string) any {
+	c = strings.TrimPrefix(c, "+")
+	if c == "" {
+		return nil
+	}
+	return "+" + c
+}
+
+// ipAPIFlags 第二数据源：是否代理/VPN/Tor 出口、是否机房 IP。
+func ipAPIFlags(ctx context.Context, ip string) (proxy, hosting bool, err error) {
+	req, _ := http.NewRequestWithContext(ctx, "GET", "http://ip-api.com/json/"+ip+"?fields=status,message,proxy,hosting", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return false, false, err
+	}
+	defer resp.Body.Close()
+	var v struct {
+		Status  string `json:"status"`
+		Message string `json:"message"`
+		Proxy   bool   `json:"proxy"`
+		Hosting bool   `json:"hosting"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&v); err != nil {
+		return false, false, err
+	}
+	if v.Status != "success" {
+		return false, false, fmt.Errorf("%s", v.Message)
+	}
+	return v.Proxy, v.Hosting, nil
+}
+
+func providerStats(ps []map[string]any) map[string]any {
+	okN := 0
+	for _, p := range ps {
+		if p["success"] == true {
+			okN++
+		}
+	}
+	return map[string]any{"total": len(ps), "successful": okN, "failed": len(ps) - okN, "providers": ps}
+}

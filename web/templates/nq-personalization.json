@@ -1,0 +1,121 @@
+{
+  "wallpaper": {
+    "enabled": true,
+    "url": "https://media0.giphy.com/media/v1.Y2lkPTc5MGI3NjExdjZseGhkY3Frczd4eW80YnUyN3pyZ2h4NjEyZW0yZGJ6MGFvaGxnYSZlcD12MV9pbnRlcm5hbF9naWZfYnlfaWQmY3Q9Zw/pVGsAWjzvXcZW4ZBTE/giphy.gif",
+    "dayUrl": "",
+    "nightUrl": "",
+    "device": {
+      "desktop": {
+        "dayUrl": "",
+        "nightUrl": ""
+      },
+      "mobile": {
+        "dayUrl": "",
+        "nightUrl": ""
+      }
+    },
+    "sourceMode": "static",
+    "brightness": 100,
+    "fixed": true,
+    "size": "cover",
+    "repeat": "repeat",
+    "blur": {
+      "enabled": true,
+      "amount": 3
+    }
+  },
+  "branding": {
+    "logo": "/_nlx/assets/favicon-CTPIvJ9--n2.png",
+    "brandColor": "#06b6d4",
+    "surfaceColor": "",
+    "surfaceColorDark": ""
+  },
+  "glassmorphism": {
+    "enabled": true,
+    "profile": "balanced",
+    "blur": 11,
+    "opacity": 0.18,
+    "lightOpacity": 0.55,
+    "darkOpacity": 0.2,
+    "saturation": 105,
+    "readabilityBoost": true,
+    "lens": {
+      "enabled": false
+    },
+    "lensScale": 1,
+    "distortion": {
+      "enabled": false
+    },
+    "distortionAmount": 0,
+    "videoLensEnabled": false
+  },
+  "nodesStatus": {
+    "enabled": true,
+    "offlineNodesLast": true
+  },
+  "networkStatus": {
+    "metricPill": "auto"
+  },
+  "homeFieldVisibility": {
+    "latency": true,
+    "packetLoss": true,
+    "expireTime": true,
+    "uptime": true,
+    "resourceValues": true
+  },
+  "theme": {
+    "pageTransitionsEnabled": true
+  },
+  "homeShowcaseTheme": {
+    "enabled": false,
+    "settings": {
+      "background": {
+        "mode": "video",
+        "videoUrl": "https://media0.giphy.com/media/v1.Y2lkPTc5MGI3NjExdjZseGhkY3Frczd4eW80YnUyN3pyZ2h4NjEyZW0yZGJ6MGFvaGxnYSZlcD12MV9pbnRlcm5hbF9naWZfYnlfaWQmY3Q9Zw/pVGsAWjzvXcZW4ZBTE/giphy.gif"
+      },
+      "glass": {
+        "blurPx": 5
+      },
+      "map": {
+        "globeTexture": "day",
+        "countryContrast": "strong",
+        "useAccentForHealthyRegions": false
+      },
+      "appearance": {
+        "accentColor": "#6098f0",
+        "applyToGlobalDark": true
+      },
+      "panel": {
+        "redTint": true
+      }
+    }
+  },
+  "themeSettings": {
+    "version": 1,
+    "themes": {
+      "homeShowcase": {
+        "settings": {
+          "background": {
+            "mode": "video",
+            "videoUrl": "https://media0.giphy.com/media/v1.Y2lkPTc5MGI3NjExdjZseGhkY3Frczd4eW80YnUyN3pyZ2h4NjEyZW0yZGJ6MGFvaGxnYSZlcD12MV9pbnRlcm5hbF9naWZfYnlfaWQmY3Q9Zw/pVGsAWjzvXcZW4ZBTE/giphy.gif"
+          },
+          "glass": {
+            "blurPx": 5
+          },
+          "map": {
+            "globeTexture": "day",
+            "countryContrast": "strong",
+            "useAccentForHealthyRegions": false
+          },
+          "appearance": {
+            "accentColor": "#6098f0",
+            "applyToGlobalDark": true
+          },
+          "panel": {
+            "redTint": true
+          }
+        }
+      }
+    }
+  }
+}

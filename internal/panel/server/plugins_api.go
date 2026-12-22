@@ -1,0 +1,1563 @@
+package server
+
+// 第三方插件的后台接口（插件页面 /admin/plugins 用的那一组）、插件页面与页面 SDK、插件后台接口转发 /api/plugins/<id>/…、
+// 开发者模式（开发包安装、data/dev-plugins 自动发现与热更新）、通知与 AI / MCP 工具接入。
+
+import (
+	"context"
+	"crypto/sha1"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"mime"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// ---------- 安装 / 卸载 ----------
+
+type installOpts struct {
+	source, from, devDir string
+	topDir               string
+	acceptPerms          bool
+}
+
+// install 装新包或升级；升级时新版启动失败自动退回旧版
+func (p *plugMgr) install(files pkgFS, o installOpts) (*plugRec, string, error) {
+	p.pkgMu.Lock() // 同一时间只装 / 卸一个，免得互相覆盖目录
+	defer p.pkgMu.Unlock()
+	m, err := parseManifest(files, o.topDir, o.source != "dev")
+	if err != nil {
+		return nil, "", err
+	}
+	old := p.get(m.ID)
+	if old == nil && len(p.list()) >= pluginMaxInst {
+		return nil, "", perr("PLUGIN_LIMIT", fmt.Sprintf("最多安装 %d 个插件", pluginMaxInst))
+	}
+	if old != nil {
+		if o.source == "dev" && !old.dev() {
+			return nil, "", perr("PLUGIN_OFFICIAL_INSTALLED", "同一个 id 已经装了正式版本，先卸载再装开发包")
+		}
+		if o.source != "dev" && old.dev() {
+			return nil, "", perr("PLUGIN_DEV_INSTALLED", "同一个 id 装的是开发包，先卸载再装正式版本")
+		}
+		if cmpSemver(m.Version, old.Version) < 0 {
+			return nil, "", perr("PLUGIN_DOWNGRADE", fmt.Sprintf("只接受更高版本：已装 v%s，这个包是 v%s", old.Version, m.Version))
+		}
+	}
+	if o.source == "dev" && !p.devMode() {
+		return nil, "", &pmError{Code: "PLUGIN_DEV_MODE_OFF", Message: "开发者模式关着：先在插件页打开开发者模式", Status: 409}
+	}
+	now := time.Now().UnixMilli()
+	rec := &plugRec{ID: m.ID, Version: m.Version, Source: o.source, From: o.from, DevDir: o.devDir, Digest: files.digest(), m: m,
+		InstalledAt: now, UpdatedAt: now, DataVer: m.dataVersion(), State: "disabled"}
+	action := "installed"
+	if old != nil {
+		action = "upgraded"
+		if old.Version == m.Version {
+			action = "reinstalled"
+		}
+		rec.InstalledAt = old.InstalledAt
+		rec.DataVer = old.DataVer
+		rec.Approved = old.Approved
+		rec.Enabled = old.Enabled
+		// 权限变了：新增的高风险权限要重新批准
+		if old.approved() {
+			oldSet := map[string]bool{}
+			for _, g := range old.Approved {
+				oldSet[g] = true
+			}
+			var added []string
+			for _, g := range m.grants() {
+				if isHighGrant(g) && !oldSet[g] && old.m.approvalRequired() {
+					added = append(added, g)
+				} else if isHighGrant(g) && !old.m.approvalRequired() && !oldSet[g] {
+					added = append(added, g)
+				}
+			}
+			if len(added) > 0 && o.source == "dev" && !o.acceptPerms {
+				return nil, "", &pmError{Code: "PLUGIN_PERMISSIONS_CHANGED", Message: "新版本新增了权限，要确认后才能装", Status: 409,
+					Details: map[string]any{"added": added, "addedTitles": grantTitles(m, added)}}
+			}
+			if len(added) > 0 && o.acceptPerms {
+				rec.Approved = m.grants()
+			}
+		}
+	} else {
+		rec.Enabled = *m.Defaults.Fresh
+		if p.hasData(m.ID) {
+			rec.DataVer = 1
+		}
+	}
+	if pre := p.takePreApproval(m.ID); pre != nil && coversHigh(pre, m.grants()) {
+		rec.Approved = m.grants()
+	}
+	if old != nil && o.source != "dev" && action == "upgraded" && !old.userSet() {
+		rec.Enabled = *m.Defaults.Upgrade
+	}
+	// 写进暂存目录，再换上
+	stage := filepath.Join(p.dataDir(), ".staging-"+m.ID+"-"+randHex(4))
+	if err := writePkg(stage, files); err != nil {
+		_ = os.RemoveAll(stage)
+		return nil, "", fmt.Errorf("写入插件目录失败：%w", err)
+	}
+	dst := p.pkgDir(m.ID)
+	prev := filepath.Join(p.dataDir(), ".prev-"+m.ID)
+	_ = os.RemoveAll(prev)
+	if old != nil {
+		p.stop(m.ID, "upgrade")
+		if err := os.Rename(dst, prev); err != nil && !os.IsNotExist(err) {
+			_ = os.RemoveAll(stage)
+			p.apply(m.ID)
+			return nil, "", fmt.Errorf("替换插件目录失败：%w", err)
+		}
+	}
+	if err := os.Rename(stage, dst); err != nil {
+		_ = os.RemoveAll(stage)
+		if old != nil {
+			_ = os.Rename(prev, dst)
+			p.apply(m.ID)
+		}
+		return nil, "", fmt.Errorf("替换插件目录失败：%w", err)
+	}
+	if old != nil {
+		rec.flags = old.flags
+	}
+	p.mu.Lock()
+	p.recs[m.ID] = rec
+	delete(p.broken, m.ID)
+	p.mu.Unlock()
+	if err := p.save(rec); err != nil {
+		return nil, "", err
+	}
+	p.s.ensurePluginRule(rec)
+	p.apply(m.ID)
+	cur := p.waitSettled(m.ID)
+	if old != nil && action != "reinstalled" && cur != nil && cur.State == "failed" && old.Enabled {
+		// 新版启动失败：退回旧版
+		why := cur.Err
+		p.stop(m.ID, "retry")
+		_ = os.RemoveAll(dst)
+		if err := os.Rename(prev, dst); err == nil {
+			p.mu.Lock()
+			old.State, old.Failure, old.Err = "disabled", "", ""
+			p.recs[m.ID] = old
+			p.mu.Unlock()
+			_ = p.save(old)
+			p.apply(m.ID)
+			p.waitSettled(m.ID)
+			return nil, "", &pmError{Code: "PLUGIN_UPGRADE_FAILED", Message: fmt.Sprintf("v%s 启动失败，已退回 v%s：%s", m.Version, old.Version, why), Status: 409}
+		}
+	}
+	_ = os.RemoveAll(prev)
+	p.s.rulesChanged()
+	return p.get(m.ID), action, nil
+}
+
+func coversHigh(have, want []string) bool {
+	set := map[string]bool{}
+	for _, g := range have {
+		set[g] = true
+	}
+	for _, g := range want {
+		if isHighGrant(g) && !set[g] {
+			return false
+		}
+	}
+	return true
+}
+
+func (p *plugMgr) takePreApproval(id string) []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	g := p.preApproved[id]
+	delete(p.preApproved, id)
+	return g
+}
+
+func grantTitles(m *pmManifest, keys []string) []string {
+	gg := m.grantGroups()
+	want := map[string]bool{}
+	for _, k := range keys {
+		want[k] = true
+	}
+	var out []string
+	for _, x := range gg["high"].([]any) {
+		h := x.(map[string]any)
+		for _, k := range h["keys"].([]string) {
+			if want[k] {
+				out = append(out, h["title"].(string))
+				break
+			}
+		}
+	}
+	return out
+}
+
+func writePkg(dir string, files pkgFS) error {
+	for name, b := range files {
+		fp := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(fp), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(fp, b, 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// waitSettled 等插件从「启动中 / 停用中」落定（最多 20 秒）
+func (p *plugMgr) waitSettled(id string) *plugRec {
+	for i := 0; i < 80; i++ {
+		r := p.get(id)
+		if r == nil {
+			return nil
+		}
+		p.mu.Lock()
+		st := r.State
+		p.mu.Unlock()
+		if st != "starting" && st != "stopping" {
+			return r
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	return p.get(id)
+}
+
+// uninstall 停插件 → 按 data 处理存储与密钥 → 删目录
+func (p *plugMgr) uninstall(id, data string) error {
+	p.pkgMu.Lock()
+	defer p.pkgMu.Unlock()
+	r := p.get(id)
+	p.mu.Lock()
+	_, isBroken := p.broken[id]
+	p.mu.Unlock()
+	if r == nil && !isBroken {
+		return &pmError{Code: "PLUGIN_NOT_FOUND", Message: "插件不存在", Status: 404}
+	}
+	p.stop(id, "disabled")
+	if data == "" && r != nil {
+		data = firstNonEmpty(r.m.Data.OnUninstall, "keep")
+	}
+	if data == "delete" {
+		p.clearData(id)
+		_, _ = p.s.store.DB.Exec(`DELETE FROM plugin_settings WHERE plugin=?`, id)
+	}
+	_ = os.RemoveAll(p.pkgDir(id))
+	_, _ = p.s.store.DB.Exec(`DELETE FROM plugin_pkgs WHERE id=?`, id)
+	p.mu.Lock()
+	delete(p.recs, id)
+	delete(p.broken, id)
+	delete(p.procs, id)
+	p.mu.Unlock()
+	p.s.rulesChanged()
+	return nil
+}
+
+func (p *plugMgr) clearData(id string) {
+	_, _ = p.s.store.DB.Exec(`DELETE FROM plugin_kv WHERE plugin=?`, id)
+	_, _ = p.s.store.DB.Exec(`DELETE FROM plugin_secrets WHERE plugin=?`, id)
+}
+
+// ---------- 开关与批准 ----------
+
+func (r *plugRec) userSet() bool { return r.flags&1 != 0 }
+
+func (p *plugMgr) setEnabled(id string, on bool) (*plugRec, error) {
+	r := p.get(id)
+	if r == nil {
+		return nil, &pmError{Code: "PLUGIN_NOT_FOUND", Message: "插件不存在", Status: 404}
+	}
+	if on && r.dev() && !p.devMode() {
+		return nil, &pmError{Code: "PLUGIN_DEV_MODE_OFF", Message: "开发者模式关着：开发包不能运行", Status: 409}
+	}
+	p.mu.Lock()
+	r.Enabled = on
+	r.flags |= 1
+	r.UpdatedAt = time.Now().UnixMilli()
+	p.mu.Unlock()
+	if err := p.save(r); err != nil {
+		return nil, err
+	}
+	if !on {
+		p.stop(id, "disabled")
+	}
+	p.apply(id)
+	return p.waitSettled(id), nil
+}
+
+func (p *plugMgr) approve(id string, grants []string, pending bool) (*plugRec, error) {
+	r := p.get(id)
+	if pending && r == nil {
+		// 市场安装前先批准：装上时核对
+		p.mu.Lock()
+		p.preApproved[id] = grants
+		p.mu.Unlock()
+		return nil, nil
+	}
+	if r == nil {
+		return nil, &pmError{Code: "PLUGIN_NOT_FOUND", Message: "插件不存在", Status: 404}
+	}
+	if pending {
+		p.mu.Lock()
+		p.preApproved[id] = grants
+		p.mu.Unlock()
+		return r, nil
+	}
+	if !coversHigh(grants, r.m.grants()) {
+		return nil, &pmError{Code: "PLUGIN_GRANTS_MISMATCH", Message: "申请清单已变化，请刷新后重新批准", Status: 409}
+	}
+	p.mu.Lock()
+	r.Approved = r.m.grants()
+	r.Enabled = true
+	r.flags |= 1
+	p.mu.Unlock()
+	if err := p.save(r); err != nil {
+		return nil, err
+	}
+	p.apply(id)
+	return p.waitSettled(id), nil
+}
+
+// ---------- 视图 ----------
+
+func rawOr(b json.RawMessage, def any) any {
+	if len(b) == 0 || string(b) == "null" {
+		return def
+	}
+	var v any
+	if json.Unmarshal(b, &v) != nil {
+		return def
+	}
+	return v
+}
+
+func (p *plugMgr) view(r *plugRec) map[string]any {
+	m := r.m
+	p.mu.Lock()
+	state, failure, errMsg := r.State, r.Failure, r.Err
+	enabled := r.Enabled
+	p.mu.Unlock()
+	pages := []any{}
+	for _, pg := range m.Contributes.Pages {
+		pages = append(pages, map[string]any{"id": pg.ID, "title": pg.Title, "icon": gnIcon(pg.Icon), "display": firstNonEmpty(pg.Display, "page"),
+			"href": "/admin/plugins/" + r.ID + "/pages/" + pg.ID})
+	}
+	tools := []any{}
+	for _, t := range m.Contributes.Tools {
+		tools = append(tools, map[string]any{"name": t.Name, "title": firstNonEmpty(t.Title, t.Name), "category": t.Category, "dryRun": t.DryRun, "description": t.Description})
+	}
+	var primary any
+	if len(m.Contributes.Pages) > 0 {
+		pg := m.Contributes.Pages[0]
+		primary = map[string]any{"href": "/admin/plugins/" + r.ID + "/pages/" + pg.ID, "label": "打开", "detailLabel": "打开" + pg.Title}
+	}
+	inst := map[string]any{"source": r.Source}
+	if r.From != "" {
+		inst["from"] = r.From
+	}
+	if r.DevDir != "" && r.From == "dir" {
+		inst["dir"] = r.DevDir
+	}
+	var errV, failV, revV any
+	if errMsg != "" {
+		errV = errMsg
+	}
+	if failure != "" {
+		failV = failure
+	}
+	if r.Revoked != "" {
+		revV = map[string]any{"reason": r.Revoked}
+	}
+	official := r.Source == "bundled" || (r.Source == "market" && strings.HasPrefix(r.ID, "nodelux-"))
+	cat := m.Category
+	return map[string]any{"id": r.ID, "type": "plugin", "name": m.Name, "description": m.Description, "version": r.Version, "source": "external",
+		"official": official, "dev": r.dev(), "installSource": inst, "group": firstNonEmpty(m.Group, "扩展"), "category": nilIfEmpty(cat),
+		"icon": gnIcon(m.Icon), "pills": nonNil(m.Pills), "author": nilIfEmpty(m.Author), "homepage": nilIfEmpty(m.Homepage), "license": nilIfEmpty(m.License),
+		"permissions": nonNil(m.Permissions), "grants": m.grants(), "grantGroups": m.grantGroups(), "approvalRequired": m.approvalRequired(),
+		"hasSettingsSchema": m.settingsSchema != nil, "pages": pages, "tools": tools, "enabled": enabled, "state": state, "error": errV, "failure": failV,
+		"revoked": revV, "data": map[string]any{"onUninstall": firstNonEmpty(m.Data.OnUninstall, "keep"), "retentionDays": m.Data.RetentionDays},
+		"placement": "worker", "protocol": pluginProtocol, "format": 1, "primaryAction": primary, "showcase": rawOr(m.Showcase, nil),
+		"details": rawOr(m.Details, map[string]any{}), "engines": m.Engines, "resources": map[string]any{"memoryMb": m.memoryMb(), "storageMb": m.storageMb()},
+		"installedAt": r.InstalledAt, "updatedAt": r.UpdatedAt}
+}
+
+var knownIcons = map[string]bool{"extension": true, "world-www": true, "bell": true, "clock": true, "database": true, "report": true, "key": true,
+	"unlock-status": true, "network": true, "server": true, "chart": true, "shield": true, "cloud": true, "calendar": true, "code": true, "settings": true}
+
+func gnIcon(s string) string {
+	if s == "" {
+		return "extension"
+	}
+	return s
+}
+
+// ---------- 页面与 SDK ----------
+
+func (p *plugMgr) unavailable(r *plugRec) string {
+	label := "插件「" + r.m.Name + "」"
+	p.mu.Lock()
+	st, fail, msg := r.State, r.Failure, r.Err
+	p.mu.Unlock()
+	switch st {
+	case "pending-approval":
+		return label + "待批准权限，请到后台「插件」批准"
+	case "starting":
+		return label + "正在启动，稍后再试"
+	case "stopping":
+		return label + "正在停用，稍后再试"
+	case "failed":
+		what := map[string]string{"start": "启动失败", "stop": "停用失败", "exit": "运行中退出", "limit": "因资源限制被停止"}[fail]
+		if what == "" {
+			what = "运行失败"
+		}
+		if msg != "" {
+			return label + "未运行：" + what + "（" + cutUTF8(msg, 120) + "），请到后台「插件」查看"
+		}
+		return label + "未运行：" + what + "，请到后台「插件」查看"
+	}
+	if r.Revoked != "" {
+		return label + "已被官方撤回，不能运行；可到后台「插件」卸载或更新到新版本"
+	}
+	if msg != "" {
+		return label + "未运行：" + msg
+	}
+	return label + "已停用，可在后台「插件」启用"
+}
+
+func pluginTokens() []string {
+	b, _ := pluginSDK.ReadFile("pluginsdk/tokens.json")
+	var t struct {
+		Tokens []string `json:"tokens"`
+	}
+	_ = json.Unmarshal(b, &t)
+	return t.Tokens
+}
+
+// frameData 插件页面上下文；不可用时给原因
+func (p *plugMgr) frameData(id, pageID string) (map[string]any, int, string) {
+	r := p.get(id)
+	if r == nil {
+		return nil, 404, "插件不存在或已卸载"
+	}
+	pg := r.m.page(pageID)
+	if pg == nil {
+		return nil, 404, "找不到插件页面文件：" + pageID
+	}
+	p.mu.Lock()
+	running := r.State == "enabled"
+	p.mu.Unlock()
+	base := map[string]any{"plugin": map[string]any{"id": r.ID, "name": r.m.Name, "version": r.Version},
+		"page": map[string]any{"id": pg.ID, "title": pg.Title, "icon": gnIcon(pg.Icon), "display": firstNonEmpty(pg.Display, "page")}, "dev": r.dev()}
+	if !running {
+		return base, 409, p.unavailable(r)
+	}
+	if _, err := os.Stat(filepath.Join(p.pkgDir(id), filepath.FromSlash(pg.Entry))); err != nil {
+		return base, 404, "找不到插件页面文件：" + pg.Entry
+	}
+	base["frameSrc"] = "/_plugin/" + r.ID + "/" + r.Digest[:12] + "/" + pg.Entry
+	base["nonce"] = randHex(16)
+	base["tokens"] = pluginTokens()
+	return base, 200, ""
+}
+
+var plugCSP = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; " +
+	"media-src 'self' data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; " +
+	"sandbox allow-scripts allow-forms allow-popups" // 和后台 iframe 一致：页面被单独打开时也碰不到面板的登录状态
+
+func (s *Server) servePluginAsset(w http.ResponseWriter, r *http.Request) {
+	p := s.plugins()
+	id := r.PathValue("id")
+	rest := r.PathValue("rest")
+	rec := p.get(id)
+	if rec == nil {
+		http.NotFound(w, r)
+		return
+	}
+	clean, okP := cleanPkgPath(rest)
+	assets := rec.m.assetsDir()
+	if !okP || !strings.HasPrefix(clean, assets+"/") {
+		http.NotFound(w, r)
+		return
+	}
+	fp := filepath.Join(p.pkgDir(id), filepath.FromSlash(clean))
+	st, err := os.Stat(fp)
+	if err != nil || st.IsDir() {
+		http.NotFound(w, r)
+		return
+	}
+	ct := mime.TypeByExtension(path.Ext(clean))
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	if strings.HasSuffix(clean, ".js") || strings.HasSuffix(clean, ".mjs") {
+		ct = "text/javascript; charset=utf-8"
+	}
+	h := w.Header()
+	h.Set("Content-Type", ct)
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Security-Policy", plugCSP)
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Cross-Origin-Resource-Policy", "cross-origin")
+	if r.PathValue("digest") == rec.Digest[:12] && !rec.dev() {
+		h.Set("Cache-Control", "private, max-age=3600")
+	} else {
+		h.Set("Cache-Control", "no-cache")
+	}
+	f, err := os.Open(fp)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	http.ServeContent(w, r, "", st.ModTime(), f)
+}
+
+func (s *Server) servePluginSDK(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("file")
+	allowed := map[string]string{"nodelux-plugin-ui.js": "text/javascript; charset=utf-8", "kit.css": "text/css; charset=utf-8",
+		"nodelux-plugin-ui.d.ts": "text/plain; charset=utf-8"}
+	ct, okN := allowed[name]
+	if !okN {
+		http.NotFound(w, r)
+		return
+	}
+	b, err := pluginSDK.ReadFile("pluginsdk/" + name)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", ct)
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Cache-Control", "public, max-age=3600")
+	h.Set("Cross-Origin-Resource-Policy", "cross-origin")
+	h.Set("Access-Control-Allow-Origin", "*")
+	_, _ = w.Write(b)
+}
+
+// ---------- 插件后台接口转发 ----------
+
+func (s *Server) pluginHTTP(w http.ResponseWriter, r *http.Request) {
+	p := s.plugins()
+	id := r.PathValue("id")
+	rec, pp := p.running(id)
+	if rec == nil {
+		writeJSON(w, 404, map[string]any{"success": false, "errorCode": "PLUGIN_NOT_FOUND", "message": "插件不存在"})
+		return
+	}
+	if !rec.m.has("http:admin") {
+		writeJSON(w, 404, map[string]any{"success": false, "errorCode": "PLUGIN_HTTP_UNAVAILABLE", "message": "插件没有提供后台接口"})
+		return
+	}
+	if pp == nil {
+		writeJSON(w, 503, map[string]any{"success": false, "errorCode": "PLUGIN_DISABLED", "message": p.unavailable(rec), "state": rec.State})
+		return
+	}
+	q := map[string]any{}
+	for k, v := range r.URL.Query() {
+		if len(v) > 0 {
+			q[k] = v[0]
+		}
+	}
+	var body any
+	if r.Method != http.MethodGet && r.Method != http.MethodDelete || r.ContentLength > 0 {
+		b, err := io.ReadAll(io.LimitReader(r.Body, 1<<20+1))
+		if err != nil || len(b) > 1<<20 {
+			writeJSON(w, 413, map[string]any{"success": false, "errorCode": "PLUGIN_BODY_TOO_LARGE", "message": "请求体超过 1 MiB"})
+			return
+		}
+		if len(strings.TrimSpace(string(b))) > 0 && json.Unmarshal(b, &body) != nil {
+			writeJSON(w, 400, map[string]any{"success": false, "errorCode": "BAD_REQUEST", "message": "请求体要是 JSON"})
+			return
+		}
+	}
+	dry := q["dryRun"] == "1" || q["dryRun"] == "true"
+	if bm, ok := body.(map[string]any); ok && bm["dryRun"] == true {
+		dry = true
+	}
+	admin := "admin"
+	if sess := s.currentSession(r); sess != nil {
+		admin = "admin:" + sess.ID[:min(8, len(sess.ID))]
+	}
+	params := map[string]any{"method": r.Method, "path": "/" + r.PathValue("rest"), "query": q, "body": body, "adminId": admin, "dryRun": dry}
+	res, err := pp.request(r.Context(), "plugin.http.request", params, 15*time.Second)
+	if err != nil {
+		var we *wireErr
+		code, status := "PLUGIN_HTTP_FAILED", 502
+		msg := err.Error()
+		if errors.As(err, &we) {
+			code = we.Code
+			if we.Code == "PLUGIN_TIMEOUT" {
+				status, msg = 504, "插件 15 秒内没有响应"
+			}
+			if we.Code == "PLUGIN_HTTP_UNHANDLED" {
+				status = 501
+			}
+		}
+		writeJSON(w, status, map[string]any{"success": false, "errorCode": code, "message": msg})
+		return
+	}
+	var out struct {
+		Status int             `json:"status"`
+		JSON   json.RawMessage `json:"json"`
+	}
+	_ = json.Unmarshal(res, &out)
+	if out.Status < 200 || out.Status > 599 {
+		out.Status = 200
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	if len(out.JSON) == 0 || string(out.JSON) == "null" {
+		w.WriteHeader(out.Status)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(out.Status)
+	_, _ = w.Write(out.JSON)
+}
+
+// ---------- 开发者模式 ----------
+
+func (p *plugMgr) setDevMode(on bool) {
+	_ = p.s.store.SetSetting(settingPluginDevMode, on)
+	if !on {
+		for _, r := range p.list() {
+			if r.dev() {
+				p.stop(r.ID, "disabled")
+				p.apply(r.ID)
+			}
+		}
+		return
+	}
+	p.scanDev(true)
+	for _, r := range p.list() {
+		if r.dev() {
+			p.apply(r.ID)
+		}
+	}
+}
+
+func dirFingerprint(dir string) string {
+	h := sha1.New()
+	n := 0
+	_ = filepath.WalkDir(dir, func(fp string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		rel, _ := filepath.Rel(dir, fp)
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			if rel == ".nodelux" || rel == ".git" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if n++; n > pkgMaxFiles {
+			return filepath.SkipAll
+		}
+		if info, err := d.Info(); err == nil {
+			fmt.Fprintf(h, "%s|%d|%d\n", rel, info.Size(), info.ModTime().UnixNano())
+		}
+		return nil
+	})
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// writeReload 把热更新结果写到插件目录的 .nodelux/last-reload.json
+func writeReload(dir, result, msg, version string) {
+	_ = os.MkdirAll(filepath.Join(dir, ".nodelux"), 0o755)
+	b, _ := json.MarshalIndent(map[string]any{"result": result, "message": msg, "version": version, "at": time.Now().UnixMilli()}, "", "  ")
+	_ = os.WriteFile(filepath.Join(dir, ".nodelux", "last-reload.json"), b, 0o644)
+}
+
+// installDir 从主控本机目录装开发包
+func (p *plugMgr) installDir(dir string, accept bool) (*plugRec, string, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil || !filepath.IsAbs(dir) {
+		return nil, "", perr("PLUGIN_DEV_DIR_INVALID", "要填主控本机的绝对路径")
+	}
+	files, err := readDirPkg(abs)
+	if err != nil {
+		return nil, "", err
+	}
+	return p.install(files, installOpts{source: "dev", from: "dir", devDir: abs, topDir: filepath.Base(abs), acceptPerms: accept})
+}
+
+// reloadResult 热更新 / 重新加载后的结论
+func (p *plugMgr) reloadResult(rec *plugRec, err error) (string, string) {
+	if err != nil {
+		var pe *pmError
+		if errors.As(err, &pe) && pe.Code == "PLUGIN_PERMISSIONS_CHANGED" {
+			return "permissions-changed", pe.Message
+		}
+		return "failed", err.Error()
+	}
+	p.mu.Lock()
+	st, msg := rec.State, rec.Err
+	p.mu.Unlock()
+	switch st {
+	case "enabled", "disabled":
+		return "running", ""
+	case "pending-approval":
+		return "pending-approval", "申请了高风险权限，到插件卡片里批准"
+	}
+	return "failed", msg
+}
+
+// scanDev data/dev-plugins/<id>/ 与从目录装的开发包：内容变了就重新安装
+func (p *plugMgr) scanDev(force bool) {
+	if !p.devMode() {
+		return
+	}
+	root := p.devRoot()
+	_ = os.MkdirAll(root, 0o755)
+	dirs := map[string]bool{}
+	ents, _ := os.ReadDir(root)
+	for _, e := range ents {
+		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+			dirs[filepath.Join(root, e.Name())] = true
+		}
+	}
+	for _, r := range p.list() {
+		if r.dev() && r.From == "dir" && r.DevDir != "" {
+			dirs[r.DevDir] = true
+		}
+	}
+	for dir := range dirs {
+		fpr := dirFingerprint(dir)
+		p.mu.Lock()
+		seen := p.devSeen[dir]
+		p.devSeen[dir] = fpr
+		p.mu.Unlock()
+		if seen == fpr && !force {
+			continue
+		}
+		if seen == "" && !force {
+			// 主控刚启动：已装且内容没变的不重装
+			if r := p.recByDir(dir); r != nil {
+				if files, err := readDirPkg(dir); err == nil && files.digest() == r.Digest {
+					continue
+				}
+			}
+		}
+		rec, _, err := p.installDir(dir, false)
+		res, msg := p.reloadResult(rec, err)
+		ver := ""
+		if rec != nil {
+			ver = rec.Version
+		}
+		writeReload(dir, res, msg, ver)
+		p.mu.Lock()
+		if err != nil {
+			p.devErrs[dir] = err.Error()
+		} else {
+			delete(p.devErrs, dir)
+		}
+		p.mu.Unlock()
+		if err != nil {
+			p.s.log.Warn("开发包加载失败："+err.Error(), "source", "plugin:dev", "dir", dir)
+		}
+	}
+}
+
+func (p *plugMgr) recByDir(dir string) *plugRec {
+	for _, r := range p.list() {
+		if r.DevDir == dir {
+			return r
+		}
+	}
+	return nil
+}
+
+func (p *plugMgr) devLoop(ctx context.Context) {
+	t := time.NewTicker(1500 * time.Millisecond)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		p.scanDev(false)
+	}
+}
+
+func (p *plugMgr) devFolders() map[string]any {
+	root := p.devRoot()
+	_ = os.MkdirAll(root, 0o755)
+	folders := []any{}
+	ents, err := os.ReadDir(root)
+	var warning any
+	if err != nil {
+		warning = "读取 data/dev-plugins 失败：" + err.Error()
+	}
+	if !p.devMode() {
+		warning = "开发者模式关着，不会自动安装"
+	}
+	for _, e := range ents {
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		dir := filepath.Join(root, e.Name())
+		item := map[string]any{"name": e.Name(), "state": nil, "failure": nil, "message": nil}
+		p.mu.Lock()
+		if msg := p.devErrs[dir]; msg != "" {
+			item["message"] = msg
+		}
+		p.mu.Unlock()
+		if r := p.recByDir(dir); r != nil {
+			p.mu.Lock()
+			item["state"] = r.State
+			if r.Failure != "" {
+				item["failure"] = r.Failure
+			}
+			if r.Err != "" {
+				item["message"] = r.Err
+			}
+			p.mu.Unlock()
+		}
+		folders = append(folders, item)
+	}
+	return map[string]any{"root": "data/dev-plugins", "folders": folders, "warning": warning}
+}
+
+// ---------- 通知 ----------
+
+func pluginRuleKey(id string) string { return "plugin:" + id }
+
+// ensurePluginRule 声明了通知事件的插件：在通知规则里建「插件：<名称>」（已有的不动）
+func (s *Server) ensurePluginRule(r *plugRec) {
+	if len(r.m.Contributes.NotificationEvents) == 0 {
+		return
+	}
+	key := pluginRuleKey(r.ID)
+	for _, x := range s.loadRules() {
+		if builtinKey(x) == key {
+			return
+		}
+	}
+	ev := map[string]any{}
+	for _, e := range r.m.Contributes.NotificationEvents {
+		ev[e.Key] = true
+	}
+	all := map[string]any{"mode": "all", "excludeSids": []any{}}
+	rule := newRule("插件："+r.m.Name, "builtin", key+":builtin", all, map[string]any{"builtin": key},
+		map[string]any{"events": ev, "params": map[string]any{}}, map[string]any{}, defActions(), true)
+	_ = s.saveRule(rule)
+	s.rulesChanged()
+}
+
+// pluginRuleCatalog 通知规则页用的动态内置规则（插件事件）
+func (s *Server) pluginRuleCatalog() map[string]any {
+	out := map[string]any{}
+	for _, r := range s.plugins().list() {
+		if len(r.m.Contributes.NotificationEvents) == 0 {
+			continue
+		}
+		evs := []any{}
+		for _, e := range r.m.Contributes.NotificationEvents {
+			evs = append(evs, map[string]any{"key": e.Key, "label": e.Title, "title": e.Title, "desc": e.Desc})
+		}
+		out[pluginRuleKey(r.ID)] = map[string]any{"name": "插件：" + r.m.Name, "group": "插件", "description": r.m.Description,
+			"events": evs, "params": map[string]any{}, "scope": false}
+	}
+	return out
+}
+
+// pluginNotify ctx.notify：经「插件：<名称>」规则发出；站长关掉了或没配渠道时不报错
+func (s *Server) pluginNotify(r *plugRec, ev, title, text string, test bool) (map[string]any, error) {
+	e := r.m.event(ev)
+	if e == nil {
+		return nil, invalid("PLUGIN_NOTIFY_UNKNOWN", "通知事件 "+ev+" 没有在 contributes.notificationEvents 里声明")
+	}
+	title = cutUTF8(strings.TrimSpace(title), 200)
+	text = cutUTF8(text, 4000)
+	if title == "" {
+		return nil, invalid("PLUGIN_NOTIFY_INVALID", "title 不能为空")
+	}
+	s.ensurePluginRule(r)
+	var rule map[string]any
+	for _, x := range s.rulesCached() {
+		if builtinKey(x) == pluginRuleKey(r.ID) {
+			rule = x
+		}
+	}
+	if rule == nil {
+		return map[string]any{"delivered": false, "held": false, "reason": "rule-missing"}, nil
+	}
+	if !ruleEnabled(rule) && !test {
+		return map[string]any{"delivered": false, "held": false, "reason": "rule-disabled"}, nil
+	}
+	if v, has := mm(mm(rule["condition_json"])["events"])[ev]; has && v != true && !test {
+		return map[string]any{"delivered": false, "held": false, "reason": "event-disabled"}, nil
+	}
+	evID := s.emit(rule, nEvent{TargetKey: "plugin:" + r.ID + ":" + ev, Phase: "notice", Severity: "info", Category: "other",
+		Title: title, Body: text, Type: ev, Test: test, Payload: map[string]any{"plugin": r.ID, "event": ev}})
+	if evID == "" {
+		return map[string]any{"delivered": false, "held": false, "reason": "internal-error"}, nil
+	}
+	rows, err := s.store.DB.Query(`SELECT status FROM notify_deliveries WHERE event_id=?`, evID)
+	if err != nil {
+		return map[string]any{"delivered": false, "held": false, "reason": "internal-error"}, nil
+	}
+	defer rows.Close()
+	total, queued, held := 0, 0, 0
+	for rows.Next() {
+		var st string
+		_ = rows.Scan(&st)
+		total++
+		switch st {
+		case "queued", "sent", "delivered", "sending":
+			queued++
+		case "held":
+			held++
+		}
+	}
+	switch {
+	case queued > 0:
+		return map[string]any{"delivered": true, "held": false, "reason": nil}, nil
+	case held > 0:
+		return map[string]any{"delivered": false, "held": true, "reason": "dnd"}, nil
+	}
+	// 没配渠道、渠道没开或节点静默：都没发出去
+	return map[string]any{"delivered": false, "held": false, "reason": "no-channel"}, nil
+}
+
+// pluginStatusAlert 插件进失败态：按系统通知规则里的「插件故障」发
+func (s *Server) pluginStatusAlert(r *plugRec) {
+	for _, x := range s.rulesCached() {
+		if builtinKey(x) != "system-notice" || !ruleEnabled(x) {
+			continue
+		}
+		if mm(mm(x["condition_json"])["events"])["pluginStatus"] != true {
+			return
+		}
+		s.emit(x, nEvent{TargetKey: "plugin-status:" + r.ID, Phase: "notice", Severity: "warning", Category: "other",
+			Title: "插件故障：" + r.m.Name, Body: s.plugins().unavailable(r), Type: "pluginStatus"})
+		return
+	}
+}
+
+// ---------- AI / MCP 工具 ----------
+
+type plugToolRef struct {
+	rec  *plugRec
+	tool pmTool
+}
+
+// pluginTools 运行中插件提供的工具
+func (s *Server) pluginTools() []plugToolRef {
+	var out []plugToolRef
+	p := s.plugins()
+	for _, r := range p.list() {
+		p.mu.Lock()
+		on := r.State == "enabled"
+		p.mu.Unlock()
+		if !on || !r.m.has("tools") {
+			continue
+		}
+		for _, t := range r.m.Contributes.Tools {
+			out = append(out, plugToolRef{rec: r, tool: t})
+		}
+	}
+	return out
+}
+
+func (s *Server) pluginTool(name string) *plugToolRef {
+	for _, t := range s.pluginTools() {
+		if t.tool.Name == name {
+			x := t
+			return &x
+		}
+	}
+	return nil
+}
+
+// toolSchema 给 AI 看的入参；带 dryRun 的写工具多一个 dryRun 开关
+func (t plugToolRef) schema() map[string]any {
+	sch := map[string]any{}
+	b, _ := json.Marshal(t.tool.InputSchema)
+	_ = json.Unmarshal(b, &sch)
+	if t.tool.Category == "write" && t.tool.DryRun {
+		props, _ := sch["properties"].(map[string]any)
+		if props == nil {
+			props = map[string]any{}
+		}
+		props["dryRun"] = map[string]any{"type": "boolean", "description": "true 只预览将要发生什么，不真正写入"}
+		sch["properties"] = props
+	}
+	return sch
+}
+
+func (t plugToolRef) title() string {
+	tt := firstNonEmpty(t.tool.Title, t.tool.Name)
+	if t.rec.dev() {
+		tt += "（开发中）"
+	}
+	return tt
+}
+
+// runPluginTool 校验入参后交给插件执行
+func (s *Server) runPluginTool(ctx context.Context, t plugToolRef, args map[string]any, dry bool) (any, error) {
+	clean := map[string]any{}
+	for k, v := range args {
+		if k != "dryRun" {
+			clean[k] = v
+		}
+	}
+	if dry && !t.tool.DryRun {
+		return nil, errors.New("工具 " + t.tool.Name + " 不支持 dryRun")
+	}
+	if msg := validateValue(t.tool.InputSchema, clean, ""); msg != "" {
+		return nil, errors.New("参数不对：" + msg)
+	}
+	_, pp := s.plugins().running(t.rec.ID)
+	if pp == nil {
+		return nil, errors.New(s.plugins().unavailable(t.rec))
+	}
+	res, err := pp.request(ctx, "plugin.tool.run", map[string]any{"name": t.tool.Name, "args": clean, "dryRun": dry}, 30*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	var v any
+	_ = json.Unmarshal(res, &v)
+	return v, nil
+}
+
+// pluginToolDefs 给 AI 的函数清单
+func (s *Server) pluginToolDefs() []map[string]any {
+	var out []map[string]any
+	for _, t := range s.pluginTools() {
+		desc := t.tool.Description
+		if t.tool.Category == "write" {
+			desc += "（写入操作：会请管理员确认后执行"
+			if t.tool.DryRun {
+				desc += "；可先传 dryRun:true 预览"
+			}
+			desc += "）"
+		}
+		out = append(out, map[string]any{"type": "function", "function": map[string]any{"name": t.tool.Name, "description": cutUTF8(desc, 1000), "parameters": t.schema()}})
+	}
+	return out
+}
+
+// mcpPluginTools tools/list 里的插件工具：读→「查看数据」，写→「账单、插件与个性化」
+func (s *Server) mcpPluginTools(groups map[string]bool) []any {
+	out := []any{}
+	for _, t := range s.pluginTools() {
+		g := "view"
+		if t.tool.Category == "write" {
+			g = "billing"
+		}
+		if !groups[g] {
+			continue
+		}
+		ann := map[string]any{"title": t.title(), "readOnlyHint": t.tool.Category == "read"}
+		out = append(out, map[string]any{"name": t.tool.Name, "title": t.title(), "description": t.tool.Description, "inputSchema": t.schema(), "annotations": ann})
+	}
+	return out
+}
+
+// pluginPreviewText 写工具确认卡里显示的预览
+func pluginPreviewText(v any) string {
+	if m, ok := v.(map[string]any); ok {
+		for _, k := range []string{"preview", "summary", "message"} {
+			if s, okS := m[k].(string); okS && strings.TrimSpace(s) != "" {
+				return s
+			}
+		}
+	}
+	b, _ := json.MarshalIndent(v, "", "  ")
+	return cutUTF8(string(b), 4000)
+}
+
+// ---------- 路由 ----------
+
+func (s *Server) pluginExtRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)) {
+	p := s.plugins()
+	failPM := func(w http.ResponseWriter, err error, def string) {
+		var pe *pmError
+		if errors.As(err, &pe) {
+			st := pe.Status
+			if st == 0 {
+				st = 400
+			}
+			out := map[string]any{"success": false, "errorCode": pe.Code, "message": pe.Message}
+			if pe.Details != nil {
+				out["details"] = pe.Details
+			}
+			writeJSON(w, st, out)
+			return
+		}
+		var we *wireErr
+		if errors.As(err, &we) {
+			writeJSON(w, 400, map[string]any{"success": false, "errorCode": we.Code, "message": we.Message})
+			return
+		}
+		fail(w, 500, "INTERNAL", def+"："+err.Error())
+	}
+	builtin := func(id string) map[string]any {
+		for _, x := range builtinPlugins {
+			if x["id"] == id {
+				return x
+			}
+		}
+		return nil
+	}
+
+	a("GET /api/admin/plugins/{$}", func(w http.ResponseWriter, r *http.Request) {
+		list := []any{}
+		for _, x := range builtinPlugins {
+			list = append(list, s.pluginView(x))
+		}
+		for _, rec := range p.list() {
+			list = append(list, p.view(rec))
+		}
+		broken := []any{}
+		p.mu.Lock()
+		for id, msg := range p.broken {
+			broken = append(broken, map[string]any{"id": id, "error": map[string]any{"message": msg}})
+		}
+		p.mu.Unlock()
+		writeJSON(w, 200, map[string]any{"success": true, "data": list, "broken": broken})
+	})
+	a("PUT /api/admin/plugins/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		var b struct {
+			Enabled bool `json:"enabled"`
+		}
+		if readJSON(r, &b) != nil {
+			fail(w, 400, "BAD_REQUEST", "请求格式错误")
+			return
+		}
+		if x := builtin(id); x != nil {
+			mm := map[string]bool{}
+			_, _ = s.store.GetSetting(settingPlugins, &mm)
+			mm[id] = b.Enabled
+			if err := s.store.SetSetting(settingPlugins, mm); err != nil {
+				fail(w, 500, "INTERNAL", "保存失败")
+				return
+			}
+			s.audit(r, "plugin_toggle", map[string]any{"plugin": id, "enabled": b.Enabled})
+			okMsg(w, "已保存", s.pluginView(x))
+			return
+		}
+		rec, err := p.setEnabled(id, b.Enabled)
+		if err != nil {
+			failPM(w, err, "保存失败")
+			return
+		}
+		s.audit(r, "plugin_toggle", map[string]any{"plugin": id, "enabled": b.Enabled})
+		okMsg(w, "已保存", p.view(rec))
+	})
+	a("PUT /api/admin/plugins/{id}/approve", func(w http.ResponseWriter, r *http.Request) {
+		var b struct {
+			Grants  []string `json:"grants"`
+			Pending bool     `json:"pending"`
+		}
+		if readJSON(r, &b) != nil {
+			fail(w, 400, "BAD_REQUEST", "请求格式错误")
+			return
+		}
+		id := r.PathValue("id")
+		rec, err := p.approve(id, b.Grants, b.Pending)
+		if err != nil {
+			failPM(w, err, "批准失败")
+			return
+		}
+		s.audit(r, "plugin_approve", map[string]any{"plugin": id, "grants": b.Grants, "pending": b.Pending})
+		if rec == nil {
+			okMsg(w, "已记录批准", map[string]any{"id": id, "pending": true})
+			return
+		}
+		okMsg(w, "已批准", p.view(rec))
+	})
+	a("GET /api/admin/plugins/{id}/settings", func(w http.ResponseWriter, r *http.Request) {
+		rec := p.get(r.PathValue("id"))
+		if rec == nil {
+			fail(w, 404, "PLUGIN_NOT_FOUND", "插件不存在")
+			return
+		}
+		v, rev := p.settings(rec.ID)
+		resolved := map[string]any{}
+		if props, ok := rec.m.settingsSchema["properties"].(map[string]any); ok {
+			for k, x := range props {
+				if d, has := x.(map[string]any)["default"]; has {
+					resolved[k] = d
+				}
+			}
+		}
+		for k, x := range v {
+			resolved[k] = x
+		}
+		ok(w, map[string]any{"schema": rec.m.settingsRaw, "settings": v, "resolved": resolved, "revision": rev})
+	})
+	a("PUT /api/admin/plugins/{id}/settings", func(w http.ResponseWriter, r *http.Request) {
+		rec := p.get(r.PathValue("id"))
+		if rec == nil {
+			fail(w, 404, "PLUGIN_NOT_FOUND", "插件不存在")
+			return
+		}
+		var b struct {
+			Settings         map[string]any `json:"settings"`
+			ExpectedRevision *int           `json:"expectedRevision"`
+		}
+		if readJSON(r, &b) != nil || b.Settings == nil {
+			fail(w, 400, "BAD_REQUEST", "请求格式错误")
+			return
+		}
+		// 表单只管简单字段：数组 / 对象沿用已保存的值
+		cur, _ := p.settings(rec.ID)
+		if props, okP := rec.m.settingsSchema["properties"].(map[string]any); okP {
+			for k, x := range props {
+				t, _ := x.(map[string]any)["type"].(string)
+				if _, has := b.Settings[k]; !has && (t == "array" || t == "object") {
+					if v, okV := cur[k]; okV {
+						b.Settings[k] = v
+					}
+				}
+			}
+		}
+		rev, err := p.setSettings(rec.ID, b.Settings, b.ExpectedRevision, true)
+		if err != nil {
+			var we *wireErr
+			if errors.As(err, &we) && we.Code == "PLUGIN_SETTINGS_CONFLICT" {
+				writeJSON(w, 409, map[string]any{"success": false, "errorCode": we.Code, "message": we.Message})
+				return
+			}
+			failPM(w, err, "保存失败")
+			return
+		}
+		s.audit(r, "plugin_settings", map[string]any{"plugin": rec.ID})
+		okMsg(w, "设置已保存", map[string]any{"revision": rev, "settings": b.Settings})
+	})
+	a("GET /api/admin/plugins/{id}/data", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		rec := p.get(id)
+		if rec == nil {
+			fail(w, 404, "PLUGIN_NOT_FOUND", "插件不存在")
+			return
+		}
+		var recs int
+		_ = s.store.DB.QueryRow(`SELECT COUNT(*) FROM plugin_kv WHERE plugin=?`, id).Scan(&recs)
+		secrets := []any{}
+		rows, err := s.store.DB.Query(`SELECT name,last4 FROM plugin_secrets WHERE plugin=? ORDER BY name`, id)
+		if err == nil {
+			for rows.Next() {
+				var n, l4 string
+				_ = rows.Scan(&n, &l4)
+				secrets = append(secrets, map[string]any{"name": n, "last4": l4})
+			}
+			rows.Close()
+		}
+		ok(w, map[string]any{"records": recs, "bytes": p.storageUsed(id), "quotaMb": rec.m.storageMb(), "secrets": secrets,
+			"onUninstall": firstNonEmpty(rec.m.Data.OnUninstall, "keep"), "retentionDays": rec.m.Data.RetentionDays})
+	})
+	a("DELETE /api/admin/plugins/{id}/data", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		rec := p.get(id)
+		if rec == nil {
+			fail(w, 404, "PLUGIN_NOT_FOUND", "插件不存在")
+			return
+		}
+		p.mu.Lock()
+		st := rec.State
+		p.mu.Unlock()
+		if st == "enabled" || st == "starting" {
+			fail(w, 409, "PLUGIN_RUNNING", "先停用插件再清空数据")
+			return
+		}
+		p.clearData(id)
+		s.audit(r, "plugin_data_clear", map[string]any{"plugin": id})
+		okMsg(w, "已清空", map[string]any{"records": 0})
+	})
+	a("GET /api/admin/plugins/usage", func(w http.ResponseWriter, r *http.Request) {
+		ps := map[string]any{}
+		for _, x := range builtinPlugins {
+			ps[x["id"].(string)] = map[string]any{"memoryMb": nil, "cpuPercent": nil, "hour": map[string]any{"calls": 0, "bytes": 0, "fetches": 0, "events": 0, "methods": []any{}}}
+		}
+		used, budget, running := int64(0), 0, false
+		for _, rec := range p.list() {
+			_, pp := p.running(rec.ID)
+			var mem, cpu any
+			p.mu.Lock()
+			if x := p.procs[rec.ID]; x != nil {
+				pp = x
+			}
+			p.mu.Unlock()
+			if pp != nil {
+				rss := pp.rss.Load()
+				if rss == 0 {
+					rss = pp.heap.Load()
+				}
+				mem = float64(rss>>10) / 1024
+				mem = float64(int(mem.(float64)*10)) / 10
+				cpu = float64(pp.cpuPct.Load()) / 10
+				used += rss
+				budget += rec.m.memoryMb()
+				running = true
+			}
+			ps[rec.ID] = map[string]any{"memoryMb": mem, "cpuPercent": cpu, "hour": p.hourUsage(rec.ID)}
+		}
+		ok(w, map[string]any{"runner": map[string]any{"running": running, "usedMb": used >> 20, "budgetMb": budget}, "plugins": ps})
+	})
+	a("POST /api/admin/plugins/{id}/pages/{page}/frame", func(w http.ResponseWriter, r *http.Request) {
+		data, st, msg := p.frameData(r.PathValue("id"), r.PathValue("page"))
+		if st != 200 {
+			code := "PLUGIN_PAGE_UNAVAILABLE"
+			if st == 404 {
+				code = "PLUGIN_PAGE_NOT_FOUND"
+			}
+			writeJSON(w, st, map[string]any{"success": false, "errorCode": code, "message": msg})
+			return
+		}
+		ok(w, data)
+	})
+
+	// 市场与安装
+	a("GET /api/admin/packages/market", func(w http.ResponseWriter, r *http.Request) {
+		ok(w, s.pluginMarket(r.URL.Query().Get("refresh") == "1"))
+	})
+	a("POST /api/admin/packages/install", func(w http.ResponseWriter, r *http.Request) {
+		var b struct {
+			Bundled string `json:"bundled"`
+			Market  string `json:"market"`
+			Type    string `json:"type"`
+			Version string `json:"version"`
+			SHA256  string `json:"sha256"`
+		}
+		if readJSON(r, &b) != nil {
+			fail(w, 400, "BAD_REQUEST", "请求格式错误")
+			return
+		}
+		var rec *plugRec
+		var action string
+		var err error
+		if b.Bundled == "" && b.Type == "theme" {
+			meta, act, err := s.installMarketTheme(r.Context(), b.Market, b.Version, b.SHA256)
+			if err != nil {
+				failPM(w, err, "安装失败")
+				return
+			}
+			s.audit(r, "frontend_theme_upload", map[string]any{"id": meta.ID, "version": meta.Version, "action": act, "source": "market"})
+			okMsg(w, "已安装", map[string]any{"type": "theme", "id": meta.ID, "name": meta.Name, "version": meta.Version, "action": act})
+			return
+		}
+		if b.Bundled != "" {
+			rec, action, err = s.installBundled(b.Bundled)
+		} else {
+			rec, action, err = s.installMarket(r.Context(), b.Market, b.Type, b.Version, b.SHA256)
+		}
+		if err != nil {
+			failPM(w, err, "安装失败")
+			return
+		}
+		s.audit(r, "plugin_install", map[string]any{"plugin": rec.ID, "version": rec.Version, "action": action, "source": rec.Source})
+		okMsg(w, "已安装", map[string]any{"id": rec.ID, "name": rec.m.Name, "version": rec.Version, "action": action, "plugin": p.view(rec)})
+	})
+	a("DELETE /api/admin/packages/{type}/{id}", func(w http.ResponseWriter, r *http.Request) {
+		typ, id := r.PathValue("type"), r.PathValue("id")
+		if typ == "theme" {
+			s.deleteThemeHandler(w, r, id)
+			return
+		}
+		if typ != "plugin" {
+			fail(w, 400, "BAD_REQUEST", "不认识的类型")
+			return
+		}
+		data := r.URL.Query().Get("data")
+		if data != "" && data != "keep" && data != "delete" {
+			fail(w, 400, "BAD_REQUEST", "data 只能是 keep 或 delete")
+			return
+		}
+		if err := p.uninstall(id, data); err != nil {
+			failPM(w, err, "卸载失败")
+			return
+		}
+		s.audit(r, "plugin_uninstall", map[string]any{"plugin": id, "data": firstNonEmpty(data, "keep")})
+		okMsg(w, "已卸载", map[string]any{"id": id})
+	})
+	a("GET /api/admin/packages/dev-mode", func(w http.ResponseWriter, r *http.Request) {
+		ok(w, map[string]any{"enabled": p.devMode()})
+	})
+	a("PUT /api/admin/packages/dev-mode", func(w http.ResponseWriter, r *http.Request) {
+		var b struct {
+			Enabled bool `json:"enabled"`
+		}
+		if readJSON(r, &b) != nil {
+			fail(w, 400, "BAD_REQUEST", "请求格式错误")
+			return
+		}
+		if b.Enabled && mcpCallerOf(r) != nil {
+			fail(w, 403, "FORBIDDEN", "MCP 不能打开开发者模式")
+			return
+		}
+		if b.Enabled && s.needReauth(w, r) {
+			return
+		}
+		p.setDevMode(b.Enabled)
+		s.audit(r, "plugin_dev_mode", map[string]any{"enabled": b.Enabled})
+		okMsg(w, "已保存", map[string]any{"enabled": b.Enabled})
+	})
+	devFolders := func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			p.scanDev(true)
+		}
+		ok(w, p.devFolders())
+	}
+	a("GET /api/admin/packages/dev-folders", devFolders)
+	a("POST /api/admin/packages/dev-folders", devFolders)
+	a("POST /api/admin/packages/dev-install", func(w http.ResponseWriter, r *http.Request) {
+		if !p.devMode() {
+			writeJSON(w, 409, map[string]any{"success": false, "errorCode": "PLUGIN_DEV_MODE_OFF", "message": "开发者模式关着：先在插件页打开开发者模式"})
+			return
+		}
+		var rec *plugRec
+		var action string
+		var err error
+		if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
+			r.Body = http.MaxBytesReader(w, r.Body, pkgMaxZip+1<<20)
+			if e := r.ParseMultipartForm(8 << 20); e != nil {
+				fail(w, 400, "BAD_REQUEST", "上传失败或超过 50 MiB")
+				return
+			}
+			f, _, e := r.FormFile("package")
+			if e != nil {
+				fail(w, 400, "BAD_REQUEST", "缺少 package 文件")
+				return
+			}
+			data, _ := io.ReadAll(io.LimitReader(f, pkgMaxZip+1))
+			f.Close()
+			files, top, e := readZipPkg(data)
+			if e != nil {
+				failPM(w, e, "安装失败")
+				return
+			}
+			rec, action, err = p.install(files, installOpts{source: "dev", from: "upload", topDir: top, acceptPerms: r.FormValue("acceptPermissions") == "true"})
+		} else {
+			var b struct {
+				Dir               string `json:"dir"`
+				AcceptPermissions bool   `json:"acceptPermissions"`
+			}
+			if readJSON(r, &b) != nil || strings.TrimSpace(b.Dir) == "" {
+				fail(w, 400, "BAD_REQUEST", "缺少插件目录")
+				return
+			}
+			rec, action, err = p.installDir(strings.TrimSpace(b.Dir), b.AcceptPermissions)
+			if err == nil {
+				p.mu.Lock()
+				p.devSeen[rec.DevDir] = dirFingerprint(rec.DevDir)
+				p.mu.Unlock()
+				res, msg := p.reloadResult(rec, nil)
+				writeReload(rec.DevDir, res, msg, rec.Version)
+			}
+		}
+		if err != nil {
+			failPM(w, err, "安装失败")
+			return
+		}
+		s.audit(r, "plugin_dev_install", map[string]any{"plugin": rec.ID, "version": rec.Version, "action": action})
+		okMsg(w, "已安装", map[string]any{"id": rec.ID, "name": rec.m.Name, "version": rec.Version, "action": action, "plugin": p.view(rec)})
+	})
+	a("POST /api/admin/packages/dev-reload/{id}", func(w http.ResponseWriter, r *http.Request) {
+		rec := p.get(r.PathValue("id"))
+		if rec == nil || !rec.dev() {
+			fail(w, 404, "PLUGIN_NOT_FOUND", "开发包不存在")
+			return
+		}
+		if rec.From != "dir" {
+			fail(w, 400, "PLUGIN_DEV_RELOAD_UNSUPPORTED", "上传 zip 装的开发包不能重新加载，请重新上传")
+			return
+		}
+		var b struct {
+			AcceptPermissions bool `json:"acceptPermissions"`
+		}
+		_ = readJSON(r, &b)
+		nr, action, err := p.installDir(rec.DevDir, b.AcceptPermissions)
+		res, msg := p.reloadResult(nr, err)
+		writeReload(rec.DevDir, res, msg, rec.Version)
+		if err != nil {
+			failPM(w, err, "重新加载失败")
+			return
+		}
+		p.mu.Lock()
+		p.devSeen[nr.DevDir] = dirFingerprint(nr.DevDir)
+		p.mu.Unlock()
+		okMsg(w, "已重新加载", map[string]any{"id": nr.ID, "name": nr.m.Name, "version": nr.Version, "action": action, "plugin": p.view(nr)})
+	})
+
+	// 插件后台接口
+	for _, meth := range []string{"GET", "POST", "PUT", "PATCH", "DELETE"} {
+		a(meth+" /api/plugins/{id}/{rest...}", s.pluginHTTP)
+	}
+	// 插件页面文件与页面 SDK（不需要登录：页面里不放数据与秘密）
+	m.HandleFunc("GET /_plugin/{id}/{digest}/{rest...}", s.servePluginAsset)
+	m.HandleFunc("GET /plugin-ui-sdk/v1/{file}", s.servePluginSDK)
+}
+
+// pluginPageData /admin/plugins/<id>/pages/<page> 首屏数据
+func (s *Server) pluginPageData(rest string) any {
+	parts := strings.Split(strings.Trim(rest, "/"), "/")
+	if len(parts) != 3 || parts[1] != "pages" {
+		return nil
+	}
+	data, st, msg := s.plugins().frameData(parts[0], parts[2])
+	if st != 200 {
+		if data == nil {
+			data = map[string]any{"plugin": map[string]any{"id": parts[0], "name": parts[0]}, "page": map[string]any{"id": parts[2], "title": "页面不可用"}}
+		}
+		data["frameSrc"] = nil
+		data["unavailableReason"] = msg
+	}
+	return data
+}
+
+// sortedKeys 小工具
+func sortedKeys(m map[string]any) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+var _ = strconv.Itoa
+
+// mcpPluginCall MCP 调插件工具：写工具要开着「账单、插件与个性化」权限，dryRun 随时可用
+func (s *Server) mcpPluginCall(ctx context.Context, mc *mcpCaller, t plugToolRef, a map[string]any) (any, error) {
+	if a == nil {
+		a = map[string]any{}
+	}
+	dry := a["dryRun"] == true
+	if t.tool.Category == "write" && !dry && (mc == nil || !mc.Groups["billing"]) {
+		why := "「" + groupTitle("billing") + "」权限已关闭"
+		s.mcpRecord(mc, t.tool.Name, t.title(), why, "", false, true)
+		return nil, mcpError("已拦截：" + why + "。可在面板「安全访问 → 远程 MCP → 工具权限」开启。")
+	}
+	res, err := s.runPluginTool(ctx, t, a, dry)
+	if t.tool.Category == "write" {
+		detail := "插件 " + t.rec.ID
+		if dry {
+			detail += "（预览）"
+		}
+		s.mcpRecord(mc, t.tool.Name, t.title(), detail, "", err == nil, false)
+		if !dry {
+			s.audit(nil, "plugin_tool", map[string]any{"plugin": t.rec.ID, "tool": t.tool.Name, "via": "mcp", "ok": err == nil})
+		}
+	}
+	if err != nil {
+		return nil, mcpError(err.Error())
+	}
+	return res, nil
+}

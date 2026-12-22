@@ -1,0 +1,252 @@
+package store
+
+// 数据库引擎选择：默认 SQLite（data/nodelux.db）；可切换到外部 PostgreSQL。
+// 选择和连接信息存在 data/database.json（不能放库里：要先知道连哪个库）。
+// 环境变量 DB_TYPE=sqlite|postgresql 可固定引擎（网页上就不能切换），
+// 连接用 DATABASE_URL=postgresql://用户:密码@主机:端口/库名，没有就用 database.json 里保存的。
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	KindSQLite = "sqlite"
+	KindPG     = "postgresql"
+	dbConfName = "database.json"
+)
+
+// PGConfig PostgreSQL 连接信息。
+type PGConfig struct {
+	Enabled  bool   `json:"enabled"`
+	Host     string `json:"host"`
+	Port     int    `json:"port"`
+	Database string `json:"database"`
+	Username string `json:"username"`
+	Password string `json:"password"`
+	SSLMode  string `json:"sslMode,omitempty"`
+}
+
+// SwitchRecord 最近一次切换。
+type SwitchRecord struct {
+	Status       string `json:"status"` // 成功 / 失败
+	SourceMode   string `json:"sourceMode"`
+	TargetMode   string `json:"targetMode"`
+	ErrorSummary string `json:"errorSummary,omitempty"`
+	StartedAt    int64  `json:"startedAt"`
+	FinishedAt   int64  `json:"finishedAt"`
+	Rows         int64  `json:"rows,omitempty"`
+}
+
+// DBConfig data/database.json 的内容。
+type DBConfig struct {
+	Type       string        `json:"type"`
+	PG         PGConfig      `json:"postgresql"`
+	LastSwitch *SwitchRecord `json:"lastSwitch,omitempty"`
+}
+
+var confMu sync.Mutex
+
+// LoadDBConfig 读配置（没有文件就是默认 SQLite）。
+func LoadDBConfig(dir string) DBConfig {
+	confMu.Lock()
+	defer confMu.Unlock()
+	var c DBConfig
+	if b, err := os.ReadFile(filepath.Join(dir, dbConfName)); err == nil {
+		_ = json.Unmarshal(b, &c)
+	}
+	if c.Type != KindPG {
+		c.Type = KindSQLite
+	}
+	if c.PG.Port == 0 {
+		c.PG.Port = 5432
+	}
+	return c
+}
+
+// SaveDBConfig 写配置（权限 600，里面有数据库密码）。
+func SaveDBConfig(dir string, c DBConfig) error {
+	confMu.Lock()
+	defer confMu.Unlock()
+	b, _ := json.MarshalIndent(c, "", "  ")
+	tmp := filepath.Join(dir, "."+dbConfName+".tmp")
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, filepath.Join(dir, dbConfName))
+}
+
+// EnvMode 环境变量固定的引擎（没设返回空）。
+func EnvMode() string {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("DB_TYPE"))) {
+	case "sqlite", "sqlite3":
+		return KindSQLite
+	case "postgresql", "postgres", "pg":
+		return KindPG
+	}
+	return ""
+}
+
+// ActivePG 实际使用的 PostgreSQL 连接信息：DATABASE_URL 优先，其次 database.json。
+func ActivePG(dir string) (PGConfig, bool) {
+	if u := strings.TrimSpace(os.Getenv("DATABASE_URL")); u != "" {
+		if p, err := ParsePGURL(u); err == nil {
+			p.Enabled = true
+			return p, true
+		}
+	}
+	c := LoadDBConfig(dir)
+	return c.PG, false
+}
+
+// Mode 当前（启动时）应使用的引擎。
+func Mode(dir string) string {
+	if m := EnvMode(); m != "" {
+		return m
+	}
+	return LoadDBConfig(dir).Type
+}
+
+// ParsePGURL 解析 postgresql://user:pass@host:port/db?sslmode=…
+func ParsePGURL(s string) (PGConfig, error) {
+	u, err := url.Parse(strings.TrimSpace(s))
+	if err != nil || (u.Scheme != "postgresql" && u.Scheme != "postgres") || u.Host == "" {
+		return PGConfig{}, errors.New("连接字符串格式不正确，应为 postgresql://用户名:密码@主机:端口/数据库名")
+	}
+	p := PGConfig{Host: u.Hostname(), Port: 5432, Database: strings.TrimPrefix(u.Path, "/"), SSLMode: u.Query().Get("sslmode")}
+	if ps := u.Port(); ps != "" {
+		p.Port, _ = strconv.Atoi(ps)
+	}
+	if u.User != nil {
+		p.Username = u.User.Username()
+		p.Password, _ = u.User.Password()
+	}
+	return p, nil
+}
+
+// Validate 检查必填项。
+func (p PGConfig) Validate() error {
+	switch {
+	case strings.TrimSpace(p.Host) == "":
+		return errors.New("请填写主机地址")
+	case p.Port < 1 || p.Port > 65535:
+		return errors.New("端口要在 1–65535 之间")
+	case strings.TrimSpace(p.Database) == "":
+		return errors.New("请填写数据库名")
+	case strings.TrimSpace(p.Username) == "":
+		return errors.New("请填写用户名")
+	}
+	return nil
+}
+
+// DSN pgx 连接串。用简单协议：参数在客户端安全地转成字面量，类型推断和 SQLite 一样宽松。
+func (p PGConfig) DSN() string {
+	u := url.URL{Scheme: "postgres", Host: net.JoinHostPort(p.Host, strconv.Itoa(p.Port)), Path: "/" + p.Database}
+	if p.Password != "" {
+		u.User = url.UserPassword(p.Username, p.Password)
+	} else {
+		u.User = url.User(p.Username)
+	}
+	q := url.Values{}
+	ssl := p.SSLMode
+	if ssl == "" {
+		ssl = "prefer"
+	}
+	q.Set("sslmode", ssl)
+	q.Set("default_query_exec_mode", "simple_protocol")
+	q.Set("connect_timeout", "5")
+	q.Set("application_name", "nodelux")
+	q.Set("timezone", "UTC")
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+// OpenPGRaw 打开 PostgreSQL（带 SQL 翻译；gate=false 时不受"暂停写入"影响，切换复制数据用）。
+func OpenPGRaw(p PGConfig, gate bool) (*sql.DB, error) {
+	name := drvPG
+	if !gate {
+		name = drvPGNoGate
+	}
+	db, err := sql.Open(name, p.DSN())
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1) // 和 SQLite 一样串行执行，行为一致
+	db.SetConnMaxIdleTime(5 * time.Minute)
+	return db, nil
+}
+
+// OpenSQLiteRaw 打开指定 SQLite 文件。
+func OpenSQLiteRaw(path string, gate bool) (*sql.DB, error) {
+	name := drvSQLite
+	if !gate {
+		name = drvSQLiteNoGate
+	}
+	dsn := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)"
+	db, err := sql.Open(name, dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1) // SQLite 单写，避免锁冲突
+	return db, nil
+}
+
+// TestPG 测试连接，返回服务器版本。
+func TestPG(p PGConfig) (string, error) {
+	if err := p.Validate(); err != nil {
+		return "", err
+	}
+	db, err := OpenPGRaw(p, false)
+	if err != nil {
+		return "", err
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	var v string
+	if err := db.QueryRowContext(ctx, `SHOW server_version`).Scan(&v); err != nil {
+		return "", friendlyPGErr(err)
+	}
+	if f := strings.Fields(v); len(f) > 0 {
+		v = f[0]
+	}
+	// 要能建表
+	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS nlx_conn_test(x INTEGER)`); err != nil {
+		return v, fmt.Errorf("已连上，但没有建表权限：%w", friendlyPGErr(err))
+	}
+	_, _ = db.ExecContext(ctx, `DROP TABLE IF EXISTS nlx_conn_test`)
+	return v, nil
+}
+
+func friendlyPGErr(err error) error {
+	m := err.Error()
+	switch {
+	case strings.Contains(m, "password authentication failed"):
+		return errors.New("用户名或密码不对")
+	case strings.Contains(m, "does not exist") && strings.Contains(m, "database"):
+		return errors.New("数据库不存在，请先在 PostgreSQL 里创建")
+	case strings.Contains(m, "connection refused"):
+		return errors.New("连接被拒绝：检查主机、端口，以及 PostgreSQL 是否允许这台机器连接")
+	case strings.Contains(m, "timeout") || strings.Contains(m, "i/o timeout"):
+		return errors.New("连接超时：检查主机地址和防火墙")
+	case strings.Contains(m, "no such host"):
+		return errors.New("主机地址解析不了")
+	case strings.Contains(m, "no pg_hba.conf entry"):
+		return errors.New("PostgreSQL 不允许这台机器连接（pg_hba.conf）")
+	}
+	return err
+}
+
+// FriendlyPGErr 给网页看的错误。
+func FriendlyPGErr(err error) error { return friendlyPGErr(err) }

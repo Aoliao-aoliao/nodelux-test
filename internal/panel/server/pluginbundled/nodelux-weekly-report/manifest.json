@@ -1,0 +1,47 @@
+{
+  "format": 1,
+  "type": "plugin",
+  "id": "nodelux-weekly-report",
+  "name": "运行周报",
+  "description": "按周或按天汇总流量用量、掉线与即将到期的机器，经通知规则发送",
+  "version": "1.0.4",
+  "protocol": 2,
+  "main": "index.js",
+  "group": "报表与通知",
+  "icon": "report",
+  "dataVersion": 1,
+  "engines": { "nodelux": ">=0.1.0" },
+  "defaults": { "fresh": true, "upgrade": true },
+  "permissions": ["metrics:read", "nodes:read", "timers", "storage", "notify", "tools", "pages", "http:admin"],
+  "resources": { "memoryMb": 32, "storageMb": 2 },
+  "data": { "onUninstall": "keep", "retentionDays": 120 },
+  "details": {
+    "settings": [
+      { "title": "发送频率与时刻", "desc": "在本插件的「设置」中调整：每周几或每天几点发送、流量提醒线、到期提醒天数" },
+      { "title": "报告与预览", "desc": "查看最近 12 期报告，随时预览一份", "href": "/admin/plugins/nodelux-weekly-report/pages/main", "label": "打开" }
+    ],
+    "whenDisabled": [
+      { "title": "停止发送", "desc": "不再生成和发送报告" },
+      { "title": "入口隐藏", "desc": "隐藏报告页面与 AI 工具" },
+      { "title": "数据保留", "desc": "已生成的报告保留，重新启用后照常" }
+    ]
+  },
+  "ui": { "assets": "ui", "settingsSchema": "settings.schema.json" },
+  "contributes": {
+    "pages": [
+      { "id": "main", "title": "运行周报", "icon": "report", "entry": "ui/index.html", "menu": { "group": "tools", "after": "billing-report" } }
+    ],
+    "notificationEvents": [
+      { "key": "report", "title": "运行周报", "desc": "按设置的频率发送流量、掉线与到期汇总" }
+    ],
+    "tools": [
+      {
+        "name": "weekly_report_preview",
+        "title": "预览运行周报",
+        "category": "read",
+        "description": "按当前设置生成一份截至现在的运行周报预览（不保存、不发送）：流量超过提醒线的机器、窗口内掉线的机器与整体在线率、即将到期的机器；返回通知摘要正文与各类数量",
+        "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+      }
+    ]
+  }
+}

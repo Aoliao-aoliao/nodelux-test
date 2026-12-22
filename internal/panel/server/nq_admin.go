@@ -1,0 +1,1177 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"net/http"
+	"net/url"
+	"sort"
+	"strings"
+	"time"
+
+	"nodelux/internal/panel/nq"
+	"nodelux/internal/protocol"
+)
+
+// 网络质量：后台接口（与演示站格式一致）。
+
+func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
+	a("GET /api/admin/monitor/targets", func(w http.ResponseWriter, r *http.Request) {
+		out := []map[string]any{}
+		for _, t := range s.nq.Targets() {
+			out = append(out, s.targetJSON(t, false))
+		}
+		ok(w, out)
+	})
+	a("GET /api/admin/monitor/targets/{id}", func(w http.ResponseWriter, r *http.Request) {
+		t := s.nq.Target(r.PathValue("id"))
+		if t == nil {
+			fail(w, 404, "NOT_FOUND", "监控目标不存在")
+			return
+		}
+		ok(w, s.targetJSON(t, true))
+	})
+	a("POST /api/admin/monitor/targets", s.apiTargetCreate)
+	a("PUT /api/admin/monitor/targets/{id}", s.apiTargetUpdate)
+	a("DELETE /api/admin/monitor/targets/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if s.nq.Target(r.PathValue("id")) == nil {
+			fail(w, 404, "NOT_FOUND", "监控目标不存在")
+			return
+		}
+		if err := s.nq.DeleteTarget(r.PathValue("id")); err != nil {
+			fail(w, 500, "INTERNAL", "删除失败")
+			return
+		}
+		okMsg(w, "已删除", nil)
+	})
+	a("POST /api/admin/monitor/targets/batch-delete", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			IDs []string `json:"ids"`
+		}
+		_ = readJSON(r, &req)
+		deleted, failed := 0, 0
+		for _, id := range req.IDs {
+			if s.nq.Target(id) == nil || s.nq.DeleteTarget(id) != nil {
+				failed++
+			} else {
+				deleted++
+			}
+		}
+		writeJSON(w, 200, map[string]any{"success": true, "deleted": deleted, "failed": failed})
+	})
+	a("POST /api/admin/monitor/targets/batch", s.apiTargetBatch)
+	a("POST /api/admin/v1/monitor/targets/batch-custom", s.apiTargetBatch)
+	a("PUT /api/admin/v1/monitor/targets/order", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			IDs   []string `json:"ids"`
+			Order []string `json:"order"`
+		}
+		_ = readJSON(r, &req)
+		ids := req.IDs
+		if len(ids) == 0 {
+			ids = req.Order
+		}
+		if err := s.nq.SetOrder(ids); err != nil {
+			fail(w, 500, "INTERNAL", "保存目标顺序失败")
+			return
+		}
+		ok(w, map[string]any{"ids": ids})
+	})
+	bind := func(on bool) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				NodeID string `json:"node_id"`
+			}
+			_ = readJSON(r, &req)
+			if _, err := s.store.Server(req.NodeID); err != nil {
+				fail(w, 400, "NODE_NOT_FOUND", "节点不存在")
+				return
+			}
+			ids, err := s.nq.Bind(r.PathValue("id"), req.NodeID, on)
+			if err != nil {
+				fail(w, 404, "NOT_FOUND", "监控目标不存在")
+				return
+			}
+			ok(w, map[string]any{"node_ids": ids})
+		}
+	}
+	a("POST /api/admin/monitor/targets/{id}/nodes/bind", bind(true))
+	a("POST /api/admin/monitor/targets/{id}/nodes/unbind", bind(false))
+	a("GET /api/admin/monitor/targets/{id}/http-history", s.apiHTTPHistory)
+	a("POST /api/admin/monitor/http-test", s.apiHTTPTest)
+
+	// 分组
+	a("GET /api/admin/monitor/regions", func(w http.ResponseWriter, r *http.Request) {
+		out := []any{}
+		for _, g := range s.nq.Regions() {
+			out = append(out, g)
+		}
+		ok(w, out)
+	})
+	a("POST /api/admin/monitor/regions", func(w http.ResponseWriter, r *http.Request) {
+		var g nq.Region
+		_ = readJSON(r, &g)
+		g.ID = ""
+		if g.Name = strings.TrimSpace(g.Name); g.Name == "" {
+			fail(w, 400, "NAME_REQUIRED", "请填写分组名称")
+			return
+		}
+		if badNameChars(g.Name) || badNameChars(g.Description) {
+			fail(w, 400, "INVALID_NAME", badNameMsg)
+			return
+		}
+		if err := s.nq.SaveRegion(&g); err != nil {
+			fail(w, 500, "INTERNAL", "新增分组失败")
+			return
+		}
+		ok(w, g)
+	})
+	a("PUT /api/admin/monitor/regions/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var cur *nq.Region
+		for _, g := range s.nq.Regions() {
+			if g.ID == r.PathValue("id") {
+				cur = g
+			}
+		}
+		if cur == nil {
+			fail(w, 404, "NOT_FOUND", "分组不存在")
+			return
+		}
+		var req map[string]any
+		_ = readJSON(r, &req)
+		g := *cur
+		if n, okN := req["name"].(string); okN && strings.TrimSpace(n) != "" {
+			g.Name = strings.TrimSpace(n)
+		}
+		if d, okD := req["description"].(string); okD {
+			g.Description = d
+		}
+		if badNameChars(g.Name) || badNameChars(g.Description) {
+			fail(w, 400, "INVALID_NAME", badNameMsg)
+			return
+		}
+		if err := s.nq.SaveRegion(&g); err != nil {
+			fail(w, 500, "INTERNAL", "更新分组失败")
+			return
+		}
+		ok(w, g)
+	})
+	a("DELETE /api/admin/monitor/regions/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if err := s.nq.DeleteRegion(r.PathValue("id")); err != nil {
+			fail(w, 500, "INTERNAL", "删除分组失败")
+			return
+		}
+		okMsg(w, "已删除", nil)
+	})
+
+	// 调度参数
+	a("GET /api/admin/monitor/schedule-config", func(w http.ResponseWriter, r *http.Request) { ok(w, s.scheduleJSON()) })
+	a("PUT /api/admin/monitor/schedule-config", func(w http.ResponseWriter, r *http.Request) {
+		c := s.nq.Schedule()
+		_ = readJSON(r, &c)
+		c.IntervalSec = clampInt(c.IntervalSec, 10, 3600)
+		c.ProbeCount = clampInt(c.ProbeCount, 1, 20)
+		c.ProbeTimeoutSec = clampInt(c.ProbeTimeoutSec, 1, 10)
+		c.ProbeIntervalMs = clampInt(c.ProbeIntervalMs, 0, 2000)
+		if err := s.nq.SetKV("sched.config", c); err != nil {
+			fail(w, 500, "INTERNAL", "保存探测调度参数失败")
+			return
+		}
+		ok(w, s.scheduleJSON())
+	})
+	a("GET /api/admin/monitor/scheduler-settings", func(w http.ResponseWriter, r *http.Request) { ok(w, s.nq.Concurrency()) })
+	a("PUT /api/admin/monitor/scheduler-settings", func(w http.ResponseWriter, r *http.Request) {
+		c := s.nq.Concurrency()
+		_ = readJSON(r, &c)
+		c.MaxTests = clampInt(c.MaxTests, 1, 2000)
+		c.MaxPerNode = clampInt(c.MaxPerNode, 1, 100)
+		if err := s.nq.SetKV("sched.concurrency", c); err != nil {
+			fail(w, 500, "INTERNAL", "保存并发保护设置失败")
+			return
+		}
+		ok(w, c)
+	})
+	a("GET /api/admin/monitor/status-page-settings", func(w http.ResponseWriter, r *http.Request) { ok(w, s.statusPageSettings()) })
+	a("PUT /api/admin/monitor/status-page-settings", func(w http.ResponseWriter, r *http.Request) {
+		c := s.statusPageSettings()
+		_ = readJSON(r, &c)
+		if c.Mode != "site" && c.Mode != "standalone" {
+			c.Mode = "site"
+		}
+		if c.ShowInNav != s.statusInNav() { // 和「前台导航」里的「服务状态」是同一个开关
+			mode := "hidden"
+			if c.ShowInNav {
+				mode = "all"
+			}
+			if _, msg := s.savePers(map[string]any{"navigation": map[string]any{"public": map[string]any{"items": map[string]any{"service-status": mode}}}}, false); msg != "" {
+				fail(w, 500, "INTERNAL", msg)
+				return
+			}
+		}
+		if err := s.nq.SetKV("status_page", c); err != nil {
+			fail(w, 500, "INTERNAL", "保存状态页设置失败")
+			return
+		}
+		ok(w, c)
+	})
+	a("GET /admin/advanced-settings/network-quality", func(w http.ResponseWriter, r *http.Request) { legacyOK(w, s.curveConfig()) })
+	a("POST /admin/advanced-settings/network-quality", func(w http.ResponseWriter, r *http.Request) {
+		c := s.curveConfig()
+		_ = readJSON(r, &c)
+		c.MaxCurves = clampInt(c.MaxCurves, 0, 50)
+		c.TooltipLimit = clampInt(c.TooltipLimit, 1, 50)
+		if err := s.nq.SetKV("curve", c); err != nil {
+			legacyFail(w, 500, "INTERNAL", "保存曲线配置失败")
+			return
+		}
+		legacyOK(w, c)
+	})
+
+	// 三网
+	a("GET /api/admin/monitor/isp-display-targets", s.apiISPDisplay)
+	a("PUT /api/admin/monitor/isp-display-targets", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Global      map[string][]string `json:"global"`
+			RoutePolicy map[string]any      `json:"routePolicy"`
+		}
+		_ = readJSON(r, &req)
+		cfg := s.ispConfig()
+		if req.Global != nil {
+			cfg.Global = cleanISP(req.Global)
+		}
+		if req.RoutePolicy != nil {
+			cfg.RoutePolicy = req.RoutePolicy
+		}
+		if err := s.nq.SetKV("isp", cfg); err != nil {
+			fail(w, 500, "INTERNAL", "保存三网展示目标失败")
+			return
+		}
+		s.apiISPDisplay(w, r)
+	})
+	a("POST /api/admin/monitor/isp-display-targets/clear-overrides", func(w http.ResponseWriter, r *http.Request) {
+		cfg := s.ispConfig()
+		n := len(cfg.Nodes)
+		cfg.Nodes = map[string]nodeISP{}
+		_ = s.nq.SetKV("isp", cfg)
+		ok(w, map[string]any{"cleared": n})
+	})
+	s.netPrefRoutes(a)
+	a("GET /api/admin/servers/{sid}/isp-targets", func(w http.ResponseWriter, r *http.Request) {
+		v, err := s.store.Server(r.PathValue("sid"))
+		if err != nil {
+			fail(w, 404, "NOT_FOUND", "节点不存在")
+			return
+		}
+		ok(w, s.nodeISPJSON(v.SID, v.Name))
+	})
+	a("PUT /api/admin/servers/{sid}/isp-targets", func(w http.ResponseWriter, r *http.Request) {
+		v, err := s.store.Server(r.PathValue("sid"))
+		if err != nil {
+			fail(w, 404, "NOT_FOUND", "节点不存在")
+			return
+		}
+		var req struct {
+			Overrides      map[string][]string `json:"overrides"`
+			RouteOverrides map[string]any      `json:"routeOverrides"`
+		}
+		_ = readJSON(r, &req)
+		cfg := s.ispConfig()
+		n := cfg.Nodes[v.SID]
+		if req.Overrides != nil {
+			n.Overrides = cleanISP(req.Overrides)
+		}
+		if req.RouteOverrides != nil {
+			n.RouteOverrides = req.RouteOverrides
+		}
+		cfg.Nodes[v.SID] = n
+		if err := s.nq.SetKV("isp", cfg); err != nil {
+			fail(w, 500, "INTERNAL", "保存节点三网配置失败")
+			return
+		}
+		ok(w, s.nodeISPJSON(v.SID, v.Name))
+	})
+
+	a("GET /api/admin/v1/monitor/health/overview", s.apiNQHealth)
+	a("GET /api/admin/v1/monitor/target-catalog", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_, _ = w.Write(targetCatalog)
+	})
+}
+
+func clampInt(v, lo, hi int) int { return min(max(v, lo), hi) }
+
+func (s *Server) scheduleJSON() map[string]any {
+	c := s.nq.Schedule()
+	probeMs := c.ProbeCount*(c.ProbeTimeoutSec*1000+c.ProbeIntervalMs) + 1650 + 10000
+	return map[string]any{"intervalSec": c.IntervalSec, "probeCount": c.ProbeCount, "probeTimeoutSec": c.ProbeTimeoutSec,
+		"probeIntervalMs": c.ProbeIntervalMs, "expireBaseSec": 90, "expirePerTaskSec": 20, "estimatedProbeDurationMs": probeMs,
+		"passiveRequestTimeoutMs": probeMs + 5000, "passiveRoundTimeoutMs": probeMs + 7000, "activeMinExpireSec": c.IntervalSec - 3}
+}
+
+type statusPageCfg struct {
+	ShowInNav bool   `json:"service_status_show_in_home_nav"`
+	Mode      string `json:"service_status_page_mode"`
+}
+
+func (s *Server) statusPageSettings() statusPageCfg {
+	c := statusPageCfg{Mode: "site"}
+	s.nq.GetKV("status_page", &c)
+	c.ShowInNav = s.statusInNav()
+	return c
+}
+
+// statusInNav 前台导航里是否对所有人显示「服务状态」。
+func (s *Server) statusInNav() bool {
+	nav := mm(s.personalization()["navigation"])
+	return mm(mm(nav["public"])["items"])["service-status"] == "all"
+}
+
+type curveCfg struct {
+	MaxCurves        int    `json:"maxCurves"`
+	TooltipLimit     int    `json:"tooltipLimit"`
+	CurvePriority    string `json:"curvePriority"`
+	DefaultNodeScope string `json:"defaultNodeScope"`
+}
+
+func (s *Server) curveConfig() curveCfg {
+	c := curveCfg{TooltipLimit: 10, CurvePriority: "default", DefaultNodeScope: "all"}
+	s.nq.GetKV("curve", &c)
+	return c
+}
+
+// ---------- 目标 JSON ----------
+
+func (s *Server) targetJSON(t *nq.Target, withStates bool) map[string]any {
+	binding := s.nq.Bindings(t.ID)
+	bm := t.Mode
+	if bm == "specific" {
+		bm = "manual"
+	} else {
+		binding = []string{}
+	}
+	var auto any = t.Mode
+	if t.Mode == "specific" {
+		auto = nil
+	}
+	nodes := s.nqNodes(true)
+	var runtime []string
+	for _, n := range nodes {
+		if n.Online && s.nq.Applies(t, n.SID) {
+			runtime = append(runtime, n.SID)
+		}
+	}
+	if runtime == nil {
+		runtime = []string{}
+	}
+	rs, rm := "ready", "当前可执行 "+itoa(len(runtime))+" 个节点"
+	if len(runtime) == 0 {
+		rs, rm = "no_nodes", "暂无可执行的在线节点"
+	}
+	var pc any
+	if t.ProbeConfig != nil {
+		pc = t.ProbeConfig
+	}
+	m := map[string]any{
+		"id": t.ID, "region_id": nilIfEmpty(t.RegionID), "name": t.Name, "host": t.Host, "port": t.Port, "description": t.Description,
+		"mode": t.Mode, "auto_assign": auto, "node_id": nil, "test_type": t.TestType, "created_at": t.CreatedAt,
+		"identity_key": t.IdentityKey(), "probe_config": pc, "public_status_key": nilIfEmpty(t.PublicStatusKey),
+		"isp": nilIfEmpty(t.ISP), "address_family": t.AddressFamily, "dual_parent_id": nilIfEmpty(t.DualParentID),
+		"region_name": nilIfEmpty(s.nq.RegionName(t.RegionID)), "binding_mode": bm, "binding_node_ids": binding,
+		"binding_node_count": len(binding), "runtime_node_ids": runtime, "runtime_node_count": len(runtime),
+		"runtime_status": rs, "runtime_message": rm, "has_runtime_nodes": len(runtime) > 0,
+		"isp_resolved": ispOf(t), "isp_source": map[bool]string{true: "manual", false: "auto"}[t.ISP != ""],
+		"alert_enabled": t.AlertEnabled, "alert_owner": nil,
+	}
+	now := time.Now().Unix()
+	latest := s.nq.LatestFor(t.ID)
+	var srs, lats []float64
+	var checked int64
+	nodeAvg := map[string]any{}
+	states := map[string]any{}
+	byAgent := []map[string]any{}
+	okVotes, failVotes := 0, 0
+	var lastFailKind, lastFailMsg any
+	var addrs []string
+	for _, sid := range runtime {
+		l := latest[sid]
+		if l == nil {
+			continue
+		}
+		freshL := now-l.At <= freshSec
+		states[sid] = map[string]any{"status": "completed", "family": nil, "address": nilIfEmpty(l.Address), "avgTime": numOrNil(l.Avg, r2),
+			"successRate": math.Round(l.SuccessRate()*10000) / 10000, "failureKind": nilIfEmpty(l.FailureKind), "reason": nilIfEmpty(l.Error), "checkedAt": l.At}
+		if !freshL {
+			continue
+		}
+		checked = max(checked, l.At)
+		srs = append(srs, l.SuccessRate())
+		if l.Avg != nil {
+			lats = append(lats, *l.Avg)
+			nodeAvg[sid] = r2(*l.Avg)
+		}
+		if l.Address != "" {
+			addrs = append(addrs, l.Address)
+		}
+		success := l.Recv > 0
+		if success {
+			okVotes++
+		} else {
+			failVotes++
+			lastFailKind, lastFailMsg = nilIfEmpty(l.FailureKind), nilIfEmpty(l.Error)
+		}
+		rsx := "online"
+		if !success {
+			rsx = "offline"
+		}
+		byAgent = append(byAgent, map[string]any{"sid": sid, "execution_status": "completed", "result_status": rsx, "success": success,
+			"latency_ms": numOrNil(l.Avg, r2), "avg_time": numOrNil(l.Avg, r2), "failure_kind": nilIfEmpty(l.FailureKind),
+			"failure_message": nilIfEmpty(l.Error), "failure_detail": nil, "checked_at": l.At, "fresh": true})
+	}
+	ds, dt, dm, result, exec := "unknown", "等待数据", "尚未收到探测结果", any(nil), any(nil)
+	if len(srs) > 0 {
+		exec = "completed"
+		sr := *avgOf(srs)
+		loss := (1 - sr) * 100
+		switch {
+		case okVotes == 0:
+			ds, dt, dm, result = "offline", "无响应", "所有节点都无法连通该目标", "offline"
+		case loss >= lossWarn:
+			ds, dt, dm, result = "warning", "轻微抖动", "最近存在轻微丢包或短暂抖动", "warning"
+		default:
+			ds, dt, dm, result = "online", "正常", "延迟与丢包正常", "online"
+		}
+		if t.TestType == "http" {
+			switch {
+			case okVotes == 0:
+				dt, dm = "异常", "HTTP 服务不可用"
+			case failVotes > 0:
+				ds, dt, dm, result = "warning", "部分异常", "部分节点访问失败", "warning"
+			default:
+				ds, dt, dm, result = "online", "正常", "HTTP 服务正常", "online"
+			}
+		}
+	}
+	m["display_status"], m["display_text"], m["display_message"] = ds, dt, dm
+	m["execution_status"], m["result_status"] = exec, result
+	m["failure_kind"], m["failure_message"] = nil, nil
+	if result == "offline" {
+		m["failure_kind"], m["failure_message"] = lastFailKind, lastFailMsg
+	}
+	var chk any
+	if checked > 0 {
+		chk = checked
+	}
+	m["checked_at"] = chk
+	m["latest_success_rate"], m["latest_avg_time"] = numOrNil(avgOf(srs), func(v float64) float64 { return v }), numOrNil(avgOf(lats), r2)
+	m["completed_probe_count"], m["observer_failed_count"] = len(srs), 0
+	if t.TestType == "http" {
+		status := "unknown"
+		alert := "UNKNOWN"
+		switch result {
+		case "online":
+			status, alert = "healthy", "OK"
+		case "warning":
+			status, alert = "degraded", "WARN"
+		case "offline":
+			status, alert = "down", "DOWN"
+		}
+		m["http_health"] = map[string]any{"status": status, "execution_status": exec, "result_status": result, "display_status": ds,
+			"display_text": dt, "display_message": dm, "alert_state": alert, "alert_enabled": t.AlertEnabled, "reliable_votes": okVotes + failVotes,
+			"failed_votes": failVotes, "success_votes": okVotes, "observer_votes": 0, "partial_failure": okVotes > 0 && failVotes > 0,
+			"latest_latency_ms": numOrNil(avgOf(lats), math.Round), "checked_at": chk, "failure_kind": m["failure_kind"], "failure_detail": nil,
+			"failure_streak": 0, "recovery_streak": 0, "round_bucket": now / 60}
+		m["latest_by_agent"] = byAgent
+	} else {
+		m["node_avg_times"] = nodeAvg
+		m["not_applicable_count"], m["not_applicable_message"], m["legacy_agent_count"] = 0, nil, 0
+		if addrs == nil {
+			addrs = []string{}
+		}
+		m["latest_addresses"] = uniq(addrs)
+	}
+	if withStates {
+		m["node_probe_states"] = states
+	}
+	return m
+}
+
+func r2(v float64) float64 { return math.Round(v*100) / 100 }
+
+func uniq(xs []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, x := range xs {
+		if !seen[x] {
+			seen[x] = true
+			out = append(out, x)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func itoa(n int) string {
+	b, _ := json.Marshal(n)
+	return string(b)
+}
+
+// ---------- 新建 / 修改 ----------
+
+type targetForm struct {
+	RegionID      *string        `json:"region_id"`
+	RegionName    string         `json:"region_name"`
+	Name          string         `json:"name"`
+	Host          string         `json:"host"`
+	Port          *int           `json:"port"`
+	TestType      string         `json:"test_type"`
+	AddressFamily string         `json:"address_family"`
+	ISP           *string        `json:"isp"`
+	Description   *string        `json:"description"`
+	Mode          string         `json:"mode"`
+	NodeIDs       []string       `json:"node_ids"`
+	ProbeConfig   map[string]any `json:"probe_config"`
+	ClearBody     bool           `json:"clearBody"`
+	AlertEnabled  *bool          `json:"alert_enabled"`
+	Items         []targetForm   `json:"items"`
+	Targets       []targetForm   `json:"targets"`
+}
+
+// normalizeHTTP 校验并整理 HTTP 配置；保留旧的请求头/请求体（前端只回传提示）。
+func normalizeHTTP(pc map[string]any, old map[string]any, clearBody bool) (map[string]any, string) {
+	u, _ := pc["url"].(string)
+	u = strings.TrimSpace(u)
+	pu, err := url.Parse(u)
+	if err != nil || (pu.Scheme != "http" && pu.Scheme != "https") || pu.Host == "" {
+		return nil, "网址格式无效"
+	}
+	out := map[string]any{}
+	for k, v := range pc {
+		out[k] = v
+	}
+	out["url"], out["version"] = u, 2
+	if m, _ := out["method"].(string); m == "" {
+		out["method"] = "GET"
+	}
+	if _, okE := out["enabled"]; !okE {
+		out["enabled"] = true
+	}
+	hdr := map[string]any{}
+	if old != nil {
+		if h, okH := old["headers"].(map[string]any); okH {
+			for k, v := range h {
+				hdr[k] = v
+			}
+		}
+	}
+	if h, okH := pc["headers"].(map[string]any); okH {
+		for k, v := range h {
+			if v == nil {
+				delete(hdr, k)
+			} else {
+				hdr[k] = v
+			}
+		}
+	}
+	out["headers"] = hdr
+	if _, okB := pc["body"]; !okB && old != nil && !clearBody {
+		if b, okOB := old["body"]; okOB {
+			out["body"] = b
+		}
+	}
+	if clearBody {
+		delete(out, "body")
+	}
+	delete(out, "clearBody")
+	return out, ""
+}
+
+func (s *Server) buildTarget(f targetForm, base targetForm, old *nq.Target) (*nq.Target, []string, string) {
+	t := &nq.Target{}
+	if old != nil {
+		c := *old
+		t = &c
+	}
+	tt := f.TestType
+	if tt == "" {
+		tt = base.TestType
+	}
+	if tt == "" && old != nil {
+		tt = old.TestType
+	}
+	switch tt {
+	case "tcping", "ping", "http":
+	default:
+		return nil, nil, "不支持的检测类型"
+	}
+	t.TestType = tt
+	if f.RegionID != nil {
+		t.RegionID = *f.RegionID
+	} else if base.RegionID != nil {
+		t.RegionID = *base.RegionID
+	}
+	if name := strings.TrimSpace(f.Name); name != "" {
+		t.Name = name
+	}
+	if f.Description != nil {
+		t.Description = *f.Description
+	} else if base.Description != nil && old == nil {
+		t.Description = *base.Description
+	}
+	fam := f.AddressFamily
+	if fam == "" {
+		fam = base.AddressFamily
+	}
+	if fam == "" {
+		fam = "auto"
+	}
+	if fam != "auto" && fam != "ipv4" && fam != "ipv6" && fam != "dual" {
+		fam = "auto"
+	}
+	t.AddressFamily = fam
+	if f.ISP != nil {
+		t.ISP = *f.ISP
+	}
+	if f.AlertEnabled != nil {
+		t.AlertEnabled = *f.AlertEnabled
+	} else if base.AlertEnabled != nil {
+		t.AlertEnabled = *base.AlertEnabled
+	}
+	mode := f.Mode
+	if mode == "" {
+		mode = base.Mode
+	}
+	var nodes []string
+	switch mode {
+	case "all", "online":
+		t.Mode, nodes = mode, []string{}
+	case "specific":
+		t.Mode = "specific"
+		nodes = f.NodeIDs
+		if nodes == nil {
+			nodes = base.NodeIDs
+		}
+		if nodes == nil {
+			nodes = []string{}
+		}
+	default:
+		if old == nil {
+			t.Mode = "all"
+		}
+	}
+	if tt == "http" {
+		pc := f.ProbeConfig
+		if pc == nil && old != nil {
+			pc = old.ProbeConfig
+		}
+		if pc == nil {
+			return nil, nil, "缺少 HTTP 配置"
+		}
+		var oldPC map[string]any
+		if old != nil {
+			oldPC = old.ProbeConfig
+		}
+		npc, msg := normalizeHTTP(pc, oldPC, f.ClearBody || base.ClearBody)
+		if msg != "" {
+			return nil, nil, msg
+		}
+		t.ProbeConfig = npc
+		pu, _ := url.Parse(npc["url"].(string))
+		t.Host = pu.Hostname()
+		t.Port = 443
+		if pu.Scheme == "http" {
+			t.Port = 80
+		}
+		if p := pu.Port(); p != "" {
+			t.Port = atoiDef(p, t.Port)
+		}
+		if t.Name == "" {
+			t.Name = t.Host
+		}
+		if badNameChars(t.Name) || badNameChars(t.Description) {
+			return nil, nil, badNameMsg
+		}
+		return t, nodes, ""
+	}
+	host := strings.TrimSpace(f.Host)
+	if host != "" {
+		t.Host = strings.Trim(host, "[]")
+	}
+	if t.Host == "" || strings.ContainsAny(t.Host, " /\\<>\"'`") {
+		return nil, nil, "目标地址无效"
+	}
+	if tt == "tcping" {
+		port := 0
+		if f.Port != nil {
+			port = *f.Port
+		}
+		if port == 0 && base.Port != nil {
+			port = *base.Port
+		}
+		if port == 0 && old != nil {
+			port = old.Port
+		}
+		if port < 1 || port > 65535 {
+			return nil, nil, "请填写 1–65535 端口"
+		}
+		t.Port = port
+	} else {
+		t.Port = 0
+	}
+	if t.Name == "" {
+		t.Name = t.Host
+	}
+	if badNameChars(t.Name) || badNameChars(t.Description) {
+		return nil, nil, badNameMsg
+	}
+	return t, nodes, ""
+}
+
+func atoiDef(s string, d int) int {
+	n := 0
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return d
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n
+}
+
+// saveWithDual 双栈：建一个 IPv4 目标，再建一个 IPv6 配对目标。
+func (s *Server) saveWithDual(t *nq.Target, nodes []string) error {
+	if t.AddressFamily != "dual" {
+		return s.nq.SaveTarget(t, nodes)
+	}
+	t.AddressFamily = "ipv4"
+	if err := s.nq.SaveTarget(t, nodes); err != nil {
+		return err
+	}
+	c := *t
+	c.ID, c.AddressFamily, c.DualParentID, c.PublicStatusKey = "", "ipv6", t.ID, ""
+	return s.nq.SaveTarget(&c, nodes)
+}
+
+func (s *Server) resolveRegion(f *targetForm) {
+	if (f.RegionID == nil || *f.RegionID == "") && strings.TrimSpace(f.RegionName) != "" {
+		if g, err := s.nq.RegionByName(strings.TrimSpace(f.RegionName)); err == nil {
+			f.RegionID = &g.ID
+		}
+	}
+}
+
+func (s *Server) apiTargetCreate(w http.ResponseWriter, r *http.Request) {
+	var f targetForm
+	if err := readJSON(r, &f); err != nil {
+		fail(w, 400, "BAD_REQUEST", "请求格式错误")
+		return
+	}
+	s.resolveRegion(&f)
+	t, nodes, msg := s.buildTarget(f, targetForm{}, nil)
+	if msg != "" {
+		fail(w, 400, "INVALID_TARGET", msg)
+		return
+	}
+	for _, x := range s.nq.Targets() {
+		if x.IdentityKey() == t.IdentityKey() && x.DualParentID == "" {
+			fail(w, 409, "TARGET_EXISTS", "该目标已存在")
+			return
+		}
+	}
+	if err := s.saveWithDual(t, nodes); err != nil {
+		fail(w, 500, "INTERNAL", "创建监控目标失败")
+		return
+	}
+	ok(w, s.targetJSON(s.nq.Target(t.ID), true))
+}
+
+func (s *Server) apiTargetUpdate(w http.ResponseWriter, r *http.Request) {
+	old := s.nq.Target(r.PathValue("id"))
+	if old == nil {
+		fail(w, 404, "NOT_FOUND", "监控目标不存在")
+		return
+	}
+	var f targetForm
+	if err := readJSON(r, &f); err != nil {
+		fail(w, 400, "BAD_REQUEST", "请求格式错误")
+		return
+	}
+	s.resolveRegion(&f)
+	t, nodes, msg := s.buildTarget(f, targetForm{}, old)
+	if msg != "" {
+		fail(w, 400, "INVALID_TARGET", msg)
+		return
+	}
+	if t.AddressFamily == "dual" {
+		t.AddressFamily = "ipv4"
+	}
+	if f.Mode == "" {
+		nodes = nil // 没提交模式：保持原绑定
+	}
+	if err := s.nq.SaveTarget(t, nodes); err != nil {
+		fail(w, 500, "INTERNAL", "更新监控目标失败")
+		return
+	}
+	// 配对的 IPv6 目标同步名称、端口与节点
+	for _, c := range s.nq.Targets() {
+		if c.DualParentID == t.ID {
+			cc := *c
+			cc.Name, cc.Host, cc.Port, cc.RegionID, cc.Mode, cc.Description = t.Name, t.Host, t.Port, t.RegionID, t.Mode, t.Description
+			_ = s.nq.SaveTarget(&cc, nodes)
+		}
+	}
+	ok(w, s.targetJSON(s.nq.Target(t.ID), true))
+}
+
+// apiTargetBatch 批量新建：重复的跳过，失败的单独列出。
+func (s *Server) apiTargetBatch(w http.ResponseWriter, r *http.Request) {
+	var f targetForm
+	if err := readJSON(r, &f); err != nil {
+		fail(w, 400, "BAD_REQUEST", "请求格式错误")
+		return
+	}
+	s.resolveRegion(&f)
+	items := f.Items
+	if len(items) == 0 {
+		items = f.Targets
+	}
+	existing := map[string]bool{}
+	for _, x := range s.nq.Targets() {
+		existing[x.IdentityKey()] = true
+	}
+	created, failed, skipped := []any{}, []any{}, []any{}
+	for _, it := range items {
+		t, nodes, msg := s.buildTarget(it, f, nil)
+		label := it.Name
+		if label == "" {
+			label = it.Host
+		}
+		if msg != "" {
+			failed = append(failed, map[string]any{"name": label, "host": it.Host, "error": msg})
+			continue
+		}
+		if existing[t.IdentityKey()] {
+			skipped = append(skipped, map[string]any{"name": t.Name, "host": t.Host, "reason": "目标已存在"})
+			continue
+		}
+		if err := s.saveWithDual(t, nodes); err != nil {
+			failed = append(failed, map[string]any{"name": t.Name, "host": t.Host, "error": "保存失败"})
+			continue
+		}
+		existing[t.IdentityKey()] = true
+		created = append(created, s.targetJSON(s.nq.Target(t.ID), false))
+	}
+	summary := map[string]any{"total": len(items), "created": len(created), "failed": len(failed), "skipped": len(skipped)}
+	writeJSON(w, 200, map[string]any{"success": true, "data": map[string]any{"created": created, "failed": failed, "skipped": skipped, "summary": summary},
+		"summary": summary})
+}
+
+// ---------- HTTP 即时测试与历史 ----------
+
+func httpTask(id string, pc map[string]any, fam string) protocol.ProbeTask {
+	h := &protocol.HTTPProbe{FollowRedirects: true, TimeoutSec: 10}
+	b, _ := json.Marshal(pc)
+	var raw struct {
+		URL             string         `json:"url"`
+		Method          string         `json:"method"`
+		Headers         map[string]any `json:"headers"`
+		Body            string         `json:"body"`
+		BodyType        string         `json:"bodyType"`
+		ExpectedStatus  []int          `json:"expectedStatus"`
+		Assertion       struct{ Operator, Value string }
+		FollowRedirects *bool `json:"followRedirects"`
+		TLSSkipVerify   bool  `json:"tlsSkipVerify"`
+		TimeoutSec      int   `json:"timeoutSec"`
+	}
+	_ = json.Unmarshal(b, &raw)
+	h.URL, h.Method, h.Body, h.BodyType, h.ExpectedStatus = raw.URL, raw.Method, raw.Body, raw.BodyType, raw.ExpectedStatus
+	h.AssertOperator, h.AssertValue = raw.Assertion.Operator, raw.Assertion.Value
+	if raw.FollowRedirects != nil {
+		h.FollowRedirects = *raw.FollowRedirects
+	}
+	h.TLSSkipVerify = raw.TLSSkipVerify
+	if raw.TimeoutSec > 0 {
+		h.TimeoutSec = min(raw.TimeoutSec, 30)
+	}
+	if len(raw.Headers) > 0 {
+		h.Headers = map[string]string{}
+		for k, v := range raw.Headers {
+			if sv, okS := v.(string); okS {
+				h.Headers[k] = sv
+			}
+		}
+	}
+	if fam == "" {
+		fam = "auto"
+	}
+	return protocol.ProbeTask{ID: id, Type: "http", Family: fam, HTTP: h}
+}
+
+func (s *Server) apiHTTPTest(w http.ResponseWriter, r *http.Request) {
+	var f targetForm
+	var raw struct {
+		TargetID string `json:"target_id"`
+	}
+	body, _ := readBody(r)
+	_ = json.Unmarshal(body, &f)
+	_ = json.Unmarshal(body, &raw)
+	var oldPC map[string]any
+	if t := s.nq.Target(raw.TargetID); t != nil {
+		oldPC = t.ProbeConfig
+	}
+	pc, msg := normalizeHTTP(f.ProbeConfig, oldPC, f.ClearBody)
+	if msg != "" {
+		fail(w, 400, "INVALID_URL", msg)
+		return
+	}
+	// 选一台在线节点执行
+	var pick string
+	for _, n := range s.nqNodes(true) {
+		if s.agent(n.SID) == nil { // 以探针连接为准，刚连上还没上报指标也能用
+			continue
+		}
+		if f.Mode == "specific" && !contains(f.NodeIDs, n.SID) {
+			continue
+		}
+		pick = n.SID
+		break
+	}
+	if pick == "" {
+		ok(w, map[string]any{"mode": "pending", "reason": "暂无可用 HTTP Agent，可保存为待验证"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
+	defer cancel()
+	res, err := s.runProbe(ctx, pick, httpTask("test", pc, ""), 1)
+	if err != nil {
+		ok(w, map[string]any{"mode": "pending", "reason": "节点未在规定时间内返回结果"})
+		return
+	}
+	rs := "online"
+	if res.Recv == 0 {
+		rs = "offline"
+	}
+	ok(w, map[string]any{"mode": "direct", "sid": pick, "outcome": map[string]any{"result_status": rs, "success": res.Recv > 0,
+		"statusCode": nilIfZero(res.StatusCode), "latencyMs": numOrNil(res.Avg, r2), "failure_kind": nilIfEmpty(res.FailureKind),
+		"failure_message": nilIfEmpty(res.Error)}})
+}
+
+func nilIfZero(n int) any {
+	if n == 0 {
+		return nil
+	}
+	return n
+}
+
+func contains(xs []string, x string) bool {
+	for _, v := range xs {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
+// httpBuckets 按小时/天统计 HTTP 可用率。
+func (s *Server) httpBuckets(t *nq.Target, from, to, step int64) ([]map[string]any, map[string]any) {
+	rounds := s.nq.HTTPRounds(t.ID, from, to)
+	type agg struct{ obs, ok, fail, partial, latN int; lat float64 }
+	m := map[int64]*agg{}
+	for _, rd := range rounds {
+		b := (rd.TS+8*3600)/step*step - 8*3600
+		if step < 86400 {
+			b = rd.TS / step * step
+		}
+		a := m[b]
+		if a == nil {
+			a = &agg{}
+			m[b] = a
+		}
+		a.obs++
+		switch {
+		case rd.OK > 0 && rd.Fail == 0:
+			a.ok++
+		case rd.OK == 0:
+			a.fail++
+		default:
+			a.partial++
+			if rd.OK >= rd.Fail {
+				a.ok++
+			} else {
+				a.fail++
+			}
+		}
+		a.lat += rd.LatSum
+		a.latN += rd.LatN
+	}
+	var out []map[string]any
+	totExp, totRel, totOK := 0, 0, 0
+	var latSum float64
+	latN := 0
+	created := t.CreatedAt
+	for b := from; b < to; b += step {
+		end := b + step
+		expStart := max(b, created)
+		exp := 0
+		if expStart < min(end, time.Now().Unix()) {
+			exp = int((min(end, time.Now().Unix()) - expStart) / 60)
+		}
+		a := m[b]
+		item := map[string]any{"start_at": b, "end_at": end, "state": "no_data", "quality": "no_data", "availability": nil, "coverage": nil,
+			"avg_latency_ms": nil, "latency_count": 0, "expected_rounds": exp, "observed_rounds": 0, "reliable_rounds": 0,
+			"successful_rounds": 0, "failed_rounds": 0, "partial_failure_rounds": 0, "no_data_rounds": exp}
+		if a != nil && a.obs > 0 {
+			avail := float64(a.ok) / float64(a.obs) * 100
+			cov := 100.0
+			if exp > 0 {
+				cov = math.Min(100, float64(a.obs)/float64(exp)*100)
+			}
+			state, quality := "operational", "stable"
+			switch {
+			case avail < 95:
+				state, quality = "outage", "unstable"
+			case avail < 99.5:
+				state, quality = "degraded", "fluctuating"
+			}
+			var lat any
+			if a.latN > 0 {
+				lat = math.Round(a.lat / float64(a.latN))
+				latSum += a.lat
+				latN += a.latN
+			}
+			item["state"], item["quality"], item["availability"], item["coverage"] = state, quality, r2(avail), r2(cov)
+			item["avg_latency_ms"], item["latency_count"] = lat, a.latN
+			item["observed_rounds"], item["reliable_rounds"], item["successful_rounds"] = a.obs, a.obs, a.ok
+			item["failed_rounds"], item["partial_failure_rounds"], item["no_data_rounds"] = a.fail, a.partial, max(exp-a.obs, 0)
+			totRel += a.obs
+			totOK += a.ok
+		}
+		totExp += exp
+		out = append(out, item)
+	}
+	sum := map[string]any{"availability": nil, "coverage": nil, "avg_latency_ms": nil, "expected_rounds": totExp, "reliable_rounds": totRel}
+	if totRel > 0 {
+		sum["availability"] = r2(float64(totOK) / float64(totRel) * 100)
+		if totExp > 0 {
+			sum["coverage"] = r2(math.Min(100, float64(totRel)/float64(totExp)*100))
+		}
+	}
+	if latN > 0 {
+		sum["avg_latency_ms"] = math.Round(latSum / float64(latN))
+	}
+	if out == nil {
+		out = []map[string]any{}
+	}
+	return out, sum
+}
+
+func (s *Server) apiHTTPHistory(w http.ResponseWriter, r *http.Request) {
+	t := s.nq.Target(r.PathValue("id"))
+	if t == nil || t.TestType != "http" {
+		fail(w, 404, "NOT_FOUND", "监控目标不存在")
+		return
+	}
+	rng := r.URL.Query().Get("range")
+	now := time.Now().Unix()
+	var from, step int64
+	gran := "hour"
+	switch rng {
+	case "24h":
+		step, from = 3600, now/3600*3600-23*3600
+	case "30d":
+		step, gran = 86400, "day"
+		from = (now+8*3600)/86400*86400 - 8*3600 - 29*86400
+	case "90d":
+		step, gran = 86400, "day"
+		from = (now+8*3600)/86400*86400 - 8*3600 - 89*86400
+	default:
+		rng, step, gran = "7d", 86400, "day"
+		from = (now+8*3600)/86400*86400 - 8*3600 - 6*86400
+	}
+	buckets, sum := s.httpBuckets(t, from, now+1, step)
+	tj := s.targetJSON(t, false)
+	// 每分钟一轮：汇总所有节点的结果
+	rounds := s.nq.HTTPRounds(t.ID, from, now+1)
+	okR, failR, partR := 0, 0, 0
+	var latSum float64
+	latN := 0
+	runs := []map[string]any{}
+	for i := len(rounds) - 1; i >= 0; i-- {
+		rd := rounds[i]
+		switch {
+		case rd.OK > 0 && rd.Fail == 0:
+			okR++
+		case rd.OK == 0:
+			failR++
+		default:
+			partR++
+		}
+		latSum += rd.LatSum
+		latN += rd.LatN
+		if len(runs) < 500 {
+			var lat any
+			if rd.LatN > 0 {
+				lat = math.Round(rd.LatSum / float64(rd.LatN))
+			}
+			name := "全部节点"
+			if rd.OK+rd.Fail > 1 {
+				name = fmt.Sprintf("%d 个节点（%d 正常）", rd.OK+rd.Fail, rd.OK)
+			}
+			runs = append(runs, map[string]any{"checked_at": rd.TS, "success": rd.OK >= rd.Fail && rd.OK > 0, "latency_ms": lat, "node_name": name})
+		}
+	}
+	total := len(rounds)
+	summary := map[string]any{"total_rounds": total, "reliable_rounds": total, "successful_rounds": okR, "failed_rounds": failR,
+		"no_data_rounds": 0, "partial_failure_rounds": partR, "availability_rate": nil, "avg_latency_ms": nil}
+	if total > 0 {
+		summary["availability_rate"] = float64(okR) / float64(total)
+	}
+	if latN > 0 {
+		summary["avg_latency_ms"] = math.Round(latSum / float64(latN))
+	}
+	ok(w, map[string]any{"range": rng, "granularity": gran, "bucket_summary": sum, "buckets": buckets, "summary": summary,
+		"runs": runs, "latest_by_agent": tj["latest_by_agent"], "http_health": tj["http_health"], "alert_owner": nil})
+}
+
+// ---------- 系统健康 ----------
+
+func (s *Server) apiNQHealth(w http.ResponseWriter, r *http.Request) {
+	targets := s.nq.Targets()
+	now := time.Now()
+	health := map[string]any{"status": "unknown", "title": "暂时无法判断", "summary": "尚未配置监控目标。"}
+	issues := []any{}
+	var reported, expected int
+	if len(targets) > 0 {
+		for _, t := range targets {
+			for _, n := range s.nqNodes(true) {
+				if !n.Online || !s.nq.Applies(t, n.SID) {
+					continue
+				}
+				expected++
+				if l := s.nq.LatestFor(t.ID)[n.SID]; l != nil && now.Unix()-l.At <= freshSec {
+					reported++
+				}
+			}
+		}
+		switch {
+		case expected == 0:
+			health = map[string]any{"status": "warning", "title": "没有可执行的节点", "summary": "当前没有在线节点可以执行探测任务。"}
+		case reported == expected:
+			health = map[string]any{"status": "healthy", "title": "运行正常", "summary": "所有探测任务都按时上报。"}
+		case reported == 0:
+			health = map[string]any{"status": "warning", "title": "等待首轮结果", "summary": "探测任务已下发，等待节点上报结果。"}
+		default:
+			health = map[string]any{"status": "warning", "title": "部分任务未上报", "summary": "部分节点最近一轮没有上报结果。"}
+			issues = append(issues, map[string]any{"code": "missing_reports", "level": "warning", "message": "部分节点最近 3 分钟没有上报"})
+		}
+	}
+	var rate any
+	if expected > 0 {
+		rate = math.Round(float64(reported)/float64(expected)*10000) / 10000 // 前端按 0~1 显示百分比
+	}
+	okMsg(w, "获取当前系统健康成功", map[string]any{"asOf": now.UTC().Format(time.RFC3339), "health": health,
+		"metrics":  map[string]any{"window": "1h", "reportSuccessRate": rate, "avgQueueSec": nil, "avgExecutionSec": nil},
+		"taskFlow": map[string]any{"window": "1h", "created": expected * 60, "dispatched": expected * 60, "reported": reported * 60},
+		"issues":   issues, "dataFlow": []any{}})
+}

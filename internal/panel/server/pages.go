@@ -1,0 +1,291 @@
+package server
+
+import (
+	"regexp"
+	"time"
+	"net/http/httptest"
+	"encoding/json"
+	"html"
+	"net/http"
+	"net/url"
+	"strings"
+)
+
+func clone(m map[string]any) map[string]any {
+	b, _ := json.Marshal(m)
+	var out map[string]any
+	_ = json.Unmarshal(b, &out)
+	return out
+}
+
+func sub(m map[string]any, k string) map[string]any {
+	v, _ := m[k].(map[string]any)
+	if v == nil {
+		v = map[string]any{}
+		m[k] = v
+	}
+	return v
+}
+
+// jsonScript 用 Go 默认的 HTML 安全转义（< > & 变成 < 等），可以直接放进 <script>。
+func jsonScript(id string, v any) string {
+	b, _ := json.Marshal(v)
+	return `<script type="application/json" id="` + id + `">` + string(b) + `</script>`
+}
+
+func (s *Server) render(w http.ResponseWriter, tpl, title string, boot any, pageData string) {
+	s.renderStatus(w, http.StatusOK, tpl, title, boot, pageData)
+}
+
+// renderStatus 同 render，可指定状态码（404 页用）。
+func (s *Server) renderStatus(w http.ResponseWriter, status int, tpl, title string, boot any, pageData string) {
+	b, _ := json.Marshal(boot)
+	out := strings.Replace(tpl, "{{TITLE}}", html.EscapeString(title), 1)
+	out = strings.Replace(out, "{{BOOTSTRAP}}", string(b), 1)
+	out = strings.Replace(out, "{{PAGEDATA}}", pageData, 1)
+	h := w.Header()
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	h.Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_, _ = w.Write([]byte(out))
+}
+
+// publicBootstrap 前台启动配置（#ds-bootstrap），与演示站结构相同。
+func (s *Server) publicBootstrap(r *http.Request) map[string]any {
+	b := clone(s.bootPublic)
+	site := s.site()
+	st := sub(b, "site")
+	st["name"] = site.Name
+	st["version"] = AppVersion
+	// 开启大屏主题时，点左上角 Logo 打开大屏（前端据此显示"打开大屏"）
+	if scr := s.screenTheme(); scr != "" {
+		sub(st, "navigation")["logoHref"] = "/theme/" + scr
+	}
+	sess := s.currentSession(r)
+	s.applyBootHome(sub(b, "home"), st, sess != nil)
+	s.applyBootStat(b, st, sess != nil)
+	s.applyBootNav(st, sess != nil)
+	sub(b, "serviceStatus")["siteName"] = site.Name
+	sub(b, "serviceStatus")["standalone"] = s.statusPageSettings().Mode == "standalone"
+	s.applyBootTheme(sub(b, "theme"))
+	viewer := map[string]any{"admin": sess != nil, "access": map[string]any{"kind": "public", "sid": nil},
+		"csrfToken": "", "canLogin": !s.adminHidden(r)}
+	if sess != nil {
+		viewer["csrfToken"] = sess.CSRF
+	}
+	b["viewer"] = viewer
+	b["preferences"] = s.bootstrapPrefs(sess != nil && !sess.Demo)
+	pl := sub(b, "plugins")
+	for k, v := range s.pluginFlags() {
+		pl[k] = v
+	}
+	return b
+}
+
+// pageHome 首页：经典样式（与 Nodelux 2.26 一致），节点卡片由页面脚本根据内嵌快照生成。
+func (s *Server) pageHome(w http.ResponseWriter, r *http.Request) {
+	if s.themeTakeover(w, r, "home") { // 托管展示页、?nlx_theme=off 固定用官方页面
+		return
+	}
+	s.pagePublic(w, r) // 前台页面
+}
+
+func (s *Server) pagePublic(w http.ResponseWriter, r *http.Request) {
+	// 首屏数据直接放进页面（#ds-snapshot / #ds-page-data），页面不用再等接口
+	pd := ""
+	path := strings.TrimSuffix(r.URL.Path, "/")
+	switch {
+	case path == "":
+		pd = jsonScript("ds-snapshot", s.buildFrame(s.currentSession(r) != nil, false))
+	case path == "/network-quality":
+		rng := r.URL.Query().Get("range")
+		if _, okR := specFor(rng, time.Now().Unix()); !okR {
+			rng = "24h"
+		}
+		board := s.captureData(s.apiNQOverview, r, "/api/network-quality/nodes-overview?view=board&timeRange="+rng)
+		pd = jsonScript("ds-page-data", map[string]any{"path": r.URL.Path + qs(r), "page": "network-quality",
+			"data": map[string]any{"range": rng, "board": board, "rangeDenied": false}})
+	case path == "/access/passphrase":
+		pd = jsonScript("ds-page-data", map[string]any{"path": r.URL.Path + qs(r), "data": map[string]any{"returnTo": safeReturn(r.URL.Query().Get("return"))}})
+	case path == "/service-status":
+		pd = jsonScript("ds-page-data", map[string]any{"path": r.URL.Path + qs(r), "page": "service-status",
+			"data": s.captureData(s.apiServiceStatus, r, "/api/service-status")})
+	case strings.HasPrefix(path, "/stats/"):
+		sid := strings.TrimPrefix(path, "/stats/")
+		frame := s.buildFrame(s.currentSession(r) != nil, false)
+		if data, _ := frame["data"].(map[string]any); data != nil && data[sid] != nil {
+			pd = jsonScript("ds-page-data", map[string]any{"path": r.URL.Path + qs(r), "data": map[string]any{"sid": sid, "node": data[sid],
+				"realtime": map[string]any{"pushIntervalMs": s.pushMs, "realtimeRangeKey": "10min", "realtimeWindowMs": 600000, "arrivalDriven": true}}})
+		}
+	}
+	s.render(w, s.publicTpl(w, r), s.site().Name, s.publicBootstrap(r), pd)
+}
+
+// captureData 调用一个接口处理函数，取它返回的 data（用于把首屏数据放进页面）。失败时返回 nil，页面会自己再请求。
+func (s *Server) captureData(h http.HandlerFunc, r *http.Request, target string) any {
+	req := httptest.NewRequest(http.MethodGet, target, nil).WithContext(r.Context())
+	req.Header = r.Header.Clone()
+	req.RemoteAddr = r.RemoteAddr
+	rec := httptest.NewRecorder()
+	h(rec, req)
+	if rec.Code != http.StatusOK {
+		return nil
+	}
+	var out struct {
+		Success bool `json:"success"`
+		Data    any  `json:"data"`
+	}
+	if json.Unmarshal(rec.Body.Bytes(), &out) != nil || !out.Success {
+		return nil
+	}
+	return out.Data
+}
+
+func (s *Server) pageLogin(w http.ResponseWriter, r *http.Request) {
+	if s.currentSession(r) != nil {
+		http.Redirect(w, r, "/admin/dashboard", http.StatusFound)
+		return
+	}
+	if e := GetLoginEntry(s.store); e.Enabled && e.Path != "" {
+		// 开了动态入口：/login 只显示「访问受限」，可一键把入口发到通知渠道
+		lv := s.loginView()
+		lv["mode"] = "hint"
+		lv["message"] = "使用正确的管理员登录入口访问系统。忘记入口时，点击下方按钮获取。"
+		lv["showSendButton"] = true
+		lv["showGitHubButton"] = false
+		lv["firstLoginCommand"], lv["firstLoginGuide"], lv["forgotPassword"], lv["degradedMessage"] = nil, nil, nil, nil
+		pd := jsonScript("ds-page-data", map[string]any{"path": r.URL.Path + qs(r), "page": "login", "data": lv})
+		s.render(w, s.publicTpl(w, r), s.site().Name, s.publicBootstrap(r), pd)
+		return
+	}
+	s.serveLoginPage(w, r)
+}
+
+// serveLoginPage 真正的登录表单（/login 或动态入口路径）。
+func (s *Server) serveLoginPage(w http.ResponseWriter, r *http.Request) {
+	if s.currentSession(r) != nil {
+		http.Redirect(w, r, "/admin/dashboard", http.StatusFound)
+		return
+	}
+	lv := s.loginView()
+	lv["degradedMessage"] = nil
+	pd := jsonScript("ds-page-data", map[string]any{"path": r.URL.Path + qs(r), "page": "login", "data": lv})
+	s.render(w, s.publicTpl(w, r), s.site().Name, s.publicBootstrap(r), pd)
+}
+
+func qs(r *http.Request) string {
+	if r.URL.RawQuery == "" {
+		return ""
+	}
+	return "?" + r.URL.RawQuery
+}
+
+// pageAdmin 后台页面：未登录跳登录页；已登录注入后台启动配置和页面首屏数据。
+func (s *Server) pageAdmin(w http.ResponseWriter, r *http.Request) {
+	sess := s.currentSession(r)
+	if sess == nil {
+		http.Redirect(w, r, "/login?redirect="+url.QueryEscape(r.URL.Path+qs(r)), http.StatusFound)
+		return
+	}
+	name := r.PathValue("page")
+	meta, okPage := s.adminPages[name]
+	if !okPage {
+		meta = adminPage{Title: "页面不存在", Page: name}
+	}
+	b := clone(s.bootAdmin)
+	s.applyBootTheme(sub(b, "theme")) // 后台也按个性化的明暗、壁纸、毛玻璃、配色显示
+	site := s.site()
+	st := sub(b, "site")
+	st["name"] = site.Name
+	st["version"] = AppVersion
+	b["viewer"] = map[string]any{"admin": true, "csrfToken": sess.CSRF, "demoMode": sess.Demo}
+	pl := sub(b, "plugins")
+	for k, v := range s.pluginFlags() {
+		pl[k] = v
+	}
+	adm := sub(b, "admin")
+	adm["currentMenuId"] = meta.CurrentMenuID
+	if len(meta.CurrentMenuContext) > 0 {
+		adm["currentMenuContext"] = meta.CurrentMenuContext
+	} else {
+		adm["currentMenuContext"] = nil
+	}
+	adm["websshEnabled"] = !s.misc().WebSSHOff
+
+	page := meta.Page
+	if page == "" {
+		page = name
+	}
+	var data any
+	switch name {
+	case "dashboard":
+		data = s.dashboardPageData(r)
+	case "servers":
+		data = s.serversPageData(r)
+	case "plugins":
+		if rest := r.PathValue("rest"); rest != "" {
+			data = s.pluginPageData(rest)
+		}
+	case "change-password":
+		a, _ := s.adminAuth()
+		force := a != nil && (a.ForceChange || a.PasswordHash == "")
+		data = map[string]any{"forceChange": force, "skipCurrentPassword": force, "passkeyAvailable": s.hasPasskeys(), "preferPasskey": s.hasPasskeys()}
+	}
+	pd := jsonScript("ds-page-data", map[string]any{"path": r.URL.Path, "page": page, "data": data})
+	s.render(w, s.adminTpl(w, r), meta.Title+" - "+site.Name, b, pd)
+}
+
+// pageOrbit Orbit 值守大屏：三维地球 + 核心指标 + 异常清单。
+func (s *Server) pageOrbit(w http.ResponseWriter, r *http.Request) {
+	admin := s.currentSession(r) != nil
+	if s.screenTheme() != "orbit" && !admin { // 没启用时只有管理员能打开（后台「预览」）
+		s.notFound(w, r)
+		return
+	}
+	site := s.site()
+	frame := s.buildFrame(admin, false)
+	stats, _ := json.Marshal(frame["data"])
+	rep := strings.NewReplacer(
+		"{{INITIAL_STATS}}", strings.ReplaceAll(string(stats), "</", `<\/`),
+		"{{THEME_SETTINGS}}", s.orbitSettingsJSON(),
+		"{{TITLE}}", html.EscapeString(site.Name+" - Orbit"),
+		"{{SITE_NAME}}", html.EscapeString(site.Name),
+	)
+	h := w.Header()
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	h.Set("Cache-Control", "no-store")
+	_, _ = rep.WriteString(w, s.tplOrbit)
+}
+
+var orbitColorRe = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
+
+// orbitSettingsJSON Orbit 大屏设置（后台个性化「大屏主题 · 设置」里的球体材质、强调色）
+func (s *Server) orbitSettingsJSON() string {
+	material, accent := "night", "#ff2a3d"
+	ts, _ := s.personalization()["themeSettings"].(map[string]any)
+	th, _ := ts["themes"].(map[string]any)
+	ob, _ := th["orbit"].(map[string]any)
+	st, _ := ob["settings"].(map[string]any)
+	if g, _ := st["globe"].(map[string]any); g != nil {
+		if m, _ := g["material"].(string); m == "matte" || m == "glass" || m == "night" || m == "obsidian" {
+			material = m
+		}
+	}
+	if a, _ := st["appearance"].(map[string]any); a != nil {
+		if c, _ := a["accentColor"].(string); orbitColorRe.MatchString(c) {
+			accent = c
+		}
+	}
+	b, _ := json.Marshal(map[string]any{"globe": map[string]any{"material": material}, "appearance": map[string]any{"accentColor": accent}})
+	return string(b)
+}
+
+// publicTpl 前台入口页（React 前端）。
+func (s *Server) publicTpl(_ http.ResponseWriter, _ *http.Request) string {
+	return s.tplNext
+}
+
+// adminTpl 后台入口页（React 前端）。
+func (s *Server) adminTpl(_ http.ResponseWriter, _ *http.Request) string {
+	return s.tplAdmin
+}

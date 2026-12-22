@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# Nodelux 面板救援脚本：忘记密码、被随机入口或两步验证锁在外面时，在面板服务器上运行。
+#   curl -fsSL __SITE__/scripts/reset-password.sh -o reset-password.sh && bash reset-password.sh [--install-dir 目录]
+# 也可以用 nlx reset-password（安装 / 更新过面板后自带）。
+# 支持 Docker 版和直装版；SQLite 会先备份数据库，PostgreSQL 也能用（不做文件备份，请自行备份）。
+set -u
+red()   { printf '\033[1;31m%s\033[0m\n' "$*"; }
+green() { printf '\033[1;32m%s\033[0m\n' "$*"; }
+TTY=0; { : </dev/tty; } 2>/dev/null && TTY=1   # 有终端就从终端读（脚本用管道运行时也能交互）
+ask()   { local v; if [ $TTY = 1 ]; then read -r -p "$1" v </dev/tty; else read -r v; printf '%s' "$1" >&2; fi; printf '%s' "$v"; }
+asks()  { local v; if [ $TTY = 1 ]; then read -r -s -p "$1" v </dev/tty; else read -r v; printf '%s' "$1" >&2; fi; echo >&2; printf '%s' "$v"; }
+
+[ "$(id -u)" = 0 ] || { red "请用 root 运行（或在命令前加 sudo）"; exit 1; }
+
+DIR=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --install-dir) DIR="${2:-}"; shift ;;
+    --install-dir=*) DIR="${1#*=}" ;;
+  esac
+  shift
+done
+if [ -z "$DIR" ]; then
+  DIR="$(ask "安装目录 [/opt/nodelux]：")"
+  DIR="${DIR:-/opt/nodelux}"
+fi
+DIR="${DIR%/}"
+
+# 认安装方式
+if [ -f "$DIR/docker-compose.yml" ]; then
+  MODE=docker
+  run() { docker compose -p nodelux --project-directory "$DIR" exec -T nodelux /app/entrypoint.sh rescue "$1"; }
+elif [ -x "$DIR/nodelux-panel" ]; then
+  MODE=native
+  run() { "$DIR/nodelux-panel" rescue --data "$DIR/data" "$1"; }
+else
+  red "在 $DIR 没找到面板（Docker 版应有 docker-compose.yml，直装版应有 nodelux-panel）"
+  red "面板装在别的目录时加 --install-dir 指定"
+  exit 1
+fi
+if [ "$MODE" = docker ] && ! docker compose -p nodelux --project-directory "$DIR" ps --status running 2>/dev/null | grep -q nodelux; then
+  red "面板容器没有运行，先启动：cd $DIR && docker compose -p nodelux up -d"
+  exit 1
+fi
+op() { run "$1" </dev/null; }
+setpw() { printf '%s\n' "$PW" | run set-password; }   # 新密码从标准输入传，不出现在进程列表里
+
+cat <<'M'
+
+  1) 重置管理员密码              设置新密码，同时重新启用密码登录
+  2) 重置密码并恢复登录入口到 /login
+  3) 仅恢复登录入口到 /login       关闭随机入口，同时重新启用密码登录
+  4) 仅检查状态                   查看密码登录、随机入口、通知渠道与 2FA，不改数据库
+  5) 关闭 2FA（两步验证）          关闭全部验证方式，清空已记住的浏览器，作废全部备用码
+
+M
+CH="$(ask "选择操作 [1-5]：")"
+case "$CH" in 1|2|3|4|5) ;; *) red "请输入 1–5"; exit 1 ;; esac
+
+if [ "$CH" = 4 ]; then
+  op status
+  exit $?
+fi
+
+PW=""
+if [ "$CH" = 1 ] || [ "$CH" = 2 ]; then
+  PW="$(asks "新密码（至少 8 位，直接回车则生成临时密码、登录时须重设）：")"
+  if [ -n "$PW" ]; then
+    [ ${#PW} -ge 8 ] || { red "密码至少 8 位"; exit 1; }
+    PW2="$(asks "再输入一次：")"
+    [ "$PW" = "$PW2" ] || { red "两次输入不一致"; exit 1; }
+  fi
+fi
+
+C="$(ask "将修改面板数据库，输入「继续」确认：")"
+[ "$C" = "继续" ] || { echo "已取消"; exit 1; }
+
+# 备份（SQLite）
+if [ -f "$DIR/data/nodelux.db" ]; then
+  B="$DIR/data/nodelux.db.rescue-$(date +%Y%m%d%H%M%S)"
+  if command -v sqlite3 >/dev/null 2>&1; then sqlite3 "$DIR/data/nodelux.db" ".backup '$B'"; else cp -p "$DIR/data/nodelux.db" "$B"; fi
+  chmod 600 "$B" 2>/dev/null
+  green "已备份数据库：$B"
+else
+  echo "（使用 PostgreSQL：不做文件备份，如需请先自行备份）"
+fi
+
+set -e
+case "$CH" in
+  1) setpw ;;
+  2) setpw; op login-path-off ;;
+  3) op login-path-off ;;
+  5) op disable-2fa ;;
+esac
+green "完成。回浏览器登录（选 2 或 3 时打开 /login）。"

@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# 文档站 + 官网脚本 + 救援脚本端到端测试。
+# 文档站：本机 127.0.0.1:8094（正式部署的那个）；救援：临时直装版面板（18231）。
+set -u
+DS=http://127.0.0.1:8094
+WS=http://127.0.0.1:8092
+D=/tmp/nlx-docs
+B=http://127.0.0.1:18231
+J=$D/jar
+PASS=0; FAILN=0
+ok()   { PASS=$((PASS+1)); echo "  PASS $*"; }
+bad()  { FAILN=$((FAILN+1)); echo "  FAIL $*"; }
+check(){ if eval "$2"; then ok "$1"; else bad "$1 :: $3"; fi; }
+code() { curl -s -o /dev/null -w "%{http_code}" "$@"; }
+J1()   { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
+
+echo "== 1 文档站"
+check "首页、干净地址的页面能打开" '[[ $(code $DS/) == 200 && $(code $DS/quick-start) == 200 && $(code $DS/changelog) == 200 && $(curl -s $DS/changelog) == *0.1.0* && $(curl -s $DS/changelog) == *0.1.2（* && $(curl -s $DS/agent-changelog) == *0.3.5（* && $(curl -s $DS/system-settings) != *网页更新* && $(code $DS/changelog-2026-10) == 404 && $(curl -s $DS/quick-start) == *安装面板* ]]' ""
+check "xxx.html 跳到干净地址" '[[ $(curl -s -o /dev/null -w "%{http_code} %{redirect_url}" $DS/ai.html) == "301 $DS/ai" ]]' ""
+check "探针安全说明页：原则、签名公钥、验证命令、本机切被动" '[[ $(curl -s $DS/agent-allow-exec) == *探针安全说明* && $(curl -s $DS/agent-allow-exec) == *oaA7treK1forEroBngsB* && $(curl -s $DS/agent-allow-exec) == *pkeyutl* && $(curl -s $DS/agent-nlxa) == *"nlxa mode passive"* ]]' ""
+check "官网和文档顶栏都有 GitHub 入口" '[[ $(curl -s $DS/quick-start | grep -c "VPSocialLink no-icon.*github.com/Aoliao-aoliao/nodelux") -ge 1 && $(curl -s -A Mozilla/5.0 $WS/) == *"#ni-github"* ]]' ""
+check "探针安全说明写明被动模式不加密" '[[ $(curl -s $DS/agent-allow-exec) == *被动模式的数据不加密* ]]' ""
+check "不存在的页面 404" '[[ $(code $DS/no-such-page) == 404 ]]' ""
+check "顶栏有 Logo，点标题回文档首页" '[[ $(curl -s $DS/quick-start) == *'"'"'<img class="VPImage logo" src="/favicon.svg"'"'"'* && $(curl -s $DS/quick-start) == *'"'"'\"logo\":\"/favicon.svg\"'"'"'* && $(code $DS/favicon.svg) == 200 ]]' ""
+check "脚本、样式、图片、搜索索引都在" '[[ $(code $DS/assets/chunks/theme.BmokNdm7n14.js) == 200 && $(code "$DS/assets/chunks/@localSearchIndexroot.pUuxYCjMn14.js") == 200 && $(code $DS/assets/style.De6JlFw4n14.css) == 200 && $(code $DS/access-control-modes-v3.webp) == 200 ]]' ""
+check "带哈希的文件长期缓存，页面不缓存" '[[ $(curl -sI $DS/assets/app.CV8UmmOAn14.js) == *immutable* && $(curl -sI $DS/quick-start) == *no-cache* ]]' ""
+check "全部免费：授权、托管展示页两页已删，首页和安装指南不提许可证" '[[ $(curl -s -o /dev/null -w "%{http_code}" $DS/license-management) == 404 && $(curl -s -o /dev/null -w "%{http_code}" $DS/showcase) == 404 && $(curl -s $DS/) == *节点数不限* && $(curl -s $DS/quick-start) != *已有许可证* && $(curl -s $DS/quick-start) != *license-management* && $(code $DS/theme-sdk-publish) == 200 && $(curl -s $DS/theme-sdk-publish) != *投稿* && $(curl -s $DS/theme-sdk-publish) == *主题验收与安装* ]]' "$(curl -s -o /dev/null -w "%{http_code}" $DS/license-management)"
+LEFT=""
+for f in $(curl -s $DS/ | grep -oE "href=\"/[a-z0-9-]+\"" | cut -d'"' -f2 | sort -u) /changelog-2026-03 /changelog-2026-10 /1panel /synology; do
+  n=$(curl -s $DS$f | grep -cE "//nodelux\.sh|docs\.nodelux\.sh|nodelux-agent_linux")
+  [ "$n" -gt 0 ] && LEFT="$LEFT $f"
+done
+check "所有页面里的默认下载地址都换掉了" '[[ -z $LEFT ]]' "$LEFT"
+N=0; for f in $(curl -s $DS/ | grep -oE "/assets/[A-Za-z0-9_.@-]+\.js" | sort -u) "/assets/chunks/@localSearchIndexroot.pUuxYCjMn14.js" /assets/quick-start.md._QaK-JGVn14.js /assets/troubleshooting.md.Boy3Qbgxn14.js; do
+  N=$((N + $(curl -s "$DS$f" | grep -cE "//nodelux\.sh")))
+done
+check "页面脚本和搜索索引里也换掉了" '[[ $N == 0 ]]' "$N"
+R=$(curl -s $DS/quick-start)
+check "快速开始：安装命令是我们的" '[[ $R == *www.cccw.xyz/install.sh* ]]' ""
+R=$(curl -s $DS/troubleshooting)
+check "常见问题：探针脚本、手动上传文件名、下载地址是我们的" '[[ $R == *www.cccw.xyz/scripts/install-nodelux-agent.sh* && $R == *nodelux-agent-linux-amd64* && $R == *面板地址/nodelux/agent/* ]]' ""
+check "登录管理：救援脚本地址是我们的" '[[ $(curl -s $DS/login-management) == *www.cccw.xyz/scripts/reset-password.sh* ]]' ""
+check "官网链接到文档站" '[[ $(curl -s -A Mozilla/5.0 $WS/) == *docs.cccw.xyz/quick-start* ]]' ""
+check "安装要求里的下载地址换成官网" '[[ $(curl -s $DS/quick-start) == *能访问\ \<code*www.cccw.xyz\</code\>\ 后重试* ]]' "$(curl -s $DS/quick-start | grep -oE "确认服务器能访问.{0,120}")"
+
+echo "== 2 官网脚本"
+R=$(curl -s $WS/scripts/install-nodelux-agent.sh)
+check "探针安装脚本：和面板 /nodelux/install.sh 一样" '[[ $R == "$(curl -s http://127.0.0.1:8080/nodelux/install.sh)" && $R == *NODELUX_AGENT_FILE* ]]' ""
+check "探针安装脚本语法正确" 'bash -n <(echo "$R")' ""
+R=$(curl -s $WS/scripts/reset-password.sh)
+check "救援脚本：地址已替换，语法正确" '[[ $R == *www.cccw.xyz/scripts/reset-password.sh* && $R != *__SITE__* ]] && bash -n <(echo "$R")' ""
+
+echo "== 3 救援脚本（直装版）"
+pkill -f "listen :18231" 2>/dev/null; sleep 0.3
+rm -rf $D; mkdir -p $D/inst/data
+cp /opt/nodelux/nodelux-panel $D/inst/nodelux-panel
+curl -s $WS/scripts/reset-password.sh -o $D/rp.sh
+startp(){ ( $D/inst/nodelux-panel serve --listen :18231 --data $D/inst/data > $D/panel.log 2>&1 & ); for i in $(seq 1 20); do curl -s $B/health | grep -q ok && break; sleep 0.5; done; }
+startp
+CODE=$($D/inst/nodelux-panel login --data $D/inst/data | grep -oE "[A-Z0-9]{4}-[A-Z0-9]{4}")
+curl -s -c $J -b $J -H "Content-Type: application/json" -d "{\"code\":\"$CODE\"}" $B/login/first-code >/dev/null
+CSRF=$(curl -s -b $J $B/admin/servers | grep -oE '"csrfToken":"[0-9a-f]{64}"' | cut -d'"' -f4)
+CS=$(curl -s -b $J -c $J -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF" -d '{"newPassword":"Old-Pass-123"}' $B/admin/change-password | grep -oE "[0-9a-f]{64}")
+curl -s -b $J -c $J -H "Content-Type: application/json" -H "X-CSRF-Token: $CS" -d '{"newPassword":"Old-Pass-123"}' $B/admin/change-password >/dev/null
+login(){ local j=$D/lj; rm -f $j; [ -n "${2:-}" ] && curl -s -c $j -b $j -o /dev/null $B$2; curl -s -c $j -b $j -H "Content-Type: application/json" -d "{\"originalPassword\":\"${1:-}\"}" $B/login; }
+check "准备：直装版面板，密码 Old-Pass-123 能登录" '[[ $(login Old-Pass-123) == *'"'"'"success":true'"'"'* ]]' "$(login Old-Pass-123)"
+ENTRY=$($D/inst/nodelux-panel login-path --data $D/inst/data random | grep -oE "/[A-Za-z0-9_-]{6,}")
+python3 - $D/inst/data/nodelux.db <<'PY'
+import sqlite3,sys,json
+c=sqlite3.connect(sys.argv[1]); v=json.loads(c.execute("select v from settings where k='admin.auth'").fetchone()[0])
+v.update(totpEnabled=True,totpSecret="JBSWY3DPEHPK3PXP",backupCodes=["x","y"],trusted=[{"id":"t1"}])
+c.execute("update settings set v=? where k='admin.auth'",(json.dumps(v),)); c.commit()
+PY
+check "准备：开了随机入口和两步验证，不经入口登录不了" '[[ -n $ENTRY && $(login Old-Pass-123) == *LOGIN_ENTRY_REQUIRED* && $(login Old-Pass-123 $ENTRY) == *requireTwoFactor\":true* ]]' "$ENTRY $(login Old-Pass-123 $ENTRY)"
+rp(){ printf "$1" | bash $D/rp.sh "${@:2}" 2>&1; }
+R=$(rp "4\n" --install-dir $D/inst)
+check "4 仅检查状态：显示密码登录、随机入口、通知、2FA" '[[ $R == *密码登录：开启* && $R == *随机入口\ $ENTRY* && $R == *通知渠道* && $R == *动态码\ 开启* && $R == *备用码\ 2\ 个* ]]' "$R"
+check "4 不备份不改库" '[[ -z $(ls $D/inst/data | grep rescue) ]]' ""
+R=$(rp "$D/nope\n4\n")
+check "目录不对：说明找不到面板" '[[ $R == *没找到面板* ]]' "$R"
+R=$(rp "1\nNew-Pass-456\nNew-Pass-456\n算了\n" --install-dir $D/inst)
+check "没输入「继续」：取消，不改" '[[ $R == *已取消* && $(login Old-Pass-123 $ENTRY) == *requireTwoFactor\":true* ]]' "$R"
+R=$(rp "1\nshort\n" --install-dir $D/inst)
+check "密码少于 8 位：拒绝" '[[ $R == *至少\ 8\ 位* ]]' "$R"
+R=$(rp "1\nNew-Pass-456\nOther-Pass\n" --install-dir $D/inst)
+check "两次输入不一致：拒绝" '[[ $R == *两次输入不一致* ]]' "$R"
+R=$(rp "1\nNew-Pass-456\nNew-Pass-456\n继续\n" --install-dir $D/inst)
+check "1 重置密码：先备份数据库，再改" '[[ $R == *已备份数据库* && $R == *已重置管理员密码* && -n $(ls $D/inst/data | grep nodelux.db.rescue-) ]]' "$R"
+check "新密码能用（还在随机入口、还要 2FA），旧密码不行" '[[ $(login New-Pass-456 $ENTRY) == *requireTwoFactor\":true* && $(login Old-Pass-123 $ENTRY) != *requireTwoFactor\":true* ]]' "$(login New-Pass-456 $ENTRY)"
+R=$(rp "5\n继续\n" --install-dir $D/inst)
+R2=$(rp "4\n" --install-dir $D/inst)
+check "5 关闭 2FA：动态码关、备用码和记住的浏览器清空" '[[ $R == *已关闭全部两步验证* && $R2 == *动态码\ 关闭* && $R2 == *备用码\ 0\ 个* && $R2 == *记住的浏览器\ 0\ 个* ]]' "$R2"
+check "关掉 2FA 后直接用密码登录" '[[ $(login New-Pass-456 $ENTRY) == *'"'"'"success":true'"'"'* && $(login New-Pass-456 $ENTRY) != *requireTwoFactor\":true* ]]' "$(login New-Pass-456 $ENTRY)"
+R=$(rp "3\n继续\n" --install-dir $D/inst)
+check "3 恢复 /login：随机入口关掉，/login 能登录" '[[ $R == *恢复为\ /login* && $(login New-Pass-456) == *'"'"'"success":true'"'"'* ]]' "$R $(login New-Pass-456)"
+$D/inst/nodelux-panel login-path --data $D/inst/data random >/dev/null
+R=$(rp "2\n\n继续\n" --install-dir $D/inst)
+TMPPW=$(echo "$R" | grep -oE "临时密码：[A-Za-z0-9]+" | sed 's/临时密码：//')
+check "2 不填密码：生成临时密码并恢复 /login" '[[ -n $TMPPW && $R == *恢复为\ /login* ]]' "$R"
+R=$(login $TMPPW)
+check "临时密码能在 /login 登录，且要求改密码" '[[ $R == *'"'"'"success":true'"'"'* && $R == *'"'"'"forceChangePassword":true'"'"'* ]]' "$R"
+pkill -f "listen :18231"
+
+
+rm -rf $D
+echo "结果：通过 $PASS，失败 $FAILN"

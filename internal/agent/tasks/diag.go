@@ -1,0 +1,170 @@
+package tasks
+
+// 手动诊断：TCPing（连续建 TCP 连接测延迟）和 iperf3（调用节点上的 iperf3 测带宽）。
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os/exec"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type TCPingParams struct {
+	Host    string `json:"host"`
+	Port    int    `json:"port"`
+	Count   int    `json:"count"`
+	Timeout int    `json:"timeout"` // 秒
+}
+
+type tcpingRow struct {
+	Seq     int     `json:"seq"`
+	Success bool    `json:"success"`
+	Time    float64 `json:"time"`
+	Error   string  `json:"error,omitempty"`
+}
+
+func RunTCPing(ctx context.Context, p TCPingParams) (map[string]any, error) {
+	if p.Count < 1 || p.Count > 100 || p.Port < 1 || p.Port > 65535 || p.Host == "" {
+		return nil, errors.New("参数无效")
+	}
+	to := time.Duration(min(max(p.Timeout, 1), 10)) * time.Second
+	addr := net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
+	rows := []tcpingRow{}
+	okN := 0
+	var sum, mn, mx float64
+	var d net.Dialer
+	for i := 1; i <= p.Count; i++ {
+		if ctx.Err() != nil {
+			break
+		}
+		c, cancel := context.WithTimeout(ctx, to)
+		t0 := time.Now()
+		conn, err := d.DialContext(c, "tcp", addr)
+		ms := float64(time.Since(t0).Microseconds()) / 1000
+		cancel()
+		row := tcpingRow{Seq: i}
+		if err != nil {
+			row.Error = err.Error()
+		} else {
+			conn.Close()
+			row.Success, row.Time = true, ms
+			okN++
+			sum += ms
+			if okN == 1 || ms < mn {
+				mn = ms
+			}
+			if ms > mx {
+				mx = ms
+			}
+		}
+		rows = append(rows, row)
+		if i < p.Count {
+			select {
+			case <-ctx.Done():
+			case <-time.After(time.Second):
+			}
+		}
+	}
+	out := map[string]any{"host": p.Host, "port": p.Port, "count": len(rows), "successful": okN, "results": rows,
+		"success_rate": 0.0, "avg_time": nil, "min_time": nil, "max_time": nil}
+	if len(rows) > 0 {
+		out["success_rate"] = float64(okN) / float64(len(rows))
+	}
+	if okN > 0 {
+		out["avg_time"], out["min_time"], out["max_time"] = sum/float64(okN), mn, mx
+	}
+	return out, nil
+}
+
+type IperfParams struct {
+	Host     string `json:"host"`
+	Port     int    `json:"port"`
+	Time     int    `json:"time"` // 秒
+	Parallel int    `json:"parallel"`
+	Protocol string `json:"protocol"` // tcp | udp
+	Reverse  bool   `json:"reverse"`
+}
+
+// iperf3 -J 输出里用到的字段
+type iperfJSON struct {
+	Intervals []struct {
+		Sum struct {
+			Start, End    float64
+			Bytes         float64
+			BitsPerSecond float64 `json:"bits_per_second"`
+		} `json:"sum"`
+	} `json:"intervals"`
+	End struct {
+		SumSent struct {
+			Start, End    float64
+			Bytes         float64
+			BitsPerSecond float64 `json:"bits_per_second"`
+			Retransmits   float64 `json:"retransmits"`
+		} `json:"sum_sent"`
+		SumReceived struct {
+			Bytes         float64
+			BitsPerSecond float64 `json:"bits_per_second"`
+		} `json:"sum_received"`
+		Sum struct { // UDP
+			Start, End    float64
+			Bytes         float64
+			BitsPerSecond float64 `json:"bits_per_second"`
+		} `json:"sum"`
+	} `json:"end"`
+	Error string `json:"error"`
+}
+
+func RunIperf(ctx context.Context, p IperfParams) (map[string]any, error) {
+	bin, err := exec.LookPath("iperf3")
+	if err != nil {
+		return nil, errors.New("节点未安装 iperf3，请先在节点上安装（如 apt install iperf3）")
+	}
+	if p.Host == "" || strings.HasPrefix(p.Host, "-") || strings.ContainsAny(p.Host, " \t\r\n") || p.Port < 1 || p.Port > 65535 || p.Time < 1 || p.Time > 3600 || p.Parallel < 1 || p.Parallel > 10 {
+		return nil, errors.New("参数无效")
+	}
+	args := []string{"-c", p.Host, "-p", strconv.Itoa(p.Port), "-t", strconv.Itoa(p.Time), "-P", strconv.Itoa(p.Parallel), "-J", "--connect-timeout", "10000"}
+	if p.Protocol == "udp" {
+		args = append(args, "-u", "-b", "0")
+	}
+	if p.Reverse {
+		args = append(args, "-R")
+	}
+	out, runErr := exec.CommandContext(ctx, bin, args...).Output()
+	var j iperfJSON
+	if err := json.Unmarshal(out, &j); err != nil {
+		if ctx.Err() != nil {
+			return nil, errors.New("测试超时")
+		}
+		if runErr != nil {
+			return nil, fmt.Errorf("iperf3 运行失败：%v", runErr)
+		}
+		return nil, errors.New("无法解析 iperf3 输出")
+	}
+	if j.Error != "" {
+		return nil, errors.New("iperf3：" + j.Error)
+	}
+	mbps := func(b float64) float64 { return b / 1e6 }
+	iv := func(a, b float64) string { return fmt.Sprintf("%.2f-%.2f", a, b) }
+	stats := []map[string]any{}
+	for _, x := range j.Intervals {
+		stats = append(stats, map[string]any{"interval": iv(x.Sum.Start, x.Sum.End), "bitrate": mbps(x.Sum.BitsPerSecond), "transfer": x.Sum.Bytes})
+	}
+	total := map[string]any{}
+	if p.Protocol == "udp" {
+		s := j.End.Sum
+		total = map[string]any{"interval": iv(s.Start, s.End), "bitrate": mbps(s.BitsPerSecond), "transfer": s.Bytes}
+	} else {
+		s, rcv := j.End.SumSent, j.End.SumReceived
+		bps, bytes := rcv.BitsPerSecond, rcv.Bytes
+		if bps == 0 {
+			bps, bytes = s.BitsPerSecond, s.Bytes
+		}
+		total = map[string]any{"interval": iv(s.Start, s.End), "bitrate": mbps(bps), "transfer": bytes, "retr": s.Retransmits}
+	}
+	return map[string]any{"success": len(stats) > 0, "total": total, "stats": stats, "host": p.Host, "port": p.Port, "protocol": p.Protocol}, nil
+}

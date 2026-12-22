@@ -1,0 +1,363 @@
+package server
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
+	"nodelux/internal/agentinstall"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"nodelux/internal/panel/store"
+	"nodelux/internal/protocol"
+)
+
+// ---------- 注册：安装脚本用安装授权换取节点密钥 ----------
+
+func (s *Server) agentRegister(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		RegistrationKey string          `json:"registrationKey"`
+		Hello           protocol.Hello  `json:"hello"`
+		Listen          int             `json:"listen"` // 被动模式监听端口（0 = 主动）
+		Raw             json.RawMessage `json:"-"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		fail(w, 400, "BAD_REQUEST", "请求格式错误")
+		return
+	}
+	limKey := "agent:" + clientIP(r)
+	if !s.loginLimit.take(limKey, loginMax) {
+		fail(w, 429, "TOO_MANY_ATTEMPTS", "尝试次数过多")
+		return
+	}
+	e, err := s.store.EnrollmentByToken(strings.TrimSpace(req.RegistrationKey))
+	if err != nil || (e.ExpiresAt > 0 && time.Now().Unix() > e.ExpiresAt) {
+		fail(w, 403, "ENROLLMENT_INVALID", "安装授权无效或已过期，请在后台重新复制安装命令")
+		return
+	}
+	s.loginLimit.refund(limKey)
+	var v *store.Server
+	isNew := false
+	if e.TargetSID != "" {
+		v, err = s.store.Server(e.TargetSID)
+		if err != nil {
+			fail(w, 404, "NOT_FOUND", "目标服务器已被删除")
+			return
+		}
+	} else if old, err := s.store.ServerByMachine(machineKey(req.Hello.MachineID)); err == nil {
+		v = old // 同一台机器重装：沿用原节点，不重复添加
+	} else {
+		name := safeText(strings.TrimSpace(req.Hello.Hostname)) // 主机名由探针上报，不可信
+		if name == "" {
+			name = "新节点"
+		}
+		v = &store.Server{SID: randID(10), Name: name, Status: 1, TrafficReset: 1, Platform: "unix", GroupIDs: []string{e.GroupID}}
+		isNew = true
+		if req.Hello.OS == "windows" {
+			v.Platform = "windows"
+		}
+		s.markDiscovered(v, req.Hello.Hostname, strings.TrimSpace(req.Hello.Platform+" "+req.Hello.PlatformVersion), req.Hello.Version, clientIP(r))
+		if g := s.discoveryConfig().DefaultGroup; e.GroupID == "default" && g != "" {
+			v.GroupIDs = []string{g}
+		}
+	}
+	// 每次注册都换新密钥，旧探针自动失效
+	v.APIKey = randHex(24)
+	if req.Listen > 0 && req.Listen <= 65535 { // 用被动模式安装：面板去连探针
+		setAPIMode(v, false, req.Listen)
+	} else {
+		setAPIMode(v, true, 0)
+	}
+	if v.Host == "" {
+		v.Host = req.Hello.IPv4
+	}
+	if v.Host == "" { // 云服务器内网地址时，用面板看到的来源地址
+		if ip := net.ParseIP(clientIP(r)); ip != nil && ip.To4() != nil && !ip.IsPrivate() && !ip.IsLoopback() {
+			v.Host = ip.String()
+		}
+	}
+	if v.IPv6 == "" {
+		v.IPv6 = req.Hello.IPv6
+	}
+	if v.LocationCode == "" {
+		v.LocationCode = s.locate(v.Host, req.Hello.IPv4, clientIP(r))
+	}
+	if err := s.store.SaveServer(v); err != nil {
+		fail(w, 500, "INTERNAL", "保存失败")
+		return
+	}
+	if mid := machineKey(req.Hello.MachineID); mid != "" {
+		_ = s.store.SetMachineID(v.SID, mid)
+	}
+	_ = s.store.AddEnrollmentNode(e.ID, v.SID)
+	if isNew {
+		s.nodeDiscovered(v)
+	}
+	s.hub.Kick(v.SID, "re-registered")
+	s.log.Info("agent registered", "sid", v.SID, "name", v.Name, "ip", clientIP(r))
+	ok(w, map[string]any{"sid": v.SID, "apiKey": v.APIKey, "name": v.Name})
+}
+
+// ---------- 上报长连接 ----------
+
+type agentConn struct {
+	c    *websocket.Conn
+	once sync.Once
+	wmu  sync.Mutex
+	seq  uint64
+
+	intervalMs atomic.Int64 // 已下发的上报间隔
+}
+
+// Send 给探针发一条消息（多处并发调用，写连接要加锁）。
+func (a *agentConn) Send(t string, d any) error {
+	raw, err := json.Marshal(d)
+	if err != nil {
+		return err
+	}
+	a.wmu.Lock()
+	defer a.wmu.Unlock()
+	a.seq++
+	b, _ := json.Marshal(protocol.Envelope{T: t, Seq: a.seq, TS: time.Now().UnixMilli(), D: raw})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return a.c.Write(ctx, websocket.MessageText, b)
+}
+
+func (a *agentConn) Kick(reason string) {
+	a.once.Do(func() { a.c.Close(websocket.StatusPolicyViolation, reason) })
+}
+
+func bearer(r *http.Request) string {
+	h := r.Header.Get("Authorization")
+	if strings.HasPrefix(h, "Bearer ") {
+		return strings.TrimSpace(h[7:])
+	}
+	return ""
+}
+
+func (s *Server) agentWS(w http.ResponseWriter, r *http.Request) {
+	v, err := s.store.ServerByKey(bearer(r))
+	if err != nil {
+		fail(w, 401, "AGENT_KEY_INVALID", "节点密钥无效")
+		return
+	}
+	if v.Status == 0 {
+		fail(w, 403, "SERVER_DISABLED", "节点已停用")
+		return
+	}
+	if r.URL.Query().Get("check") == "1" { // 探针切换上报地址前的连通检查：不建立会话
+		if c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true}); err == nil {
+			ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+			defer cancel()
+			_ = c.Write(ctx, websocket.MessageText, []byte("ok"))
+			_ = c.Close(websocket.StatusNormalClosure, "")
+		}
+		return
+	}
+	if v.LocationCode == "" { // 老节点补定位
+		if code := s.locate(append(geoIPs(v), clientIP(r))...); code != "" {
+			v.LocationCode = code
+			_ = s.store.SaveServer(v)
+		}
+	}
+	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	if err != nil {
+		return
+	}
+	s.agentSession(r.Context(), c, v, clientIP(r), "active", 0)
+}
+
+// agentSession 一条探针连接上的完整会话。mode：active = 探针连面板，passive = 面板连探针（port 为探针监听端口）。
+func (s *Server) agentSession(ctx context.Context, c *websocket.Conn, v *store.Server, ip, mode string, port int) {
+	c.SetReadLimit(4 << 20)
+	ac := &agentConn{c: c}
+	sid := v.SID
+	if old := s.agent(sid); old != nil && mode == "passive" {
+		old.Kick("replaced") // 被动连接建立时，顶掉残留的旧连接
+	}
+	s.hub.AgentConnected(sid, ac)
+	s.setAgent(sid, ac)
+	s.setEffMode(sid, mode, port)
+	s.log.Info("agent online", "sid", sid, "ip", ip, "mode", mode)
+	defer func() {
+		s.hub.AgentDisconnected(sid, ac)
+		if s.agent(sid) == ac {
+			s.setAgent(sid, nil)
+		}
+		s.metrics.Disconnect(sid)
+		_ = s.store.TouchServer(sid, time.Now().Unix())
+		s.clearEffMode(sid, ac)
+		ac.Kick("bye")
+		s.log.Info("agent offline", "sid", sid)
+	}()
+
+	if err := ac.Send("config", s.agentConfigFor(sid, ac)); err != nil {
+		return
+	}
+	if err := ac.Send("probes", s.probeConfigFor(sid)); err != nil {
+		return
+	}
+
+	lastTouch := time.Time{}
+	for {
+		rctx, cancel := context.WithTimeout(ctx, 90*time.Second) // 90 秒没有任何消息就断开
+		_, msg, err := c.Read(rctx)
+		cancel()
+		if err != nil {
+			return
+		}
+		var env protocol.Envelope
+		if json.Unmarshal(msg, &env) != nil {
+			continue
+		}
+		switch env.T {
+		case "hello":
+			var h protocol.Hello
+			if json.Unmarshal(env.D, &h) == nil {
+				hi, _ := json.Marshal(map[string]any{"platform": h.Platform, "platformVersion": h.PlatformVersion, "hostname": h.Hostname,
+					"os": h.OS, "arch": h.Arch, "features": h.Features, "kernel": h.Kernel, "virtualization": h.Virtualization, "cpuModel": h.CPUModel, "cpuCores": h.CPUCores})
+				_ = s.store.SetAgentInfo(sid, h.Version, hi, h.IPv4, h.IPv6)
+				s.recordHelloIP(sid, h, ip)
+				s.rolloutHello(sid, h, ac)
+				s.autoUpgrade(sid, h.Version, slices.Contains(h.Features, protocol.FeatureUpgrade))
+				s.setAgentFeatures(sid, h.Features)
+				s.agentExecHello(sid, h, ac)
+				go s.syncMode(sid) // 后台改过通信模式而探针当时不在线：现在补发
+			}
+		case "stat":
+			var st protocol.Stat
+			if json.Unmarshal(env.D, &st) == nil {
+				st.Offline = false
+				s.hub.Update(sid, st, int(ac.intervalMs.Load()))
+				s.metrics.Add(sid, &st, time.Now())
+				if time.Since(lastTouch) > time.Minute {
+					lastTouch = time.Now()
+					_ = s.store.TouchServer(sid, lastTouch.Unix())
+				}
+			}
+		case "ping":
+			if err := ac.Send("pong", nil); err != nil {
+				return
+			}
+		case "probe":
+			var rep protocol.ProbeReport
+			if json.Unmarshal(env.D, &rep) == nil {
+				s.nq.Ingest(sid, rep)
+			}
+		case "probe_run_result":
+			s.probeRunResult(env.D)
+		case "task_result":
+			s.taskResult(sid, env.D)
+		case "upgrade_result":
+			s.upgradeResult(sid, env.D)
+		case "panel_result":
+			s.rolloutResult(sid, env.D)
+		case "exec_result":
+			s.agentExecResult(env.D)
+		case "exec_state":
+			s.agentExecState(sid, env.D)
+		}
+	}
+}
+
+// ---------- 安装脚本与探针下载 ----------
+
+var agentFileRe = regexp.MustCompile(`^nodelux-agent-(linux|darwin|freebsd|windows)-(amd64|arm64|arm|armv6|386|mipsle)(\.exe)?$`)
+
+func (s *Server) agentDownload(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("file")
+	if !agentFileRe.MatchString(strings.TrimSuffix(name, ".sig")) { // <安装包>.sig：官方签名
+		http.NotFound(w, r)
+		return
+	}
+	p := filepath.Join(s.cfg.DataDir, "agents", name)
+	if _, err := os.Stat(p); errors.Is(err, os.ErrNotExist) {
+		http.Error(w, "agent binary not found on panel: "+name, http.StatusNotFound)
+		return
+	}
+	if strings.HasSuffix(name, ".sig") {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	} else {
+		w.Header().Set("Content-Type", "application/octet-stream")
+	}
+	http.ServeFile(w, r, p)
+}
+
+func (s *Server) installScript(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write([]byte(agentinstall.Script))
+}
+
+// installScriptPS Windows 安装脚本（PowerShell：irm ... | iex; Install-NodeluxAgent ...）
+func (s *Server) installScriptPS(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write([]byte(agentinstall.PowerShell))
+}
+
+// locate 依次用候选 IP 查国家代码，第一个查到的为准。
+func (s *Server) locate(ips ...string) string {
+	if s.geo == nil {
+		return ""
+	}
+	for _, ip := range ips {
+		if c := s.geo.Country(ip); c != "" {
+			return c
+		}
+	}
+	return ""
+}
+
+// machineKey 只保存机器 ID 的哈希，不保存原值。
+func machineKey(id string) string {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return ""
+	}
+	h := sha256.Sum256([]byte("nodelux-machine:" + id))
+	return hex.EncodeToString(h[:16])
+}
+
+// agentConfigFor 下发给探针的配置：上报间隔 + 手动指定的统计网卡（后台"统计网卡"，存在 data.device）。
+func (s *Server) agentConfigFor(sid string, ac *agentConn) protocol.Config {
+	cf := protocol.Config{IntervalMs: 2000}
+	if v, err := s.store.Server(sid); err == nil {
+		cf.IntervalMs = s.reportSec(v) * 1000
+		cf.Devices = parseDevices(v.DataString("device"))
+	}
+	ac.intervalMs.Store(int64(cf.IntervalMs))
+	return cf
+}
+
+func parseDevices(raw string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, p := range strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == '，' || r == ' ' || r == ';' }) {
+		if p = strings.TrimSpace(p); p != "" && len(p) <= 64 && !seen[p] && len(out) < 32 {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// pushAgentConfig 编辑节点后把新配置推给在线探针。
+func (s *Server) pushAgentConfig(sid string) {
+	if ac := s.agent(sid); ac != nil {
+		_ = ac.Send("config", s.agentConfigFor(sid, ac))
+	}
+}

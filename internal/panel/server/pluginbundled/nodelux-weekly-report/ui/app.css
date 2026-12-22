@@ -1,0 +1,14 @@
+/* 运行周报插件页面私有样式：只放布局，颜色与表面全部来自设计套件（kit.css）的 token 类 */
+.wr-head { justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; }
+.wr-flush { margin: 0; }
+.wr-summary { white-space: pre-wrap; margin: 0; font-family: inherit; }
+.wr-detail { display: grid; gap: 12px; }
+.wr-name { font-weight: 500; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wr-num { text-align: right; white-space: nowrap; }
+
+@media (max-width: 720px) {
+  .wr-table thead { display: none; }
+  .wr-table, .wr-table tbody, .wr-table tr, .wr-table td { display: block; width: 100%; }
+  .wr-table tr { border-bottom: 1px solid var(--border-color); padding: 8px 0; }
+  .wr-table td { border-bottom: 0; padding: 4px 12px; display: flex; justify-content: space-between; gap: 12px; }
+  .wr-table td[data-label]:not([data-label=""])::bef

@@ -1,0 +1,555 @@
+svg:where(.ds-icon) {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  flex-shrink: 0;
+  vertical-align: -0.125em;
+}
+.icon-first-line {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  min-height: 1lh;
+}
+.ds-icon-placeholder {
+  font-size: 2rem;
+}
+.ds-toasts {
+  position: fixed;
+  top: calc(4.5rem + env(safe-area-inset-top));
+  right: calc(1rem + var(--app-inset-right, 0px));
+  z-index: var(--z-toast);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  width: min(360px, calc(100vw - 2rem));
+  pointer-events: none;
+}
+.ds-toast {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.75rem 0.875rem;
+  border: 1px solid var(--border-color);
+  border-radius: 0.5rem;
+  background: var(--tooltip-surface-bg);
+  backdrop-filter: var(--tooltip-backdrop-filter);
+  -webkit-backdrop-filter: var(--tooltip-backdrop-filter);
+  box-shadow: var(--shadow-md);
+  color: var(--tooltip-text-color);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-line;
+  pointer-events: auto;
+  animation: ds-toast-in var(--ds-dur-mid, 0.19s)
+    var(--ds-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+.ds-toast[data-type="success"] .ds-icon {
+  color: var(--success-color);
+}
+.ds-toast[data-type="error"] .ds-icon {
+  color: var(--error-color);
+}
+.ds-toast[data-type="warning"] .ds-icon {
+  color: var(--warning-color);
+}
+.ds-toast[data-type="info"] .ds-icon {
+  color: var(--accent-color);
+}
+body.ds-dialog-open {
+  overflow: hidden;
+}
+.ds-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-dialog);
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  isolation: isolate;
+}
+.ds-dialog-backdrop:before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: var(
+    --overlay-mask-tint,
+    color-mix(in srgb, var(--ds-bg-dark) 45%, transparent)
+  );
+  animation: ds-scrim-in var(--ds-dur-scrim, 0.17s)
+    var(--ds-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+.ds-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(100%, 30rem);
+  max-height: calc(100dvh - 2rem);
+  min-height: 0;
+  border: 1px solid var(--border-color);
+  border-radius: 0.75rem;
+  background: var(--overlay-surface-bg);
+  color: var(--text-color);
+  box-shadow: var(--shadow-lg);
+  font-size: 14px;
+  line-height: 1.5;
+  animation: ds-modal-in var(--ds-dur-mid, 0.19s)
+    var(--ds-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+.ds-dialog[data-size="wide"] {
+  width: min(100%, 52rem);
+}
+.ds-dialog-header,
+.ds-dialog-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  padding: 1rem;
+  flex-shrink: 0;
+}
+.ds-dialog-header {
+  border-bottom: 1px solid var(--border-color);
+}
+.ds-dialog-footer {
+  border-top: 1px solid var(--border-color);
+}
+.ds-dialog-body {
+  flex: 1 1 auto;
+  padding: 1rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  min-height: 0;
+}
+.ds-dialog-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  min-height: 2.25rem;
+  padding: 0.375rem 0.625rem;
+  border: 1px solid var(--border-color);
+  border-radius: 0.5rem;
+  color: var(--text-color);
+  background: var(--fill-1);
+  cursor: pointer;
+  font-size: 14px;
+}
+.ds-dialog-button[data-size="sm"] {
+  min-height: 1.75rem;
+  padding: 0.125rem 0.75rem;
+  font-size: 13px;
+  line-height: 1.25rem;
+}
+@media (hover: hover) {
+  .ds-dialog-button:hover:not(:disabled) {
+    background: var(--hover-bg-color);
+  }
+}
+.ds-dialog-button[data-tone="primary"] {
+  color: var(--accent-color);
+  background: var(--accent-light-color);
+}
+.ds-dialog-button[data-tone="danger"] {
+  color: var(--error-color);
+}
+.ds-dialog-button:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+:where(.ds-dialog) :where(:focus-visible) {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 2px;
+}
+@media (max-width: 40rem) {
+  .ds-dialog-backdrop {
+    padding: 0;
+  }
+  .ds-dialog,
+  .ds-dialog[data-size="wide"] {
+    width: 100%;
+    max-height: 100dvh;
+    border-radius: 0;
+  }
+  .ds-dialog-footer {
+    padding-bottom: max(1rem, var(--safe-area-bottom));
+  }
+}
+.ds-dialog-backdrop[data-variant="drawer"] {
+  padding: 0;
+  place-items: stretch end;
+  inset-inline-end: var(--app-inset-right, 0px);
+}
+.ds-dialog[data-variant="drawer"] {
+  width: min(720px, 100vw);
+  height: 100dvh;
+  max-height: 100dvh;
+  border-radius: 16px 0 0 16px;
+  overflow: hidden;
+  animation: ds-drawer-in var(--ds-dur-drawer, 0.24s)
+    var(--ds-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+.ds-dialog[data-size="screen"] {
+  width: 92vw;
+  height: 92dvh;
+  max-height: 92dvh;
+}
+.ds-dialog[data-variant="drawer"][data-size="wide"] {
+  width: min(
+    100vw - var(--app-inset-right, 0px),
+    clamp(720px, (100vw - var(--app-inset-right, 0px)) * 0.48, 80rem)
+  );
+}
+.ds-dialog[data-variant="drawer"][data-size="screen"] {
+  width: calc(100vw - var(--app-inset-right, 0px) - 3rem);
+  height: 100dvh;
+  max-height: 100dvh;
+}
+@media (max-width: 760px) {
+  .ds-dialog-backdrop[data-variant="drawer"] {
+    place-items: end stretch;
+  }
+  .ds-dialog[data-variant="drawer"],
+  .ds-dialog[data-variant="drawer"][data-size] {
+    width: 100%;
+    height: 94dvh;
+    max-height: 94dvh;
+    border-radius: 16px 16px 0 0;
+    animation: ds-sheet-in 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  .ds-dialog[data-size="screen"] {
+    width: 100%;
+    height: 100dvh;
+    max-height: 100dvh;
+  }
+}
+.ds-dialog-backdrop[data-variant="sheet"] {
+  padding: 0;
+  place-items: end stretch;
+  inset-inline-end: var(--app-inset-right, 0px);
+}
+.ds-dialog[data-variant="sheet"] {
+  width: 100%;
+  max-height: 88dvh;
+  padding-bottom: var(--safe-area-bottom);
+  border-bottom: 0;
+  border-radius: 16px 16px 0 0;
+  animation: ds-sheet-in 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@keyframes ds-scrim-in {
+  0% {
+    opacity: 0;
+  }
+}
+@keyframes ds-modal-in {
+  0% {
+    opacity: 0.25;
+    transform: translate3d(0, -6px, 0) scale(0.982);
+  }
+}
+@keyframes ds-drawer-in {
+  0% {
+    transform: translate3d(38px, 0, 0);
+  }
+}
+@keyframes ds-toast-in {
+  0% {
+    opacity: 0.2;
+    transform: translate3d(12px, 0, 0) scale(0.98);
+  }
+}
+@keyframes ds-sheet-in {
+  0% {
+    transform: translateY(100%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ds-toast,
+  .ds-dialog,
+  .ds-dialog-backdrop:before {
+    animation: none;
+  }
+}
+.ds-menu {
+  position: absolute;
+  right: 0;
+  z-index: var(--z-dropdown);
+  margin-top: 0.25rem;
+  width: -moz-max-content;
+  width: max-content;
+  min-width: 10rem;
+  max-width: calc(100vw - 2rem);
+  border: 1px solid var(--border-color);
+  border-radius: 0.375rem;
+  background-color: var(--overlay-surface-bg);
+  box-shadow: var(--shadow-md);
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-0.5rem);
+  transition:
+    opacity 0.2s,
+    visibility 0.2s,
+    transform 0.2s;
+}
+.ds-menu[data-open="true"] {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+}
+.ds-menu-body {
+  max-height: 400px;
+  overflow-y: auto;
+  padding: 0.5rem;
+}
+.ds-menu-item {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.375rem;
+  color: var(--text-color);
+  font-size: 14px;
+  text-align: left;
+  white-space: nowrap;
+  transition: background-color 0.15s;
+}
+.ds-menu-item + .ds-menu-item {
+  margin-top: 0.25rem;
+}
+.ds-menu-item .ds-icon {
+  font-size: 16px;
+  color: var(--secondary-text-color);
+}
+@media (hover: hover) {
+  .ds-menu-item:hover {
+    background-color: var(--hover-bg-color);
+  }
+}
+.ds-menu-item[aria-checked="true"] {
+  background-color: color-mix(
+    in srgb,
+    var(--accent-color) var(--menu-active-bg-mix, 15%),
+    transparent
+  );
+}
+.ds-menu-item[aria-checked="true"],
+.ds-menu-item[aria-checked="true"] .ds-icon {
+  color: color-mix(
+    in srgb,
+    var(--accent-color) var(--menu-active-fg-mix, 70%),
+    var(--text-color)
+  );
+}
+.ds-menu-divider {
+  height: 1px;
+  margin: 0.25rem 0;
+  background-color: var(--divider-color);
+}
+.ds-button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: var(--fill-1);
+  color: var(--secondary-text-color);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    background-color 0.15s,
+    color 0.15s,
+    border-color 0.15s,
+    transform 0.11s var(--ds-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.ds-button:where([data-size="sm"]) {
+  height: 28px;
+  padding: 0 10px;
+}
+.ds-button:where([data-shape="square"]) {
+  width: 32px;
+  padding: 0;
+}
+.ds-button:where([data-shape="square"][data-size="sm"]) {
+  width: 28px;
+}
+.ds-button:where([data-variant="ghost"]) {
+  background: transparent;
+}
+.ds-button:where([data-tone="danger"]) {
+  color: var(--error-color);
+}
+.ds-button:where([aria-pressed="true"]) {
+  background: var(--accent-light-color);
+  color: var(--accent-color);
+}
+.ds-button:where([data-variant="primary"]) {
+  background: var(--accent-color);
+  color: var(--on-accent-color);
+}
+.ds-button:where([data-variant="primary"][data-tone="danger"]) {
+  background: var(--error-color);
+  color: var(--on-accent-color);
+}
+@media (hover: hover) {
+  .ds-button:where(:hover:not(:disabled, [aria-disabled="true"])) {
+    background: var(--hover-bg-color);
+    color: var(--text-color);
+  }
+  .ds-button:where([data-tone="danger"]:hover:not(:disabled)) {
+    color: var(--error-color);
+  }
+  .ds-button:where([aria-pressed="true"]:hover:not(:disabled)) {
+    background: color-mix(in srgb, var(--accent-color) 18%, transparent);
+    color: var(--accent-color);
+  }
+  .ds-button:where([data-variant="primary"]:hover:not(:disabled)) {
+    background: var(--accent-hover-color);
+    color: var(--on-accent-color);
+  }
+  .ds-button:where(
+    [data-variant="primary"][data-tone="danger"]:hover:not(:disabled)
+  ) {
+    background: var(--error-color);
+    color: var(--on-accent-color);
+    filter: brightness(0.92);
+  }
+}
+.ds-button:where(:active:not(:disabled, [aria-disabled="true"])) {
+  background: var(--fill-3);
+  transform: scale(0.974);
+}
+.ds-button:where([data-variant="primary"]:active:not(:disabled)) {
+  background: var(--accent-hover-color);
+}
+.ds-button:where(
+  [data-variant="primary"][data-tone="danger"]:active:not(:disabled)
+) {
+  background: var(--error-color);
+  filter: brightness(0.86);
+}
+.ds-button:where(:disabled, [aria-disabled="true"]) {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.ds-segmented {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--fill-1);
+}
+.ds-segmented:where([data-variant="bare"]) {
+  padding: 0;
+  background: transparent;
+}
+.ds-segmented > :where(button, label, a) {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--secondary-text-color);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    background-color 0.15s,
+    color 0.15s,
+    box-shadow 0.15s;
+}
+.ds-segmented:where([data-size="sm"]) > :where(button, label, a) {
+  height: 24px;
+}
+@media (hover: hover) {
+  .ds-segmented
+    > :where(
+      :hover:not(
+        :disabled,
+        [aria-disabled="true"],
+        [aria-pressed="true"],
+        [aria-selected="true"],
+        [aria-checked="true"],
+        [data-active="true"]
+      )
+    ) {
+    background: var(--hover-bg-color);
+    color: var(--text-color);
+  }
+}
+.ds-segmented
+  > :where(
+    [aria-pressed="true"],
+    [aria-selected="true"],
+    [aria-checked="true"],
+    [data-active="true"]
+  ) {
+  background: var(--segment-selected-bg);
+  box-shadow: var(--segment-selected-shadow);
+  color: var(--text-color);
+}
+.ds-segmented[data-glide-ready="true"]
+  > :where(
+    [aria-pressed="true"],
+    [aria-selected="true"],
+    [aria-checked="true"],
+    [data-active="true"]
+  ) {
+  background: transparent;
+  box-shadow: none;
+}
+.ds-segmented > :where(:disabled, [aria-disabled="true"]) {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.ds-button:focus-visible,
+.ds-segmented > :focus-visible,
+.ds-segmented > :has(:focus-visible) {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 2px;
+}
+@media (pointer: coarse) {
+  .ds-button {
+    height: 36px;
+  }
+  .ds-button:where([data-size="sm"]) {
+    height: 32px;
+  }
+  .ds-button:where([data-shape="square"]) {
+    width: 36px;
+  }
+  .ds-button:where([data-shape="square"][data-size="sm"]) {
+    width: 32px;
+  }
+  .ds-segmented > :where(button, label, a) {
+    height: 32px;
+  }
+  .ds-segmented:where([data-size="sm"]) > :where(button, label, a) {
+    height: 28px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ds-button:where(:active:not(:disabled, [aria-disabled="true"])) {
+    transform: none;
+  }
+}

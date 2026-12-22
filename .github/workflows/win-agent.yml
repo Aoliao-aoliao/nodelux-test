@@ -1,0 +1,17 @@
+# 手动运行：Windows 探针的安装、目录权限、在线升级、自动拉起、卸载（在 GitHub 的 Windows 机器上）
+name: win-agent
+on: { workflow_dispatch: {} }
+concurrency: { group: win-agent, cancel-in-progress: true }
+jobs:
+  win:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.27", check-latest: true }
+      - name: 单元测试
+        run: go test ./cmd/agent ./internal/agent/...
+      - name: 探针测试
+        shell: bash
+        run: bash scripts/win-agent.sh

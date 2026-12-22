@@ -1,0 +1,63 @@
+import { classifyLatency, normalizeMeasurement } from "./node-view";
+import "./network-target-isp";
+import "./format";
+const QUALITY_LABELS = {
+  good: "良好",
+  warning: "警告",
+  critical: "严重",
+  "no-data": "无数据",
+};
+export { QUALITY_LABELS };
+const pad2 = (t) => String(t).padStart(2, "0");
+const dayLabel = (t) => `${t.getMonth() + 1}月${t.getDate()}日`;
+const clockLabel = (t) => `${pad2(t.getHours())}:${pad2(t.getMinutes())}`;
+function hourIndexAt(t, a, e = 24) {
+  if (t.width <= 0) {
+    return 0;
+  }
+  return Math.max(0, Math.min(e - 1, Math.floor(((a - t.left) / t.width) * e)));
+}
+export { hourIndexAt };
+function rangeLabel(t, a) {
+  const e = new Date(t * 1000);
+  const n = new Date(a * 1000);
+  const o =
+    e.getFullYear() === n.getFullYear() &&
+    e.getMonth() === n.getMonth() &&
+    e.getDate() === n.getDate();
+  return `${dayLabel(e)} ${clockLabel(e)}–${o ? clockLabel(n) : `${dayLabel(n)} ${clockLabel(n)}`}`;
+}
+function hourTooltip(t, a, e, n) {
+  const o = classifyLatency(n);
+  const heading = rangeLabel(a, e);
+  const s = normalizeMeasurement(n);
+  const primary = s === null ? "--" : `${Math.round(s)} ms`;
+  const l = QUALITY_LABELS[o];
+  return {
+    structured: {
+      variant: "metric",
+      heading,
+      primary,
+      details: [
+        {
+          label: "质量",
+          value: l,
+          tone:
+            o === "warning"
+              ? "warning"
+              : o === "critical"
+                ? "critical"
+                : "default",
+        },
+      ],
+      footer: {
+        label: "范围",
+        value: "最近 24 小时",
+      },
+    },
+    plain: [`${heading} ${primary}`, `质量：${l}`, "范围：最近 24 小时"].join(
+      "；",
+    ),
+  };
+}
+export { hourTooltip };

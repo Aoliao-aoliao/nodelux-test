@@ -1,0 +1,111 @@
+/* Nodelux 插件页面设计套件 v1：只消费父页面经桥下发到 :root 的稳定 token（主题系统「稳定 Token 门禁」那组名字），
+ * 不写任何实色，亮暗与毛玻璃由 token 值本身决定（color-scheme 由 SDK 按父页面设置）。类名前缀 ds-，与后台自身的样式互不影响（页面在独立 iframe 里）。 */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: transparent; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", Roboto, sans-serif;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--text-color);
+  padding: 0 0 8px;
+}
+a { color: var(--accent-color); text-decoration: none; }
+a:hover { color: var(--accent-hover-color); }
+
+.ds-page { display: flex; flex-direction: column; gap: 16px; }
+.ds-card {
+  background: var(--card-surface-bg);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  padding: 16px;
+}
+.ds-card__title { font-size: 16px; line-height: 24px; font-weight: 600; margin: 0 0 4px; }
+.ds-card__desc { font-size: 12px; line-height: 16px; color: var(--secondary-text-color); margin: 0 0 12px; }
+.ds-muted { color: var(--secondary-text-color); }
+.ds-small { font-size: 12px; line-height: 16px; }
+.ds-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ds-stack { display: flex; flex-direction: column; gap: 12px; }
+
+.ds-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 32px; padding: 0 12px; border-radius: 8px; font-size: 13px; line-height: 20px; font-weight: 500;
+  border: 1px solid var(--border-color); background: var(--small-element-surface-bg); color: var(--text-color);
+  cursor: pointer; transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+}
+.ds-btn:hover { background-image: linear-gradient(var(--small-element-hover-surface-bg), var(--small-element-hover-surface-bg)); }
+.ds-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.ds-btn--primary { background: var(--accent-color); border-color: var(--accent-color); color: var(--surface-bg); }
+.ds-btn--primary:hover { background: var(--accent-hover-color); border-color: var(--accent-hover-color); background-image: none; }
+.ds-btn--danger { background: var(--error-color); border-color: var(--error-color); color: var(--surface-bg); }
+html.dark :is(.ds-btn--primary, .ds-btn--danger) { color: var(--text-color); } /* style-allow: 暗色下强调与危险按钮使用高对比浅文字 token，避免玻璃/暗色下 --card-surface-bg 不可读 */
+.ds-btn--ghost { background: transparent; border-color: transparent; }
+.ds-btn--sm { min-height: 28px; padding: 0 10px; font-size: 12px; }
+
+.ds-field { display: flex; flex-direction: column; gap: 6px; }
+.ds-label { font-size: 13px; font-weight: 500; }
+.ds-help { font-size: 12px; line-height: 16px; color: var(--secondary-text-color); }
+.ds-input, .ds-select, .ds-textarea {
+  width: 100%; min-height: 36px; padding: 6px 10px; border-radius: 8px; font: inherit; color: var(--text-color);
+  background: var(--inner-surface-bg); border: 1px solid var(--border-color); outline: none;
+}
+.ds-input:focus, .ds-select:focus, .ds-textarea:focus { border-color: var(--border-accent-color); }
+.ds-textarea { min-height: 80px; resize: vertical; }
+.ds-checkbox { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+
+.ds-table { width: 100%; border-collapse: collapse; background: var(--table-surface-bg); border: 1px solid var(--border-color); border-radius: 10px; overflow: hidden; }
+.ds-table th { text-align: left; font-size: 12px; font-weight: 500; color: var(--secondary-text-color); background: var(--thead-surface-bg); padding: 8px 12px; border-bottom: 1px solid var(--border-color); }
+.ds-table td { padding: 10px 12px; border-bottom: 1px solid var(--light-border-color); font-size: 13px; }
+.ds-table tr:last-child td { border-bottom: 0; }
+.ds-table tbody tr:hover td { background-image: linear-gradient(var(--small-element-hover-surface-bg), var(--small-element-hover-surface-bg)); }
+.ds-table__empty td { text-align: center; color: var(--secondary-text-color); padding: 24px 12px; }
+
+.ds-badge { display: inline-flex; align-items: center; min-height: 20px; padding: 0 8px; border-radius: 999px; font-size: 11px; line-height: 16px; font-weight: 500; border: 1px solid var(--border-color); background: var(--small-element-surface-bg); color: var(--secondary-text-color); }
+.ds-badge--success { color: var(--success-color); border-color: var(--success-color); }
+.ds-badge--warning { color: var(--warning-color); border-color: var(--warning-color); }
+.ds-badge--error { color: var(--error-color); border-color: var(--error-color); }
+.ds-badge--info { color: var(--info-color); border-color: var(--info-color); }
+
+.ds-alert { padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--inner-surface-bg); font-size: 13px; }
+.ds-alert--success { border-color: var(--success-color); }
+.ds-alert--warning { border-color: var(--warning-color); }
+.ds-alert--error { border-color: var(--error-color); }
+.ds-alert--info { border-color: var(--info-color); }
+
+.ds-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--status-offline-color); }
+.ds-dot--online { background: var(--status-online-color); }
+.ds-dot--warning { background: var(--status-warning-color); }
+.ds-progress { height: 6px; border-radius: 3px; background: var(--progress-bg-color); overflow: hidden; }
+.ds-progress__bar { height: 100%; background: var(--progress-fill-color); }
+
+/* ---- 对话层（抽屉/弹层）、二级标签、分页：给页面级交互用；仍只消费稳定 token ---- */
+/* 遮罩不用实色：只压暗并模糊底下内容 */
+.ds-modal { position: fixed; inset: var(--ds-frame-visible-top, 0px) 0 auto; height: var(--ds-frame-visible-height, 100vh); display: flex; align-items: flex-start; justify-content: center; padding: 24px 16px; backdrop-filter: blur(4px) brightness(0.55); -webkit-backdrop-filter: blur(4px) brightness(0.55); z-index: 50; overflow: auto; }
+/* 已有表单在抽屉内随正文展开，由外层负责滚动。 */
+html[data-plugin-display="drawer"] .ds-modal { position: static; height: auto; padding: 0; backdrop-filter: none; -webkit-backdrop-filter: none; overflow: visible; }
+html[data-plugin-display="drawer"] .ds-modal__panel { max-width: none; max-height: none; box-shadow: none; }
+.ds-modal[hidden] { display: none; }
+.ds-modal__panel { width: 100%; max-width: 560px; background: var(--overlay-surface-bg); border: 1px solid var(--border-color); border-radius: 14px; box-shadow: var(--shadow-lg); display: flex; flex-direction: column; max-height: 100%; }
+.ds-modal__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 16px 16px 8px; }
+.ds-modal__title { font-size: 16px; line-height: 24px; font-weight: 600; margin: 0; }
+.ds-modal__subtitle { font-size: 12px; line-height: 16px; color: var(--secondary-text-color); margin: 2px 0 0; }
+.ds-modal__body { padding: 8px 16px; overflow: auto; display: flex; flex-direction: column; gap: 12px; }
+.ds-modal__foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 16px 16px; border-top: 1px solid var(--light-border-color); }
+.ds-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
+.ds-tab { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 10px; border-radius: 8px; font-size: 13px; color: var(--secondary-text-color); background: transparent; border: 1px solid transparent; cursor: pointer; }
+.ds-tab:hover { background-image: linear-gradient(var(--small-element-hover-surface-bg), var(--small-element-hover-surface-bg)); }
+.ds-tab[aria-selected="true"] { color: var(--text-color); background: var(--small-element-surface-bg); border-color: var(--border-color); }
+.ds-tab__count { font-size: 11px; line-height: 16px; min-width: 18px; padding: 0 5px; border-radius: 999px; text-align: center; background: var(--inner-surface-bg); color: var(--secondary-text-color); }
+.ds-pagination { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--secondary-text-color); }
+.ds-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.ds-toolbar .ds-input { width: auto; min-width: 180px; flex: 1; }
+.ds-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; word-break: break-all; }
+.ds-grid-kv { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 16px; row-gap: 4px; font-size: 12px; }
+.ds-stack-tight { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+/* 菜单打开后由 SDK 改成贴着触发按钮的固定定位（不被表格裁掉、放不下时向上弹），这里的绝对定位只是没加载 SDK 时的退路 */
+.ds-menu { position: relative; display: inline-block; }
+.ds-menu__list { position: absolute; right: 0; top: calc(100% + 4px); min-width: 160px; max-height: calc(100vh - 8px); overflow-y: auto; padding: 4px; background: var(--overlay-surface-bg); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); border: 1px solid var(--border-color); border-radius: 10px; box-shadow: var(--shadow-md); z-index: 20; display: flex; flex-direction: column; }
+.ds-menu__list[hidden] { display: none; }
+.ds-menu__item { text-align: left; padding: 6px 10px; border-radius: 6px; font-size: 13px; background: transparent; border: 0; color: var(--text-color); cursor: pointer; }
+.ds-menu__item:hover { background-image: linear-gradient(var(--small-element-hover-surface-bg), var(--small-element-hover-surface-bg)); }
+.ds-menu__item--danger { color: var(--error-color); }
+.ds-table-wrap { overflow-x: auto; }

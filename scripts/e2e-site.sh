@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# 官网 + 一键安装端到端测试。
+#   正式官网服务 :8092 只读检查；安装测试另起一个官网实例（127.0.0.1:18110，用同一批安装包），
+#   装到 /opt/nodelux-e2e、端口 18108，测完全部卸载清理。
+set -u
+S=http://127.0.0.1:8092
+T=http://127.0.0.1:18110
+D=/tmp/nlx-site
+IDIR=/opt/nodelux-e2e
+SVC=/etc/systemd/system/nodelux-site.service
+SU=$(grep -oE -- '--site-url [^ ]+' $SVC | cut -d' ' -f2)     # 官网对外地址
+IH=${SU#https://}   # 安装命令里的写法：https 省掉协议
+PASS=0; FAILN=0
+ok()   { PASS=$((PASS+1)); echo "  PASS $*"; }
+bad()  { FAILN=$((FAILN+1)); echo "  FAIL $*"; }
+check(){ if eval "$2"; then ok "$1"; else bad "$1 :: $3"; fi; }
+J1()   { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
+BR="Mozilla/5.0 (X11; Linux x86_64) Chrome/130"
+get()  { curl -s -A "$BR" "$@"; }
+code() { curl -s -o /dev/null -w "%{http_code}" -A "$BR" "$@"; }
+cleanup(){
+  systemctl disable --now nodelux >/dev/null 2>&1; rm -rf /etc/systemd/system/nodelux.service /etc/systemd/system/nodelux.service.d /usr/local/bin/nodelux $IDIR
+  systemctl daemon-reload
+  kill $(pgrep -f "listen 127.0.0.1:1811[0]") 2>/dev/null; sleep 0.3
+}
+cleanup; rm -rf $D; mkdir -p $D
+VER=$(curl -s $S/releases/manifest.json | J1 "d['stable']")
+
+echo "== 1 页面"
+check "首页 / 全部功能两页都能打开，客户端页跳回首页" '[[ $(code $S/) == 200 && $(code $S/features) == 200 && $(code $S/client) == 302 ]]' ""
+check "首页是网页不是脚本（浏览器访问）" '[[ $(get $S/) == *"<!DOCTYPE html>"* ]]' ""
+check "老价格页 /pricing 跳到全部功能；不存在的页面 404" '[[ $(curl -s -o /dev/null -w "%{http_code} %{redirect_url}" -A "$BR" $S/pricing) == "301 $S/features" && $(code $S/nope) == 404 ]]' ""
+check "页面用到的文件都在：路由地图数据、主题切换 10 张图" '[[ $(code $S/assets/route-map.FhsNPelo.js) == 200 && $(for m in dark light; do for i in 0 1 2 3 4; do code $S/img/th-$m-$i-800.webp; code $S/img/th-$m-$i.webp; done; done | grep -vc 200) == 0 ]]' ""
+P=$(get $S/features)
+check "全部免费：没有价格、优惠码、购买" '[[ $P == *全部功能* && $P != *立即购买* && $(get $S/) != *查看价格* ]]' ""
+I=$(get $S/)
+check "安装命令换成我们的官网地址" '[[ $I == *"curl -fsSL $IH | bash"* && $I != *"curl -fsSL nodelux.sh"* ]]' ""
+check "canonical / 分享图地址换成我们的" '[[ $I == *"<link rel=\"canonical\" href=\"$SU/\">"* ]]' ""
+IMG=$(echo "$I" | grep -o 'src="/img/[^"]*"' | head -1 | cut -d'"' -f2)
+JS=$(echo "$I" | grep -o 'src="/assets/index\.astro[^"]*\.js"' | head -1 | cut -d'"' -f2)
+check "图片、脚本能加载" '[[ -n $JS && $(code $S$IMG) == 200 && $(code $S$JS) == 200 ]]' "$IMG $JS"
+check "大文件支持分段加载" '[[ $(curl -s -o /dev/null -w "%{http_code}" -H "Range: bytes=0-99" $S/img/home-v2.webp) == 206 ]]' ""
+
+echo "== 2 安装脚本与安装包"
+SC=$(curl -s $S)
+check "curl 访问根路径拿到安装脚本，下载地址已填好" '[[ $SC == "#!/usr/bin/env bash"* && $SC == *"SITE=\"$SU\""* && $SC != *__SITE* ]]' "${SC:0:200}"
+check "/install.sh 也能拿到" '[[ $(curl -s $S/install.sh | head -1) == "#!/usr/bin/env bash" ]]' ""
+check "根路径给的是 Docker 版；直装版在 /install-native.sh" '[[ $SC == *"Docker 版"* && $(curl -s $S/install-native.sh) == *"直装版"* && $(curl -s $S/install-native.sh) == *"SITE=\"$SU\""* ]]' ""
+check "manifest 有稳定版版本号" '[[ -n $VER ]]' ""
+for a in amd64 arm64; do
+  F=nodelux-$VER-linux-$a.tar.gz
+  curl -s -o $D/$F $S/releases/$VER/$F
+  check "$a 安装包和校验值一致，里面有面板和探针" '[[ $(sha256sum $D/$F | cut -d" " -f1) == $(curl -s $S/releases/$VER/$F.sha256 | cut -d" " -f1) && $(tar tzf $D/$F | grep -cxE "nodelux-panel|agents/nodelux-agent-linux-amd64") == 2 ]]' ""
+done
+check "安装包里的面板是对应架构" '[[ $(tar xzf $D/nodelux-$VER-linux-arm64.tar.gz -O nodelux-panel | head -c 20 | od -An -tx1 | tr -d " \n") == 7f454c4602010100* ]]' ""
+check "不能列目录、不能跳出目录" '[[ $(code $S/releases/) == 404 && $(code $S/releases/$VER/) == 404 && $(curl -s -o /dev/null -w "%{http_code}" --path-as-is $S/releases/../../../etc/passwd) == 404 ]]' ""
+
+echo "== 3 一键安装（真装一遍）"
+( /opt/nodelux-site/website serve --listen 127.0.0.1:18110 --site-url $T --releases /opt/nodelux-site/releases > $D/site.log 2>&1 & ); sleep 0.5
+check "参数不对直接报错，不动系统" '[[ $(curl -s $T | bash -s -- --port=abc 2>&1) == *端口要是数字* && ! -e $IDIR ]]' ""
+OUT=$(curl -fsSL $T/install-native.sh | bash -s -- --port=18108 --install-dir=$IDIR 2>&1)
+check "安装成功，给出首次登录码" '[[ $OUT == *安装完成* && $OUT == *首次登录码* ]]' "$OUT"
+check "服务在跑；没加 --ip 只监听本机" '[[ $(systemctl is-active nodelux) == active && $(curl -s http://127.0.0.1:18108/health) == *ok* && $(ss -ltn | grep ":18108 " | awk "{print \$4}") == 127.0.0.1:18108 ]]' "$(ss -ltn | grep 18108)"
+check "探针安装包放进了数据目录，nodelux 命令可用" '[[ $(ls $IDIR/data/agents | wc -l) -ge 7 && $(nodelux login --data $IDIR/data 2>&1) == *登录码* ]]' ""
+check "nlx 命令可用：nlx login 给登录码，nlx status 显示服务" '[[ -x /usr/local/bin/nlx && $(nlx login 2>&1) == *登录码* && $(nlx status 2>&1) == *nodelux* && $(nlx help 2>&1) == *reset-password* ]]' "$(nlx login 2>&1 | head -2)"
+echo "e2e-$RANDOM$RANDOM" > $IDIR/data/e2e-mark; INST=$(cat $IDIR/data/e2e-mark)   # 数据保留的记号
+OUT=$(curl -fsSL $T/install-native.sh | bash -s -- --ip --port=1 2>&1)
+check "再次安装（不带目录参数）按升级处理，原来的目录、设置和数据不动" '[[ $OUT == *"已经安装在 $IDIR"* && $(grep -c "$IDIR" /etc/systemd/system/nodelux.service) -ge 1 && $OUT == *已升级* && $(cat $IDIR/data/e2e-mark) == $INST && $(grep -c "127.0.0.1:18108" /etc/systemd/system/nodelux.service) == 1 ]]' "$OUT"
+
+echo "== 3.5 失败自动换回"
+mkdir -p $D/bad/releases/9.9.8 $D/bad/pkg/agents; printf '#!/bin/sh\nexit 1\n' > $D/bad/pkg/nodelux-panel; chmod 755 $D/bad/pkg/nodelux-panel; echo x > $D/bad/pkg/agents/e2e-new
+BA=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/'); BF=nodelux-9.9.8-linux-$BA.tar.gz
+tar czf $D/bad/releases/9.9.8/$BF -C $D/bad/pkg nodelux-panel agents; (cd $D/bad/releases/9.9.8 && sha256sum $BF > $BF.sha256)
+( /opt/nodelux-site/website serve --listen 127.0.0.1:18112 --site-url http://127.0.0.1:18112 --releases $D/bad/releases > $D/bad.log 2>&1 & ); sleep 0.5
+OUT=$(curl -fsSL http://127.0.0.1:18112/install-native.sh | bash -s -- --update --image-tag=9.9.8 2>&1)
+check "新版本起不来：自动换回原来的程序，数据还在" '[[ $OUT == *已换回原来的版本* && $(curl -s http://127.0.0.1:18108/health) == *ok* && $(cat $IDIR/data/e2e-mark) == $INST && ! -e $IDIR/.prev ]]' "$OUT"
+pkill -f "listen 127.0.0.1:18112" 2>/dev/null
+
+echo "== 4 卸载"
+OUT=$(curl -fsSL $T/install-native.sh | bash -s -- --uninstall 2>&1)
+check "卸载：服务和命令删掉，数据保留" '[[ $OUT == *已卸载* && $(systemctl is-active nodelux) != active && ! -e /usr/local/bin/nodelux && ! -e /usr/local/bin/nlx && -e $IDIR/data/e2e-mark ]]' "$OUT"
+check "没装过的情况下 --update 会提示先安装" '[[ $(curl -fsSL $T/install-native.sh | bash -s -- --update --install-dir=/opt/none-e2e 2>&1) == *去掉\ --update* ]]' ""
+
+cleanup; rm -rf $D
+echo "结果：通过 $PASS，失败 $FAILN"

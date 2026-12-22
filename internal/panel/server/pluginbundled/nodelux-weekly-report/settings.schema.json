@@ -1,0 +1,11 @@
+{
+  "type": "object",
+  "properties": {
+    "frequency": { "type": "string", "title": "频率", "enum": ["每周", "每天"], "default": "每周" },
+    "weekday": { "type": "string", "title": "每周几发送", "description": "频率为每周时生效", "enum": ["周一", "周二", "周三", "周四", "周五", "周六", "周日"], "default": "周一" },
+    "hour": { "type": "integer", "title": "几点发送（北京时间）", "minimum": 0, "maximum": 23, "default": 9 },
+    "trafficAlertPercent": { "type": "integer", "title": "流量提醒线（%）", "description": "本周期用量达到套餐的该比例时列入报告", "minimum": 50, "maximum": 100, "default": 80 },
+    "expiryDays": { "type": "integer", "title": "到期提醒（天）", "description": "该天数内到期或已过期的机器列入报告", "minimum": 1, "maximum": 60, "default": 7 }
+  },
+  "additionalProperties": false
+}

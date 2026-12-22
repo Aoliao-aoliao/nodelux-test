@@ -1,0 +1,565 @@
+package server
+
+import (
+	"bytes"
+	"compress/zlib"
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"nodelux/internal/panel/hub"
+	"nodelux/internal/panel/metrics"
+	"nodelux/internal/panel/store"
+	"nodelux/internal/protocol"
+)
+
+var tzCN = time.FixedZone("UTC+8", 8*3600)
+
+func protocolBadge(host, ipv6 string) string {
+	v4 := host != "" && net.ParseIP(host) != nil && net.ParseIP(host).To4() != nil
+	v6 := ipv6 != ""
+	switch {
+	case v4 && v6:
+		return "dual"
+	case v4:
+		return "ipv4"
+	case v6:
+		return "ipv6"
+	}
+	return "none"
+}
+
+func offlineStat() map[string]any {
+	return map[string]any{
+		"cpu":         map[string]any{"multi": nil},
+		"mem":         map[string]any{"virtual": map[string]any{"used": nil, "total": nil, "usedPercent": nil, "available": nil}},
+		"net":         map[string]any{"delta": map[string]any{"in": nil, "out": nil}, "total": map[string]any{"in": nil, "out": nil}},
+		"diskSummary": nil, "fullestDisk": nil, "offline": true,
+	}
+}
+
+// nodeView 生成单台节点的前台数据（字段与演示站 /api/allnode_status 一致）。
+func nodeView(v *store.Server, live *hub.Live, groups map[string]string, tr metrics.Traffic, now time.Time) map[string]any {
+	online := live.Online(now)
+	var stat any = offlineStat()
+	var sampleAt any
+	interval := 2000
+	if live != nil && live.IntervalMs > 0 {
+		interval = live.IntervalMs
+	}
+	if online {
+		stat = live.Stat
+		sampleAt = live.UpdatedAt
+	}
+	gs := make([]map[string]any, 0, len(v.GroupIDs))
+	for _, id := range v.GroupIDs {
+		if n, okG := groups[id]; okG {
+			gs = append(gs, map[string]any{"id": id, "name": safeText(n)})
+		}
+	}
+	gid, gname := "default", safeText(groups["default"])
+	if len(gs) > 0 {
+		gid, gname = gs[0]["id"].(string), gs[0]["name"].(string)
+	}
+	win := trafficWindow(v, now)
+	ps := win.Start
+	ts := map[string]any{
+		"limit": v.TrafficLimit, "direction": "both", "reset_day": v.TrafficReset, "reset_minute": win.Minute,
+		"reset_timezone": "Etc/GMT-8", "period_type": win.Kind, "period_days": win.Days,
+		"period_label": win.label(v.TrafficReset),
+		"period_start": ps.Unix(), "period_end": win.endUnix(), "next_reset": win.endUnix(),
+		"used": nil, "used_in": nil, "used_out": nil, "remaining": nil, "ratio": nil,
+		"status": "unknown", "readState": "no_data", "unlimited": v.TrafficLimit <= 0,
+	}
+	{
+		// 本周期流量：按日记账累加（北京时间切日），方向由 traffic_direction 决定，再叠加手动校准
+		in, out := tr.In, tr.Out
+		used := applyCalibration(v, dirUsed(v, tr), ps)
+		ts["direction"] = v.TrafficDirection()
+		ts["used"], ts["used_in"], ts["used_out"], ts["monthlyUsed"] = used, in, out, used
+		ts["today_used"] = tr.TodayIn + tr.TodayOut
+		ts["status"], ts["readState"] = "normal", "ok"
+		ts["precision"] = map[string]any{"basis": "accepted_ledger", "state": "ready", "time_zone": "Etc/GMT-8", "mode": win.Kind, "requested_reset_minute": win.Minute,
+			"requested_reset_day": v.TrafficReset, "boundary_quality": "bounded", "message": "按主控接收时刻对齐，边界采样存在误差"}
+		if v.TrafficLimit > 0 {
+			ts["remaining"] = max(v.TrafficLimit-int64(used), 0)
+			ts["ratio"] = math.Round(float64(used)/float64(v.TrafficLimit)*10000) / 100
+			if int64(used) >= v.TrafficLimit {
+				ts["status"] = "exceeded"
+			} else if float64(used) >= float64(v.TrafficLimit)*0.9 {
+				ts["status"] = "warning"
+			}
+		} else {
+			ts["remaining"], ts["ratio"] = -1, 0
+		}
+	}
+	var days any
+	expire := ""
+	if v.ExpireTime > 0 {
+		d := int(math.Ceil(float64(v.ExpireTime-now.Unix()) / 86400))
+		days = d
+		if d >= 0 {
+			expire = fmt.Sprintf("%d 天", d)
+		} else {
+			expire = "已过期"
+		}
+	}
+	lastOnline := v.LastOnline
+	if online {
+		lastOnline = now.Unix()
+	}
+	loc := map[string]any{}
+	if v.LocationCode != "" {
+		loc["code"] = v.LocationCode
+	}
+	return map[string]any{
+		"name": safeText(v.Name), "stat": stat, "sampleUpdatedAt": sampleAt, "sampleIntervalMs": interval,
+		"status": v.Status, "expire_time": v.ExpireTime, "group_id": gid, "group_ids": v.GroupIDs,
+		"top": v.Top, "traffic_used": ts["used"], "traffic_limit": v.TrafficLimit, "traffic_reset_day": v.TrafficReset,
+		"traffic_calibration_date": v.CreatedAt / 1000, "traffic_calibration_value": 0, "calibration_base_traffic": nil,
+		"last_online": lastOnline, "data": map[string]any{"location": loc, "tags": safeTags(v.Tags)},
+		"protocolBadge": protocolBadge(v.Host, v.IPv6), "group_name": gname, "groups": gs,
+		"traffic_stats": ts, "days_until_expiry": days, "expire": expire,
+	}
+}
+
+func (s *Server) groupNames() map[string]string {
+	gs, _ := s.store.Groups()
+	m := map[string]string{}
+	for _, g := range gs {
+		m[g.ID] = g.Name
+	}
+	return m
+}
+
+// buildFrame 汇总全部可见节点。admin=true 时包含私有节点。
+func (s *Server) buildFrame(admin, ws bool) map[string]any {
+	servers, err := s.store.Servers()
+	if err != nil {
+		s.log.Error("list servers", "err", err)
+	}
+	snap := s.hub.Snapshot()
+	groups := s.groupNames()
+	now := time.Now()
+	traffic := s.trafficAll(servers, now)
+	mm := s.merchantMap()
+	order := make([]string, 0, len(servers))
+	data := make(map[string]any, len(servers))
+	for _, v := range servers {
+		if v.Status == 0 || (v.Status == 2 && !admin) {
+			continue
+		}
+		l, okL := snap[v.SID]
+		var lp *hub.Live
+		if okL {
+			lp = &l
+		}
+		order = append(order, v.SID)
+		data[v.SID] = decorate(redact(nodeView(v, lp, groups, traffic[v.SID], now), admin), v, mm, admin)
+	}
+	f := map[string]any{"success": true, "timestamp": now.Unix(), "order": order, "data": data, "pushIntervalMs": s.pushMs}
+	if ws {
+		f["type"] = "stats"
+	}
+	return f
+}
+
+func (s *Server) apiAllNodeStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, s.buildFrame(s.currentSession(r) != nil, false))
+}
+
+func (s *Server) apiPublicBootstrap(w http.ResponseWriter, r *http.Request) {
+	b := s.publicBootstrap(r)
+	b["themeSettings"] = s.bootstrapThemeSettings(r)
+	writeJSON(w, 200, b)
+}
+
+func (s *Server) apiGroups(w http.ResponseWriter, r *http.Request) {
+	gs, err := s.store.Groups()
+	if err != nil {
+		fail(w, 500, "INTERNAL", "读取分组失败")
+		return
+	}
+	out := make([]map[string]any, 0, len(gs))
+	for _, g := range gs {
+		d := 0
+		if g.IsDefault {
+			d = 1
+		}
+		out = append(out, map[string]any{"id": g.ID, "name": g.Name, "top": g.Top, "is_default": d})
+	}
+	ok(w, out)
+}
+
+func (s *Server) apiServersBilling(w http.ResponseWriter, r *http.Request) {
+	servers, _ := s.store.Servers()
+	admin := s.currentSession(r) != nil
+	amount, premium := s.moneyVisible(admin)
+	out := []map[string]any{}
+	for _, v := range servers {
+		if v.Status == 0 || (v.Status == 2 && !admin) {
+			continue
+		}
+		out = append(out, map[string]any{"id": v.SID, "sid": v.SID, "name": v.Name, "expire_time": v.ExpireTime,
+			"data": map[string]any{"billing": billingView(v, amount, premium)}})
+	}
+	ok(w, out)
+}
+
+// moneyVisible 当前访问者能不能看价格、收机溢价。访客要「资产预览」开着、且后台允许访客看金额；溢价另有单独的开关。
+func (s *Server) moneyVisible(admin bool) (amount, premium bool) {
+	if admin {
+		return true, true
+	}
+	ap, _ := s.personalization()["assetPreview"].(map[string]any)
+	amount = ap["enabled"] == true && ap["guestVisible"] == true
+	return amount, amount && ap["premiumGuestVisible"] == true
+}
+
+func billingView(v *store.Server, amount, premium bool) map[string]any {
+	b := v.Billing()
+	bill := map[string]any{"cycle": firstNonEmpty(fmtStr(b["cycle"]), "monthly"), "periodDays": b["periodDays"]}
+	if amount {
+		bill["price"], bill["currency"], bill["manualRateCNY"] = b["price"], fmtCur(b["currency"]), b["manualRateCNY"]
+	}
+	if pp, okP := b["purchasePremium"].(map[string]any); okP && premium {
+		bill["purchasePremium"] = pp
+	}
+	return bill
+}
+
+// withMoney 节点详情页用：补上账单（按可见范围）和流量周期。
+func (s *Server) withMoney(n map[string]any, v *store.Server, admin bool) map[string]any {
+	if d, okD := n["data"].(map[string]any); okD {
+		amount, premium := s.moneyVisible(admin)
+		d["billing"] = billingView(v, amount, premium)
+		if t, okT := v.Data2("traffic"); okT {
+			d["traffic"] = map[string]any{"cycle": t["cycle"], "cycleSource": t["cycleSource"]}
+		}
+	}
+	return n
+}
+
+func (s *Server) apiVersion(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, map[string]any{"success": true, "version": AppVersion, "channel": "stable", "baseVersion": AppVersion,
+		"format": "semver", "gitSha": "", "buildTime": "", "buildDate": ""})
+}
+
+// ---------- 浏览器实时推送 ----------
+
+func (s *Server) consumeTicket(t string) bool {
+	if t == "" {
+		return false
+	}
+	s.ticketMu.Lock()
+	defer s.ticketMu.Unlock()
+	exp, okT := s.tickets[t]
+	delete(s.tickets, t)
+	return okT && time.Now().Before(exp)
+}
+
+func (s *Server) issueTicket() string {
+	s.ticketMu.Lock()
+	defer s.ticketMu.Unlock()
+	now := time.Now()
+	for k, v := range s.tickets {
+		if now.After(v) {
+			delete(s.tickets, k)
+		}
+	}
+	t := randHex(24)
+	s.tickets[t] = now.Add(30 * time.Second)
+	return t
+}
+
+func deflate(b []byte) []byte {
+	var buf bytes.Buffer
+	zw, _ := zlib.NewWriterLevel(&buf, zlib.BestSpeed)
+	_, _ = zw.Write(b)
+	_ = zw.Close()
+	return buf.Bytes()
+}
+
+// GET /ws/stats?view=home&enc=deflate[&ds_ws_ticket=]
+func (s *Server) wsStats(w http.ResponseWriter, r *http.Request) {
+	// 每个 IP 最多 20 条、全站最多 2000 条长连接，防止被刷连接拖垮
+	ip := clientIP(r)
+	if !s.wsAcquire(ip) {
+		fail(w, 429, "TOO_MANY_CONNECTIONS", "连接过多，请稍后再试")
+		return
+	}
+	defer s.wsRelease(ip)
+	admin := s.consumeTicket(r.URL.Query().Get("ds_ws_ticket")) || s.currentSession(r) != nil
+	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: []string{r.Host}})
+	if err != nil {
+		return
+	}
+	defer c.CloseNow()
+	c.SetReadLimit(64 << 10)
+	compress := r.URL.Query().Get("enc") == "deflate"
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+
+	// 读循环：只用来处理心跳和关闭
+	go func() {
+		defer cancel()
+		for {
+			if _, _, err := c.Read(ctx); err != nil {
+				return
+			}
+		}
+	}()
+
+	send := func(raw []byte) error {
+		wctx, wc := context.WithTimeout(ctx, 10*time.Second)
+		defer wc()
+		if compress {
+			return c.Write(wctx, websocket.MessageBinary, deflate(raw))
+		}
+		return c.Write(wctx, websocket.MessageText, raw)
+	}
+	first, _ := json.Marshal(s.buildFrame(admin, true))
+	if send(first) != nil {
+		return
+	}
+	sub := s.hub.Subscribe(admin)
+	defer s.hub.Unsubscribe(sub)
+	for {
+		select {
+		case <-ctx.Done():
+			c.Close(websocket.StatusNormalClosure, "")
+			return
+		case f := <-sub.C:
+			if send(f) != nil {
+				return
+			}
+		}
+	}
+}
+
+// GET /ws/stats/{sid}?enc=deflate：节点详情页的实时通道，只推这一台（格式同首页通道，多一个 node_id）。
+func (s *Server) wsStatsNode(w http.ResponseWriter, r *http.Request) {
+	sid := r.PathValue("sid")
+	if _, okV := s.statVisible(r, sid); !okV {
+		http.NotFound(w, r)
+		return
+	}
+	ip := clientIP(r)
+	if !s.wsAcquire(ip) {
+		fail(w, 429, "TOO_MANY_CONNECTIONS", "连接过多，请稍后再试")
+		return
+	}
+	defer s.wsRelease(ip)
+	admin := s.consumeTicket(r.URL.Query().Get("ds_ws_ticket")) || s.currentSession(r) != nil
+	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: []string{r.Host}})
+	if err != nil {
+		return
+	}
+	defer c.CloseNow()
+	c.SetReadLimit(64 << 10)
+	compress := r.URL.Query().Get("enc") == "deflate"
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	go func() {
+		defer cancel()
+		for {
+			if _, _, err := c.Read(ctx); err != nil {
+				return
+			}
+		}
+	}()
+	push := func() error {
+		f := s.buildFrame(admin, true)
+		data, _ := f["data"].(map[string]any)
+		node, has := data[sid]
+		if !has {
+			return nil // 节点刚被隐藏：先不推，连接保留
+		}
+		raw, _ := json.Marshal(map[string]any{"type": "stats", "timestamp": time.Now().Unix(), "pushIntervalMs": s.pushMs,
+			"data": map[string]any{sid: node}, "node_id": sid})
+		wctx, wc := context.WithTimeout(ctx, 10*time.Second)
+		defer wc()
+		if compress {
+			return c.Write(wctx, websocket.MessageBinary, deflate(raw))
+		}
+		return c.Write(wctx, websocket.MessageText, raw)
+	}
+	if push() != nil {
+		return
+	}
+	sub := s.hub.Subscribe(admin)
+	defer s.hub.Unsubscribe(sub)
+	for {
+		select {
+		case <-ctx.Done():
+			c.Close(websocket.StatusNormalClosure, "")
+			return
+		case <-sub.C:
+			if push() != nil {
+				return
+			}
+		}
+	}
+}
+
+// RunPusher 定时把最新汇总推给所有浏览器连接。
+func (s *Server) RunPusher(ctx context.Context) {
+	t := time.NewTicker(time.Duration(s.pushMs) * time.Millisecond)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			pub, adm := s.hub.HasSubscribers()
+			var pf, af []byte
+			if pub {
+				pf, _ = json.Marshal(s.buildFrame(false, true))
+			}
+			if adm {
+				af, _ = json.Marshal(s.buildFrame(true, true))
+			}
+			if pf != nil || af != nil {
+				s.hub.Broadcast(pf, af)
+			}
+		}
+	}
+}
+
+func trimURL(u string) string { return strings.TrimRight(strings.TrimSpace(u), "/") }
+
+func (s *Server) wsAcquire(ip string) bool {
+	ip = limitKey(ip) // IPv6 按 /64 计
+	s.wsMu.Lock()
+	defer s.wsMu.Unlock()
+	if s.wsPerIP == nil {
+		s.wsPerIP = map[string]int{}
+	}
+	if s.wsTotal >= 2000 || s.wsPerIP[ip] >= 20 {
+		return false
+	}
+	s.wsTotal++
+	s.wsPerIP[ip]++
+	return true
+}
+
+func (s *Server) wsRelease(ip string) {
+	ip = limitKey(ip) // IPv6 按 /64 计
+	s.wsMu.Lock()
+	defer s.wsMu.Unlock()
+	s.wsTotal--
+	if s.wsPerIP[ip]--; s.wsPerIP[ip] <= 0 {
+		delete(s.wsPerIP, ip)
+	}
+}
+
+// trafficAll 全部节点本周期流量，缓存 5 秒（推送每 2 秒一次，不必每次查库）。
+func (s *Server) trafficAll(servers []*store.Server, now time.Time) map[string]metrics.Traffic {
+	s.trafMu.Lock()
+	defer s.trafMu.Unlock()
+	if s.trafCache != nil && now.Sub(s.trafAt) < 5*time.Second && len(s.trafCache) >= 0 {
+		return s.trafCache
+	}
+	starts := make(map[string]time.Time, len(servers))
+	for _, v := range servers {
+		starts[v.SID] = trafficStart(v, now)
+	}
+	s.trafCache, s.trafAt = s.metrics.UsageAll(starts), now
+	return s.trafCache
+}
+
+func (s *Server) trafficOne(v *store.Server, now time.Time) metrics.Traffic {
+	return s.metrics.Usage(v.SID, trafficStart(v, now))
+}
+
+func dirUsed(v *store.Server, tr metrics.Traffic) uint64 {
+	switch v.TrafficDirection() {
+	case "in":
+		return tr.In
+	case "out":
+		return tr.Out
+	case "max":
+		return max(tr.In, tr.Out)
+	}
+	return tr.In + tr.Out
+}
+
+// applyCalibration 本周期内校准过：已用 = 校准值 + 校准之后新增的量。
+func applyCalibration(v *store.Server, raw uint64, periodStart time.Time) uint64 {
+	val, date, base := v.Calibration()
+	if date <= 0 || date < periodStart.Unix() {
+		return raw
+	}
+	add := int64(raw) - base
+	if add < 0 {
+		add = 0
+	}
+	return uint64(val + add)
+}
+
+// trafficRaw 未校准的本周期用量（按方向）。
+func (s *Server) trafficRaw(v *store.Server, now time.Time) int64 {
+	return int64(dirUsed(v, s.trafficOne(v, now)))
+}
+
+// trafficUsed 页面上显示的本周期已用量。
+func (s *Server) trafficUsed(v *store.Server, now time.Time) int64 {
+	return int64(applyCalibration(v, dirUsed(v, s.trafficOne(v, now)), trafficStart(v, now)))
+}
+
+// redact 访客看不到进程列表（进程名可能暴露服务器上跑了什么）。
+func redact(n map[string]any, admin bool) map[string]any {
+	if admin {
+		return n
+	}
+	if hideGuestTags.Load() {
+		if d, okD := n["data"].(map[string]any); okD {
+			d["tags"] = []store.Tag{}
+		}
+	}
+	if st, ok := n["stat"].(protocol.Stat); ok {
+		if st.Diagnostics != nil {
+			d := *st.Diagnostics
+			d.TopProcesses = nil
+			st.Diagnostics = &d
+		}
+		// 访客看不到网卡明细与磁盘设备名
+		st.Net.Devices = nil
+		if st.DiskIO != nil {
+			io := *st.DiskIO
+			io.Devices = nil
+			st.DiskIO = &io
+		}
+		n["stat"] = st
+	}
+	return n
+}
+
+// decorate 补上购买入口（aff）和商家后台链接（merchant，仅管理员）。
+func decorate(n map[string]any, v *store.Server, mm map[int64]store.Merchant, admin bool) map[string]any {
+	aff, merchant := affFields(v, mm, admin)
+	if aff != nil {
+		n["aff"] = aff
+	}
+	if merchant != nil {
+		n["merchant"] = merchant
+	}
+	return n
+}
+
+// safeTags 前台展示用的标签副本（名称转成安全字符）。
+func safeTags(in []store.Tag) []store.Tag {
+	out := make([]store.Tag, len(in))
+	for i, t := range in {
+		t.Name = safeText(t.Name)
+		out[i] = t
+	}
+	return out
+}

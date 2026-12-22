@@ -1,0 +1,319 @@
+package server
+
+import (
+	"net/http"
+	"strings"
+	"time"
+
+	"nodelux/internal/panel/store"
+)
+
+// 自动发现：用通用安装命令（不绑定节点的安装授权）装上的探针，注册后自动成为节点。
+// 打开"需要审批"时，新节点先停用并进入待审核列表，批准后才开始上报；拒绝即删除。
+
+type discoveryConfig struct {
+	DefaultCommunicationMode string `json:"defaultCommunicationMode"`
+	DefaultAgentPort         int    `json:"defaultAgentPort"`
+	EnrollmentValidity       *int   `json:"enrollmentValidityMinutes"`
+	ReportServerURL          string `json:"reportServerUrl"`
+	DefaultGroup             string `json:"defaultGroup"`
+	RequireApproval          bool   `json:"requireApproval"`
+	CurrentEnrollmentGrantID string `json:"currentEnrollmentGrantId"`
+}
+
+func (s *Server) discoveryConfig() discoveryConfig {
+	thirty := 30
+	c := discoveryConfig{DefaultCommunicationMode: "active", DefaultAgentPort: 9999, EnrollmentValidity: &thirty, DefaultGroup: "default"}
+	_, _ = s.store.GetSetting("autodiscovery.config", &c)
+	if _, okG := s.groupNames()[c.DefaultGroup]; !okG {
+		c.DefaultGroup = "default"
+	}
+	return c
+}
+
+func (s *Server) discoveryConfigView(r *http.Request) map[string]any {
+	c := s.discoveryConfig()
+	return map[string]any{"defaultCommunicationMode": c.DefaultCommunicationMode, "defaultAgentPort": c.DefaultAgentPort,
+		"enrollmentValidityMinutes": c.EnrollmentValidity, "reportServerUrl": c.ReportServerURL, "defaultGroup": c.DefaultGroup,
+		"requireApproval": c.RequireApproval, "currentEnrollmentGrantId": c.CurrentEnrollmentGrantID,
+		"installScriptUrl": origin(r) + "/nodelux/install-nodelux-agent.sh", "agent_download_mode": "panel", "defaultReportServer": origin(r)}
+}
+
+// markDiscovered 注册时调用：记下发现信息；需要审批则先停用。
+func (s *Server) markDiscovered(v *store.Server, hostname, system, version, ip string) {
+	state := "approved"
+	if s.discoveryConfig().RequireApproval {
+		state = "pending"
+		v.Status = 0
+	}
+	v.SetData("discovery", map[string]any{"state": state, "discoveryTime": time.Now().UTC().Format(time.RFC3339),
+		"hostname": safeText(hostname), "system": safeText(system), "version": safeText(version), "ip": ip})
+}
+
+func discoveryState(v *store.Server) string {
+	m, _ := v.Data2("discovery")
+	st, _ := m["state"].(string)
+	return st
+}
+
+func (s *Server) discoveryItem(v *store.Server, now time.Time) map[string]any {
+	m, _ := v.Data2("discovery")
+	str := func(k string) string { x, _ := m[k].(string); return x }
+	snap := s.hub.Snapshot()
+	l, has := snap[v.SID]
+	online := has && l.Online(now)
+	lastOnline := v.LastOnline
+	if online {
+		lastOnline = now.Unix()
+	}
+	system := str("system")
+	ver := v.AgentVersion
+	if ver == "" {
+		ver = str("version")
+	}
+	gid := v.GroupIDs[0]
+	ip := v.Host
+	if ip == "" {
+		ip = str("ip")
+	}
+	var lc any
+	if lastOnline > 0 {
+		lc = lastOnline
+	}
+	return map[string]any{"_id": v.SID, "id": v.SID, "sid": v.SID, "name": v.Name, "hostname": str("hostname"), "ip": ip,
+		"system": system, "version": ver, "api_port": 9999, "group_id": gid, "group_name": s.groupNames()[gid], "status": v.Status,
+		"data": map[string]any{"discoveryTime": str("discoveryTime"), "system": system, "version": ver, "ssh": map[string]any{"host": ip}},
+		"stat":             map[string]any{"offline": !online, "unknown": !has && v.LastOnline == 0},
+		"last_check_time":  lc, "last_online_time": lc}
+}
+
+func (s *Server) discoveryList(state string) []map[string]any {
+	list, _ := s.store.Servers()
+	now := time.Now()
+	out := []map[string]any{}
+	for _, v := range list {
+		if discoveryState(v) == state {
+			out = append(out, s.discoveryItem(v, now))
+		}
+	}
+	return out
+}
+
+// dropServer 删除节点及它名下的所有数据（计划、快照、报告、分享链接等）。
+func (s *Server) dropServer(sid string) error {
+	if err := s.store.DeleteServer(sid); err != nil {
+		return err
+	}
+	s.hub.Kick(sid, "deleted")
+	s.dropExecInfo(sid)
+	s.pluginNodeRemoved(sid)
+	s.dropNodeIP(sid)
+	for _, q := range []string{
+		`DELETE FROM ssh_credentials WHERE sid=?`,
+		`DELETE FROM ssh_host_keys WHERE sid=?`,
+		`DELETE FROM agent_tasks WHERE sid=?`,
+		`DELETE FROM unlock_reports WHERE sid=?`,
+		`DELETE FROM mtr_snapshots WHERE sid=?`,
+		`DELETE FROM share_access_logs WHERE token_id IN (SELECT id FROM share_tokens WHERE sid=?)`,
+		`DELETE FROM share_tokens WHERE sid=?`,
+	} {
+		_, _ = s.store.DB.Exec(q, sid)
+	}
+	mtrMu.Lock()
+	s.saveMTRSchedules(sid, nil)
+	mtrMu.Unlock()
+	_ = s.store.DeleteSetting("mtr.default." + sid)
+	unlockMu.Lock()
+	if p := s.unlockPlans(); p[sid] != nil {
+		delete(p, sid)
+		_ = s.store.SetSetting("unlock.plans", p)
+	}
+	unlockMu.Unlock()
+	if m := s.netPrefs(); m[sid].TargetID != "" {
+		delete(m, sid)
+		_ = s.nq.SetKV("nodePref", m)
+	}
+	s.metrics.Forget(sid)
+	s.nq.ForgetNode(sid)
+	return nil
+}
+
+func (s *Server) autodiscoveryRoutes(a func(string, http.HandlerFunc)) {
+	a("GET /api/admin/autodiscovery/config", func(w http.ResponseWriter, r *http.Request) {
+		ok(w, s.discoveryConfigView(r))
+	})
+	a("POST /api/admin/autodiscovery/config", func(w http.ResponseWriter, r *http.Request) {
+		var b map[string]any
+		_ = readJSON(r, &b)
+		c := s.discoveryConfig()
+		if v, okV := b["defaultCommunicationMode"].(string); okV {
+			if v != "active" && v != "passive" {
+				fail(w, 400, "INVALID_MODE", "通讯方式无效")
+				return
+			}
+			c.DefaultCommunicationMode = v
+		}
+		if v, okV := b["defaultAgentPort"].(float64); okV {
+			if v < 1 || v > 65535 || v != float64(int(v)) {
+				fail(w, 400, "INVALID_PORT", "API 端口需为 1 到 65535 之间的整数")
+				return
+			}
+			c.DefaultAgentPort = int(v)
+		}
+		if raw, has := b["enrollmentValidityMinutes"]; has {
+			if raw == nil {
+				c.EnrollmentValidity = nil
+			} else if v, okV := raw.(float64); okV && v >= 1 && v <= 525600 {
+				n := int(v)
+				c.EnrollmentValidity = &n
+			} else {
+				fail(w, 400, "INVALID_VALIDITY", "授权有效期需为正整数分钟，或选择永久")
+				return
+			}
+		}
+		if v, okV := b["reportServerUrl"].(string); okV {
+			v = strings.TrimRight(strings.TrimSpace(v), "/")
+			if v != "" && !validHTTPURL(v) {
+				fail(w, 400, "INVALID_URL", "上报地址需为完整的 http:// 或 https:// 地址")
+				return
+			}
+			c.ReportServerURL = v
+		}
+		if v, okV := b["defaultGroup"].(string); okV {
+			if _, okG := s.groupNames()[v]; !okG {
+				fail(w, 400, "INVALID_GROUP", "分组不存在")
+				return
+			}
+			c.DefaultGroup = v
+		}
+		if v, okV := b["requireApproval"].(bool); okV {
+			c.RequireApproval = v
+		}
+		if v, okV := b["currentEnrollmentGrantId"].(string); okV {
+			c.CurrentEnrollmentGrantID = strings.TrimSpace(v)
+		}
+		_ = s.store.SetSetting("autodiscovery.config", c)
+		s.audit(r, "autodiscovery_config_updated", map[string]any{"requireApproval": c.RequireApproval, "defaultGroup": c.DefaultGroup})
+		okMsg(w, "接入设置已保存", s.discoveryConfigView(r))
+	})
+	a("GET /admin/autodiscovery/pending", func(w http.ResponseWriter, r *http.Request) { ok(w, s.discoveryList("pending")) })
+	a("GET /admin/autodiscovery/discovered", func(w http.ResponseWriter, r *http.Request) { ok(w, s.discoveryList("approved")) })
+	one := func(state string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			v, err := s.store.Server(r.PathValue("sid"))
+			if err != nil || discoveryState(v) != state {
+				fail(w, 404, "NOT_FOUND", "节点不存在")
+				return
+			}
+			ok(w, s.discoveryItem(v, time.Now()))
+		}
+	}
+	a("GET /admin/autodiscovery/pending/{sid}", one("pending"))
+	a("GET /admin/autodiscovery/server/{sid}", one("approved"))
+	a("POST /admin/autodiscovery/approve/{sid}", func(w http.ResponseWriter, r *http.Request) {
+		var b struct {
+			Name    string `json:"name"`
+			GroupID string `json:"group_id"`
+			Group2  string `json:"groupId"`
+		}
+		_ = readJSON(r, &b)
+		v, err := s.store.Server(r.PathValue("sid"))
+		if err != nil || discoveryState(v) != "pending" {
+			fail(w, 404, "NOT_FOUND", "待审核节点不存在")
+			return
+		}
+		if n := strings.TrimSpace(b.Name); n != "" {
+			if badNameChars(n) {
+				fail(w, 400, "INVALID_NAME", badNameMsg)
+				return
+			}
+			v.Name = n
+		}
+		g := b.GroupID
+		if g == "" {
+			g = b.Group2
+		}
+		if _, okG := s.groupNames()[g]; okG {
+			v.GroupIDs = []string{g}
+		}
+		m, _ := v.Data2("discovery")
+		m["state"], m["approvedAt"] = "approved", time.Now().UTC().Format(time.RFC3339)
+		v.SetData("discovery", m)
+		v.Status = 1
+		if err := s.store.SaveServer(v); err != nil {
+			fail(w, 500, "INTERNAL", "保存失败")
+			return
+		}
+		s.pushProbes(v.SID)
+		s.audit(r, "autodiscovery_approved", map[string]any{"sid": v.SID, "name": v.Name})
+		s.nodeOnboard("serverApproved", v, "服务器已通过审批："+v.Name, "这台服务器已批准接入，开始正常监控")
+		okMsg(w, "已批准，探针会在一分钟内开始上报", map[string]any{"sid": v.SID})
+	})
+	a("POST /admin/autodiscovery/reject/{sid}", func(w http.ResponseWriter, r *http.Request) {
+		v, err := s.store.Server(r.PathValue("sid"))
+		if err != nil || discoveryState(v) != "pending" {
+			fail(w, 404, "NOT_FOUND", "待审核节点不存在")
+			return
+		}
+		s.dropServer(v.SID)
+		s.audit(r, "autodiscovery_rejected", map[string]any{"sid": v.SID, "name": v.Name})
+		okMsg(w, "已拒绝并移除", nil)
+	})
+	a("POST /admin/autodiscovery/delete/{sid}", func(w http.ResponseWriter, r *http.Request) {
+		v, err := s.store.Server(r.PathValue("sid"))
+		if err != nil || discoveryState(v) == "" {
+			fail(w, 404, "NOT_FOUND", "节点不存在")
+			return
+		}
+		s.dropServer(v.SID)
+		s.audit(r, "autodiscovery_deleted", map[string]any{"sid": v.SID, "name": v.Name})
+		okMsg(w, "已删除", nil)
+	})
+	a("POST /admin/autodiscovery/clear-all-pending", func(w http.ResponseWriter, r *http.Request) {
+		list, _ := s.store.Servers()
+		n := 0
+		for _, v := range list {
+			if discoveryState(v) == "pending" {
+				s.dropServer(v.SID)
+				n++
+			}
+		}
+		s.audit(r, "autodiscovery_clear_pending", map[string]any{"count": n})
+		writeJSON(w, 200, map[string]any{"success": true, "count": n, "message": "已拒绝全部待审核节点"})
+	})
+	a("POST /admin/autodiscovery/clear-offline-discovered", func(w http.ResponseWriter, r *http.Request) {
+		list, _ := s.store.Servers()
+		snap := s.hub.Snapshot()
+		now := time.Now()
+		n, kept := 0, 0
+		for _, v := range list {
+			if discoveryState(v) != "approved" {
+				continue
+			}
+			if l, has := snap[v.SID]; has && l.Online(now) {
+				continue
+			}
+			if v.LastOnline == 0 && now.Unix()-discoveredAt(v) < 600 { // 刚装上还没连上的不删
+				kept++
+				continue
+			}
+			s.dropServer(v.SID)
+			n++
+		}
+		s.audit(r, "autodiscovery_clear_offline", map[string]any{"count": n})
+		msg := "已删除离线节点"
+		if kept > 0 {
+			msg = "已删除离线节点；刚接入、尚未上线的节点已保留"
+		}
+		writeJSON(w, 200, map[string]any{"success": true, "count": n, "notDeletedCount": kept, "message": msg})
+	})
+}
+
+func discoveredAt(v *store.Server) int64 {
+	m, _ := v.Data2("discovery")
+	t, _ := m["discoveryTime"].(string)
+	if p, err := time.Parse(time.RFC3339, t); err == nil {
+		return p.Unix()
+	}
+	return 0
+}

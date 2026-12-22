@@ -1,0 +1,359 @@
+package server
+
+import (
+	"fmt"
+	"math"
+	"slices"
+	"strings"
+	"time"
+
+	"nodelux/internal/panel/hub"
+)
+
+// ---------- 硬盘范围 ----------
+
+type diskUse struct {
+	Mount   string
+	Percent float64
+}
+
+func normMount(m string) string {
+	if t := strings.TrimRight(strings.TrimSpace(m), `/\`); t != "" {
+		return strings.ToLower(t)
+	}
+	return "/"
+}
+
+func systemMount(m string) bool {
+	n := normMount(m)
+	return n == "/" || n == "c:" || n == "/system/volumes/data"
+}
+
+// scopedDisks 规则范围内的硬盘：只看系统盘 / 所有硬盘，再去掉排除的挂载点。
+func scopedDisks(l *hub.Live, cond map[string]any, sid string) []diskUse {
+	var all []diskUse
+	for _, d := range l.Stat.Disks {
+		all = append(all, diskUse{d.Mount, d.Percent})
+	}
+	if len(all) == 0 {
+		if f := l.Stat.FullestDisk; f != nil {
+			all = append(all, diskUse{f.Mount, f.Percent})
+		} else if d := l.Stat.Disk; d != nil {
+			all = append(all, diskUse{"/", d.UsedPercent})
+		}
+	}
+	ex, _ := cond["diskExclusions"].([]any)
+	var out []diskUse
+	for _, d := range all {
+		skip := cond["diskScope"] == "system" && !systemMount(d.Mount)
+		for _, x := range ex {
+			m := mm(x)
+			only, _ := m["sid"].(string)
+			if mt, _ := m["mount"].(string); mt != "" && (only == "" || only == sid) && normMount(mt) == normMount(d.Mount) {
+				skip = true
+			}
+		}
+		if !skip {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+func fullest(ds []diskUse) (best diskUse) {
+	for _, d := range ds {
+		if d.Percent >= best.Percent {
+			best = d
+		}
+	}
+	return
+}
+
+// ---------- 带宽取时间窗口内的平均值 ----------
+
+type bwSample struct {
+	at      int64
+	in, out float64 // Mbps
+}
+
+const bwKeepSec = 3700
+
+// sampleBandwidth 每轮评估（10 秒）记一次各节点的瞬时带宽。
+func (n *notifier) sampleBandwidth(live map[string]hub.Live, now time.Time) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.bw == nil {
+		n.bw = map[string][]bwSample{}
+	}
+	ts := now.Unix()
+	for sid, l := range live {
+		if !l.Online(now) {
+			delete(n.bw, sid)
+			continue
+		}
+		q := append(n.bw[sid], bwSample{ts, float64(l.Stat.Net.Delta.In) * 8 / 1e6, float64(l.Stat.Net.Delta.Out) * 8 / 1e6})
+		i := 0
+		for i < len(q) && ts-q[i].at > bwKeepSec {
+			i++
+		}
+		n.bw[sid] = slices.Clone(q[i:])
+	}
+	for sid := range n.bw {
+		if _, ok := live[sid]; !ok {
+			delete(n.bw, sid)
+		}
+	}
+}
+
+// bandwidthAvg 最近 window 秒的平均带宽；数据还不够一个窗口时返回 false。
+func (n *notifier) bandwidthAvg(sid, direction string, window, now int64) (float64, bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	q := n.bw[sid]
+	if len(q) == 0 || q[0].at > now-window+15 {
+		return 0, false
+	}
+	var in, out, c float64
+	for _, x := range q {
+		if x.at > now-window {
+			in, out, c = in+x.in, out+x.out, c+1
+		}
+	}
+	if c == 0 {
+		return 0, false
+	}
+	switch direction {
+	case "in":
+		return in / c, true
+	case "out":
+		return out / c, true
+	}
+	return math.Max(in, out) / c, true
+}
+
+// ---------- 升级通知 ----------
+
+// escalateDue 告警一直没恢复：到了下一级的时间就返回该级要发的渠道。
+func (s *Server) escalateDue(r map[string]any, key string, now time.Time) ([]string, bool) {
+	esc := mm(mm(r["suppression_json"])["escalation"])
+	if esc["enabled"] != true {
+		return nil, false
+	}
+	levels, _ := mm(r["actions_json"])["escalationLevels"].([]any)
+	if len(levels) == 0 {
+		levels = []any{map[string]any{"channels": s.policy().DefaultChannels}}
+	}
+	n := s.nt()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	st := n.state[fmt.Sprint(r["id"])+"|"+key]
+	if st == nil || !st.Firing || st.EscIdx >= len(levels) {
+		return nil, false
+	}
+	base := math.Max(60, fnum(esc["afterSec"], 900))
+	due := float64(st.FiredAt)
+	for i := 0; i <= st.EscIdx; i++ { // 每一级的间隔从上一级算起
+		due += math.Max(60, fnum(mm(levels[i])["afterSec"], base))
+	}
+	if float64(now.Unix()) < due {
+		return nil, false
+	}
+	chans := strs(mm(levels[st.EscIdx])["channels"])
+	st.EscIdx++
+	return chans, true
+}
+
+// ---------- 路由变化 ----------
+
+// asPath 一次路由检测经过的运营商（AS），去掉连续重复和未知的跳。
+func asPath(hops []map[string]any) []string {
+	var out []string
+	for _, h := range hops {
+		a, _ := h["asn"].(string)
+		if a = strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(a)), "AS"); a == "" {
+			continue
+		}
+		if a = "AS" + a; len(out) == 0 || out[len(out)-1] != a {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+type routeMark struct {
+	Path string `json:"path"`           // 已确认的路由
+	Next string `json:"next,omitempty"` // 上一次看到的不同路由，再看到一次才算变化
+}
+
+// routeRuleFor 这条规则管不管这个路由检测。
+func routeRuleFor(r map[string]any, v *storeServer, host, scheduleID string) bool {
+	sig := mm(r["signal_json"])
+	if r["type"] != "mtr-route-change" || !ruleEnabled(r) || !inScope(mm(r["scope_json"]), v) ||
+		!strings.EqualFold(strings.TrimSpace(fmt.Sprint(sig["targetHost"])), host) {
+		return false
+	}
+	want, _ := sig["scheduleId"].(string)
+	return want == "" || want == scheduleID
+}
+
+// routeChecked 每次路由检测完成后判断：连续两次都是同一条新路由才通知，避免偶尔丢一跳误报。
+func (s *Server) routeChecked(sid, key, host, scheduleID string, hops []map[string]any) {
+	path := strings.Join(asPath(hops), " → ")
+	if path == "" { // 没查到运营商信息，不判断
+		return
+	}
+	marks := map[string]routeMark{}
+	_, _ = s.store.GetSetting("notify.route_marks", &marks)
+	k := sid + "|" + key
+	mk, has := marks[k]
+	old := mk.Path
+	changed := false
+	switch {
+	case !has:
+		mk = routeMark{Path: path}
+	case path == mk.Path:
+		mk.Next = ""
+	case path == mk.Next:
+		mk, changed = routeMark{Path: path}, true
+	default:
+		mk.Next = path
+	}
+	if marks[k] == mk {
+		return
+	}
+	marks[k] = mk
+	if len(marks) > 5000 {
+		clear(marks)
+		marks[k] = mk
+	}
+	_ = s.store.SetSetting("notify.route_marks", marks)
+	if !changed {
+		return
+	}
+	v, err := s.store.Server(sid)
+	if err != nil || v.Status == 0 {
+		return
+	}
+	now := time.Now()
+	for _, r := range s.rulesCached() {
+		if !routeRuleFor(r, v, host, scheduleID) {
+			continue
+		}
+		if cd := int64(fnum(mm(r["suppression_json"])["cooldownSec"], 0)); cd > 0 {
+			n := s.nt()
+			id := fmt.Sprint(r["id"]) + "|route:" + k
+			n.mu.Lock()
+			st := n.state[id]
+			hot := st != nil && now.Unix()-st.LastSent < cd
+			if !hot {
+				n.state[id] = &alertState{LastSent: now.Unix()}
+			}
+			n.mu.Unlock()
+			if hot {
+				continue
+			}
+		}
+		s.emit(r, nEvent{TargetKey: "route:" + sid + ":" + host, SID: sid, Phase: "notice", Slot: "triggered", Severity: "warning", Category: "alert", Node: v.Name,
+			Title: v.Name + " → " + host + "：路由变化", Body: "原路由：" + old + "\n新路由：" + path, Type: "routeChange", Status: "路由变化",
+			Vars: map[string]string{"target": host, "path": path, "oldpath": old}})
+	}
+}
+
+// ---------- 系统提醒 ----------
+
+// systemRule 内置「系统提醒」规则；没启用或没勾这个事件返回 nil。
+func (s *Server) systemRule(event string) map[string]any {
+	for _, r := range s.rulesCached() {
+		if builtinKey(r) == "system-notice" {
+			if ruleEnabled(r) && mm(mm(r["condition_json"])["events"])[event] == true {
+				return r
+			}
+			return nil
+		}
+	}
+	return nil
+}
+
+// checkStorage 数据库超过预警线、或增长太快时提醒；每天最多一次，恢复后重新计。
+func (s *Server) checkStorage(now time.Time) {
+	marks := map[string]string{}
+	_, _ = s.store.GetSetting("notify.storage_marks", &marks)
+	day := now.In(cst).Format("2006-01-02")
+	th := s.storageThresholds()
+	changed := false
+	one := func(event string, over bool, title, body string) {
+		if !over {
+			if marks[event] != "" && marks[event] != day {
+				delete(marks, event)
+				changed = true
+			}
+			return
+		}
+		r := s.systemRule(event)
+		if r == nil || marks[event] == day {
+			return
+		}
+		marks[event], changed = day, true
+		s.emit(r, nEvent{TargetKey: "system:" + event, Phase: "notice", Severity: "warning", Category: "other", Title: title, Body: body, Type: event})
+	}
+	size, limit := float64(s.dbBytes())/(1<<20), fnum(th["warningThresholdMb"], 500)
+	one("storageCapacity", size >= limit, "数据库容量超过预警线",
+		fmt.Sprintf("数据库已有 %s MB，预警线 %s MB。可以在「系统设置 → 存储」清理旧数据，或把预警线调高", fmtNum(math.Round(size)), fmtNum(limit)))
+	if g, ok := s.growthPerDay().(float64); ok {
+		lim := fnum(th["growthWarningMbPerDay"], 50)
+		one("storageGrowth", g >= lim, "数据库增长过快", fmt.Sprintf("最近平均每天增长 %s MB，预警线每天 %s MB", fmtNum(math.Round(g*10)/10), fmtNum(lim)))
+	}
+	if changed {
+		_ = s.store.SetSetting("notify.storage_marks", marks)
+	}
+}
+
+// ---------- 投递日志：限时把通知全文写进面板日志 ----------
+
+// logFullUntil 各渠道「记录全文」的到期时间（秒）。
+func (s *Server) logFullUntil() map[string]int64 {
+	raw, out := map[string]any{}, map[string]int64{}
+	_, _ = s.store.GetSetting(keyLogMode, &raw)
+	for _, ch := range []string{"email", "webhook"} {
+		if t := int64(fnum(raw[ch], 0)); t > time.Now().Unix() {
+			out[ch] = t
+		}
+	}
+	return out
+}
+
+func (s *Server) logModes() map[string]any {
+	until, out := s.logFullUntil(), map[string]any{}
+	for _, ch := range []string{"email", "webhook"} {
+		m := map[string]any{"mode": "summary", "remainingSec": 0}
+		if t := until[ch]; t > 0 {
+			m = map[string]any{"mode": "full", "remainingSec": t - time.Now().Unix()}
+		}
+		out[ch] = m
+	}
+	return out
+}
+
+// logFull 开着「记录全文」时，把这条通知的内容写进面板日志。
+func (s *Server) logFull(d delivery, msg outMsg) {
+	if s.logFullUntil()[d.Channel] > 0 {
+		s.log.Info("通知全文", "source", "notification", "channel", d.Channel, "status", d.Status, "title", msg.Title, "body", redactSecrets(msg.Body))
+	}
+}
+
+// tgPrivateReady Telegram 已配置好，而且至少有一个私聊。
+func (s *Server) tgPrivateReady() bool {
+	okT, _ := s.channelReady("telegram")
+	return okT && len(privateChats(s.tgConf().ChatIDs)) > 0
+}
+
+// privateChats 只留私聊：验证码、登录入口、安全通知不发到群和频道（它们的 ID 以 - 或 @ 开头）。
+func privateChats(ids []string) []string {
+	out := []string{}
+	for _, id := range ids {
+		if !strings.HasPrefix(id, "-") && !strings.HasPrefix(id, "@") {
+			out = append(out, id)
+		}
+	}
+	return out
+}

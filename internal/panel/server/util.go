@@ -1,0 +1,222 @@
+package server
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"strings"
+	"time"
+)
+
+// 演示站统一返回格式：成功 {success:true,data}；失败 {success:false,message,errorCode,timestamp}。
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func ok(w http.ResponseWriter, data any) {
+	writeJSON(w, 200, map[string]any{"success": true, "data": data})
+}
+
+func okMsg(w http.ResponseWriter, msg string, data any) {
+	writeJSON(w, 200, map[string]any{"success": true, "message": msg, "data": data})
+}
+
+func fail(w http.ResponseWriter, status int, code, msg string) {
+	writeJSON(w, status, map[string]any{
+		"success": false, "message": msg, "errorCode": code,
+		"timestamp": time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
+	})
+}
+
+// 登录相关接口沿用旧格式：{status:1,data} / {status:0,errorCode,message}。
+func legacyOK(w http.ResponseWriter, data any) {
+	writeJSON(w, 200, map[string]any{"status": 1, "code": 1, "success": true, "data": data})
+}
+
+func legacyFail(w http.ResponseWriter, status int, code, msg string) {
+	// data 也放一份文字：旧版登录页直接显示 data
+	writeJSON(w, status, map[string]any{"status": 0, "code": 0, "success": false, "errorCode": code, "message": msg, "data": msg})
+}
+
+func readJSON(r *http.Request, v any) error {
+	b, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		return err
+	}
+	if len(strings.TrimSpace(string(b))) == 0 {
+		return nil
+	}
+	return json.Unmarshal(b, v)
+}
+
+func randHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// randID 生成短 ID（字母数字）。
+func randID(n int) string {
+	const al = "abcdefghijklmnopqrstuvwxyz0123456789"
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	for i := range b {
+		b[i] = al[int(b[i])%len(al)]
+	}
+	return string(b)
+}
+
+func remoteHost(r *http.Request) string {
+	h, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return h
+}
+
+// fromTrustedProxy 请求来自本机或内网（Nginx/Caddy 反代）时才信任转发头，
+// 否则任何人都能伪造 X-Forwarded-For 绕过登录限速。
+func fromTrustedProxy(r *http.Request) bool {
+	ip := net.ParseIP(remoteHost(r))
+	return ip != nil && (ip.IsLoopback() || ip.IsPrivate())
+}
+
+// Cloudflare 回源 IP 段（cloudflare.com/ips）
+var cfNets = func() (out []netip.Prefix) {
+	for _, c := range strings.Fields(`173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18
+		108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13
+		104.24.0.0/14 172.64.0.0/13 131.0.72.0/22 2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32
+		2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32`) {
+		out = append(out, netip.MustParsePrefix(c))
+	}
+	return
+}()
+
+func isCloudflare(a netip.Addr) bool {
+	for _, p := range cfNets {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
+}
+
+// hdrIP 解析转发头里的地址（可能带端口或方括号），不合法返回 false
+func hdrIP(v string) (netip.Addr, bool) {
+	v = strings.TrimSpace(v)
+	if ap, err := netip.ParseAddrPort(v); err == nil {
+		return ap.Addr().Unmap().WithZone(""), true
+	}
+	a, err := netip.ParseAddr(strings.Trim(v, "[]"))
+	return a.Unmap().WithZone(""), err == nil
+}
+
+// clientIP 访客真实地址。转发头里只有最靠近面板的反代写的那一段可信，左边的访客自己就能伪造：
+//   - X-Forwarded-For 从右往左取，跳过本机和内网的反代；
+//   - 取到的是 Cloudflare 的地址时才看 CF-Connecting-IP；
+//   - 没有 X-Forwarded-For 再用 X-Real-IP。
+func clientIP(r *http.Request) string {
+	if !fromTrustedProxy(r) {
+		return remoteHost(r)
+	}
+	var hop netip.Addr
+	list := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+	for i := len(list) - 1; i >= 0; i-- {
+		a, ok := hdrIP(list[i])
+		if !ok {
+			break
+		}
+		hop = a
+		if !a.IsLoopback() && !a.IsPrivate() {
+			break
+		}
+	}
+	if !hop.IsValid() {
+		a, ok := hdrIP(r.Header.Get("X-Real-IP"))
+		if !ok {
+			return remoteHost(r)
+		}
+		hop = a
+	}
+	if isCloudflare(hop) {
+		if a, ok := hdrIP(r.Header.Get("CF-Connecting-IP")); ok {
+			return a.String()
+		}
+	}
+	return hop.String()
+}
+
+func isHTTPS(r *http.Request) bool {
+	return r.TLS != nil || (fromTrustedProxy(r) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"))
+}
+
+func reqHost(r *http.Request) string {
+	if fromTrustedProxy(r) {
+		if v := r.Header.Get("X-Forwarded-Host"); v != "" {
+			return v
+		}
+	}
+	return r.Host
+}
+
+// origin 返回当前访问的站点地址，例如 https://panel.example.com。
+func origin(r *http.Request) string {
+	scheme := "http"
+	if isHTTPS(r) {
+		scheme = "https"
+	}
+	return scheme + "://" + reqHost(r)
+}
+
+// sameOrigin 防跨站：有 Origin/Referer 时必须与当前站点一致。
+func sameOrigin(r *http.Request) bool {
+	o := r.Header.Get("Origin")
+	if o == "" {
+		o = r.Header.Get("Referer")
+	}
+	if o == "" {
+		return true
+	}
+	host := reqHost(r)
+	o = strings.TrimPrefix(strings.TrimPrefix(o, "https://"), "http://")
+	if i := strings.IndexByte(o, '/'); i >= 0 {
+		o = o[:i]
+	}
+	return strings.EqualFold(o, host)
+}
+
+// uniqIDs 去重并限制数量，防止一次请求里重复塞同一个 ID 放大计算量。
+func uniqIDs(ids []string, limit int) []string {
+	seen := make(map[string]bool, len(ids))
+	out := make([]string, 0, min(len(ids), limit))
+	for _, id := range ids {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out
+}
+
+// safeText 把 < > " ' ` 换成全角字符。经典前台的部分脚本用 innerHTML 拼名称，
+// 这样名称里即使带了这些字符也只会原样显示，不会被当成 HTML 执行。
+var safeRepl = strings.NewReplacer("<", "＜", ">", "＞", "\"", "＂", "'", "＇", "`", "｀")
+
+func safeText(s string) string { return safeRepl.Replace(s) }
+
+// badNameChars 后台填写的名称里不允许出现的字符。
+func badNameChars(s string) bool { return strings.ContainsAny(s, "<>\"'`") }
+
+const badNameMsg = "名称不能包含 < > \" ' ` 字符"

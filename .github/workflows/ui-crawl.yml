@@ -1,0 +1,40 @@
+# 手动运行：用真浏览器把后台每一页的按钮都点一遍、每个表单都改一遍，列出报错和没存下来的设置。发版前跑一次。
+name: ui-crawl
+on:
+  workflow_dispatch:
+    inputs:
+      only: { description: "只跑哪一页，例如 /admin/servers（留空全部）", required: false, default: "" }
+concurrency: { group: "ui-crawl-${{ inputs.only }}", cancel-in-progress: true }
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.27", check-latest: true }
+      - run: |
+          mkdir -p out && CGO_ENABLED=0 go build -trimpath -o out/nodelux-panel ./cmd/panel & CGO_ENABLED=0 go build -trimpath -o nodelux-agent-linux-amd64 ./cmd/agent & wait
+          mv nodelux-agent-linux-amd64 out/ && ls -la out
+      - uses: actions/upload-artifact@v4
+        with: { name: ui-bin, path: out, retention-days: 1 }
+  crawl:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [click, save]
+        pages: ${{ fromJSON(inputs.only != '' && format('["{0}"]', inputs.only) || '["/admin/dashboard,/admin/autodiscovery", "/admin/servers", "/admin/servers#active-probes", "/admin/groups,/admin/merchants", "/admin/monitor#monitor-targets,/admin/monitor#monitor-nodes", "/admin/monitor#monitor-settings,/admin/monitor#monitor-observability,/admin/monitor#monitor-route-detection", "/admin/notification#tasks", "/admin/notification#inbound,/admin/notification#events", "/admin/settings#basic,/admin/settings#tab-storage", "/admin/settings#tab-database,/admin/settings#tab-maintenance", "/admin/security-settings", "/admin/personalization", "/admin/plugins,/admin/scheduled-tasks,/admin/file-management", "/admin/log-management,/admin/audit,/admin/analytics,/admin/billing-report,/admin/ssh-scripts"]') }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: ui-bin, path: bin }
+      - run: |
+          chmod +x bin/*; npm i -s --no-save playwright-core@1.49 >/dev/null
+          bash scripts/ui-crawl/seed.sh "$PWD/bin"
+      - name: 点一遍
+        run: |
+          export NODE_PATH="$PWD/node_modules" MODE=${{ matrix.mode }} LIMIT_MS=1020000 DEBUG=${{ inputs.only }}
+          timeout 1300 node scripts/ui-crawl/crawl.js http://127.0.0.1:18140 Test-Pass-123 "${{ matrix.pages }}" || echo "FOUND [脚本] 退出码 $?"
+          echo "== 面板日志里的错误"; grep -E "panic|level=ERROR" /tmp/nlx-ui/panel.log | sort | uniq -c | head -20 || true

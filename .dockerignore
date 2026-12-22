@@ -1,0 +1,6 @@
+bin
+dist
+scripts
+*.md
+.git
+frontend/node_modules

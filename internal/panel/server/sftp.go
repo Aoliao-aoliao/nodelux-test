@@ -1,0 +1,364 @@
+package server
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"path"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/pkg/sftp"
+	"golang.org/x/crypto/ssh"
+)
+
+// SFTP 文件管理。同一登录会话对同一节点复用连接，空闲 5 分钟断开。
+
+const sftpMaxFile = 50 << 20
+
+type sftpConn struct {
+	ssh  *ssh.Client
+	sftp *sftp.Client
+	used time.Time
+	mu   sync.Mutex
+}
+
+var (
+	sftpMu   sync.Mutex
+	sftpPool = map[string]*sftpConn{}
+)
+
+func init() {
+	go func() {
+		for range time.Tick(time.Minute) {
+			sftpMu.Lock()
+			for k, c := range sftpPool {
+				if time.Since(c.used) > 5*time.Minute {
+					c.sftp.Close()
+					c.ssh.Close()
+					delete(sftpPool, k)
+				}
+			}
+			sftpMu.Unlock()
+		}
+	}()
+}
+
+func dropSFTP(key string) {
+	sftpMu.Lock()
+	if c := sftpPool[key]; c != nil {
+		c.sftp.Close()
+		c.ssh.Close()
+		delete(sftpPool, key)
+	}
+	sftpMu.Unlock()
+}
+
+func (s *Server) sftpClient(r *http.Request, sid string) (*sftp.Client, string, error) {
+	v, err := s.store.Server(sid)
+	if err != nil {
+		return nil, "", errors.New("节点不存在")
+	}
+	key := sessCredKey(r, s, sid)
+	sftpMu.Lock()
+	if c := sftpPool[key]; c != nil {
+		c.used = time.Now()
+		sftpMu.Unlock()
+		if _, err := c.sftp.Getwd(); err == nil {
+			return c.sftp, key, nil
+		}
+		dropSFTP(key)
+	} else {
+		sftpMu.Unlock()
+	}
+	au, _, okA := s.resolveAuth(r, v)
+	defer au.wipe()
+	if !okA {
+		return nil, "", errNoSSHCred
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	cli, err := s.dialSSH(ctx, v.SID, au)
+	if err != nil {
+		return nil, "", err
+	}
+	sc, err := sftp.NewClient(cli)
+	if err != nil {
+		cli.Close()
+		return nil, "", errors.New("节点不支持 SFTP（sshd 未启用 sftp 子系统）")
+	}
+	sftpMu.Lock()
+	sftpPool[key] = &sftpConn{ssh: cli, sftp: sc, used: time.Now()}
+	sftpMu.Unlock()
+	return sc, key, nil
+}
+
+func cleanRemote(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return "/"
+	}
+	return path.Clean("/" + p)
+}
+
+func fileView(p string, fi fs.FileInfo) map[string]any {
+	m := map[string]any{"name": fi.Name(), "path": p, "isDirectory": fi.IsDir(), "size": fi.Size(),
+		"mode": fi.Mode().String(), "mtime": fi.ModTime().UnixMilli(), "uid": nil, "gid": nil,
+		"isSymlink": fi.Mode()&fs.ModeSymlink != 0}
+	if st, ok := fi.Sys().(*sftp.FileStat); ok {
+		m["uid"], m["gid"] = st.UID, st.GID
+	}
+	return m
+}
+
+func sftpErr(err error) (int, string, string) {
+	switch {
+	case errors.Is(err, errNoSSHCred):
+		return 400, "SSH_CONFIG_MISSING", "该节点还没有 SSH 认证"
+	case errors.Is(err, fs.ErrNotExist):
+		return 404, "NOT_FOUND", "文件或目录不存在"
+	case errors.Is(err, fs.ErrPermission):
+		return 403, "PERMISSION_DENIED", "没有权限"
+	case errors.Is(err, fs.ErrExist):
+		return 409, "ALREADY_EXISTS", "同名文件已存在"
+	}
+	var se *sftp.StatusError
+	if errors.As(err, &se) {
+		switch se.FxCode() {
+		case sftp.ErrSSHFxNoSuchFile:
+			return 404, "NOT_FOUND", "文件或目录不存在"
+		case sftp.ErrSSHFxPermissionDenied:
+			return 403, "PERMISSION_DENIED", "没有权限"
+		case sftp.ErrSSHFxFailure:
+			return 400, "SFTP_FAILED", "操作失败（目录非空或目标已存在）"
+		}
+	}
+	return 502, "SFTP_FAILED", err.Error()
+}
+
+// 系统关键目录：不允许整个删除或改名，避免误操作把节点弄坏
+var protectedDirs = map[string]bool{"/": true, "/bin": true, "/boot": true, "/dev": true, "/etc": true, "/home": true, "/lib": true,
+	"/lib64": true, "/opt": true, "/proc": true, "/root": true, "/run": true, "/sbin": true, "/srv": true, "/sys": true, "/tmp": true,
+	"/usr": true, "/var": true, "/usr/bin": true, "/usr/lib": true, "/usr/local": true, "/var/lib": true}
+
+func (s *Server) sftpRoutes(a func(string, http.HandlerFunc)) {
+	const base = "/api/admin/v1/sftp/servers/{sid}/"
+	with := func(h func(w http.ResponseWriter, r *http.Request, c *sftp.Client) error) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			c, key, err := s.sftpClient(r, r.PathValue("sid"))
+			if err != nil {
+				code, ec, msg := sftpErr(err)
+				fail(w, code, ec, msg)
+				return
+			}
+			if err := h(w, r, c); err != nil {
+				if errors.Is(err, sftp.ErrSSHFxConnectionLost) || errors.Is(err, io.EOF) {
+					dropSFTP(key)
+				}
+				code, ec, msg := sftpErr(err)
+				fail(w, code, ec, msg)
+			}
+		}
+	}
+	body := func(r *http.Request, v any) error {
+		b, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(b, v)
+	}
+	a("GET "+base+"list", with(func(w http.ResponseWriter, r *http.Request, c *sftp.Client) error {
+		p := r.URL.Query().Get("path")
+		if strings.TrimSpace(p) == "" {
+			if wd, err := c.Getwd(); err == nil {
+				p = wd
+			}
+		}
+		p = cleanRemote(p)
+		list, err := c.ReadDir(p)
+		if err != nil {
+			return err
+		}
+		items := make([]map[string]any, 0, len(list))
+		for _, fi := range list {
+			fp := path.Join(p, fi.Name())
+			m := fileView(fp, fi)
+			if fi.Mode()&fs.ModeSymlink != 0 { // 链接指向目录时按目录显示，方便进入
+				if t, err := c.Stat(fp); err == nil && t.IsDir() {
+					m["isDirectory"] = true
+				}
+			}
+			items = append(items, m)
+			if len(items) >= 5000 {
+				break
+			}
+		}
+		ok(w, map[string]any{"path": p, "items": items, "truncated": len(list) > 5000})
+		return nil
+	}))
+	a("GET "+base+"stat", with(func(w http.ResponseWriter, r *http.Request, c *sftp.Client) error {
+		p := cleanRemote(r.URL.Query().Get("path"))
+		fi, err := c.Stat(p)
+		if err != nil {
+			return err
+		}
+		ok(w, fileView(p, fi))
+		return nil
+	}))
+	a("POST "+base+"mkdir", with(func(w http.ResponseWriter, r *http.Request, c *sftp.Client) error {
+		var b struct {
+			Path string `json:"path"`
+		}
+		_ = body(r, &b)
+		p := cleanRemote(b.Path)
+		if err := c.Mkdir(p); err != nil {
+			return err
+		}
+		s.audit(r, "sftp_mkdir", map[string]any{"sid": r.PathValue("sid"), "path": p})
+		okMsg(w, "已创建", map[string]any{"path": p})
+		return nil
+	}))
+	a("POST "+base+"rename", with(func(w http.ResponseWriter, r *http.Request, c *sftp.Client) error {
+		var b struct {
+			OldPath string `json:"oldPath"`
+			NewPath string `json:"newPath"`
+		}
+		_ = body(r, &b)
+		op, np := cleanRemote(b.OldPath), cleanRemote(b.NewPath)
+		if protectedDirs[op] {
+			fail(w, 400, "PROTECTED_PATH", "系统目录不能改名")
+			return nil
+		}
+		if _, err := c.Lstat(np); err == nil {
+			return fs.ErrExist
+		}
+		if err := c.Rename(op, np); err != nil {
+			return err
+		}
+		s.audit(r, "sftp_rename", map[string]any{"sid": r.PathValue("sid"), "from": op, "to": np})
+		okMsg(w, "已重命名", map[string]any{"path": np})
+		return nil
+	}))
+	a("DELETE "+base+"delete", with(func(w http.ResponseWriter, r *http.Request, c *sftp.Client) error {
+		var b struct {
+			Path        string `json:"path"`
+			IsDirectory bool   `json:"isDirectory"`
+		}
+		_ = body(r, &b)
+		p := cleanRemote(b.Path)
+		if protectedDirs[p] {
+			fail(w, 400, "PROTECTED_PATH", "系统目录不能删除")
+			return nil
+		}
+		fi, err := c.Lstat(p)
+		if err != nil {
+			return err
+		}
+		if fi.IsDir() {
+			err = c.RemoveAll(p)
+		} else {
+			err = c.Remove(p)
+		}
+		if err != nil {
+			return err
+		}
+		s.audit(r, "sftp_delete", map[string]any{"sid": r.PathValue("sid"), "path": p, "dir": fi.IsDir()})
+		okMsg(w, "已删除", nil)
+		return nil
+	}))
+	a("POST "+base+"upload", with(func(w http.ResponseWriter, r *http.Request, c *sftp.Client) error {
+		var b struct {
+			Path    string `json:"path"`
+			Content string `json:"content"`
+		}
+		raw, err := io.ReadAll(io.LimitReader(r.Body, sftpMaxFile*4/3+4096))
+		if err != nil {
+			return err
+		}
+		if json.Unmarshal(raw, &b) != nil {
+			fail(w, 400, "BAD_REQUEST", "请求格式错误")
+			return nil
+		}
+		data, err := base64.StdEncoding.DecodeString(b.Content)
+		if err != nil {
+			fail(w, 400, "BAD_REQUEST", "文件内容编码错误")
+			return nil
+		}
+		if len(data) > sftpMaxFile {
+			fail(w, 413, "FILE_TOO_LARGE", "文件过大（单个文件最大 50MB）")
+			return nil
+		}
+		p := cleanRemote(b.Path)
+		tmp := p + ".nlx-upload-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+		f, err := c.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
+		if err != nil {
+			return err
+		}
+		if _, err = f.Write(data); err != nil {
+			f.Close()
+			_ = c.Remove(tmp)
+			return err
+		}
+		f.Close()
+		if err := c.PosixRename(tmp, p); err != nil {
+			_ = c.Remove(p)
+			if err2 := c.Rename(tmp, p); err2 != nil {
+				_ = c.Remove(tmp)
+				return err2
+			}
+		}
+		s.audit(r, "sftp_upload", map[string]any{"sid": r.PathValue("sid"), "path": p, "size": len(data)})
+		okMsg(w, "已上传", map[string]any{"path": p, "size": len(data)})
+		return nil
+	}))
+	a("GET "+base+"download", with(func(w http.ResponseWriter, r *http.Request, c *sftp.Client) error {
+		p := cleanRemote(r.URL.Query().Get("path"))
+		fi, err := c.Stat(p)
+		if err != nil {
+			return err
+		}
+		if fi.IsDir() {
+			fail(w, 400, "IS_DIRECTORY", "目录不能直接下载")
+			return nil
+		}
+		if fi.Size() > 512<<20 {
+			fail(w, 413, "FILE_TOO_LARGE", "文件超过 512MB，请用 scp 下载")
+			return nil
+		}
+		f, err := c.Open(p)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		s.audit(r, "sftp_download", map[string]any{"sid": r.PathValue("sid"), "path": p, "size": fi.Size()})
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+urlPathEscape(fi.Name()))
+		w.Header().Set("Content-Length", strconv.FormatInt(fi.Size(), 10))
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		_, _ = io.Copy(w, f)
+		return nil
+	}))
+}
+
+func urlPathEscape(s string) string {
+	const hex = "0123456789ABCDEF"
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || strings.IndexByte("-._~", ch) >= 0 {
+			b.WriteByte(ch)
+		} else {
+			b.WriteByte('%')
+			b.WriteByte(hex[ch>>4])
+			b.WriteByte(hex[ch&15])
+		}
+	}
+	return b.String()
+}

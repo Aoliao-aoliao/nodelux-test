@@ -1,0 +1,18 @@
+# Nodelux 面板：docker compose -f deploy/docker-compose.yml up -d
+# 首次登录码：docker compose -f deploy/docker-compose.yml exec nodelux /app/entrypoint.sh login
+services:
+  nodelux:
+    build:
+      context: ..
+    image: nodelux:latest
+    container_name: nodelux
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - nodelux-data:/data
+    environment:
+      TZ: Asia/Shanghai
+      # 面板放在 Nginx / Caddy 后面时，按需信任反向代理（与直装版相同的环境变量）
+volumes:
+  nodelux-data:

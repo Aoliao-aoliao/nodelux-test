@@ -1,0 +1,133 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice">
+  <!-- 日间建筑光影（Day Atelier）：暖白微水泥与冷灰石材阴影的雕塑感百叶切面。零蓝紫荧光，冷暖消色差微对比 -->
+  <defs>
+    <!-- 1. 画廊基底：左上冷灰石材向右下暖白象牙过渡 -->
+    <linearGradient id="baseCanvas" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="1920" y2="1080">
+      <stop offset="0" stop-color="#e4e7ed"/>
+      <stop offset=".48" stop-color="#eef0f3"/>
+      <stop offset="1" stop-color="#f7f5f0"/>
+    </linearGradient>
+
+    <!-- 右上至中央的暖阳漫射光 -->
+    <radialGradient id="warmSun" gradientUnits="userSpaceOnUse" cx="1560" cy="220" r="1420">
+      <stop offset="0" stop-color="#fffdf9" stop-opacity=".92"/>
+      <stop offset=".45" stop-color="#faf8f2" stop-opacity=".52"/>
+      <stop offset=".8" stop-color="#f2efe8" stop-opacity=".16"/>
+      <stop offset="1" stop-color="#f2efe8" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- 左上深景建筑冷调背光 -->
+    <radialGradient id="coolDepth" gradientUnits="userSpaceOnUse" cx="240" cy="160" r="1150">
+      <stop offset="0" stop-color="#d4d9e2" stop-opacity=".58"/>
+      <stop offset=".55" stop-color="#e2e6ed" stop-opacity=".22"/>
+      <stop offset="1" stop-color="#e2e6ed" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- 折面 A（远景百叶）：严格沿法线方向 (0.37, 0.93) 渐变 -->
+    <linearGradient id="louverA" gradientUnits="userSpaceOnUse" x1="640" y1="260" x2="830" y2="740">
+      <stop offset="0" stop-color="#ffffff" stop-opacity=".92"/>
+      <stop offset=".24" stop-color="#f8f7f4" stop-opacity=".68"/>
+      <stop offset=".68" stop-color="#eceef2" stop-opacity=".30"/>
+      <stop offset="1" stop-color="#e4e7ed" stop-opacity=".10"/>
+    </linearGradient>
+
+    <!-- 折面 A 背侧投射阴影：严格沿法线反方向 (-0.37, -0.93) 衰减为 0 -->
+    <linearGradient id="shadowA" gradientUnits="userSpaceOnUse" x1="640" y1="260" x2="574" y2="95">
+      <stop offset="0" stop-color="#b6becc" stop-opacity=".32"/>
+      <stop offset=".38" stop-color="#c6cdd9" stop-opacity=".12"/>
+      <stop offset="1" stop-color="#d8dde6" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- 折面 B（主建筑弧面）：严格沿法线方向 (0.38, 0.92) 渐变 -->
+    <linearGradient id="louverB" gradientUnits="userSpaceOnUse" x1="920" y1="455" x2="1150" y2="1010">
+      <stop offset="0" stop-color="#ffffff" stop-opacity=".96"/>
+      <stop offset=".20" stop-color="#fbfaf7" stop-opacity=".76"/>
+      <stop offset=".58" stop-color="#f0efe9" stop-opacity=".40"/>
+      <stop offset="1" stop-color="#e6e5de" stop-opacity=".14"/>
+    </linearGradient>
+
+    <!-- 折面 B 背侧投射阴影：严格沿法线反方向 (-0.38, -0.92) 衰减为 0 -->
+    <linearGradient id="shadowB" gradientUnits="userSpaceOnUse" x1="920" y1="455" x2="844" y2="270">
+      <stop offset="0" stop-color="#acb5c4" stop-opacity=".36"/>
+      <stop offset=".36" stop-color="#c1c8d5" stop-opacity=".14"/>
+      <stop offset="1" stop-color="#d5dbe6" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- 折面 C（右下前景翼面）：严格沿法线方向 (0.44, 0.90) 渐变 -->
+    <linearGradient id="louverC" gradientUnits="userSpaceOnUse" x1="1180" y1="735" x2="1410" y2="1205">
+      <stop offset="0" stop-color="#ffffff" stop-opacity=".95"/>
+      <stop offset=".36" stop-color="#f9f8f4" stop-opacity=".66"/>
+      <stop offset="1" stop-color="#efede6" stop-opacity=".28"/>
+    </linearGradient>
+
+    <!-- 折面 C 背侧投射阴影：严格沿法线反方向 (-0.44, -0.90) 衰减为 0 -->
+    <linearGradient id="shadowC" gradientUnits="userSpaceOnUse" x1="1180" y1="735" x2="1096" y2="565">
+      <stop offset="0" stop-color="#b2bac9" stop-opacity=".28"/>
+      <stop offset=".38" stop-color="#c6cddb" stop-opacity=".10"/>
+      <stop offset="1" stop-color="#d8dee8" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- 倒角高光棱线（两端渐隐） -->
+    <linearGradient id="bevelLight" gradientUnits="userSpaceOnUse" x1="0" y1="900" x2="1920" y2="0">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0"/>
+      <stop offset=".12" stop-color="#ffffff" stop-opacity=".85"/>
+      <stop offset=".55" stop-color="#ffffff" stop-opacity="1"/>
+      <stop offset=".88" stop-color="#ffffff" stop-opacity=".75"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- 精密建筑分缝暗线 -->
+    <linearGradient id="bevelSeam" gradientUnits="userSpaceOnUse" x1="0" y1="900" x2="1920" y2="0">
+      <stop offset="0" stop-color="#64748b" stop-opacity="0"/>
+      <stop offset=".12" stop-color="#64748b" stop-opacity=".13"/>
+      <stop offset=".55" stop-color="#475569" stop-opacity=".20"/>
+      <stop offset=".88" stop-color="#64748b" stop-opacity=".11"/>
+      <stop offset="1" stop-color="#64748b" stop-opacity="0"/>
+    </linearGradient>
+
+    <pattern id="grain" width="140" height="140" patternUnits="userSpaceOnUse"><circle cx="3.0" cy="6.2" r="0.6" fill="#1e293b" opacity="0.014"/><circle cx="92.8" cy="90.3" r="0.55" fill="#ffffff" opacity="0.084"/><circle cx="87.5" cy="107.2" r="0.6" fill="#1e293b" opacity="0.016"/><circle cx="136.1" cy="6.3" r="0.55" fill="#ffffff" opacity="0.068"/><circle cx="102.9" cy="37.5" r="0.6" fill="#1e293b" opacity="0.021"/><circle cx="115.3" cy="139.7" r="0.55" fill="#ffffff" opacity="0.065"/><circle cx="44.2" cy="36.7" r="0.6" fill="#1e293b" opacity="0.022"/><circle cx="116.6" cy="40.8" r="0.55" fill="#ffffff" opacity="0.087"/><circle cx="120.4" cy="52.5" r="0.6" fill="#1e293b" opacity="0.017"/><circle cx="98.9" cy="30.1" r="0.55" fill="#ffffff" opacity="0.100"/><circle cx="116.0" cy="42.0" r="0.6" fill="#1e293b" opacity="0.015"/><circle cx="129.9" cy="9.9" r="0.55" fill="#ffffff" opacity="0.066"/><circle cx="4.0" cy="76.6" r="0.6" fill="#1e293b" opacity="0.017"/><circle cx="57.3" cy="38.2" r="0.55" fill="#ffffff" opacity="0.084"/><circle cx="43.9" cy="59.4" r="0.6" fill="#1e293b" opacity="0.022"/><circle cx="50.2" cy="55.4" r="0.55" fill="#ffffff" opacity="0.091"/><circle cx="108.1" cy="125.8" r="0.6" fill="#1e293b" opacity="0.023"/><circle cx="23.4" cy="12.7" r="0.55" fill="#ffffff" opacity="0.062"/><circle cx="18.9" cy="83.4" r="0.6" fill="#1e293b" opacity="0.024"/><circle cx="32.3" cy="139.5" r="0.55" fill="#ffffff" opacity="0.088"/><circle cx="138.2" cy="106.8" r="0.6" fill="#1e293b" opacity="0.017"/><circle cx="24.8" cy="16.0" r="0.55" fill="#ffffff" opacity="0.104"/><circle cx="80.1" cy="57.4" r="0.6" fill="#1e293b" opacity="0.017"/><circle cx="24.7" cy="105.0" r="0.55" fill="#ffffff" opacity="0.080"/><circle cx="20.5" cy="34.5" r="0.6" fill="#1e293b" opacity="0.022"/><circle cx="113.6" cy="75.0" r="0.55" fill="#ffffff" opacity="0.107"/><circle cx="135.0" cy="57.8" r="0.6" fill="#1e293b" opacity="0.024"/><circle cx="76.0" cy="42.4" r="0.55" fill="#ffffff" opacity="0.094"/><circle cx="96.2" cy="73.3" r="0.6" fill="#1e293b" opacity="0.025"/><circle cx="12.9" cy="47.0" r="0.55" fill="#ffffff" opacity="0.063"/><circle cx="44.5" cy="18.0" r="0.6" fill="#1e293b" opacity="0.020"/><circle cx="33.1" cy="96.5" r="0.55" fill="#ffffff" opacity="0.090"/><circle cx="33.4" cy="86.9" r="0.6" fill="#1e293b" opacity="0.021"/><circle cx="73.3" cy="77.3" r="0.55" fill="#ffffff" opacity="0.096"/><circle cx="98.2" cy="91.0" r="0.6" fill="#1e293b" opacity="0.024"/><circle cx="63.4" cy="138.6" r="0.55" fill="#ffffff" opacity="0.087"/><circle cx="87.0" cy="92.1" r="0.6" fill="#1e293b" opacity="0.018"/><circle cx="91.8" cy="64.9" r="0.55" fill="#ffffff" opacity="0.074"/><circle cx="133.7" cy="127.2" r="0.6" fill="#1e293b" opacity="0.025"/><circle cx="109.3" cy="45.8" r="0.55" fill="#ffffff" opacity="0.092"/><circle cx="109.4" cy="111.6" r="0.6" fill="#1e293b" opacity="0.019"/><circle cx="136.4" cy="83.1" r="0.55" fill="#ffffff" opacity="0.073"/><circle cx="72.2" cy="137.3" r="0.6" fill="#1e293b" opacity="0.018"/><circle cx="57.6" cy="103.8" r="0.55" fill="#ffffff" opacity="0.067"/><circle cx="12.5" cy="51.9" r="0.6" fill="#1e293b" opacity="0.018"/><circle cx="138.0" cy="101.6" r="0.55" fill="#ffffff" opacity="0.076"/><circle cx="58.3" cy="5.4" r="0.6" fill="#1e293b" opacity="0.023"/><circle cx="61.3" cy="105.5" r="0.55" fill="#ffffff" opacity="0.072"/><circle cx="93.0" cy="130.6" r="0.6" fill="#1e293b" opacity="0.018"/><circle cx="84.6" cy="46.5" r="0.55" fill="#ffffff" opacity="0.068"/><circle cx="103.4" cy="112.9" r="0.6" fill="#1e293b" opacity="0.015"/><circle cx="67.3" cy="90.8" r="0.55" fill="#ffffff" opacity="0.103"/><circle cx="92.6" cy="29.3" r="0.6" fill="#1e293b" opacity="0.019"/><circle cx="28.0" cy="14.6" r="0.55" fill="#ffffff" opacity="0.066"/><circle cx="10.8" cy="88.1" r="0.6" fill="#1e293b" opacity="0.018"/><circle cx="17.5" cy="110.5" r="0.55" fill="#ffffff" opacity="0.071"/><circle cx="94.5" cy="26.6" r="0.6" fill="#1e293b" opacity="0.025"/><circle cx="128.4" cy="69.2" r="0.55" fill="#ffffff" opacity="0.088"/><circle cx="113.5" cy="72.7" r="0.6" fill="#1e293b" opacity="0.019"/><circle cx="125.2" cy="69.5" r="0.55" fill="#ffffff" opacity="0.073"/><circle cx="97.8" cy="117.8" r="0.6" fill="#1e293b" opacity="0.018"/><circle cx="17.0" cy="63.1" r="0.55" fill="#ffffff" opacity="0.071"/><circle cx="31.5" cy="109.3" r="0.6" fill="#1e293b" opacity="0.024"/><circle cx="107.1" cy="42.4" r="0.55" fill="#ffffff" opacity="0.089"/><circle cx="42.0" cy="24.1" r="0.6" fill="#1e293b" opacity="0.017"/><circle cx="12.5" cy="106.2" r="0.55" fill="#ffffff" opacity="0.101"/><circle cx="109.9" cy="11.1" r="0.6" fill="#1e293b" opacity="0.025"/><circle cx="60.1" cy="86.1" r="0.55" fill="#ffffff" opacity="0.060"/><circle cx="131.2" cy="90.7" r="0.6" fill="#1e293b" opacity="0.018"/><circle cx="40.8" cy="93.2" r="0.55" fill="#ffffff" opacity="0.067"/><circle cx="14.2" cy="9.1" r="0.6" fill="#1e293b" opacity="0.025"/><circle cx="114.4" cy="13.0" r="0.55" fill="#ffffff" opacity="0.063"/><circle cx="82.7" cy="23.9" r="0.6" fill="#1e293b" opacity="0.020"/><circle cx="124.5" cy="99.6" r="0.55" fill="#ffffff" opacity="0.108"/><circle cx="55.5" cy="126.2" r="0.6" fill="#1e293b" opacity="0.020"/><circle cx="82.9" cy="40.4" r="0.55" fill="#ffffff" opacity="0.075"/><circle cx="18.5" cy="17.9" r="0.6" fill="#1e293b" opacity="0.025"/><circle cx="41.1" cy="130.9" r="0.55" fill="#ffffff" opacity="0.086"/><circle cx="69.9" cy="45.1" r="0.6" fill="#1e293b" opacity="0.025"/><circle cx="86.5" cy="46.5" r="0.55" fill="#ffffff" opacity="0.101"/></pattern>
+  </defs>
+
+  <!-- 1. 基底与冷暖自然光场 -->
+  <rect width="1920" height="1080" fill="url(#baseCanvas)"/>
+  <rect width="1920" height="1080" fill="url(#coolDepth)"/>
+  <rect width="1920" height="1080" fill="url(#warmSun)"/>
+
+  <!-- 2. 远景第一层建筑弧面 A -->
+  <g>
+    <animateTransform attributeName="transform" type="translate" calcMode="discrete" values="4.0 0.0;4.0 0.2;4.0 0.4;4.0 0.7;4.0 0.9;3.9 1.1;3.9 1.3;3.9 1.6;3.8 1.8;3.8 2.0;3.7 2.2;3.7 2.4;3.6 2.6;3.5 2.8;3.5 3.0;3.4 3.2;3.3 3.4;3.2 3.6;3.1 3.7;3.0 3.9;2.9 4.1;2.8 4.2;2.7 4.4;2.6 4.5;2.5 4.7;2.4 4.8;2.3 5.0;2.1 5.1;2.0 5.2;1.9 5.3;1.7 5.4;1.6 5.5;1.5 5.6;1.3 5.7;1.2 5.7;1.0 5.8;0.9 5.8;0.7 5.9;0.6 5.9;0.4 6.0;0.3 6.0;0.1 6.0;0.0 6.0;-0.1 6.0;-0.3 6.0;-0.4 6.0;-0.6 5.9;-0.7 5.9;-0.9 5.8;-1.0 5.8;-1.2 5.7;-1.3 5.7;-1.5 5.6;-1.6 5.5;-1.7 5.4;-1.9 5.3;-2.0 5.2;-2.1 5.1;-2.3 5.0;-2.4 4.8;-2.5 4.7;-2.6 4.5;-2.7 4.4;-2.8 4.2;-2.9 4.1;-3.0 3.9;-3.1 3.7;-3.2 3.6;-3.3 3.4;-3.4 3.2;-3.5 3.0;-3.5 2.8;-3.6 2.6;-3.7 2.4;-3.7 2.2;-3.8 2.0;-3.8 1.8;-3.9 1.6;-3.9 1.3;-3.9 1.1;-4.0 0.9;-4.0 0.7;-4.0 0.4;-4.0 0.2;-4.0 0.0;-4.0 -0.2;-4.0 -0.4;-4.0 -0.7;-4.0 -0.9;-3.9 -1.1;-3.9 -1.3;-3.9 -1.6;-3.8 -1.8;-3.8 -2.0;-3.7 -2.2;-3.7 -2.4;-3.6 -2.6;-3.5 -2.8;-3.5 -3.0;-3.4 -3.2;-3.3 -3.4;-3.2 -3.6;-3.1 -3.7;-3.0 -3.9;-2.9 -4.1;-2.8 -4.2;-2.7 -4.4;-2.6 -4.5;-2.5 -4.7;-2.4 -4.8;-2.3 -5.0;-2.1 -5.1;-2.0 -5.2;-1.9 -5.3;-1.7 -5.4;-1.6 -5.5;-1.5 -5.6;-1.3 -5.7;-1.2 -5.7;-1.0 -5.8;-0.9 -5.8;-0.7 -5.9;-0.6 -5.9;-0.4 -6.0;-0.3 -6.0;-0.1 -6.0;-0.0 -6.0;0.1 -6.0;0.3 -6.0;0.4 -6.0;0.6 -5.9;0.7 -5.9;0.9 -5.8;1.0 -5.8;1.2 -5.7;1.3 -5.7;1.5 -5.6;1.6 -5.5;1.7 -5.4;1.9 -5.3;2.0 -5.2;2.1 -5.1;2.3 -5.0;2.4 -4.8;2.5 -4.7;2.6 -4.5;2.7 -4.4;2.8 -4.2;2.9 -4.1;3.0 -3.9;3.1 -3.7;3.2 -3.6;3.3 -3.4;3.4 -3.2;3.5 -3.0;3.5 -2.8;3.6 -2.6;3.7 -2.4;3.7 -2.2;3.8 -2.0;3.8 -1.8;3.9 -1.6;3.9 -1.3;3.9 -1.1;4.0 -0.9;4.0 -0.7;4.0 -0.4;4.0 -0.2" dur="28s" repeatCount="indefinite"/>
+    <path d="M -160 520 C 360 470, 880 220, 1520 -140 L 1520 -400 L -160 -400 Z" fill="url(#shadowA)"/>
+    <path d="M -160 520 C 360 470, 880 220, 1520 -140 L 2100 -140 L 2100 1220 L -160 1220 Z" fill="url(#louverA)"/>
+    <path d="M -160 520 C 360 470, 880 220, 1520 -140" fill="none" stroke="url(#bevelSeam)" stroke-width="0.75"/>
+    <path d="M -160 520 C 360 470, 880 220, 1520 -140" transform="translate(0 1.2)" fill="none" stroke="url(#bevelLight)" stroke-width="1.4"/>
+  </g>
+
+  <!-- 3. 中景主建筑弧面 B -->
+  <g>
+    <animateTransform attributeName="transform" type="translate" calcMode="discrete" values="2.5 6.1;2.7 5.9;2.9 5.7;3.0 5.6;3.2 5.4;3.4 5.2;3.5 4.9;3.7 4.7;3.8 4.5;4.0 4.3;4.1 4.0;4.2 3.8;4.3 3.5;4.4 3.2;4.5 3.0;4.6 2.7;4.7 2.4;4.8 2.1;4.8 1.8;4.9 1.5;4.9 1.2;5.0 0.9;5.0 0.6;5.0 0.3;5.0 0.0;5.0 -0.3;5.0 -0.6;5.0 -0.9;4.9 -1.2;4.9 -1.5;4.8 -1.8;4.8 -2.1;4.7 -2.4;4.6 -2.7;4.5 -3.0;4.4 -3.2;4.3 -3.5;4.2 -3.8;4.1 -4.0;4.0 -4.3;3.8 -4.5;3.7 -4.7;3.5 -4.9;3.4 -5.2;3.2 -5.4;3.0 -5.6;2.9 -5.7;2.7 -5.9;2.5 -6.1;2.3 -6.2;2.1 -6.3;1.9 -6.5;1.7 -6.6;1.5 -6.7;1.3 -6.8;1.1 -6.8;0.9 -6.9;0.7 -6.9;0.4 -7.0;0.2 -7.0;0.0 -7.0;-0.2 -7.0;-0.4 -7.0;-0.7 -6.9;-0.9 -6.9;-1.1 -6.8;-1.3 -6.8;-1.5 -6.7;-1.7 -6.6;-1.9 -6.5;-2.1 -6.3;-2.3 -6.2;-2.5 -6.1;-2.7 -5.9;-2.9 -5.7;-3.0 -5.6;-3.2 -5.4;-3.4 -5.2;-3.5 -4.9;-3.7 -4.7;-3.8 -4.5;-4.0 -4.3;-4.1 -4.0;-4.2 -3.8;-4.3 -3.5;-4.4 -3.2;-4.5 -3.0;-4.6 -2.7;-4.7 -2.4;-4.8 -2.1;-4.8 -1.8;-4.9 -1.5;-4.9 -1.2;-5.0 -0.9;-5.0 -0.6;-5.0 -0.3;-5.0 -0.0;-5.0 0.3;-5.0 0.6;-5.0 0.9;-4.9 1.2;-4.9 1.5;-4.8 1.8;-4.8 2.1;-4.7 2.4;-4.6 2.7;-4.5 3.0;-4.4 3.2;-4.3 3.5;-4.2 3.8;-4.1 4.0;-4.0 4.3;-3.8 4.5;-3.7 4.7;-3.5 4.9;-3.4 5.2;-3.2 5.4;-3.0 5.6;-2.9 5.7;-2.7 5.9;-2.5 6.1;-2.3 6.2;-2.1 6.3;-1.9 6.5;-1.7 6.6;-1.5 6.7;-1.3 6.8;-1.1 6.8;-0.9 6.9;-0.7 6.9;-0.4 7.0;-0.2 7.0;-0.0 7.0;0.2 7.0;0.4 7.0;0.7 6.9;0.9 6.9;1.1 6.8;1.3 6.8;1.5 6.7;1.7 6.6;1.9 6.5;2.1 6.3;2.3 6.2" dur="24s" repeatCount="indefinite"/>
+    <path d="M -160 820 C 460 750, 1080 410, 2020 -80 L 2020 -400 L -160 -400 Z" fill="url(#shadowB)"/>
+    <path d="M -160 820 C 460 750, 1080 410, 2020 -80 L 2100 -80 L 2100 1220 L -160 1220 Z" fill="url(#louverB)"/>
+    <path id="dayMainRidge" d="M -160 820 C 460 750, 1080 410, 2020 -80" fill="none" stroke="url(#bevelSeam)" stroke-width="0.85"/>
+    <path d="M -160 820 C 460 750, 1080 410, 2020 -80" transform="translate(0 1.3)" fill="none" stroke="url(#bevelLight)" stroke-width="1.6"/>
+  </g>
+
+  <!-- 4. 前景右下建筑翼面 C -->
+  <g>
+    <animateTransform attributeName="transform" type="translate" calcMode="discrete" values="-1.5 4.3;-1.4 4.5;-1.2 4.6;-1.1 4.7;-0.9 4.8;-0.8 4.8;-0.6 4.9;-0.5 4.9;-0.3 5.0;-0.2 5.0;-0.0 5.0;0.2 5.0;0.3 5.0;0.5 4.9;0.6 4.9;0.8 4.8;0.9 4.8;1.1 4.7;1.2 4.6;1.4 4.5;1.5 4.3;1.6 4.2;1.8 4.0;1.9 3.9;2.0 3.7;2.1 3.5;2.2 3.3;2.3 3.1;2.4 2.9;2.5 2.7;2.6 2.5;2.7 2.3;2.7 2.0;2.8 1.8;2.9 1.5;2.9 1.3;2.9 1.0;3.0 0.8;3.0 0.5;3.0 0.3;3.0 0.0;3.0 -0.3;3.0 -0.5;3.0 -0.8;2.9 -1.0;2.9 -1.3;2.9 -1.5;2.8 -1.8;2.7 -2.0;2.7 -2.3;2.6 -2.5;2.5 -2.7;2.4 -2.9;2.3 -3.1;2.2 -3.3;2.1 -3.5;2.0 -3.7;1.9 -3.9;1.8 -4.0;1.6 -4.2;1.5 -4.3;1.4 -4.5;1.2 -4.6;1.1 -4.7;0.9 -4.8;0.8 -4.8;0.6 -4.9;0.5 -4.9;0.3 -5.0;0.2 -5.0;0.0 -5.0;-0.2 -5.0;-0.3 -5.0;-0.5 -4.9;-0.6 -4.9;-0.8 -4.8;-0.9 -4.8;-1.1 -4.7;-1.2 -4.6;-1.4 -4.5;-1.5 -4.3;-1.6 -4.2;-1.8 -4.0;-1.9 -3.9;-2.0 -3.7;-2.1 -3.5;-2.2 -3.3;-2.3 -3.1;-2.4 -2.9;-2.5 -2.7;-2.6 -2.5;-2.7 -2.3;-2.7 -2.0;-2.8 -1.8;-2.9 -1.5;-2.9 -1.3;-2.9 -1.0;-3.0 -0.8;-3.0 -0.5;-3.0 -0.3;-3.0 -0.0;-3.0 0.3;-3.0 0.5;-3.0 0.8;-2.9 1.0;-2.9 1.3;-2.9 1.5;-2.8 1.8;-2.7 2.0;-2.7 2.3;-2.6 2.5;-2.5 2.7;-2.4 2.9;-2.3 3.1;-2.2 3.3;-2.1 3.5;-2.0 3.7;-1.9 3.9;-1.8 4.0;-1.6 4.2" dur="20s" repeatCount="indefinite"/>
+    <path d="M 160 1180 C 760 950, 1360 630, 2080 240 L 2080 -400 L -160 -400 L -160 1180 Z" fill="url(#shadowC)"/>
+    <path d="M 160 1180 C 760 950, 1360 630, 2080 240 L 2100 240 L 2100 1220 Z" fill="url(#louverC)"/>
+    <path d="M 160 1180 C 760 950, 1360 630, 2080 240" fill="none" stroke="url(#bevelSeam)" stroke-width="0.7"/>
+    <path d="M 160 1180 C 760 950, 1360 630, 2080 240" transform="translate(0 1.2)" fill="none" stroke="url(#bevelLight)" stroke-width="1.4"/>
+  </g>
+
+  <!-- 5. 极克制的四角光学对位标（Swiss Grid Fiducials） -->
+  <g stroke="#64748b" stroke-width="0.75" opacity="0.15" stroke-linecap="square">
+    <path d="M 88 84 L 88 92 M 84 88 L 92 88"/>
+    <path d="M 1832 84 L 1832 92 M 1828 88 L 1836 88"/>
+    <path d="M 88 988 L 88 996 M 84 992 L 92 992"/>
+    <path d="M 1832 988 L 1832 996 M 1828 992 L 1836 992"/>
+  </g>
+
+  <!-- 6. 微米级画廊纸感噪点 -->
+  <rect width="1920" height="1080" fill="url(#grain)"/>
+</svg>
