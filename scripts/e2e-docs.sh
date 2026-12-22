@@ -119,6 +119,13 @@ R=$(login $TMPPW)
 check "临时密码能在 /login 登录，且要求改密码" '[[ $R == *'"'"'"success":true'"'"'* && $R == *'"'"'"forceChangePassword":true'"'"'* ]]' "$R"
 pkill -f "listen :18231"
 
+echo "== 真浏览器把每一页都打开一遍"
+if command -v google-chrome >/dev/null && command -v npm >/dev/null; then
+  HERE=$(cd "$(dirname "$0")" && pwd); mkdir -p $D/pw; (cd $D/pw && npm init -y >/dev/null 2>&1; npm i -s playwright-core@1.49 >/dev/null 2>&1)
+  R=$(NODE_PATH=$D/pw/node_modules node $HERE/ui-crawl/pages.js $DS $WS "$(cd $HERE/../web/docs/files && ls *.html | sed 's/\.html$//' | grep -vx 404 | paste -sd,)" 2>&1); echo "$R"
+  check "没有报错、坏链接和打不开的图片，点链接过来内容一致，手机上不会被撑宽" '[[ $R == *全部正常* ]]' "见上面的「问题」"
+else echo "  跳过：这台机器没有 Chrome"; fi
+
 
 rm -rf $D
 echo "结果：通过 $PASS，失败 $FAILN"
