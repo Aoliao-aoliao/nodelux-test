@@ -14,7 +14,7 @@ p /admin/servers/add '{"name":"公网机","status":1,"data":{"ssh":{"host":"1.1.
 # 第二台真节点 + 一条必定丢包的线路：对比、筛选、排序才有数据可核对
 A=$D/data/agents/nodelux-agent-linux-amd64; TOK=$(p /api/admin/v1/node-enrollments '{"validityMinutes":60}' | grep -oE '"token":"[^"]+"' | cut -d'"' -f4)
 mkdir -p $D/etc2; cp /etc/os-release $D/etc2/; tr -dc a-f0-9 </dev/urandom | head -c 32 > $D/etc2/machine-id   # 同一台机器会被认成重装，换个机器 ID
-HOST_ETC=$D/etc2 $A register --panel $B --key "$TOK" --config $D/agent2.json >/dev/null 2>&1; SID2=$(grep -oE '"sid": "[a-z0-9]+"' $D/agent2.json | cut -d'"' -f4)
+ls -l /sys/class/dmi/id/product_uuid 2>&1 | cut -c1-80; HOST_ETC=$D/etc2 HOST_SYS=$D/etc2 $A register --panel $B --key "$TOK" --config $D/agent2.json >/dev/null 2>&1; SID2=$(grep -oE '"sid": "[a-z0-9]+"' $D/agent2.json | cut -d'"' -f4)
 p /admin/servers/$SID2/edit '{"name":"二号机"}' >/dev/null
 (while :; do HOST_ETC=$D/etc2 $A run --config $D/agent2.json >> $D/agent2.log 2>&1; sleep 1; done) &
 p /api/admin/monitor/targets '{"name":"坏线路联通","host":"127.0.0.1","port":18149,"test_type":"tcping","address_family":"auto","mode":"all","node_ids":[],"isp":"unicom","description":""}' >/dev/null

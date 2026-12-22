@@ -1,0 +1,277 @@
+package server
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"nodelux/internal/panel/hub"
+	"nodelux/internal/panel/store"
+)
+
+// recorder 假的接收端，记下收到的内容；wait(n) 等到收满 n 条。
+func recorder(t *testing.T, reply string) (url string, wait func(n int) []string) {
+	var mu sync.Mutex
+	var got []string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		got = append(got, string(b))
+		mu.Unlock()
+		_, _ = io.WriteString(w, reply)
+	}))
+	t.Cleanup(ts.Close)
+	return ts.URL, func(n int) []string {
+		t.Helper()
+		for range 100 {
+			mu.Lock()
+			have := len(got)
+			mu.Unlock()
+			if have >= n {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		time.Sleep(150 * time.Millisecond) // 多出来的也要看得见
+		mu.Lock()
+		defer mu.Unlock()
+		if len(got) != n {
+			t.Fatalf("应该收到 %d 条，实际 %d 条：%q", n, len(got), got)
+		}
+		return append([]string{}, got...)
+	}
+}
+
+func set(t *testing.T, s *Server, k string, v any) {
+	t.Helper()
+	if err := s.store.SetSetting(k, v); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func hookTo(t *testing.T, s *Server) func(int) []string {
+	url, wait := recorder(t, "ok")
+	set(t, s, keyWebhooks, []webhookConfig{{ID: "w", Name: "w", Enabled: true, URL: url, BodyTemplate: "{{title}}"}})
+	set(t, s, keyPolicy, map[string]any{"defaultChannels": []string{"webhook"}})
+	return wait
+}
+
+func offlineRule(t *testing.T, s *Server) map[string]any {
+	r := newRule("掉线", "builtin", "", map[string]any{"mode": "all"}, map[string]any{"builtin": "node-status"}, map[string]any{}, map[string]any{}, defActions(), true)
+	if err := s.saveRule(r); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// 静默期间掉线：期间不发，静默结束还没恢复就补发；一直没通知过的，恢复也不发。
+func TestMuteThenStillDown(t *testing.T) {
+	s := testServer(t)
+	wait := hookTo(t, s)
+	r := offlineRule(t, s)
+	list := []*store.Server{{SID: "a", Name: "hk", Status: 1, AgentVersion: "0.3.6"}}
+	t0 := time.Now()
+	s.nt().started = t0.Add(-time.Hour)
+	s.nt().watchNodes(list, t0.Unix())
+	mute := func(on bool) { set(t, s, keyNodeMute, map[string]any{"a": map[string]any{"muteForever": on}}) }
+	at := func(sec int, online bool) {
+		now := t0.Add(time.Duration(sec) * time.Second)
+		live := map[string]hub.Live{}
+		if online {
+			live["a"] = hub.Live{Connected: true, UpdatedAt: now.UnixMilli()}
+		}
+		s.evalOffline(r, list, live, now)
+	}
+	mute(true)
+	at(60, false) // 刚开始盯，还没到 2 分钟：不能拿面板运行了多久当离线时长
+	if n := eventCount(t, s, "triggered"); n != 0 {
+		t.Fatalf("才 60 秒，不该算离线：%d", n)
+	}
+	at(130, false)
+	at(140, false)
+	if n := count(t, s, `SELECT COUNT(*) FROM notify_deliveries WHERE reason_code='MUTED'`); n != 1 {
+		t.Fatalf("静默期间记一条跳过：%d", n)
+	}
+	mute(false)
+	at(150, false)
+	if got := wait(1); !strings.Contains(got[0], "仍然离线") {
+		t.Fatalf("静默结束还没恢复，应该补发：%q", got)
+	}
+	at(160, false)
+	at(170, true)
+	if got := wait(2); !strings.Contains(got[1], "恢复在线") {
+		t.Fatalf("补发过的，恢复要通知：%q", got)
+	}
+	mute(true)
+	at(400, false)
+	mute(false)
+	at(410, true)
+	wait(2)
+	if n := count(t, s, `SELECT COUNT(*) FROM notify_deliveries WHERE reason_code='NOT_NOTIFIED'`); n != 1 {
+		t.Errorf("没通知过的告警恢复时记一条跳过：%d", n)
+	}
+}
+
+// 免打扰：掉线照常发，其它的先存着，结束后按时间合并成一条。
+func TestDNDDigest(t *testing.T) {
+	s := testServer(t)
+	url, wait := recorder(t, `{"ok":true}`)
+	set(t, s, keyTG, tgConfig{Enabled: true, Token: "t", ChatIDs: []string{"1"}, BaseAPIURL: url})
+	now := time.Now()
+	dnd := func(on bool) {
+		set(t, s, keyPolicy, map[string]any{"defaultChannels": []string{"telegram"}, "doNotDisturb": map[string]any{"enabled": on,
+			"start": now.Add(-time.Hour).In(cst).Format("15:04"), "end": now.Add(time.Hour).In(cst).Format("15:04"), "days": []int{}}})
+	}
+	dnd(true)
+	r := offlineRule(t, s)
+	s.emit(r, nEvent{TargetKey: "sid:a", Phase: "triggered", Category: "alert", Title: "第一条", Body: "甲"})
+	s.emit(r, nEvent{TargetKey: "sid:b", Phase: "notice", Category: "billing", Title: "第二条", Body: "乙"})
+	s.emit(r, nEvent{TargetKey: "sid:c", Phase: "triggered", Category: "availability", Title: "掉线了"})
+	if got := wait(1); !strings.Contains(got[0], "掉线了") {
+		t.Fatalf("免打扰期间掉线要照常发：%q", got)
+	}
+	s.flushHeld(now)
+	wait(1)
+	dnd(false)
+	s.flushHeld(now)
+	var m struct {
+		Text string `json:"text"`
+	}
+	_ = json.Unmarshal([]byte(wait(2)[1]), &m)
+	a, b := strings.Index(m.Text, "第一条"), strings.Index(m.Text, "第二条")
+	if !strings.Contains(m.Text, "2 条通知") || a < 0 || b < a {
+		t.Errorf("应该合并成一条、按时间排好：%q", m.Text)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM notify_deliveries WHERE status='success'`); n != 3 {
+		t.Errorf("合并的每一条都要记成已送达：%d", n)
+	}
+}
+
+func TestRecoverHold(t *testing.T) {
+	n := testServer(t).nt()
+	n.state["r|sid:a"] = &alertState{Firing: true}
+	for _, c := range []struct {
+		below bool
+		at    int64
+		want  bool
+	}{{true, 100, false}, {true, 390, false}, {false, 395, false}, {true, 400, false}, {true, 699, false}, {true, 700, true}} {
+		if got := n.holdRecover("r|sid:a", c.below, 300, c.at); got != c.want {
+			t.Errorf("第 %d 秒：%v，应该是 %v", c.at, got, c.want)
+		}
+	}
+	for _, c := range []struct {
+		m          string
+		line, want float64
+	}{{"cpu", 90, 80}, {"disk", 10, 5}, {"connections_total", 1000, 900}} {
+		if got := recoverLine(c.m, c.line); got != c.want {
+			t.Errorf("%s 告警线 %v：恢复线 %v，应该是 %v", c.m, c.line, got, c.want)
+		}
+	}
+}
+
+// 每天固定时间的心跳：一天里多报几次，截止只往后推一次。
+func TestHeartbeatDue(t *testing.T) {
+	s := testServer(t)
+	e := &inboundEP{ID: "e", Name: "备份", Kind: "heartbeat", Source: "heartbeat", TokenHash: "h", GraceSec: 900, Enabled: true, HBStatus: "pending",
+		Schedule: inboundSchedule{Type: "daily", Time: "03:00"}}
+	e.DueAt = nextDue(e.Schedule, cn("2026-05-10 14:00")).UnixMilli()
+	if err := s.inboundSave(e); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range [][2]string{
+		{"2026-05-10 14:00", "05-12 03:00"}, {"2026-05-10 14:01", "05-12 03:00"}, {"2026-05-10 20:00", "05-12 03:00"}, // 连着测试几次
+		{"2026-05-11 02:50", "05-12 03:00"}, {"2026-05-12 03:05", "05-13 03:00"}, {"2026-05-13 05:00", "05-14 03:00"}, // 按时、宽限内迟到、超时后才报
+	} {
+		s.inboundHeartbeat(e, cn(c[0]))
+		x, err := s.inboundGet("e")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := time.UnixMilli(x.DueAt).In(cst).Format("01-02 15:04"); got != c[1] {
+			t.Errorf("%s 上报后截止 %s，应该是 %s", c[0], got, c[1])
+		}
+	}
+}
+
+// 渠道没配好时收到的告警没发出去，配好之后同一个故障要能再发。
+func TestInboundRetry(t *testing.T) {
+	s := testServer(t)
+	s.ensureBuiltinRules()
+	e := &inboundEP{ID: "e", Name: "宝塔", Kind: "webhook", Source: "json", TokenHash: "h", Enabled: true}
+	if err := s.inboundSave(e); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("POST", "/x", nil)
+	req.Header.Set("Content-Type", "application/json")
+	send := func(body, want string) {
+		t.Helper()
+		if _, st, _ := s.inboundWebhook(e, req, []byte(body), time.Now()); st != want {
+			t.Errorf("%s → %s，应该是 %s", body, st, want)
+		}
+	}
+	fire := `{"title":"备份失败","content":1234567,"key":"k"}`
+	send(fire, "skipped")
+	wait := hookTo(t, s)
+	send(fire, "delivered")
+	wait(1)
+	send(fire, "merged")
+	send(`{"title":"备份正常","key":"k","status":"resolved"}`, "delivered")
+	wait(2)
+	if ms := s.inboundMsgs("e", "", 50); len(ms) != 4 || ms[3]["status"] != "skipped" || ms[2]["status"] != "delivered" || ms[2]["summary"] != "1234567" {
+		t.Errorf("接收记录不对：%v", ms)
+	}
+	set(t, s, keyWebhooks, []webhookConfig{{ID: "w", Name: "w", Enabled: true, URL: "http://127.0.0.1:1/x", RetryCount: 1}})
+	if s.inboundOpen()["inbound:e:key:k"] {
+		t.Error("恢复后不该还算在告警中")
+	}
+}
+
+func TestWebhookRefused(t *testing.T) {
+	for _, c := range []struct {
+		host, body string
+		bad        bool
+	}{
+		{"oapi.dingtalk.com", `{"errcode":0,"errmsg":"ok"}`, false},
+		{"oapi.dingtalk.com", `{"errcode":310000,"errmsg":"keywords not in content"}`, true},
+		{"open.feishu.cn", `{"StatusCode":0,"StatusMessage":"success","code":0}`, false},
+		{"open.feishu.cn", `{"code":19021,"msg":"sign match fail"}`, true},
+		{"www.pushplus.plus", `{"code":200,"msg":"请求成功"}`, false},
+		{"www.pushplus.plus", `{"code":903,"msg":"无效的用户token"}`, true},
+		{"example.com", `{"code":500}`, false}, // 不认识的服务只看 HTTP 状态码
+		{"example.com", `ok`, false},
+	} {
+		if e := webhookRefused(c.host, []byte(c.body)); (e != nil) != c.bad {
+			t.Errorf("%s %s：%v", c.host, c.body, e)
+		}
+	}
+}
+
+// 旧数据库缺少后加的列时，打开时自动补上。
+func TestAddColumn(t *testing.T) {
+	s := testServer(t)
+	if _, err := s.store.DB.Exec(`ALTER TABLE inbound_messages DROP COLUMN event_id`); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := store.InitSchema(s.store.DB); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count(t, s, `SELECT COUNT(event_id) FROM inbound_messages`)
+}
+
+func TestSplitItems(t *testing.T) {
+	if got := strings.Join(splitItems([]string{"1，2, 3", "3；-100 @abc"}), "|"); got != "1|2|3|-100|@abc" {
+		t.Error(got)
+	}
+	for id, want := range map[string]bool{"123": true, "-100200": true, "@channel": true, "1，2": false, "abc": false} {
+		if chatIDForm.MatchString(id) != want {
+			t.Errorf("%s 应该是 %v", id, want)
+		}
+	}
+}

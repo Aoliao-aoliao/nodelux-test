@@ -39,9 +39,9 @@ func uptimeDisplay(sec uint64) string {
 // apiStatDetail 节点详情页的基础信息。
 func (s *Server) apiStatDetail(w http.ResponseWriter, r *http.Request) {
 	sid := r.PathValue("sid")
-	v, err := s.store.Server(sid)
 	admin := s.currentSession(r) != nil
-	if err != nil || v.Status == 0 || (v.Status == 2 && !admin) {
+	v, okV := s.statVisible(r, sid)
+	if !okV {
 		fail(w, 404, "NOT_FOUND", "节点不存在")
 		return
 	}
@@ -67,10 +67,10 @@ func (s *Server) apiStatDetail(w http.ResponseWriter, r *http.Request) {
 		"realtime": map[string]any{"pushIntervalMs": s.pushMs, "realtimeRangeKey": "10min", "realtimeWindowMs": 600000, "arrivalDriven": true}})
 }
 
-// statVisible 访客只能看公开节点，管理员能看私有节点。
+// statVisible 访客只能看公开节点；私有节点要管理员，或者拿着这台的分享链接。
 func (s *Server) statVisible(r *http.Request, sid string) (*store.Server, bool) {
 	v, err := s.store.Server(sid)
-	if err != nil || v.Status == 0 || (v.Status == 2 && s.currentSession(r) == nil) {
+	if err != nil || v.Status == 0 || (v.Status == 2 && s.currentSession(r) == nil && !s.sharedNode(r, sid)) {
 		return nil, false
 	}
 	return v, true

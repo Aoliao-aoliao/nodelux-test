@@ -31,6 +31,13 @@ var (
 
 const baseCSP = "default-src 'self';style-src 'self' 'unsafe-inline'%s;script-src 'self' 'unsafe-inline' 'unsafe-eval' https://challenges.cloudflare.com https://static.cloudflareinsights.com%s;img-src 'self' data: blob: https:;connect-src 'self' wss: ws: https:;font-src 'self' https:;object-src 'none';media-src 'self' blob:%s;worker-src 'self' blob:;frame-src 'self' https://challenges.cloudflare.com%s"
 
+// cookieSecure 登录类 Cookie 要不要加 Secure：HTTPS 访问时加；开了「强制 Secure Cookie」时总是加
+// （反向代理没有转发协议头时，面板看不出外面是 HTTPS）。
+func cookieSecure(r *http.Request) bool {
+	h := httpSecCur.Load()
+	return h != nil && h.SecureCookies || isHTTPS(r)
+}
+
 func (s *Server) loadSecurity() {
 	h := httpSec{}
 	_, _ = s.store.GetSetting("security.http", &h)

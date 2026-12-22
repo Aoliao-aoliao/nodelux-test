@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 	"sync"
@@ -91,6 +92,31 @@ var msgVarByName = func() map[string]string {
 	return m
 }()
 
+// slotTypes 各类规则、各阶段的「通知类型」文字，和编辑器里预览的一致。
+var slotTypes = sync.OnceValue(func() map[string]string {
+	out := map[string]string{}
+	for kind, v := range messageCatalog()["kinds"].(map[string]any) {
+		for _, x := range v.([]msgSlot) {
+			out[kind+"|"+x.Slot] = x.Type
+		}
+	}
+	return out
+})
+
+func slotType(r map[string]any, slot string) string {
+	kind := fmt.Sprint(r["type"])
+	switch kind {
+	case "stats":
+		m := fmt.Sprint(mm(r["signal_json"])["metric"])
+		kind = "stats-" + cmp.Or(map[string]string{"memory": "mem", "connections_total": "connections-total"}[m], m)
+	case "monitor":
+		kind = "monitor-tcping"
+	case "builtin":
+		kind = "builtin:" + builtinKey(r)
+	}
+	return cmp.Or(slotTypes()[kind+"|"+slot], slotTypes()[kind+"|triggered"])
+}
+
 // customMessage 按规则里的自定义内容改写事件；返回自定义图标（没有为空）。
 func customMessage(r map[string]any, e *nEvent) string {
 	if r == nil || e.Test {
@@ -108,7 +134,7 @@ func customMessage(r map[string]any, e *nEvent) string {
 	if !ok {
 		return ""
 	}
-	vars := map[string]string{"server": e.Node, "type": e.Status, "stage": stageNames[e.Phase], "mount": e.Mount, "detail": e.Body}
+	vars := map[string]string{"server": e.Node, "type": cmp.Or(slotType(r, slot), e.Status), "stage": stageNames[e.Phase], "mount": e.Mount, "detail": e.Body}
 	for k, v := range e.Vars {
 		vars[k] = v
 	}

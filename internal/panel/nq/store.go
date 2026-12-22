@@ -2,7 +2,6 @@
 package nq
 
 import (
-	"nodelux/internal/panel/store"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -11,8 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"nodelux/internal/panel/store"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -93,8 +94,12 @@ type Engine struct {
 
 	latMu  sync.RWMutex
 	latest map[string]map[string]*Latest // tid -> sid -> 最近一轮
+	na     map[string]map[string]string  // tid -> sid -> 不适用的原因
 
 	hourly hourlyCache // 首页用的每小时合计
+	days   httpDays    // 服务状态页用的每天合计
+
+	interval atomic.Int64 // 探测间隔（秒），随 sched.config 更新
 
 	OnChange func() // 目标/配置变化时回调（面板据此重新下发任务）
 }
@@ -118,6 +123,7 @@ func New(db *sql.DB, log *slog.Logger) (*Engine, error) {
 
 func (e *Engine) changed() {
 	e.forgetHourly()
+	e.forgetHTTPDays()
 	if err := e.reload(); err != nil {
 		e.log.Error("nq reload", "err", err)
 	}
@@ -330,38 +336,32 @@ func (e *Engine) DeleteTarget(id string) error {
 	return nil
 }
 
-// Bind / Unbind 单个节点（目标会切成"指定节点"模式）。
+// ErrAllNodes 目标由全部节点探测，不能单独增减某个节点。
+var ErrAllNodes = errors.New("target applies to all nodes")
+
+// Bind 给「指定节点」的目标加上或去掉一个节点（双栈的配对目标一起改）。
 func (e *Engine) Bind(tid, sid string, on bool) ([]string, error) {
 	t := e.Target(tid)
 	if t == nil {
 		return nil, ErrNotFound
 	}
-	cur := e.Bindings(tid)
 	if t.Mode != "specific" {
-		cur = nil
+		return nil, ErrAllNodes
 	}
-	set := map[string]bool{}
-	for _, s := range cur {
-		set[s] = true
-	}
+	q := `DELETE FROM nq_bind WHERE target_id=? AND sid=?`
 	if on {
-		set[sid] = true
-	} else {
-		delete(set, sid)
+		q = `INSERT OR IGNORE INTO nq_bind(target_id,sid) VALUES(?,?)`
 	}
-	var ids []string
-	for s := range set {
-		ids = append(ids, s)
+	for _, x := range e.Targets() {
+		if x.ID != tid && x.DualParentID != tid {
+			continue
+		}
+		if _, err := e.db.Exec(q, x.ID, sid); err != nil {
+			return nil, err
+		}
 	}
-	t2 := *t
-	t2.Mode = "specific"
-	if ids == nil {
-		ids = []string{}
-	}
-	if err := e.SaveTarget(&t2, ids); err != nil {
-		return nil, err
-	}
-	return ids, nil
+	e.changed()
+	return append([]string{}, e.Bindings(tid)...), nil
 }
 
 // SetOrder 按给定 id 顺序重排。
@@ -443,6 +443,9 @@ func (e *Engine) GetKV(k string, dst any) bool {
 func (e *Engine) SetKV(k string, v any) error {
 	b, _ := json.Marshal(v)
 	_, err := e.db.Exec(`INSERT INTO nq_kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, string(b))
+	if err == nil && k == "sched.config" {
+		e.interval.Store(0) // 下次用到时重新读
+	}
 	if err == nil && e.OnChange != nil && strings.HasPrefix(k, "sched.") {
 		go e.OnChange()
 	}
@@ -460,8 +463,20 @@ type Schedule struct {
 func (e *Engine) Schedule() Schedule {
 	s := Schedule{IntervalSec: 60, ProbeCount: 8, ProbeTimeoutSec: 5, ProbeIntervalMs: 200}
 	e.GetKV("sched.config", &s)
+	e.interval.Store(int64(s.IntervalSec))
 	return s
 }
+
+// Interval 当前的探测间隔（秒）。
+func (e *Engine) Interval() int64 {
+	if v := e.interval.Load(); v > 0 {
+		return v
+	}
+	return int64(max(1, e.Schedule().IntervalSec))
+}
+
+// FreshSec 多久以内的结果算「最近的」：探测间隔调大后也要跟着放宽，不然每轮之间都会显示成过期。
+func (e *Engine) FreshSec() int64 { return max(180, 2*e.Interval()+30) }
 
 // Concurrency 并发保护。
 type Concurrency struct {

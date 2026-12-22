@@ -131,7 +131,11 @@ func (s *Server) dbSwitchRoutes(a func(string, http.HandlerFunc)) {
 				legacyFail(w, 400, "PG_TEST_FAILED", "连接测试失败："+err.Error())
 				return
 			}
-			legacyOK(w, map[string]any{"message": "连接测试通过（PostgreSQL " + v + "），连接信息未保存"})
+			msg := "连接测试通过（PostgreSQL " + v + "），连接信息未保存"
+			if why, err := store.PGTargetProblem(p); err == nil && why != "" {
+				msg = "能连上（PostgreSQL " + v + "），但" + why
+			}
+			legacyOK(w, map[string]any{"message": msg})
 			return
 		}
 		if swGet().Running {
@@ -190,6 +194,15 @@ func (s *Server) dbSwitchRoutes(a func(string, http.HandlerFunc)) {
 			}
 			if _, err := store.TestPG(p); err != nil {
 				legacyFail(w, 400, "PG_TEST_FAILED", "PostgreSQL 连不上："+err.Error())
+				return
+			}
+			why, err := store.PGTargetProblem(p)
+			if err != nil {
+				legacyFail(w, 400, "PG_TEST_FAILED", "PostgreSQL 检查失败："+err.Error())
+				return
+			}
+			if why != "" {
+				legacyFail(w, 409, "PG_NOT_EMPTY", why+"再切换")
 				return
 			}
 		}

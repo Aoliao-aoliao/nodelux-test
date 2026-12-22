@@ -159,7 +159,7 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request, remember b
 		return err
 	}
 	s.loginSucceeded(clientIP(r))
-	c := &http.Cookie{Name: sessionCookie, Value: sess.ID, Path: "/", HttpOnly: true, Secure: isHTTPS(r), SameSite: http.SameSiteLaxMode}
+	c := &http.Cookie{Name: sessionCookie, Value: sess.ID, Path: "/", HttpOnly: true, Secure: cookieSecure(r), SameSite: http.SameSiteLaxMode}
 	if remember {
 		c.MaxAge = int(ttl.Seconds())
 	}
@@ -168,7 +168,7 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request, remember b
 }
 
 func clearSessionCookie(w http.ResponseWriter, r *http.Request) {
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: isHTTPS(r), SameSite: http.SameSiteLaxMode})
+	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: cookieSecure(r), SameSite: http.SameSiteLaxMode})
 }
 
 // ---------- 登录失败限速（按 IP，10 分钟内最多 10 次） ----------
@@ -499,7 +499,7 @@ func (s *Server) handleVerify2FA(w http.ResponseWriter, r *http.Request) {
 	p := s.tfPending[req.TempToken]
 	if p != nil {
 		p.tries++
-		if p.tries > 5 || time.Now().After(p.expires) {
+		if p.tries > 5 || time.Now().After(p.expires) || p.tgState == "denied" { // 在 Telegram 里点了「不是我」的，验证码也不能再用
 			delete(s.tfPending, req.TempToken)
 			p = nil
 		}
@@ -517,13 +517,10 @@ func (s *Server) handleVerify2FA(w http.ResponseWriter, r *http.Request) {
 	code := strings.TrimSpace(req.Code)
 	valid := false
 	if req.Backup {
-		code = strings.ToUpper(strings.ReplaceAll(code, "-", ""))
-		for i, h := range a.BackupCodes {
-			if checkPassword(code, h) {
-				a.BackupCodes = append(a.BackupCodes[:i], a.BackupCodes[i+1:]...)
-				_ = s.saveAdminAuth(a)
-				valid = true
-				break
+		if valid = useBackupCode(a, code); valid {
+			if err := s.saveAdminAuth(a); err != nil { // 没存成就不算用过，不能放行
+				legacyFail(w, 500, "INTERNAL", "保存失败，请重试")
+				return
 			}
 		}
 	} else {
@@ -552,6 +549,21 @@ func (s *Server) handleVerify2FA(w http.ResponseWriter, r *http.Request) {
 		s.rememberBrowser(w, r) // 仅新设备策略下，30 天内这个浏览器免两步验证
 	}
 	legacyOK(w, map[string]any{"accessToken": "cookie", "forceChangePassword": p.forceChange})
+}
+
+// useBackupCode 核对备用码，对的话从列表里去掉（调用方保存）。
+func useBackupCode(a *AdminAuth, code string) bool {
+	code = strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(code), "-", ""))
+	if code == "" {
+		return false
+	}
+	for i, h := range a.BackupCodes {
+		if checkPassword(code, h) {
+			a.BackupCodes = append(a.BackupCodes[:i], a.BackupCodes[i+1:]...)
+			return true
+		}
+	}
+	return false
 }
 
 // GET /status — 登录页用来确认 Cookie 已生效。

@@ -11,6 +11,7 @@
 #   --install-dir=目录              安装目录，默认 /opt/nodelux（放 docker-compose.yml 和 data）
 #   --ip                            允许用 http://服务器IP:端口 直接访问（默认只允许本机，用域名反向代理到 127.0.0.1:端口）
 #   --enable-watchtower             自动更新：每天检查一次新版本，有就自动升级
+#   --keep-version                  配合 --update：只改设置，不换版本
 #   --update / --uninstall [--purge-data] [--yes]
 #   --native                        不用 Docker，改用直装版（systemd 管理）
 # 缺少 Docker 或 Compose 时自动安装。装好后用 nlx 命令管理：nlx status / nlx logs / nlx ip on / nlx update …
@@ -19,7 +20,8 @@ set -euo pipefail
 SITE="__SITE__"
 REPO=nodelux/nodelux
 NAME=nodelux
-TAG=stable
+ARG_TAG=""
+KEEP=0
 PORT=5555
 DIR=/opt/nodelux
 MODE=install
@@ -43,7 +45,8 @@ for a in "$@"; do
 done
 for a in "$@"; do
   case "$a" in
-    --image-tag=*)   TAG="${a#*=}" ;;
+    --image-tag=*)   ARG_TAG="${a#*=}" ;;
+    --keep-version)  KEEP=1 ;;
     --port=*)        PORT="${a#*=}" ;;
     --install-dir=*) DIR="${a#*=}" ;;
     --license-key=*) ;;  # 已全部免费，不再需要许可证；兼容老命令
@@ -68,7 +71,7 @@ case "$PORT" in ''|*[!0-9]*) die "端口要是数字" ;; esac
 case "$DIR" in /*) ;; *) die "安装目录要是 / 开头的绝对路径" ;; esac
 DIR="${DIR%/}"
 case "$DIR" in ""|/bin|/boot|/dev|/etc|/home|/lib|/proc|/root|/sbin|/sys|/usr|/var|/opt|/tmp) die "不能装到系统目录 ${DIR:-/}" ;; esac
-case "$TAG" in stable|dev|[0-9]*) ;; *) die "镜像版本只能是 stable、dev 或具体版本号" ;; esac
+case "$ARG_TAG" in ""|stable|dev|[0-9]*) ;; *) die "镜像版本只能是 stable、dev 或具体版本号" ;; esac
 
 COMPOSE_FILE="$DIR/docker-compose.yml"
 CONF="$DIR/.nodelux.env"
@@ -138,14 +141,16 @@ elif [ "$MODE" = update ]; then
 fi
 
 # 沿用上次的设置（命令行没写的项）
+CHANNEL=stable   # 跟随哪个通道：stable / dev
+PIN=""           # 用 --image-tag=版本号 固定的版本，自动更新不动它
 if [ -f "$CONF" ]; then
   # shellcheck disable=SC1090
   . "$CONF"
   PORT="${ARG_PORT:-${SAVED_PORT:-$PORT}}"
+  case "${SAVED_TAG:-}" in stable|dev) CHANNEL="$SAVED_TAG" ;; esac   # 旧脚本会把版本号写进来，面板就一直停在那个版本；不认
+  PIN="${SAVED_PIN:-}"
 fi
-for a in "$@"; do case "$a" in --port=*) PORT="${a#*=}" ;; --image-tag=*) SAVED_TAG="" ;; esac; done
-[ -n "${SAVED_TAG:-}" ] && TAG="$SAVED_TAG"
-for a in "$@"; do case "$a" in --image-tag=*) TAG="${a#*=}" ;; esac; done
+for a in "$@"; do case "$a" in --port=*) PORT="${a#*=}" ;; esac; done
 [ -z "$IPACCESS" ] && IPACCESS="${SAVED_IP:-0}"
 [ -z "$WATCHTOWER" ] && WATCHTOWER="${SAVED_WATCHTOWER:-0}"
 
@@ -172,14 +177,24 @@ if ! docker info >/dev/null 2>&1; then
 fi
 
 # ---------- 镜像 ----------
-VER="$TAG"
-case "$TAG" in stable|dev)
-  VER="$(curl -fsSL "$SITE/releases/manifest.json" | tr -d ' \n' | sed -n "s/.*\"$TAG\":\"\([^\"]*\)\".*/\1/p")"
-  [ -n "$VER" ] || die "获取最新版本号失败，稍后再试"
-esac
-case "$VER" in *[!0-9A-Za-z.-]*) die "版本号异常：$VER" ;; esac
 CUR="$( [ -f "$COMPOSE_FILE" ] && sed -n "s#^ *image: $REPO:\(.*\)#\1#p" "$COMPOSE_FILE" | head -1 || true)"
-if [ "$AUTO" = 1 ] && [ "$CUR" = "$VER" ]; then info "已是最新版本 $VER"; exit 0; fi
+if [ -n "$CUR" ] && { [ "$KEEP" = 1 ] || [ "$ARG_TAG" = "$CUR" ]; }; then
+  VER="$CUR"                      # 只改设置（nlx ip、nlx auto-update），版本不动，也不固定
+elif [ -n "$ARG_TAG" ] && [ "$ARG_TAG" != stable ] && [ "$ARG_TAG" != dev ]; then
+  VER="$ARG_TAG"; PIN="$ARG_TAG"  # 指定了版本号：停在这个版本，直到手动运行 nlx update
+elif [ "$AUTO" = 1 ] && [ -n "$PIN" ]; then
+  VER="$PIN"
+else
+  if [ -n "$ARG_TAG" ]; then CHANNEL="$ARG_TAG"; fi
+  PIN=""
+  VER="$(curl -fsSL "$SITE/releases/manifest.json" | tr -d ' \n' | sed -n "s/.*\"$CHANNEL\":\"\([^\"]*\)\".*/\1/p")"
+  [ -n "$VER" ] || die "获取最新版本号失败，稍后再试"
+fi
+case "$VER" in *[!0-9A-Za-z.-]*) die "版本号异常：$VER" ;; esac
+if [ "$AUTO" = 1 ] && [ "$CUR" = "$VER" ]; then
+  if [ -n "$PIN" ]; then info "已固定在版本 $VER，手动运行 nlx update 可以恢复跟随最新版"; else info "已是最新版本 $VER"; fi
+  exit 0
+fi
 if ! docker image inspect "$REPO:$VER" >/dev/null 2>&1; then
   FILE="nodelux-image-$VER-linux-$ARCH.tar.gz"
   TMP="$(mktemp -d)"
@@ -232,7 +247,8 @@ docker network inspect 1panel-network >/dev/null 2>&1 && NET=1
 cat > "$CONF" <<EOF
 SAVED_PORT=$PORT
 SAVED_IP=$IPACCESS
-SAVED_TAG=$TAG
+SAVED_TAG=$CHANNEL
+SAVED_PIN=$PIN
 SAVED_WATCHTOWER=$WATCHTOWER
 EOF
 
@@ -262,14 +278,14 @@ case "${1:-help}" in
   reset-admin) dc exec -T nodelux /app/entrypoint.sh reset-admin ;;
   version) sed -n 's#^ *image: .*:\(.*\)#\1#p' "$DIR/docker-compose.yml" | head -1 ;;
   ip)      case "${2:-}" in
-             on)  curl -fsSL "$SITE/install.sh" | bash -s -- --update --install-dir="$DIR" --ip --image-tag="$("$0" version)" ;;
-             off) curl -fsSL "$SITE/install.sh" | bash -s -- --update --install-dir="$DIR" --no-ip --image-tag="$("$0" version)" ;;
+             on)  curl -fsSL "$SITE/install.sh" | bash -s -- --update --install-dir="$DIR" --ip --keep-version ;;
+             off) curl -fsSL "$SITE/install.sh" | bash -s -- --update --install-dir="$DIR" --no-ip --keep-version ;;
              *)   [ "$(conf SAVED_IP)" = 1 ] && echo "IP 访问：已允许（端口 $(port)）" || echo "IP 访问：只允许本机（$ME ip on 打开）" ;;
            esac ;;
   update)  shift; curl -fsSL "$SITE/install.sh" | bash -s -- --update --install-dir="$DIR" "$@" ;;
   auto-update) case "${2:-}" in
-             on)  curl -fsSL "$SITE/install.sh" | bash -s -- --update --install-dir="$DIR" --enable-watchtower --image-tag="$("$0" version)" ;;
-             off) curl -fsSL "$SITE/install.sh" | bash -s -- --update --install-dir="$DIR" --disable-watchtower --image-tag="$("$0" version)" ;;
+             on)  curl -fsSL "$SITE/install.sh" | bash -s -- --update --install-dir="$DIR" --enable-watchtower --keep-version ;;
+             off) curl -fsSL "$SITE/install.sh" | bash -s -- --update --install-dir="$DIR" --disable-watchtower --keep-version ;;
              *)   systemctl is-active -q nodelux-update.timer 2>/dev/null && echo "自动更新：已开启" || echo "自动更新：关闭" ;;
            esac ;;
   uninstall) shift; curl -fsSL "$SITE/install.sh" | bash -s -- --uninstall --install-dir="$DIR" "$@" ;;
@@ -282,7 +298,7 @@ case "${1:-help}" in
   reset-password      救援：重置密码 / 恢复 /login / 关闭 2FA / 查看状态
   reset-admin         清空管理员密码和 2FA，回到首次登录（用 $ME login 取登录码）
   ip [on|off]         允许 / 禁止用 IP:端口 直接访问
-  update [--image-tag=版本]   升级
+  update [--image-tag=版本]   升级到最新版；写了版本号就换成那个版本，自动更新也不再动它
   auto-update [on|off]        自动更新
   version             当前版本
   uninstall [--purge-data]    卸载（默认保留数据）
@@ -348,7 +364,7 @@ rm -f "$COMPOSE_FILE.prev" "$CONF.prev"
 { docker images "$REPO" --format '{{.Tag}}' 2>/dev/null | grep -vx "$VER" | while read -r t; do docker rmi "$REPO:$t" >/dev/null 2>&1 || true; done; } || true
 
 if [ "$MODE" = update ]; then
-  green "已升级到 $VER，数据保留。"
+  if [ "$CUR" = "$VER" ]; then green "设置已生效，版本 $VER，数据保留。"; else green "已升级到 $VER，数据保留。"; fi
   exit 0
 fi
 green "安装完成（$VER）"
@@ -359,7 +375,7 @@ else
   info "面板只允许本机访问 127.0.0.1:$PORT，请用 Nginx / Caddy 等反向代理绑定域名；想直接用 IP 访问，运行 $DSN ip on。"
 fi
 info ""
-dc exec -T "$NAME" /app/entrypoint.sh login || true
+dc exec -T "$NAME" /app/entrypoint.sh login < /dev/null || true   # 不加 /dev/null 会吃掉 curl | bash 里后面的脚本
 info ""
 info "常用命令：$DSN status、$DSN logs、$DSN login（重新生成登录码）、$DSN update、$DSN ip on"
 [ "$WATCHTOWER" = 1 ] && info "已开启自动更新：每天检查一次新版本。"

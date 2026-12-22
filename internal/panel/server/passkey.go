@@ -653,6 +653,7 @@ func (s *Server) passkeyRoutes(m *http.ServeMux, a func(string, http.HandlerFunc
 			return
 		}
 		s.audit(r, "passkey_added", map[string]any{"rpId": p.Creds[len(p.Creds)-1].RPID})
+		s.securityEvent("twoFactorChange", "已添加通行密钥", "后台新增了一个可用来登录的通行密钥（来源 IP "+clientIP(r)+"），不是你操作的请立即删除并修改密码")
 		okMsg(w, "已添加通行密钥", map[string]any{"passkeys": passkeyView(p), "max": passkeyMax})
 	})
 	a("PATCH /api/admin/v1/auth/passkeys/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -694,6 +695,7 @@ func (s *Server) passkeyRoutes(m *http.ServeMux, a func(string, http.HandlerFunc
 		p.Creds = keep
 		_ = s.savePasskeys(p)
 		s.audit(r, "passkey_deleted", nil)
+		s.securityEvent("twoFactorChange", "已删除通行密钥", "后台删除了一个通行密钥（来源 IP "+clientIP(r)+"）")
 		okMsg(w, "已删除", map[string]any{"passkeys": passkeyView(p), "max": passkeyMax})
 	})
 

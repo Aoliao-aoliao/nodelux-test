@@ -1,8 +1,10 @@
 package server
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -95,6 +97,8 @@ func (s *Server) ensureBuiltinRules() {
 			map[string]any{"events": map[string]any{"inboundMessage": true}, "params": map[string]any{}}, map[string]any{}, defActions(), true),
 		newRule("心跳超时", "builtin", "inbound-heartbeat:builtin", all, b("inbound-heartbeat"),
 			map[string]any{"events": map[string]any{"heartbeatMissed": true}, "params": map[string]any{}}, map[string]any{}, defActions(), true),
+		newRule("线路变更", "builtin", "route-policy:builtin", all, b("route-policy"),
+			map[string]any{"events": map[string]any{"routeChange": true}, "params": map[string]any{}}, map[string]any{}, defActions(), true),
 		newRule("系统提醒", "builtin", "system-notice:builtin", all, b("system-notice"),
 			map[string]any{"events": map[string]any{"storageCapacity": true, "storageGrowth": true, "hostAddressChange": true, "pluginStatus": true},
 				"params": map[string]any{"warningThresholdMb": 500, "growthWarningMbPerDay": 50}}, map[string]any{}, defActions(), true),
@@ -135,10 +139,17 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 		if lim <= 0 || lim > 500 {
 			lim = 200
 		}
+		firing, _ := s.firingCounts()
+		servers, _ := s.store.Servers()
 		out := []any{}
 		for i, x := range list {
 			if i >= off && len(out) < lim {
-				out = append(out, ruleView(x))
+				v := ruleView(x)
+				v["runtime"] = map[string]any{"firing": firing[fmt.Sprint(x["id"])]}
+				if l := s.monitorLink(x, servers); l != nil {
+					v["monitorLink"] = l
+				}
+				out = append(out, v)
 			}
 		}
 		okMsg(w, "获取规则列表成功", out)
@@ -182,9 +193,14 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 			fail(w, 400, "BAD_REQUEST", "请求格式错误")
 			return
 		}
+		before := ruleCore(rule)
 		for k, dst := range map[string]string{"scope": "scope_json", "signal": "signal_json", "condition": "condition_json", "suppression": "suppression_json", "actions": "actions_json"} {
 			if v, ok := req[k].(map[string]any); ok {
-				merged := joinMap(mm(rule[dst]), v)
+				old := mm(rule[dst])
+				if k == "scope" { // 范围整体换掉，不然改之前选的分组、服务器还会留着
+					old = map[string]any{}
+				}
+				merged := joinMap(old, v)
 				for kk, vv := range v { // 前端用 null 表示删除该项
 					if vv == nil {
 						delete(merged, kk)
@@ -211,7 +227,9 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 			fail(w, 500, "INTERNAL", "保存规则失败")
 			return
 		}
-		s.resetRuleState(fmt.Sprint(rule["id"]))
+		if ruleCore(rule) != before { // 只改名字、渠道时不重来，免得正在告警的又通知一遍
+			s.resetRuleState(fmt.Sprint(rule["id"]))
+		}
 		okMsg(w, "规则已保存", ruleView(rule))
 	})
 	a("DELETE "+base+"/alert-rules/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -254,12 +272,29 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 			fail(w, 404, "NOT_FOUND", "规则不存在")
 			return
 		}
-		id := s.emit(rule, nEvent{TargetKey: "test", Phase: "notice", Category: "other", Title: "测试通知：" + fmt.Sprint(rule["name"]),
-			Body: "这是规则「" + fmt.Sprint(rule["name"]) + "」的测试消息", Type: "test", Test: true})
+		var req struct {
+			SID   string `json:"sid"`
+			Stage string `json:"stage"`
+		}
+		_ = readJSON(r, &req)
+		id := s.emit(rule, s.testEvent(rule, req.SID, req.Stage))
+		if why := s.testSkipped(id); why != "" {
+			fail(w, 409, "NOT_SENT", "没有发出去："+why)
+			return
+		}
 		okMsg(w, "测试通知已发送", map[string]any{"eventId": id})
 	})
 	a("POST "+base+"/alert-rules/{id}/actions/preview", func(w http.ResponseWriter, r *http.Request) {
-		okMsg(w, "", map[string]any{"targets": s.runtimeTargets(r.PathValue("id"))})
+		rule := s.findRule(r.PathValue("id"))
+		if rule == nil {
+			fail(w, 404, "NOT_FOUND", "规则不存在")
+			return
+		}
+		var req struct {
+			SID string `json:"sid"`
+		}
+		_ = readJSON(r, &req)
+		okMsg(w, "", s.previewRule(rule, req.SID, time.Now()))
 	})
 	a("GET "+base+"/alert-rules/{id}/runtime-targets", func(w http.ResponseWriter, r *http.Request) {
 		okMsg(w, "", s.runtimeTargets(r.PathValue("id")))
@@ -291,7 +326,14 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 			fail(w, 400, "INVALID_TIME", "免打扰时间格式需为 HH:MM")
 			return
 		}
-		_ = s.store.SetSetting(keyPolicy, p)
+		if d := p.DoNotDisturb; d.Enabled && d.Start == d.End {
+			fail(w, 400, "INVALID_TIME", "免打扰的开始和结束时间不能相同")
+			return
+		}
+		if err := s.store.SetSetting(keyPolicy, p); err != nil {
+			fail(w, 500, "INTERNAL", "保存失败")
+			return
+		}
 		okMsg(w, "通知设置已保存", p)
 	})
 
@@ -338,13 +380,24 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 			c.Token = ""
 		}
 		ids := []string{}
-		for _, id := range req.ChatIDs {
-			if id = strings.TrimSpace(id); id != "" && !slices.Contains(ids, id) && len(ids) < 20 {
+		for _, id := range splitItems(req.ChatIDs) {
+			if !chatIDForm.MatchString(id) {
+				fail(w, 400, "INVALID_CHAT_ID", "Chat ID 应为数字（群以 - 开头）或 @频道名："+id)
+				return
+			}
+			if !slices.Contains(ids, id) {
 				ids = append(ids, id)
 			}
 		}
+		if len(ids) > 20 {
+			fail(w, 400, "TOO_MANY", "最多填 20 个 Chat ID")
+			return
+		}
 		c.Enabled, c.ChatIDs, c.Webhook, c.BaseAPIURL = req.Enabled, ids, req.Webhook, base
-		_ = s.store.SetSetting(keyTG, c)
+		if err := s.store.SetSetting(keyTG, c); err != nil {
+			fail(w, 500, "INTERNAL", "保存失败")
+			return
+		}
 		ok(w, map[string]any{"enabled": c.Enabled, "hasToken": c.Token != "", "chatIds": ids, "webhook": c.Webhook, "baseApiUrl": c.BaseAPIURL})
 	})
 	a("POST "+base+"/telegram/actions/test", func(w http.ResponseWriter, r *http.Request) {
@@ -390,10 +443,15 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 			return
 		}
 		old := s.emailConf()
-		if req.AuthPass == "" && req.AuthUser == old.AuthUser {
-			req.AuthPass = old.AuthPass // 留空表示不修改密码
-		}
 		req.Host = strings.TrimSpace(req.Host)
+		if req.AuthPass == "" && req.AuthUser != "" && req.AuthUser == old.AuthUser && old.AuthPass != "" { // 留空表示不修改密码
+			if req.Host != "" && !strings.EqualFold(req.Host, old.Host) {
+				fail(w, 400, "PASSWORD_REQUIRED", "更换 SMTP 服务器后，请重新填写密码")
+				return
+			}
+			req.AuthPass = old.AuthPass
+		}
+		req.DefaultTo, req.DefaultCC, req.DefaultBCC = splitItems(req.DefaultTo), splitItems(req.DefaultCC), splitItems(req.DefaultBCC)
 		if strings.ContainsAny(req.Host, "/ \r\n") {
 			fail(w, 400, "INVALID_HOST", "SMTP 服务器地址无效")
 			return
@@ -421,7 +479,10 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 		if req.RatePerMin <= 0 {
 			req.RatePerMin = 60
 		}
-		_ = s.store.SetSetting(keyEmail, req)
+		if err := s.store.SetSetting(keyEmail, req); err != nil {
+			fail(w, 500, "INTERNAL", "保存失败")
+			return
+		}
 		ok(w, emailView(req))
 	})
 	a("POST "+base+"/email/test", func(w http.ResponseWriter, r *http.Request) {
@@ -479,7 +540,10 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 			req.ID, req.CreatedAt, req.UpdatedAt = newUUID(), now, now
 			list = append(list, req)
 		}
-		_ = s.store.SetSetting(keyWebhooks, list)
+		if err := s.store.SetSetting(keyWebhooks, list); err != nil {
+			fail(w, 500, "INTERNAL", "保存失败")
+			return
+		}
 		s.audit(r, "notification_webhook_config_upserted", map[string]any{"name": req.Name})
 		okMsg(w, "Webhook 已保存", req)
 	})
@@ -684,6 +748,9 @@ func checkWebhook(h *webhookConfig) string {
 	if h.Timeout < 1000 || h.Timeout > 120000 {
 		h.Timeout = 10000
 	}
+	if h.RetryCount < 0 || h.RetryCount > 10 {
+		return "重试次数范围 1–10"
+	}
 	if len(h.BodyTemplate) > 20000 {
 		return "消息体模板过长"
 	}
@@ -739,9 +806,41 @@ func (s *Server) resetRuleState(id string) {
 	for k := range n.state {
 		if strings.HasPrefix(k, id+"|") {
 			delete(n.state, k)
+			n.dirty = true
 		}
 	}
 	n.mu.Unlock()
+}
+
+// alertObject 告警状态的键对应的对象：节点、「节点 → 目标」或服务的名称。
+func (s *Server) alertObject(key string) (sid, name string) {
+	node := func(id string) string {
+		if v, err := s.store.Server(id); err == nil {
+			return v.Name
+		}
+		return id
+	}
+	target := func(id string) string {
+		if s.nq != nil {
+			if t := s.nq.Target(id); t != nil {
+				return t.Name
+			}
+		}
+		return id
+	}
+	kind, rest, _ := strings.Cut(key, ":")
+	switch kind {
+	case "monitor":
+		tid, sid, _ := strings.Cut(rest, ":")
+		return sid, node(sid) + " → " + target(tid)
+	case "target":
+		return "", target(rest)
+	}
+	sid, disk, _ := strings.Cut(strings.TrimPrefix(key, "sid:"), ":disk:")
+	if disk != "" {
+		return sid, node(sid) + "（" + disk + "）"
+	}
+	return sid, node(sid)
 }
 
 // runtimeTargets 规则当前仍在告警的节点。
@@ -764,20 +863,34 @@ func (s *Server) runtimeTargets(ruleID string) []any {
 	metric := fmt.Sprint(mm(rule["signal_json"])["metric"])
 	out := []any{}
 	for _, x := range list {
-		sid, disk, _ := strings.Cut(strings.TrimPrefix(x.key, "sid:"), ":disk:")
-		name := sid
-		if v, err := s.store.Server(sid); err == nil {
-			name = v.Name
-		}
-		if disk != "" {
-			name += "（" + disk + "）"
-		}
-		lbl := metricLabel[metric]
-		if lbl == "" {
-			lbl = "当前值"
-		}
+		sid, name := s.alertObject(x.key)
 		out = append(out, map[string]any{"sid": sid, "name": name, "targetKey": x.key, "since": x.st.FiredAt,
-			"indicators": []any{map[string]any{"label": lbl, "currentValue": x.st.Value, "unit": strings.TrimSpace(metricUnit[metric]), "threshold": x.st.Level}}})
+			"indicators": []any{alertIndicator(rule, metric, x.key, x.st)}})
 	}
 	return out
+}
+
+// alertIndicator 「正在告警」弹窗里的当前值。
+func alertIndicator(rule map[string]any, metric, key string, st alertState) map[string]any {
+	since := func(t int64) string { return fmtDur(max(0, time.Now().Unix()-t)) }
+	switch {
+	case strings.HasPrefix(key, "monitor:"):
+		if st.Value < 0 {
+			return map[string]any{"label": "延迟", "text": "无响应"}
+		}
+		return map[string]any{"label": "延迟", "text": fmtNum(math.Round(st.Value)) + "ms"}
+	case strings.HasPrefix(key, "target:"):
+		return map[string]any{"label": "已连续失败", "text": since(st.FiredAt)}
+	case builtinKey(rule) == "node-status":
+		return map[string]any{"label": "已离线", "text": since(cmp.Or(st.Since, st.FiredAt))}
+	case metric == "combo":
+		return map[string]any{"label": "组合条件", "text": "已持续 " + since(st.FiredAt)}
+	case rule["type"] == "traffic-threshold":
+		return map[string]any{"label": "已用流量", "currentValue": math.Round(st.Value*10) / 10, "unit": "%", "threshold": st.Level}
+	}
+	lbl := metricLabel[metric]
+	if lbl == "" {
+		lbl = "当前值"
+	}
+	return map[string]any{"label": lbl, "currentValue": math.Round(st.Value*10) / 10, "unit": strings.TrimSpace(metricUnit[metric]), "threshold": st.Level}
 }

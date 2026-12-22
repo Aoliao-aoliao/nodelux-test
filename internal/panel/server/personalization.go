@@ -22,7 +22,8 @@ import (
 var (
 	persMu        sync.Mutex
 	persCache     map[string]any
-	hideGuestTags atomic.Bool // 个性化里关闭了"访客查看服务器标签"
+	persVer       atomic.Int64 // 每次保存加一
+	hideGuestTags atomic.Bool  // 个性化里关闭了"访客查看服务器标签"
 )
 
 func cloneJSON(v any) any {
@@ -173,9 +174,13 @@ func (s *Server) savePers(patch map[string]any, reset bool) (map[string]any, str
 	if saved == nil {
 		saved = map[string]any{}
 	}
-	if reset {
-		for k := range patch {
-			delete(saved, k)
+	if reset { // 只给了一部分子项的（导航、自定义 CSS），就只恢复这几项，别的保持不变
+		for k, v := range patch {
+			if partOf(v, def[k]) {
+				deepMerge(saved, map[string]any{k: v})
+			} else {
+				delete(saved, k)
+			}
 		}
 	} else {
 		deepMerge(saved, patch)
@@ -186,8 +191,24 @@ func (s *Server) savePers(patch map[string]any, reset bool) (map[string]any, str
 	cur := def
 	deepMerge(cur, saved)
 	persCache = cur
+	persVer.Add(1)
 	hideGuestTags.Store(!visibleIn(cur, "tagVisibility"))
 	return cur, ""
+}
+
+// partOf v 是不是只包含 whole 的一部分子项。
+func partOf(v, whole any) bool {
+	a, okA := v.(map[string]any)
+	b, okB := whole.(map[string]any)
+	if !okA || !okB {
+		return false
+	}
+	for k := range b {
+		if _, has := a[k]; !has {
+			return true
+		}
+	}
+	return false
 }
 
 // persScript 前台模板里的外观数据块（json.Marshal 会转义 < > &，可安全放进 <script>）。
@@ -607,23 +628,16 @@ func (s *Server) applyBootStat(b, site map[string]any, admin bool) {
 			}
 		}
 	}
-	items, _ := node["items"].(map[string]any)
-	mode := func(id string) string {
-		if m, _ := items[id].(string); m != "" {
-			return m
-		}
-		if id == "mtr-monitor" {
-			return "admin"
-		}
-		return "all"
-	}
-	visible := []string{"status"}
+	visible, allowed := []string{"status"}, []string{"status"}
 	allowedInfo := map[string]any{}
 	for _, id := range order {
-		m := mode(id)
+		m := nodeTabMode(p, id)
 		allowedInfo[id] = m == "all"
 		if m == "all" || (admin && m == "admin") {
 			visible = append(visible, id)
+		}
+		if m != "admin" || admin { // 隐藏入口的：标签栏不显示，直接打开链接还能看
+			allowed = append(allowed, id)
 		}
 	}
 	tools := []string{}
@@ -646,7 +660,7 @@ func (s *Server) applyBootStat(b, site map[string]any, admin bool) {
 	}
 	sub(site, "navigation")["nodeInfoAllowed"] = allowedInfo
 	b["stat"] = map[string]any{"websshEnabled": admin && slices.Contains(tools, "terminal"),
-		"tabs": map[string]any{"visible": visible, "allowed": visible, "tools": tools}, "guestDetailEnabled": visibleIn(p, "nodeDetail")}
+		"tabs": map[string]any{"visible": visible, "allowed": allowed, "tools": tools}, "guestDetailEnabled": visibleIn(p, "nodeDetail")}
 }
 
 // applyBootNav 前台顶部导航：按后台「前台导航」的顺序、可见范围、自定义链接和滚动方式生成。

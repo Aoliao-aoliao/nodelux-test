@@ -84,7 +84,7 @@ func nodeView(v *store.Server, live *hub.Live, groups map[string]string, tr metr
 		used := applyCalibration(v, dirUsed(v, tr), ps)
 		ts["direction"] = v.TrafficDirection()
 		ts["used"], ts["used_in"], ts["used_out"], ts["monthlyUsed"] = used, in, out, used
-		ts["today_used"] = tr.TodayIn + tr.TodayOut
+		ts["today_used"] = dirUsed(v, metrics.Traffic{In: tr.TodayIn, Out: tr.TodayOut})
 		ts["status"], ts["readState"] = "normal", "ok"
 		ts["precision"] = map[string]any{"basis": "accepted_ledger", "state": "ready", "time_zone": "Etc/GMT-8", "mode": win.Kind, "requested_reset_minute": win.Minute,
 			"requested_reset_day": v.TrafficReset, "boundary_quality": "bounded", "message": "按主控接收时刻对齐，边界采样存在误差"}
@@ -103,7 +103,7 @@ func nodeView(v *store.Server, live *hub.Live, groups map[string]string, tr metr
 	var days any
 	expire := ""
 	if v.ExpireTime > 0 {
-		d := int(math.Ceil(float64(v.ExpireTime-now.Unix()) / 86400))
+		d := daysLeft(expireSec(v), now.Unix())
 		days = d
 		if d >= 0 {
 			expire = fmt.Sprintf("%d 天", d)
@@ -169,6 +169,16 @@ func (s *Server) buildFrame(admin, ws bool) map[string]any {
 		f["type"] = "stats"
 	}
 	return f
+}
+
+// liveNode 单台节点，格式和 buildFrame 里的一样。
+func (s *Server) liveNode(v *store.Server, admin bool) map[string]any {
+	var lp *hub.Live
+	if l, okL := s.hub.Snapshot()[v.SID]; okL {
+		lp = &l
+	}
+	now := time.Now()
+	return decorate(redact(nodeView(v, lp, s.groupNames(), s.trafficCached(v, now), now), admin), v, s.merchantMap(), admin)
 }
 
 func (s *Server) apiAllNodeStatus(w http.ResponseWriter, r *http.Request) {
@@ -376,12 +386,11 @@ func (s *Server) wsStatsNode(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	push := func() error {
-		f := s.buildFrame(admin, true)
-		data, _ := f["data"].(map[string]any)
-		node, has := data[sid]
-		if !has {
+		v, okV := s.statVisible(r, sid)
+		if !okV {
 			return nil // 节点刚被隐藏：先不推，连接保留
 		}
+		node := s.liveNode(v, admin)
 		raw, _ := json.Marshal(map[string]any{"type": "stats", "timestamp": time.Now().Unix(), "pushIntervalMs": s.pushMs,
 			"data": map[string]any{sid: node}, "node_id": sid})
 		wctx, wc := context.WithTimeout(ctx, 10*time.Second)
@@ -464,7 +473,7 @@ func (s *Server) wsRelease(ip string) {
 func (s *Server) trafficAll(servers []*store.Server, now time.Time) map[string]metrics.Traffic {
 	s.trafMu.Lock()
 	defer s.trafMu.Unlock()
-	if s.trafCache != nil && now.Sub(s.trafAt) < 5*time.Second && len(s.trafCache) >= 0 {
+	if s.trafCache != nil && now.Sub(s.trafAt) < 5*time.Second {
 		return s.trafCache
 	}
 	starts := make(map[string]time.Time, len(servers))
@@ -473,6 +482,18 @@ func (s *Server) trafficAll(servers []*store.Server, now time.Time) map[string]m
 	}
 	s.trafCache, s.trafAt = s.metrics.UsageAll(starts), now
 	return s.trafCache
+}
+
+// trafficCached 首页刚算过就直接用（5 秒内），详情页开着时不用每次再查库。
+func (s *Server) trafficCached(v *store.Server, now time.Time) metrics.Traffic {
+	s.trafMu.Lock()
+	t, okT := s.trafCache[v.SID]
+	fresh := now.Sub(s.trafAt) < 5*time.Second
+	s.trafMu.Unlock()
+	if okT && fresh {
+		return t
+	}
+	return s.trafficOne(v, now)
 }
 
 func (s *Server) trafficOne(v *store.Server, now time.Time) metrics.Traffic {

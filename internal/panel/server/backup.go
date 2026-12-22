@@ -567,7 +567,7 @@ func (s *Server) backupRoutes(a func(string, http.HandlerFunc)) {
 			fail(w, 400, "INVALID_KEEP", "保留份数需为 1–1000")
 			return
 		}
-		del, freed, failed := s.pruneBackups(body.Keep, true, false)
+		del, freed, failed := s.pruneBackups(body.Keep, false, false) // 只清本机的，WebDAV 上的副本不动
 		s.audit(r, "database_backups_pruned", map[string]any{"keep": body.Keep, "deleted": len(del)})
 		ok(w, map[string]any{"deleted": del, "freedBytes": freed, "failed": failed})
 	})
@@ -587,6 +587,9 @@ func (s *Server) backupRoutes(a func(string, http.HandlerFunc)) {
 		ok(w, map[string]any{"backups": list, "limit": protectLimit, "spaceShort": false, "notice": nil})
 	})
 	a("GET /api/admin/db/export-preflight", func(w http.ResponseWriter, r *http.Request) {
+		if s.needReauth(w, r) { // 先在这里弹验证框；等浏览器跳到下载地址才发现没验证，就只能看到一段报错代码
+			return
+		}
 		ok(w, map[string]any{"passed": true, "items": []any{}})
 	})
 	a("POST /api/admin/db/export-preflight/handle", func(w http.ResponseWriter, r *http.Request) {

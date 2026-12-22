@@ -227,6 +227,7 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	srv.SetLogs(logStore)
 	go server.KeepRunning(ctx, log, "实时推送", srv.RunPusher)
 	go server.KeepRunning(ctx, log, "通知", srv.RunNotifier)
 	go server.KeepRunning(ctx, log, "被动节点", srv.RunPassive)    // 被动模式节点：面板去连探针
@@ -235,7 +236,6 @@ func main() {
 	go server.KeepRunning(ctx, log, "流媒体检测", srv.RunUnlockScheduler)
 	go server.KeepRunning(ctx, log, "路由监控", srv.RunMTRScheduler)
 	go server.KeepRunning(ctx, log, "插件", srv.RunPlugins) // 第三方插件：每个插件一个 Node 进程
-	srv.SetLogs(logStore)
 	go logStore.Run(ctx.Done())
 	go g.Run(ctx.Done())
 	go rec.Run(ctx.Done())

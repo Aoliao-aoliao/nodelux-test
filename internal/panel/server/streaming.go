@@ -1,6 +1,7 @@
 package server
 
 import (
+	"slices"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -90,7 +91,7 @@ func (s *Server) runUnlock(v *store.Server, source string) error {
 }
 
 var unlockStatuses = map[string]bool{"unlocked": true, "restricted": true, "blocked": true, "failed": true, "network_error": true,
-	"unknown": true, "ipv6_unsupported": true}
+	"unknown": true, "ipv6_unsupported": true, "banned": true}
 
 // cleanUnlock 整理探针报上来的结果（会公开显示）：只收认识的服务，每个一条，状态和文字都限定范围
 func cleanUnlock(in []protocol.UnlockService) []protocol.UnlockService {
@@ -206,11 +207,16 @@ func attemptView(t *taskRow) map[string]any {
 	return map[string]any{"id": t.ID, "status": st, "startedAt": t.StartedAt, "finishedAt": t.FinishedAt, "error": t.Error, "source": t.Source}
 }
 
-func (s *Server) unlockFamilies(sid string) []map[string]any {
+// unlockFamilies 每种协议的最近一次检测，加上之前的几次（history 含最新一次在内的份数）。
+func (s *Server) unlockFamilies(sid string, history int) []map[string]any {
 	out := []map[string]any{}
 	for _, f := range []string{"ipv4", "ipv6"} {
-		if rs := s.unlockReports(sid, f, 1); len(rs) > 0 {
-			out = append(out, map[string]any{"family": famLabel(f), "report": reportSummary(&rs[0])})
+		if rs := s.unlockReports(sid, f, history); len(rs) > 0 {
+			hist := []map[string]any{}
+			for i := range rs[1:] {
+				hist = append(hist, reportSummary(&rs[i+1]))
+			}
+			out = append(out, map[string]any{"family": famLabel(f), "report": reportSummary(&rs[0]), "history": hist})
 		}
 	}
 	return out
@@ -241,7 +247,7 @@ func (s *Server) unlockNodeView(v *store.Server, plans map[string]*unlockPlan, b
 	}
 	return map[string]any{"id": v.SID, "name": v.Name, "mode": modeName(v), "online": online, "nodeStatus": ns, "supported": sup,
 		"overLimitFrozen": false, "unsupportedReason": why, "excluded": black[v.SID], "plan": plan,
-		"lastAttempt": attemptView(s.latestTask(v.SID, "unlock")), "report": rep, "families": s.unlockFamilies(v.SID),
+		"lastAttempt": attemptView(s.latestTask(v.SID, "unlock")), "report": rep, "families": s.unlockFamilies(v.SID, 1),
 		"ipv6UpgradeRequired": false}
 }
 
@@ -255,6 +261,7 @@ func (s *Server) RunUnlockScheduler(ctx context.Context) {
 			return
 		case <-tk.C:
 		}
+		s.pruneTasks()
 		if !s.pluginEnabled("streaming-unlock") { // 插件停用：不再定时检测
 			continue
 		}
@@ -293,7 +300,6 @@ func (s *Server) RunUnlockScheduler(ctx context.Context) {
 				}
 			}
 		}
-		s.pruneTasks()
 	}
 }
 
@@ -333,6 +339,7 @@ func (s *Server) streamingRoutes(a func(string, http.HandlerFunc), m *http.Serve
 	})
 	type idsBody struct {
 		IDs     []string    `json:"ids"`
+		Remove  []string    `json:"remove"` // 编辑方案时取消勾选的节点：不再定时检测
 		Plan    *unlockPlan `json:"plan"`
 		Enabled *bool       `json:"enabled"`
 		Changes []struct {
@@ -366,6 +373,11 @@ func (s *Server) streamingRoutes(a func(string, http.HandlerFunc), m *http.Serve
 			}
 			plans[id] = &unlockPlan{Groups: g, Enabled: b.Plan.Enabled, CronExpr: cronExpr, SavedAt: time.Now().Unix()}
 			out = append(out, map[string]any{"sid": id, "success": true})
+		}
+		for _, id := range b.Remove {
+			if !slices.Contains(b.IDs, id) {
+				delete(plans, id)
+			}
 		}
 		_ = s.store.SetSetting("unlock.plans", plans)
 		unlockMu.Unlock()
@@ -481,6 +493,6 @@ func (s *Server) streamingRoutes(a func(string, http.HandlerFunc), m *http.Serve
 			delete(last, "error") // 出错原因只给管理员看
 			delete(last, "source")
 		}
-		ok(w, map[string]any{"report": rep, "history": hv, "families": s.unlockFamilies(v.SID), "lastAttempt": last})
+		ok(w, map[string]any{"report": rep, "history": hv, "families": s.unlockFamilies(v.SID, 7), "lastAttempt": last})
 	})
 }

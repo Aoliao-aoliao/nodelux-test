@@ -43,8 +43,9 @@ type hourlyEntry struct {
 }
 
 type hourlyCache struct {
-	mu sync.Mutex
-	m  map[string]*hourlyEntry
+	mu   sync.Mutex
+	m    map[string]*hourlyEntry
+	stat map[string]*hourStatEntry
 }
 
 // HourlySums 某节点从 from（整点）到 to 的合计，口径和 Fetch(Gran5m) 一样。
@@ -76,8 +77,68 @@ func (e *Engine) HourlySums(sid string, from, to int64) (Hourly, error) {
 // forgetHourly 节点或目标的数据被删除后不再用旧的合计。
 func (e *Engine) forgetHourly() {
 	e.hourly.mu.Lock()
-	e.hourly.m = nil
+	e.hourly.m, e.hourly.stat = nil, nil
 	e.hourly.mu.Unlock()
+}
+
+// HourStat 首页上的数字：延迟是近 1 小时的平均，丢包取上一个完整小时（刚接入、还没有完整小时的，用这一小时到现在的）。
+type HourStat struct{ Lat, Loss HourSum }
+
+type hourStatEntry struct {
+	mu  sync.Mutex
+	at  time.Time
+	val map[string]*HourStat
+}
+
+// HourStats 一台节点各目标的 HourStat，缓存 30 秒。返回的内容是共用的，只能读。
+func (e *Engine) HourStats(sid string, now int64) map[string]*HourStat {
+	e.hourly.mu.Lock()
+	if e.hourly.stat == nil {
+		e.hourly.stat = map[string]*hourStatEntry{}
+	}
+	c := e.hourly.stat[sid]
+	if c == nil {
+		c = &hourStatEntry{}
+		e.hourly.stat[sid] = c
+	}
+	e.hourly.mu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.val != nil && time.Since(c.at) < hourlyTTL {
+		return c.val
+	}
+	hour := now / 3600 * 3600
+	rows, err := e.Fetch(Gran5m, sid, "", hour-3600, now+1)
+	if err != nil {
+		return c.val
+	}
+	out, partial := map[string]*HourStat{}, map[string]*HourSum{}
+	for _, r := range rows {
+		h := out[r.TID]
+		if h == nil {
+			h = &HourStat{}
+			out[r.TID], partial[r.TID] = h, &HourSum{}
+		}
+		if r.Avg != nil && r.TS >= (now-3600)/300*300 {
+			h.Lat.LatSum += *r.Avg
+			h.Lat.LatN++
+		}
+		if r.Loss != nil {
+			to := &h.Loss
+			if r.TS >= hour {
+				to = partial[r.TID]
+			}
+			to.LossSum += *r.Loss
+			to.LossN++
+		}
+	}
+	for tid, h := range out {
+		if h.Loss.LossN == 0 {
+			h.Loss = *partial[tid]
+		}
+	}
+	c.at, c.val = time.Now(), out
+	return out
 }
 
 func (e *Engine) hourlySums(sid string, from, to int64) (Hourly, error) {

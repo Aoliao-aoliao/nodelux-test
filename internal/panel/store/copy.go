@@ -31,6 +31,53 @@ func Tables(db *sql.DB, kind string) ([]string, error) {
 	return out, rows.Err()
 }
 
+// ownTables Nodelux 自己的表（小写）。PostgreSQL 库里可能还住着别的程序，清空、改序列时只碰这份清单里的。
+func ownTables() (map[string]bool, error) {
+	db, err := sql.Open(drvSQLiteNoGate, ":memory:")
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if err := InitSchema(db); err != nil {
+		return nil, err
+	}
+	list, err := Tables(db, KindSQLite)
+	if err != nil {
+		return nil, err
+	}
+	own := map[string]bool{}
+	for _, t := range list {
+		own[strings.ToLower(t)] = true
+	}
+	return own, nil
+}
+
+// PGTargetProblem 切换前检查目标库：空库或本来就是 Nodelux 的库才能用，否则返回原因。
+func PGTargetProblem(p PGConfig) (string, error) {
+	db, err := OpenPGRaw(p, false)
+	if err != nil {
+		return "", err
+	}
+	defer db.Close()
+	tables, err := Tables(db, KindPG)
+	if err != nil {
+		return "", friendlyPGErr(err)
+	}
+	if len(tables) == 0 {
+		return "", nil
+	}
+	var v string
+	if db.QueryRow(`SELECT value FROM settings WHERE key='schema_version'`).Scan(&v) == nil {
+		return "", nil // 以前就是 Nodelux 在用
+	}
+	names := strings.Join(tables[:min(3, len(tables))], "、")
+	if len(tables) > 3 {
+		names += " 等"
+	}
+	return fmt.Sprintf("这个库里已经有别的程序的 %d 张表（%s），请给 Nodelux 单独新建一个空库", len(tables), names), nil
+}
+
 func columns(db *sql.DB, table string) ([]string, error) {
 	rows, err := db.Query(`SELECT * FROM ` + quoteIdent(table) + ` LIMIT 0`)
 	if err != nil {
@@ -65,9 +112,13 @@ func CopyAll(ctx context.Context, src *sql.DB, srcKind string, dst *sql.DB, dstK
 	if err != nil {
 		return 0, err
 	}
+	own, err := ownTables()
+	if err != nil {
+		return 0, err
+	}
 	has := map[string]bool{}
 	for _, t := range dstTables {
-		has[strings.ToLower(t)] = true
+		has[strings.ToLower(t)] = own[strings.ToLower(t)]
 	}
 	type plan struct {
 		name string
@@ -115,8 +166,8 @@ func CopyAll(ctx context.Context, src *sql.DB, srcKind string, dst *sql.DB, dstK
 	for _, t := range tables {
 		inSrc[strings.ToLower(t)] = true
 	}
-	for _, t := range dstTables { // 源库没有的表（比如备份来自旧版本）清空
-		if !inSrc[strings.ToLower(t)] {
+	for _, t := range dstTables { // 源库没有的表（比如备份来自旧版本）清空；别的程序的表不碰
+		if own[strings.ToLower(t)] && !inSrc[strings.ToLower(t)] {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM `+quoteIdent(t)); err != nil {
 				return 0, err
 			}
@@ -141,7 +192,7 @@ func CopyAll(ctx context.Context, src *sql.DB, srcKind string, dst *sql.DB, dstK
 		done += n
 	}
 	if dstKind == KindPG {
-		if err := fixSequences(tx); err != nil {
+		if err := fixSequences(tx, own); err != nil {
 			return done, err
 		}
 	}
@@ -227,7 +278,7 @@ func copyTable(ctx context.Context, src *sql.DB, tx *sql.Tx, dstKind, table stri
 }
 
 // fixSequences 复制了带编号的行后，把自增序列推到最大值之后。
-func fixSequences(db *sql.Tx) error {
+func fixSequences(db *sql.Tx, own map[string]bool) error {
 	rows, err := db.Query(`SELECT table_name, column_name FROM information_schema.columns
 		WHERE table_schema=current_schema() AND column_default LIKE 'nextval(%'`)
 	if err != nil {
@@ -237,7 +288,7 @@ func fixSequences(db *sql.Tx) error {
 	var list []tc
 	for rows.Next() {
 		var x tc
-		if rows.Scan(&x.t, &x.c) == nil {
+		if rows.Scan(&x.t, &x.c) == nil && own[strings.ToLower(x.t)] {
 			list = append(list, x)
 		}
 	}

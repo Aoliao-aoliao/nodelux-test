@@ -19,7 +19,7 @@ import (
 
 const (
 	guestCookie = "nodelux_guest"
-	shareCookie = "nodelux_share"
+	shareCookie = "nodelux_share" // 每台节点一个：nodelux_share_<节点哈希>，打开另一台的分享链接不会顶掉前一台
 	siteSID     = "__site__"
 )
 
@@ -83,13 +83,14 @@ func signGuest(secret, kind string, exp int64) string {
 func (s *Server) setGuest(w http.ResponseWriter, r *http.Request, kind string, exp int64) {
 	c := s.accessConf()
 	http.SetCookie(w, &http.Cookie{Name: guestCookie, Value: signGuest(c.Secret, kind, exp), Path: "/",
-		Expires: time.Unix(exp, 0), HttpOnly: true, Secure: isHTTPS(r), SameSite: http.SameSiteLaxMode})
+		Expires: time.Unix(exp, 0), HttpOnly: true, Secure: cookieSecure(r), SameSite: http.SameSiteLaxMode})
 }
 
 // guestOK 访客 Cookie 是否有效："p" 口令登录（仅口令模式）；"t-<id>" 临时访问令牌（仍需生效中）。
+// 严格私有模式只认登录的管理员。
 func (s *Server) guestOK(r *http.Request, c accessConf) bool {
 	ck, err := r.Cookie(guestCookie)
-	if err != nil {
+	if err != nil || c.Mode == "private" {
 		return false
 	}
 	parts := strings.Split(ck.Value, ".")
@@ -186,15 +187,81 @@ func (s *Server) shareView(r *http.Request, t shareToken) map[string]any {
 		"accessCount": t.Count, "lastAccessAt": ms(t.LastAccess)}
 }
 
-// shareAllows 单节点分享：只放行该节点详情页和它自己的数据接口。
-func shareAllows(sid, p string) bool {
-	e := "/" + url.PathEscape(sid)
-	for _, pre := range []string{"/stats" + e, "/api/stats" + e + "/", "/api/servers" + e + "/"} {
-		if p == pre || strings.HasPrefix(p, pre+"/") || strings.HasPrefix(p, pre) && strings.HasSuffix(pre, "/") {
+// detailSID 节点详情页和它的数据接口对应哪台节点；不是这类地址时为空。
+func detailSID(p string) string {
+	for _, pre := range []string{"/stats/", "/api/stats/", "/ws/stats/", "/api/servers/"} {
+		rest, okP := strings.CutPrefix(p, pre)
+		if !okP {
+			continue
+		}
+		sid, more, _ := strings.Cut(rest, "/")
+		if pre == "/api/servers/" && more == "" { // /api/servers/billing 这类不属于某一台
+			return ""
+		}
+		return sid
+	}
+	return ""
+}
+
+func shareCookieName(sid string) string {
+	h := sha256.Sum256([]byte("share:" + sid))
+	return shareCookie + "_" + hex.EncodeToString(h[:6])
+}
+
+// sharedNode 访客凭有效的分享链接可以看这台节点。严格私有模式下分享链接一律无效。
+func (s *Server) sharedNode(r *http.Request, sid string) bool {
+	if sid == "" || sid == siteSID || s.accessConf().Mode == "private" {
+		return false
+	}
+	toks := []string{r.URL.Query().Get("share_token")}
+	for _, n := range []string{shareCookieName(sid), shareCookie} {
+		if ck, err := r.Cookie(n); err == nil {
+			toks = append(toks, ck.Value)
+		}
+	}
+	for _, tok := range toks {
+		if tok == "" {
+			continue
+		}
+		if t, err := s.shareByToken(tok); err == nil && t.SID == sid && t.status() == "active" {
 			return true
 		}
 	}
-	return strings.HasPrefix(p, "/api/exchange/") || p == "/api/wallpaper-proxy"
+	return false
+}
+
+// hasShare 带着至少一个有效的分享链接。
+func (s *Server) hasShare(r *http.Request) bool {
+	n := 0
+	for _, ck := range r.Cookies() {
+		if ck.Name != shareCookie && !strings.HasPrefix(ck.Name, shareCookie+"_") {
+			continue
+		}
+		if n++; n > 20 {
+			break
+		}
+		if t, err := s.shareByToken(ck.Value); err == nil && s.sharedNode(r, t.SID) {
+			return true
+		}
+	}
+	return false
+}
+
+// shareAllows 单节点分享：只放行该节点详情页和它自己的数据接口。
+func (s *Server) shareAllows(r *http.Request) bool {
+	p := r.URL.Path
+	if sid := detailSID(p); sid != "" {
+		return s.sharedNode(r, sid)
+	}
+	switch {
+	case p == "/api/monitor/data" || p == "/api/monitor/targets":
+		return s.sharedNode(r, r.URL.Query().Get("node_id"))
+	case p == "/api/monitor/batch-network-summary": // 接口里再按节点筛一遍
+		return s.hasShare(r)
+	case strings.HasPrefix(p, "/api/exchange/") || p == "/api/wallpaper-proxy":
+		return s.hasShare(r)
+	}
+	return false
 }
 
 // ---------- 入口拦截 ----------
@@ -232,15 +299,15 @@ func (s *Server) accessGate(h http.Handler) http.Handler {
 		c := s.accessConf()
 		// 分享链接：带 share_token 进入节点详情页时记下 Cookie
 		if tok := r.URL.Query().Get("share_token"); tok != "" && strings.HasPrefix(p, "/stats/") {
-			if t, err := s.shareByToken(tok); err == nil && t.SID != siteSID && t.status() == "active" && shareAllows(t.SID, p) {
-				http.SetCookie(w, &http.Cookie{Name: shareCookie, Value: t.Token, Path: "/", Expires: time.Unix(t.ExpiresAt, 0),
-					HttpOnly: true, Secure: isHTTPS(r), SameSite: http.SameSiteLaxMode})
+			if t, err := s.shareByToken(tok); err == nil && t.SID == detailSID(p) && s.sharedNode(r, t.SID) {
+				http.SetCookie(w, &http.Cookie{Name: shareCookieName(t.SID), Value: t.Token, Path: "/", Expires: time.Unix(t.ExpiresAt, 0),
+					HttpOnly: true, Secure: cookieSecure(r), SameSite: http.SameSiteLaxMode})
 				s.logShare(r, t)
 				h.ServeHTTP(w, r)
 				return
 			}
 		}
-		if s.adminOnly(p) && s.currentSession(r) == nil && s.accessOpen(r, c) {
+		if s.adminOnly(p) && s.currentSession(r) == nil && (s.accessOpen(r, c) || s.shareAllows(r)) { // 分享链接也看不到仅管理员的内容
 			if isPagePath(p) && r.Method == http.MethodGet {
 				http.Redirect(w, r, "/", http.StatusFound)
 			} else {
@@ -252,11 +319,9 @@ func (s *Server) accessGate(h http.Handler) http.Handler {
 			h.ServeHTTP(w, r)
 			return
 		}
-		if ck, err := r.Cookie(shareCookie); err == nil && ck.Value != "" {
-			if t, err := s.shareByToken(ck.Value); err == nil && t.SID != siteSID && t.status() == "active" && shareAllows(t.SID, p) {
-				h.ServeHTTP(w, r)
-				return
-			}
+		if s.shareAllows(r) {
+			h.ServeHTTP(w, r)
+			return
 		}
 		s.deny(w, r, c)
 	})
@@ -264,10 +329,7 @@ func (s *Server) accessGate(h http.Handler) http.Handler {
 
 // detailHidden 公开 / 口令模式下，个性化里关闭了"访客查看节点详情"时，节点详情只能凭分享链接看。
 func (s *Server) detailHidden(p string) bool {
-	if !strings.HasPrefix(p, "/stats/") && !strings.HasPrefix(p, "/api/stats/") {
-		return false
-	}
-	return !s.guestVisible("nodeDetail")
+	return detailSID(p) != "" && !s.guestVisible("nodeDetail")
 }
 
 // accessOpen 访客已经能进站（公开模式，或已通过口令）。
@@ -277,22 +339,40 @@ func (s *Server) accessOpen(r *http.Request, c accessConf) bool {
 
 // adminOnly 个性化里设为「仅管理员」的页面和它们的数据接口。
 func (s *Server) adminOnly(p string) bool {
-	nq := p == "/network-quality" || p == "/api/network-quality/overview" || p == "/api/network-quality/nodes-overview" || strings.HasPrefix(p, "/api/network-quality/target/")
-	st := strings.HasPrefix(p, "/service-status") || strings.HasPrefix(p, "/api/service-status")
-	mtr := strings.HasPrefix(p, "/api/servers/") && strings.HasSuffix(p, "/mtr/snapshots/board")
-	if !nq && !st && !mtr {
+	page, tab := "", "" // 前台页面 / 节点详情里的标签
+	switch {
+	case p == "/network-quality" || p == "/api/network-quality/overview" || p == "/api/network-quality/nodes-overview" || strings.HasPrefix(p, "/api/network-quality/target/"):
+		page = "network-quality"
+	case strings.HasPrefix(p, "/service-status") || strings.HasPrefix(p, "/api/service-status"):
+		page = "service-status"
+	case p == "/theme/orbit":
+		page = "showcase"
+	case p == "/api/monitor/data" || p == "/api/monitor/targets":
+		tab = "network-quality"
+	case !strings.HasPrefix(p, "/api/servers/"):
+		return false
+	case strings.HasSuffix(p, "/mtr/snapshots/board"):
+		tab = "mtr-monitor"
+	case strings.HasSuffix(p, "/ip-info") || strings.HasSuffix(p, "/streaming-unlock"):
+		tab = "ip-info"
+	default:
 		return false
 	}
-	nav := mm(s.personalization()["navigation"])
-	if mtr {
-		m := mm(mm(nav["node"])["items"])["mtr-monitor"]
-		return m != nil && m != "all"
+	if tab != "" {
+		return nodeTabMode(s.personalization(), tab) == "admin"
 	}
-	id := "network-quality"
-	if st {
-		id = "service-status"
+	return mm(mm(mm(s.personalization()["navigation"])["public"])["items"])[page] == "admin"
+}
+
+// nodeTabMode 节点详情的标签给谁看：all 所有人 / admin 仅管理员 / hidden 不显示入口（直链仍可看）。
+func nodeTabMode(p map[string]any, id string) string {
+	if m, _ := mm(mm(mm(p["navigation"])["node"])["items"])[id].(string); m != "" {
+		return m
 	}
-	return mm(mm(nav["public"])["items"])[id] == "admin"
+	if id == "mtr-monitor" {
+		return "admin"
+	}
+	return "all"
 }
 
 func (s *Server) deny(w http.ResponseWriter, r *http.Request, c accessConf) {
@@ -327,7 +407,7 @@ func (s *Server) deny(w http.ResponseWriter, r *http.Request, c accessConf) {
 }
 
 func safeReturn(v string) string {
-	if !strings.HasPrefix(v, "/") || strings.HasPrefix(v, "//") || strings.HasPrefix(v, "/\\") ||
+	if !strings.HasPrefix(v, "/") || strings.HasPrefix(v, "//") || strings.Contains(v, "\\") || // 浏览器把反斜杠当斜杠
 		strings.ContainsFunc(v, unicode.IsControl) || // 浏览器会忽略制表符、换行，"/<Tab>/x.com" 等于 "//x.com"
 		strings.HasPrefix(v, "/access/") {
 		return "/"
@@ -354,6 +434,12 @@ func (s *Server) accessRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 			return
 		}
 		c := s.accessConf()
+		if c.Mode == "private" {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.WriteHeader(403)
+			_, _ = w.Write([]byte("站点现在是严格私有模式，只有管理员登录后才能查看"))
+			return
+		}
 		exp := time.Now().Unix() + int64(c.GuestTTL)
 		if t.ExpiresAt < exp {
 			exp = t.ExpiresAt
@@ -642,8 +728,8 @@ func (s *Server) createShare(sid string, sec int, remark string) (shareToken, st
 		return shareToken{}, "有效期范围 5 分钟至 30 天"
 	}
 	remark = strings.TrimSpace(remark)
-	if len([]rune(remark)) > 100 {
-		return shareToken{}, "备注不超过 100 个字"
+	if len([]rune(remark)) > 120 {
+		return shareToken{}, "备注不超过 120 个字"
 	}
 	now := time.Now().Unix()
 	t := shareToken{ID: randHex(8), SID: sid, Token: randHex(24), Remark: remark, CreatedAt: now, ExpiresAt: now + int64(sec)}

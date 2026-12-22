@@ -91,11 +91,10 @@ func (s *Server) applyNetPref(sid string, res map[string]any, mine []*nq.Target,
 		}
 	}
 	cur := map[string]any{"latencyMs": nil, "packetLossPct": nil, "sampledAt": nil}
-	if l := s.nq.LatestFor(t.ID)[sid]; l != nil && now-l.At <= freshSec {
-		if l.Avg != nil {
-			cur["latencyMs"] = math.Round(*l.Avg)
-		}
-		cur["packetLossPct"], cur["sampledAt"] = r1(l.Loss()), l.At
+	if l := s.nq.LatestFor(t.ID)[sid]; l != nil && now-l.At <= s.nq.FreshSec() {
+		lat, loss := hourNow(s.nq.HourStats(sid, now)[t.ID], l)
+		cur["latencyMs"] = numOrNil(lat, math.Round)
+		cur["packetLossPct"], cur["sampledAt"] = r1(loss), l.At
 	}
 	res["current"] = cur
 	hourly, _ := s.nq.HourlySums(sid, from, now+1)

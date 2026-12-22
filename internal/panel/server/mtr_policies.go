@@ -221,6 +221,9 @@ func (s *Server) syncPolicy(p *mtrPolicy, deleted bool, dry bool, all map[string
 			if sc.IntervalType != p.IntervalType || sc.MtrCount != p.MtrCount {
 				sc.IntervalType, sc.MtrCount, changed = p.IntervalType, p.MtrCount, true
 			}
+			if i := slices.IndexFunc(p.Targets, func(t polTarget) bool { return t.Host+"|"+t.AddressFamily == k }); sc.Label != p.Targets[i].Label {
+				sc.Label, changed = p.Targets[i].Label, true
+			}
 			if sc.PolicyEnabled != p.Enabled { // 方案开关变了才覆盖；单独停用的计划保持停用
 				sc.Enabled, sc.PolicyEnabled, changed = p.Enabled, p.Enabled, true
 			}
@@ -241,7 +244,7 @@ func (s *Server) syncPolicy(p *mtrPolicy, deleted bool, dry bool, all map[string
 					st.Skipped++ // 已有相同目标的计划，或计划数已满
 					continue
 				}
-				keep = append(keep, &mtrSchedule{ID: randHex(8), TargetHost: t.Host, AddressFamily: t.AddressFamily, IntervalType: p.IntervalType,
+				keep = append(keep, &mtrSchedule{ID: randHex(8), TargetHost: t.Host, Label: t.Label, AddressFamily: t.AddressFamily, IntervalType: p.IntervalType,
 					MtrCount: p.MtrCount, Enabled: p.Enabled, PolicyEnabled: p.Enabled, PolicyID: p.ID, ConfigVersion: 1, CreatedAt: now})
 				st.Created++
 			}
@@ -259,16 +262,16 @@ func (s *Server) syncPolicy(p *mtrPolicy, deleted bool, dry bool, all map[string
 
 // resyncPolicies 定期把动态范围的变化（新节点加入分组、改标签等）同步到计划。
 func (s *Server) resyncPolicies() {
-	pols := s.mtrPolicies()
-	if len(pols) == 0 {
-		return
-	}
 	servers, err := s.store.Servers()
 	if err != nil {
 		return
 	}
-	mtrMu.Lock()
+	mtrMu.Lock() // 先加锁再读方案，不然会用旧方案盖掉刚改的
 	defer mtrMu.Unlock()
+	pols := s.mtrPolicies()
+	if len(pols) == 0 {
+		return
+	}
 	var all map[string][]*mtrSchedule
 	_, _ = s.store.GetSetting("mtr.schedules", &all)
 	if all == nil {
@@ -286,6 +289,24 @@ func (s *Server) resyncPolicies() {
 	}
 }
 
+// changeCounts 每个节点、每个路由目标从某一刻起变过几次路由。
+func (s *Server) changeCounts(since int64) map[string]int {
+	out := map[string]int{}
+	rows, err := s.store.DB.Query(`SELECT sid,target_key,COUNT(*) FROM mtr_changes WHERE started_at>=? GROUP BY sid,target_key`, since)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var sid, key string
+		var n int
+		if rows.Scan(&sid, &key, &n) == nil {
+			out[sid+"|"+key] = n
+		}
+	}
+	return out
+}
+
 func (s *Server) policyView(p *mtrPolicy, all map[string][]*mtrSchedule, servers []*store.Server) map[string]any {
 	matched := 0
 	for _, v := range servers {
@@ -295,12 +316,14 @@ func (s *Server) policyView(p *mtrPolicy, all map[string][]*mtrSchedule, servers
 	}
 	hs := map[string]int{"ok": 0, "warn": 0, "err": 0, "noResult": 0, "changed30d": 0}
 	active := 0
+	changes := s.changeCounts(time.Now().Unix() - 30*86400)
 	for sid, list := range all {
 		for _, sc := range list {
 			if sc.PolicyID != p.ID {
 				continue
 			}
 			active++
+			hs["changed30d"] += changes[sid+"|sch:"+sc.ID]
 			if ss := s.snaps(`sid=? AND target_key=? ORDER BY created_at DESC LIMIT 1`, sid, "sch:"+sc.ID); len(ss) == 0 {
 				hs["noResult"]++
 			} else if ss[0].Reached {
@@ -511,24 +534,25 @@ func (s *Server) mtrPolicyRoutes(a func(string, http.HandlerFunc)) {
 					continue
 				}
 				p.Scope.ExcludeSIDs = slices.DeleteFunc(slices.Clone(p.Scope.ExcludeSIDs), func(x string) bool { return x == sid })
-				if !slices.Contains(p.Scope.SIDs, sid) {
-					p.Scope.SIDs = append(slices.Clone(p.Scope.SIDs), sid)
-				}
-				if p.Scope.Mode == "dynamic" { // 动态范围外的节点：改成"动态范围 + 指定节点"不好表达，转成指定节点
-					matchedNow := []string{}
+				switch p.Scope.Mode {
+				case "sids":
+					if !slices.Contains(p.Scope.SIDs, sid) {
+						p.Scope.SIDs = append(slices.Clone(p.Scope.SIDs), sid)
+					}
+				case "dynamic": // 只是取消排除的，条件本来就符合；真在动态范围外的节点才转成指定节点
+					matched := []string{}
 					for _, v := range servers {
-						if polMatch(pols[i], v) {
-							matchedNow = append(matchedNow, v.SID)
+						if polMatch(p, v) {
+							matched = append(matched, v.SID)
 						}
 					}
-					if !slices.Contains(matchedNow, sid) {
-						p.Scope = polScope{Mode: "sids", SIDs: append(matchedNow, p.Scope.SIDs...), TagMatch: "any"}
-						p.Scope.SIDs = slices.Compact(p.Scope.SIDs)
+					if !slices.Contains(matched, sid) {
+						p.Scope = polScope{Mode: "sids", SIDs: append(matched, sid), TagMatch: "any"}
 					}
 				}
 			}
 			if p.Scope.Mode == "sids" && len(p.Scope.SIDs) == 0 {
-				results = append(results, map[string]any{"policyId": id, "ok": false, "reason": "EMPTY_SCOPE"})
+				results = append(results, map[string]any{"policyId": id, "ok": false, "reason": "EMPTY_NODE_SCOPE"})
 				continue
 			}
 			st, _ := s.syncPolicy(p, false, b.DryRun, all, servers)

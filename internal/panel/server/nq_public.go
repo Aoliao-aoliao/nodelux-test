@@ -121,7 +121,8 @@ func specFor(rng string, now int64) (boardSpec, bool) {
 		end := now / 60 * 60
 		return boardSpec{150, 24, nq.GranM, 60, end - 3600, end}, true
 	case "6h":
-		return boardSpec{900, 24, nq.Gran5m, 300, now - 21600, now}, true
+		end := now / 300 * 300
+		return boardSpec{900, 24, nq.Gran5m, 300, end - 21600, end}, true
 	case "24h":
 		end := now / 300 * 300
 		return boardSpec{3600, 24, nq.Gran5m, 3600, end - 86400, end}, true
@@ -225,10 +226,10 @@ func (s *Server) apiNQOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	case "series":
 		if ids := q.Get("sids"); ids != "" {
-			s.nqSeriesMulti(w, admin, rng, strings.Split(ids, ","), q.Get("end"), spec, true)
+			s.nqSeries(w, admin, rng, strings.Split(ids, ","), q.Get("end"), spec, true, false)
 			return
 		}
-		s.nqSeries(w, admin, rng, q.Get("sid"), q.Get("end"), spec)
+		s.nqSeries(w, admin, rng, []string{q.Get("sid")}, q.Get("end"), spec, false, q.Get("fields") == "range")
 		return
 	}
 	s.nqBoard(w, admin, rng, spec)
@@ -245,9 +246,27 @@ func (s *Server) nodeTargetIndex(sid string, targets []*nq.Target) []int {
 	return idx
 }
 
+// usedTargets 至少有一台给定节点在测的目标。
+func (s *Server) usedTargets(ts []*nq.Target, nodes []nqNode) []*nq.Target {
+	return slices.DeleteFunc(slices.Clone(ts), func(t *nq.Target) bool {
+		return !slices.ContainsFunc(nodes, func(n nqNode) bool { return s.nq.Applies(t, n.SID) })
+	})
+}
+
+// targetName 双栈目标的 IPv6 那条和 IPv4 同名，显示时标出来。
+func targetName(t *nq.Target) string {
+	if t.DualParentID != "" {
+		return t.Name + " · IPv6"
+	}
+	return t.Name
+}
+
 func (s *Server) boardData(admin bool, spec boardSpec) ([]nqNode, []*nq.Target, map[string]map[string]map[int64]*cellAgg, map[string]map[string]*cellAgg, map[string]map[string]*cellAgg) {
 	nodes := s.nqNodes(admin)
 	targets := s.latencyTargets()
+	if !admin { // 只用在私有节点上的线路，名称也不告诉访客
+		targets = s.usedTargets(targets, nodes)
+	}
 	rows, _ := s.nq.Fetch(spec.gran, "", "", spec.start, spec.end)
 	slot := map[string]map[string]map[int64]*cellAgg{} // sid -> tid -> slot
 	all := map[string]map[string]*cellAgg{}
@@ -293,7 +312,7 @@ func (s *Server) nqBoard(w http.ResponseWriter, admin bool, rng string, spec boa
 	nodes, targets, slot, all, peak := s.boardData(admin, spec)
 	tj := make([]map[string]any, 0, len(targets))
 	for i, t := range targets {
-		tj = append(tj, map[string]any{"id": t.ID, "name": t.Name, "group": s.nq.RegionName(t.RegionID), "isp": ispOf(t), "order": i})
+		tj = append(tj, map[string]any{"id": t.ID, "name": targetName(t), "group": s.nq.RegionName(t.RegionID), "isp": ispOf(t), "order": i})
 	}
 	nj := []map[string]any{}
 	for _, n := range nodes {
@@ -392,12 +411,9 @@ func seriesStep(rng string) (int64, nq.Gran) {
 	return 3600, nq.GranH
 }
 
-func (s *Server) nqSeries(w http.ResponseWriter, admin bool, rng, sid, endQ string, spec boardSpec) {
-	s.nqSeriesMulti(w, admin, rng, []string{sid}, endQ, spec, false)
-}
-
-// nqSeriesMulti 单节点（sid=）或多节点（sids=，网络质量「卡片」视图）的延迟曲线；多节点时返回 nodes:[{sid,lines}]。
-func (s *Server) nqSeriesMulti(w http.ResponseWriter, admin bool, rng string, sids []string, endQ string, spec boardSpec, multi bool) {
+// nqSeries 单节点（sid=）或多节点（sids=，网络质量「卡片」视图）的延迟曲线；多节点时返回 nodes:[{sid,lines}]。
+// minmax：再给出每一格的最低、最高延迟（单线路的区间图用）。
+func (s *Server) nqSeries(w http.ResponseWriter, admin bool, rng string, sids []string, endQ string, spec boardSpec, multi, minmax bool) {
 	visible := map[string]bool{}
 	for _, n := range s.nqNodes(admin) {
 		visible[n.SID] = true
@@ -430,19 +446,19 @@ func (s *Server) nqSeriesMulti(w http.ResponseWriter, admin bool, rng string, si
 	head := map[string]any{"v": 1, "range": rng, "at": end * 1000, "start": start, "end": end, "step": step, "t": ts, "dataAsOf": end}
 	if !multi {
 		head["sid"] = want[0]
-		head["lines"] = s.seriesLines(want[0], targets, gran, start, end, step, ts)
+		head["lines"] = s.seriesLines(want[0], targets, gran, start, end, step, ts, minmax)
 		ok(w, head)
 		return
 	}
 	nodes := make([]map[string]any, 0, len(want))
 	for _, sid := range want {
-		nodes = append(nodes, map[string]any{"sid": sid, "lines": s.seriesLines(sid, targets, gran, start, end, step, ts)})
+		nodes = append(nodes, map[string]any{"sid": sid, "lines": s.seriesLines(sid, targets, gran, start, end, step, ts, minmax)})
 	}
 	head["nodes"] = nodes
 	ok(w, head)
 }
 
-func (s *Server) seriesLines(sid string, targets []*nq.Target, gran nq.Gran, start, end, step int64, ts []int64) []map[string]any {
+func (s *Server) seriesLines(sid string, targets []*nq.Target, gran nq.Gran, start, end, step int64, ts []int64, minmax bool) []map[string]any {
 	rows, _ := s.nq.Fetch(gran, sid, "", start, end)
 	byT := map[string]map[int64]nq.Row{}
 	for _, rw := range rows {
@@ -457,6 +473,7 @@ func (s *Server) seriesLines(sid string, targets []*nq.Target, gran nq.Gran, sta
 			continue
 		}
 		lat, loss, lossPeak := make([]any, len(ts)), make([]any, len(ts)), make([]any, len(ts))
+		lo, hi := make([]any, len(ts)), make([]any, len(ts))
 		var peakLoss float64
 		var lastLoss any
 		for i, x := range ts {
@@ -466,6 +483,7 @@ func (s *Server) seriesLines(sid string, targets []*nq.Target, gran nq.Gran, sta
 			}
 			lat[i], loss[i] = numOrNil(rw.Avg, r1), numOrNil(rw.Loss, r3)
 			lossPeak[i] = numOrNil(rw.LossMax, r3)
+			lo[i], hi[i] = numOrNil(rw.Min, r1), numOrNil(rw.Max, r1)
 			if rw.LossMax != nil && *rw.LossMax > peakLoss {
 				peakLoss = *rw.LossMax
 			}
@@ -473,9 +491,37 @@ func (s *Server) seriesLines(sid string, targets []*nq.Target, gran nq.Gran, sta
 				lastLoss = x
 			}
 		}
-		lines = append(lines, map[string]any{"id": t.ID, "lat": lat, "loss": loss, "lossPeak": lossPeak, "peakLoss": r3(peakLoss), "lastLossAt": lastLoss})
+		line := map[string]any{"id": t.ID, "lat": lat, "loss": loss, "lossPeak": lossPeak, "peakLoss": r3(peakLoss), "lastLossAt": lastLoss}
+		if sk := skipSlots(loss, step, s.nq.Interval()); len(sk) > 0 {
+			line["skip"] = sk
+		}
+		if minmax {
+			line["min"], line["max"] = lo, hi
+		}
+		lines = append(lines, line)
 	}
 	return lines
+}
+
+// skipSlots 探测间隔比一格长时，两次探测之间的空格不是断线：告诉图表跳过它们，把线连起来。
+func skipSlots(vals []any, step, interval int64) []int {
+	if interval <= step {
+		return nil
+	}
+	var out []int
+	last := -1
+	for i, v := range vals {
+		if v == nil {
+			continue
+		}
+		if last >= 0 && int64(i-last)*step <= interval+step {
+			for k := last + 1; k < i; k++ {
+				out = append(out, k)
+			}
+		}
+		last = i
+	}
+	return out
 }
 
 // ---------- /api/monitor/targets ----------
@@ -490,14 +536,21 @@ func (s *Server) apiMonitorTargets(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	for i, t := range s.nq.Targets() {
-		if t.DualParentID != "" || (sid != "" && !s.nq.Applies(t, sid)) {
+	targets := s.nq.Targets()
+	if sid == "" && s.currentSession(r) == nil {
+		targets = s.usedTargets(targets, s.nqNodes(false))
+	}
+	for i, t := range targets {
+		if sid != "" && !s.nq.Applies(t, sid) {
+			continue
+		}
+		if t.DualParentID != "" && (sid == "" || s.nq.NotApplicable(t.ID)[sid] != "") { // 没有 IPv6 的节点不列 IPv6 那条
 			continue
 		}
 		if !ext && t.TestType == "http" { // 经典页只展示延迟类目标（TCP / Ping）；HTTP 走服务状态
 			continue
 		}
-		m := map[string]any{"id": t.ID, "region_id": nilIfEmpty(t.RegionID), "name": safeText(t.Name), "description": safeText(t.Description),
+		m := map[string]any{"id": t.ID, "region_id": nilIfEmpty(t.RegionID), "name": safeText(targetName(t)), "description": safeText(t.Description),
 			"mode": t.Mode, "node_id": nil, "test_type": t.TestType, "region_name": nilIfEmpty(safeText(s.nq.RegionName(t.RegionID))),
 			"created_at": t.CreatedAt, "order": i}
 		if ext {
@@ -549,6 +602,9 @@ func (s *Server) apiMonitorData(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().Unix()
 	from := now - dur
+	if g.Name == nq.GranH.Name && dur > int64(nq.KeepDays(g))*86400 { // 小时数据保留得不够久：改用按天的
+		g = nq.GranD
+	}
 	if keep := nq.KeepDays(g); dur > int64(keep)*86400 {
 		writeJSON(w, 200, map[string]any{"success": true, "data": []any{}, "coverage": map[string]any{
 			"available": true, "granularity": g.Name, "retentionDays": keep, "availableFrom": now - int64(keep)*86400,
@@ -559,7 +615,7 @@ func (s *Server) apiMonitorData(w http.ResponseWriter, r *http.Request) {
 	names := map[string]string{}
 	allowed := map[string]bool{}
 	for _, t := range s.nq.Targets() {
-		names[t.ID] = t.Name
+		names[t.ID] = targetName(t)
 		allowed[t.ID] = s.nq.Applies(t, sid) && (t.TestType != "http" || r.URL.Query().Get("include_external") == "1" || tid != "")
 	}
 	data := []map[string]any{}
@@ -600,8 +656,6 @@ func (s *Server) apiMonitorData(w http.ResponseWriter, r *http.Request) {
 
 // ---------- /api/monitor/batch-network-summary ----------
 
-const freshSec = 180
-
 func (s *Server) apiBatchNetworkSummary(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ServerIDs []string `json:"serverIds"`
@@ -613,13 +667,20 @@ func (s *Server) apiBatchNetworkSummary(w http.ResponseWriter, r *http.Request) 
 	ids := uniqIDs(append(req.ServerIDs, req.NodeIDs...), 1000)
 	admin := s.currentSession(r) != nil
 	visible := map[string]bool{}
-	for _, n := range s.nqNodes(admin) {
-		visible[n.SID] = true
+	if admin || s.accessOpen(r, s.accessConf()) {
+		for _, n := range s.nqNodes(admin) {
+			visible[n.SID] = true
+		}
+	}
+	for _, sid := range ids[:min(len(ids), 20)] { // 凭分享链接能看的节点
+		if !visible[sid] && s.sharedNode(r, sid) {
+			_, visible[sid] = s.statVisible(r, sid)
+		}
 	}
 	targets := s.latencyTargets()
 	now := time.Now().Unix()
 	hour := now / 3600 * 3600
-	from := hour - 23*3600
+	from := hour - 24*3600 // 24 个完整小时，加上这一小时到现在
 	out := map[string]any{}
 	for _, sid := range ids {
 		if !visible[sid] {
@@ -654,15 +715,32 @@ func hourTrend(m map[int64]*nq.HourSum, from, now int64) []map[string]any {
 	return out
 }
 
+// hourNow 一个目标现在该显示的延迟和丢包：近 1 小时的平均，还没有合计时用最新一轮。
+func hourNow(h *nq.HourStat, l *nq.Latest) (lat *float64, loss float64) {
+	lat, loss = l.Avg, l.Loss()
+	if h == nil {
+		return
+	}
+	if v := h.Lat.Lat(); v != nil {
+		lat = v
+	}
+	if v := h.Loss.Loss(); v != nil {
+		loss = *v
+	}
+	return
+}
+
 func (s *Server) nodeSummary(sid string, mine []*nq.Target, now, from int64, wantISP, ispTrend bool) map[string]any {
+	freshSec := s.nq.FreshSec()
 	statuses := []map[string]any{}
 	var curLat, curLoss []float64
 	var oldest, newest int64
 	fresh := 0
 	byTarget := map[string]*nq.Latest{}
+	recent := s.nq.HourStats(sid, now)
 	for _, t := range mine {
 		l := s.nq.LatestFor(t.ID)[sid]
-		st := map[string]any{"targetId": t.ID, "targetName": t.Name, "selected": false, "latencyMs": nil, "packetLossPct": nil,
+		st := map[string]any{"targetId": t.ID, "targetName": targetName(t), "selected": false, "latencyMs": nil, "packetLossPct": nil,
 			"sampledAt": nil, "ageSec": nil, "statusAgeSec": nil, "state": "no_data", "failureKind": nil}
 		if l != nil {
 			age := now - l.At
@@ -678,10 +756,11 @@ func (s *Server) nodeSummary(sid string, mine []*nq.Target, now, from int64, wan
 				st["state"] = "fresh"
 				fresh++
 				byTarget[t.ID] = l
-				if l.Avg != nil {
-					curLat = append(curLat, *l.Avg)
+				lat, loss := hourNow(recent[t.ID], l)
+				if lat != nil {
+					curLat = append(curLat, *lat)
 				}
-				curLoss = append(curLoss, l.Loss())
+				curLoss = append(curLoss, loss)
 				if oldest == 0 || l.At < oldest {
 					oldest = l.At
 				}
@@ -699,16 +778,10 @@ func (s *Server) nodeSummary(sid string, mine []*nq.Target, now, from int64, wan
 	hourly, _ := s.nq.HourlySums(sid, from, now+1)
 	var all nq.HourSum
 	trend := map[int64]*nq.HourSum{}
-	ispTrendMap := map[string]map[int64]*nq.HourSum{}
 	for _, t := range mine {
-		code := ispOf(t)
-		if ispTrendMap[code] == nil {
-			ispTrendMap[code] = map[int64]*nq.HourSum{}
-		}
 		for b, h := range hourly[t.ID] {
 			all.Add(h)
 			addHour(trend, b, h)
-			addHour(ispTrendMap[code], b, h)
 		}
 	}
 	mkTrend := func(m map[int64]*nq.HourSum) []map[string]any { return hourTrend(m, from, now) }
@@ -754,6 +827,7 @@ func (s *Server) nodeSummary(sid string, mine []*nq.Target, now, from int64, wan
 			}
 			var lat, loss []float64
 			var names []string
+			replied := false // 最新一轮有没有任何目标回应
 			fc := 0
 			var sampled int64
 			for _, id := range e.ids {
@@ -767,10 +841,14 @@ func (s *Server) nodeSummary(sid string, mine []*nq.Target, now, from int64, wan
 					continue
 				}
 				fc++
-				if l.Avg != nil {
-					lat = append(lat, *l.Avg)
+				a, b := hourNow(recent[id], l)
+				if a != nil {
+					lat = append(lat, *a)
 				}
-				loss = append(loss, l.Loss())
+				loss = append(loss, b)
+				if l.Avg != nil {
+					replied = true
+				}
 				if sampled == 0 || l.At < sampled {
 					sampled = l.At
 				}
@@ -783,11 +861,17 @@ func (s *Server) nodeSummary(sid string, mine []*nq.Target, now, from int64, wan
 			item := map[string]any{"isp": ispLabels[code], "latencyMs": numOrNil(avgOf(lat), math.Round), "packetLossPct": numOrNil(avgOf(loss), r1),
 				"state": st, "sampledAt": sa, "eligibleTargetCount": len(e.ids), "freshTargetCount": fc, "targetIds": e.ids,
 				"targetNames": names, "source": e.source}
-			if fc > 0 && len(lat) == 0 {
+			if fc > 0 && !replied {
 				item["unresponsive"] = true
 			}
 			if ispTrend {
-				item["trend24h"] = mkTrend(ispTrendMap[code])
+				tm := map[int64]*nq.HourSum{} // 和上面的延迟用同一批目标
+				for _, id := range e.ids {
+					for b, h := range hourly[id] {
+						addHour(tm, b, h)
+					}
+				}
+				item["trend24h"] = mkTrend(tm)
 			}
 			if rt := s.ispRoute(&cfg, sid, code); rt != nil {
 				item["route"] = rt

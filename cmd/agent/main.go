@@ -234,6 +234,58 @@ func switchPanel(ctx context.Context, u string) error {
 	return saveConfig(cfgFile, cfg)
 }
 
+// resultBox 断线时没送出去的检测结果，重新连上后补发。只留 10 分钟内的最近 20 份。
+type resultBox struct {
+	mu    sync.Mutex
+	items []protocol.AgentTaskResult
+	at    []time.Time
+}
+
+var outbox resultBox
+
+func (b *resultBox) put(r protocol.AgentTaskResult) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.items, b.at = append(b.items, r), append(b.at, time.Now())
+	if n := len(b.items) - 20; n > 0 {
+		b.items, b.at = b.items[n:], b.at[n:]
+	}
+}
+
+func (b *resultBox) take() (r protocol.AgentTaskResult, ok bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for len(b.items) > 0 {
+		r, at := b.items[0], b.at[0]
+		b.items, b.at = b.items[1:], b.at[1:]
+		if time.Since(at) < 10*time.Minute {
+			return r, true
+		}
+	}
+	return r, false
+}
+
+// flush 连着面板时，每隔几秒看看有没有要补发的。
+func (b *resultBox) flush(ctx context.Context, send func(protocol.AgentTaskResult) error) {
+	for {
+		for {
+			r, ok := b.take()
+			if !ok {
+				break
+			}
+			if send(r) != nil {
+				b.put(r)
+				return
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(3 * time.Second):
+		}
+	}
+}
+
 // panelSilence 面板对每个 ping 都会回 pong（30 秒一次）；这么久没收到任何消息就当断线，主动重连
 const panelSilence = 100 * time.Second
 
@@ -270,6 +322,7 @@ func serve(ctx context.Context, c *websocket.Conn, panel string, col *collector.
 		}
 	})
 	go pr.Run(pctx)
+	go outbox.flush(pctx, func(res protocol.AgentTaskResult) error { return send("task_result", res) })
 	go func() { // 读主控下发的消息
 		for {
 			_, msg, err := c.Read(ctx)
@@ -303,7 +356,11 @@ func serve(ctx context.Context, c *websocket.Conn, panel string, col *collector.
 			case "task": // 一次性任务：MTR / 流媒体检测
 				var t protocol.AgentTask
 				if json.Unmarshal(env.D, &t) == nil {
-					go func() { _ = send("task_result", tasks.Run(pctx, t)) }()
+					go func() { // 用进程的 ctx：断线时检测继续跑完，重连后补发
+						if res := tasks.Run(ctx, t); send("task_result", res) != nil {
+							outbox.put(res)
+						}
+					}()
 				}
 			case "task_cancel": // 后台取消手动诊断
 				var c struct {

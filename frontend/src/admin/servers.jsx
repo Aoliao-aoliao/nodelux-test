@@ -942,6 +942,13 @@ const clearSshCredentials = (sid) =>
   apiDelete(`/api/admin/v1/servers/${enc(sid)}/ssh-credentials`, {
     fallbackError: "清除已保存认证失败",
   });
+// 服务器重装过、SSH 指纹变了：忘掉旧指纹，下次连接时记录新的
+const trustNewHostKey = (sid) =>
+  apiDelete(`/api/admin/v1/servers/${enc(sid)}/ssh-host-key`, {
+    fallbackError: "清除旧指纹失败",
+  });
+const hasErrorCode = (t, code) =>
+  !!t && typeof t === "object" && (t.errorCode === code || t.payload?.errorCode === code);
 async function exportSshCredentials(sid) {
   return (
     (
@@ -8863,6 +8870,7 @@ function SshSection({
         y({
           ok: false,
           text: ct.message,
+          hostKeyChanged: M && hasErrorCode(ct.error, "SSH_HOST_KEY_CHANGED"),
         });
         n_2(ct.message, "error");
         Se = isPasswordRequiredError(ct.error);
@@ -8881,6 +8889,30 @@ function SshSection({
         Ee?.focus();
         Ee?.select?.();
       }
+    }
+  };
+  const trustHostKey = async () => {
+    if (
+      !(await confirm({
+        title: "信任新的 SSH 指纹？",
+        message:
+          "只有确认这台服务器重装过系统、换过 SSH 密钥时才这样做。没动过服务器却提示指纹变了，可能有人在中间冒充它。",
+        confirmLabel: "信任新指纹",
+        tone: "danger",
+      }))
+    ) {
+      return;
+    }
+    try {
+      const Y = await withReauth("信任新的 SSH 指纹", () => trustNewHostKey(sid));
+      if (!Y.ok) {
+        return;
+      }
+      y(null);
+      n_2("已清除旧指纹，正在重新测试", "success");
+      await kt();
+    } catch (error) {
+      n_2(d_2(error, "清除旧指纹", { method: "DELETE" }).message || "清除旧指纹失败", "error");
     }
   };
   const Ge = async () => {
@@ -9432,6 +9464,11 @@ function SshSection({
           </Button>
           {se ? (
             <Badge tone={se.ok ? "success" : "danger"}>{se.text}</Badge>
+          ) : null}
+          {se?.hostKeyChanged ? (
+            <Button size="sm" onClick={() => void trustHostKey()}>
+              信任新指纹
+            </Button>
           ) : null}
           {M && vn ? (
             <Button
@@ -11557,6 +11594,28 @@ function ServerFormPage({ mode, sid = "" }) {
         i.ssh.privateKey.trim() ||
         i.ssh.sshKeySourceSid
       );
+      // 流量校准只生效一次：保存后清空，再次保存别的设置时不会又校准一遍
+      const calib = i.billing.trafficCalibrationGb;
+      if (isEdit && calib.trim() !== "") {
+        i = {
+          ...i,
+          billing: {
+            ...i.billing,
+            trafficCalibrationGb: "",
+          },
+        };
+        Ve((C) =>
+          C.billing.trafficCalibrationGb === calib
+            ? {
+                ...C,
+                billing: {
+                  ...C.billing,
+                  trafficCalibrationGb: "",
+                },
+              }
+            : C,
+        );
+      }
       const w =
         isEdit && u
           ? {

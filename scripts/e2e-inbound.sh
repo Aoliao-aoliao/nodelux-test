@@ -74,7 +74,7 @@ mark
 C=$(code -X POST -H "Content-Type: application/json" -d '{"title":"数据库备份失败","content":"上传对象存储失败","level":"critical","host":"db1"}' $ADDR)
 check "推送一条 → 200 已接收" '[[ $C == 200 && $(cat $D/last) == *delivered* ]]' "$C $(cat $D/last)"
 check "按「接收消息」规则发到 Telegram（标题、正文、来源）" 'waitfor "数据库备份失败.*上传对象存储失败.*来源：数据库备份"' "$(since)"
-R=$(det $EP)
+sleep 1; R=$(det $EP) # 状态按实际投递结果显示，等它写进记录
 check "入口状态变为正常，记下最近接收时间和条数" '[[ $R == *"\"status\":\"ok\""* && $R == *"\"messageCount\":1"* && $(echo "$R" | J1 "d[\"data\"][\"lastReceivedAt\"] is not None") == True ]]' "${R:0:300}"
 check "消息记录：级别、状态、其余字段" '[[ $(echo "$R" | J1 "(lambda m: (m[\"level\"],m[\"status\"],m[\"extra\"]))(d[\"data\"][\"recentMessages\"][0])") == "('"'"'critical'"'"', '"'"'delivered'"'"', {'"'"'host'"'"': '"'"'db1'"'"'})" ]]' "$R"
 check "详情里有原文样本" '[[ $R == *sample* && $R == *对象存储* ]]' ""
@@ -103,7 +103,7 @@ check "带 key → 告警" 'waitfor "磁盘快满" && [[ $(lastmsg $EP kind) == 
 mark; code -X POST -d '{"title":"磁盘快满","content":"/data 96%","level":"warning","key":"disk-data"}' $ADDR >/dev/null; sleep 2
 check "同 key 未恢复 → 只计次数，不重复发" '[[ $(lastmsg $EP status) == merged && $(lastmsg $EP statusReason) == incident_open && -z $(since) ]]' "$(since)"
 mark; code -X POST -d '{"title":"磁盘已恢复","content":"/data 60%","key":"disk-data","status":"resolved"}' $ADDR >/dev/null
-check "status=resolved → 发恢复通知" 'waitfor "✅ 磁盘已恢复" && [[ $(lastmsg $EP kind) == resolved && $(lastmsg $EP status) == delivered ]]' "$(since)"
+check "status=resolved → 发恢复通知" 'waitfor "✅ 磁盘已恢复" && sleep 1 && [[ $(lastmsg $EP kind) == resolved && $(lastmsg $EP status) == delivered ]]' "$(since)"
 mark; code -X POST -d '{"title":"磁盘已恢复","key":"disk-data","status":"resolved"}' $ADDR >/dev/null; sleep 2
 check "没有对应告警的恢复不发送" '[[ $(lastmsg $EP statusReason) == no_open_incident && -z $(since) ]]' "$(since)"
 
@@ -113,7 +113,7 @@ code -X POST -H "Content-Type: application/json" -d '{"title":"网站到期提�
 check "宝塔：标题含「到期」等词按警告级别" '[[ $(lastmsg $BT level) == warning && $(lastmsg $BT summary) == *example.com* ]]' ""
 code -X POST -H "Content-Type: application/json" -d '{"title":"宝塔测试消息","msg":"ok"}' $BA >/dev/null
 code -X POST -H "Content-Type: application/json" -d '{"title":"宝塔测试消息","msg":"ok"}' $BA >/dev/null
-check "宝塔：其余按普通级别；连续测试消息合并为 1 条" '[[ $(det $BT | J1 "[m[\"status\"] for m in d[\"data\"][\"recentMessages\"]][:2]") == "['"'"'merged'"'"', '"'"'delivered'"'"']" && $(det $BT | J1 "d[\"data\"][\"recentMessages\"][1][\"level\"]") == info ]]' "$(det $BT | head -c 400)"
+sleep 1; check "宝塔：其余按普通级别；连续测试消息合并为 1 条" '[[ $(det $BT | J1 "[m[\"status\"] for m in d[\"data\"][\"recentMessages\"]][:2]") == "['"'"'merged'"'"', '"'"'delivered'"'"']" && $(det $BT | J1 "d[\"data\"][\"recentMessages\"][1][\"level\"]") == info ]]' "$(det $BT | head -c 400)"
 
 echo "== 5 停用、重新生成、规则开关、限流、删除"
 R=$(post -X PATCH -d '{"enabled":false}' $I/endpoints/$EP)

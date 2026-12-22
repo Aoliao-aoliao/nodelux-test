@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"nodelux/internal/panel/logs"
 	"strings"
 	"sync"
@@ -31,7 +32,7 @@ type Config struct {
 }
 
 type Server struct {
-	lines routeLines // 三网回程线路缓存
+	lines    routeLines // 三网回程线路缓存
 	plugOnce sync.Once
 	plug     *plugMgr
 	apiMux   http.Handler // 内部路由（不经过访问控制 / 域名分离），远程 MCP 的修改类工具经它调后台接口
@@ -52,9 +53,11 @@ type Server struct {
 	tplOrbit        string
 	nqPers          json.RawMessage
 	persDefaultsRaw []byte
+	resp            respCache // 访客统计接口的短时缓存
 	wpMu            sync.Mutex
 	wpCache         map[string]*wpEntry
 	wpAllow         map[string]bool
+	wpAllowVer      int64 // wpAllow 是按哪一版个性化设置算的
 
 	loginLimit limiter
 	authMu     sync.Mutex // 管理员账户“读取 → 校验 → 保存”串行，防止一次性验证码被同时用两次
@@ -147,6 +150,8 @@ func New(cfg Config, st *store.Store, h *hub.Hub, g *geo.Geo, m *metrics.Recorde
 	s.assets = sub
 	s.applyPerf()
 	s.loadSecurity()
+	s.fixDualHosts()
+	s.applyRetention() // 必须在各后台任务启动前：它们一启动就会按保留天数清理
 	return s, nil
 }
 
@@ -169,7 +174,7 @@ func (s *Server) Handler() http.Handler {
 		}
 	})
 	m.HandleFunc("GET /stats/{sid}", func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "/stats/"+r.PathValue("sid")+"/", http.StatusMovedPermanently)
+		http.Redirect(w, r, "/stats/"+url.PathEscape(r.PathValue("sid"))+"/", http.StatusMovedPermanently) // 转义：编号里的 ../ 和反斜杠不能拼出外站地址
 	})
 	m.HandleFunc("GET /stats/{sid}/{$}", func(w http.ResponseWriter, r *http.Request) {
 		_, okV := s.statVisible(r, r.PathValue("sid"))
@@ -391,6 +396,7 @@ func (s *Server) requireAdmin(h http.Handler) http.Handler {
 			return
 		}
 		if mcpCallerOf(r) != nil { // 远程 MCP 工具在面板内部发起的调用：凭据已在 /mcp 校验过
+			defer s.resp.clear()
 			h.ServeHTTP(w, r)
 			return
 		}
@@ -400,6 +406,9 @@ func (s *Server) requireAdmin(h http.Handler) http.Handler {
 					"message": "CSRF token validation failed", "csrfToken": sess.CSRF})
 				return
 			}
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			defer s.resp.clear()
 		}
 		h.ServeHTTP(w, r)
 	})

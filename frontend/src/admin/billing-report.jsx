@@ -1476,11 +1476,18 @@ function expiryBadge(expireTime, nowSec) {
       tone: "neutral",
     };
   }
-  const r = Math.ceil((expireTime - nowSec) / 86400);
+  const day = (t) => Math.floor((t + 28800) / 86400); // 按北京时间的日历日算
+  const r = day(expireTime) - day(nowSec);
   if (r < 0) {
     return {
       label: `已过期 ${Math.abs(r)} 天`,
       tone: "danger",
+    };
+  }
+  if (r === 0) {
+    return {
+      label: "今天到期",
+      tone: "warning",
     };
   }
   if (r <= 30) {

@@ -46,10 +46,10 @@ jobs:
       - id: list
         name: 列出要跑的测试
         run: |
-          # e2e-route（路由追踪，GitHub 不放行 ICMP）、e2e-nq（诊断脚本，没有判定）、e2e-upgrade（耗时长）不在这里跑
+          # e2e-route（路由追踪，GitHub 不放行 ICMP）、e2e-upgrade（耗时长）不在这里跑
           IN="${{ github.event.inputs.suites }}"
           # "all" 可以再跟几套平时不跑的，如 "all e2e-upgrade"
-          if [ "${IN%% *}" = all ]; then S="$(cd scripts && ls e2e*.sh | sed 's/\.sh$//' | grep -vxE 'e2e-(route|nq|upgrade)') ${IN#all}"
+          if [ "${IN%% *}" = all ]; then S="$(cd scripts && ls e2e*.sh | sed 's/\.sh$//' | grep -vxE 'e2e-(route|upgrade)') ${IN#all}"
           elif [ -n "$IN" ]; then S="$IN"
           else S="e2e e2e-access e2e-demo e2e-docs e2e-site"; fi
           echo "suites=$(printf '%s\n' $S | python3 -c 'import sys,json; print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))')" >> "$GITHUB_OUTPUT"

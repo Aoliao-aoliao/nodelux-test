@@ -5,6 +5,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"database/sql"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -172,8 +173,17 @@ func (s *Server) savedAuth(v *store.Server) (sshAuth, bool) {
 	return a, a.hasSecret()
 }
 
+var errSSHPasswordRequired = errors.New("SSH 地址、端口或用户名改过了，请重新输入密码；不再用密码登录的话，先点「清除」")
+
+// retargetCred 节点地址由探针上报自动更新时，已存的密码跟着换到新地址。
+func (s *Server) retargetCred(v *store.Server) {
+	t := sshTarget(v)
+	_, _ = s.store.DB.Exec(`UPDATE ssh_credentials SET target=? WHERE sid=?`, targetKey(t.Host, t.Port, t.Username), v.SID)
+	dropSFTPNode(v.SID)
+}
+
 // saveCredFromForm 编辑页保存时调用：新填的密码/私钥加密保存，留空保持不变；
-// 地址/端口/用户名变了就作废旧密码（私钥保留），和前端提示一致。
+// 地址/端口/用户名变了，旧密码不能自动发给新地址，要求重新输入。
 func (s *Server) saveCredFromForm(v *store.Server, ssh map[string]any) error {
 	str := func(k string) string { x, _ := ssh[k].(string); return x }
 	pw, key, pp, src := str("password"), strings.TrimSpace(str("privateKey")), str("passphrase"), str("sshKeySourceSid")
@@ -207,10 +217,11 @@ func (s *Server) saveCredFromForm(v *store.Server, ssh map[string]any) error {
 			return err
 		}
 	}
-	// 只用于计算 target，此时 data.ssh 已是新值
+	// 只用于计算 target：表单里没带的项沿用节点现有的
+	cur, _ := v.Data2("ssh")
 	tmp := *v
 	tmp.Data = nil
-	tmp.SetData("ssh", ssh)
+	tmp.SetData("ssh", joinMap(cur, ssh))
 	t := sshTarget(&tmp)
 	tk := targetKey(t.Host, t.Port, t.Username)
 	old, had := s.loadCred(v.SID)
@@ -218,8 +229,11 @@ func (s *Server) saveCredFromForm(v *store.Server, ssh map[string]any) error {
 		return nil
 	}
 	encPw, encKey, encPP := old.password, old.key, old.passphrase
-	if had && old.target != "" && old.target != tk && pw == "" {
-		encPw = "" // 换了地址，旧密码不再可信
+	if had && encPw != "" && old.target != "" && old.target != tk && pw == "" {
+		return errSSHPasswordRequired
+	}
+	if !had || old.target != tk || pw != "" || key != "" || pp != "" {
+		defer dropSFTPNode(v.SID) // 文件管理按新的认证重新连
 	}
 	var err error
 	if pw != "" {
@@ -323,7 +337,7 @@ func (s *Server) resolveAuth(r *http.Request, v *store.Server) (sshAuth, string,
 
 // ---------- 建立连接 ----------
 
-var errHostKeyChanged = errors.New("服务器 SSH 指纹与上次记录不一致，为防止中间人攻击已拒绝连接；确认服务器重装过后，可在编辑页清除认证并重新保存")
+var errHostKeyChanged = errors.New("服务器 SSH 指纹与上次记录不一致，为防止中间人攻击已拒绝连接；确认服务器重装过后，在编辑页点「测试 SSH 连接」，再点「信任新指纹」")
 
 // dialSSH 连接节点。主机指纹第一次见到时记录，之后不一致就拒绝。
 func (s *Server) dialSSH(ctx context.Context, sid string, a sshAuth) (*ssh.Client, error) {
@@ -365,6 +379,9 @@ func (s *Server) dialSSH(ctx context.Context, sid string, a sshAuth) (*ssh.Clien
 			err := s.store.DB.QueryRow(`SELECT key FROM ssh_host_keys WHERE sid=? AND addr=?`, sid, addr).Scan(&known)
 			if err == nil && known != fp {
 				return errHostKeyChanged
+			}
+			if err != nil && !errors.Is(err, sql.ErrNoRows) { // 读库出错不能当成第一次连接
+				return errors.New("读取已保存的 SSH 指纹失败，请重试")
 			}
 			if err != nil && !strings.HasPrefix(sid, "test:") {
 				_, _ = s.store.DB.Exec(`INSERT OR REPLACE INTO ssh_host_keys(sid,addr,key,seen_at) VALUES(?,?,?,?)`, sid, addr, fp, time.Now().Unix())
@@ -485,10 +502,24 @@ func (s *Server) sshCredRoutes(a func(string, http.HandlerFunc)) {
 		}
 		ok(w, map[string]any{"items": items})
 	})
+	// 服务器重装过，指纹变了：忘掉旧指纹，下次连接时重新记录
+	a("DELETE /api/admin/v1/servers/{sid}/ssh-host-key", func(w http.ResponseWriter, r *http.Request) {
+		if s.needReauth(w, r) {
+			return
+		}
+		sid := r.PathValue("sid")
+		if _, err := s.store.DB.Exec(`DELETE FROM ssh_host_keys WHERE sid=?`, sid); err != nil {
+			fail(w, 500, "INTERNAL", "保存失败")
+			return
+		}
+		s.audit(r, "ssh_host_key_reset", map[string]any{"sid": sid})
+		okMsg(w, "已清除旧指纹，下次连接时会记录新的", nil)
+	})
 	a("DELETE /api/admin/v1/servers/{sid}/ssh-credentials", func(w http.ResponseWriter, r *http.Request) {
 		sid := r.PathValue("sid")
 		_, _ = s.store.DB.Exec(`DELETE FROM ssh_credentials WHERE sid=?`, sid)
 		_, _ = s.store.DB.Exec(`DELETE FROM ssh_host_keys WHERE sid=?`, sid)
+		dropSFTPNode(sid)
 		s.audit(r, "ssh_credentials_cleared", map[string]any{"sid": sid})
 		okMsg(w, "已清除服务器保存的 SSH 认证", nil)
 	})
@@ -508,6 +539,7 @@ func (s *Server) sshCredRoutes(a func(string, http.HandlerFunc)) {
 			return
 		}
 		s.audit(r, "ssh_credentials_exported", map[string]any{"sid": v.SID})
+		s.securityEvent("sensitiveExport", "SSH 认证已被导出", "服务器「"+v.Name+"」保存的 SSH 认证已被管理员导出（来源 IP "+clientIP(r)+"）")
 		ok(w, map[string]any{"auth": map[string]any{"password": a.Password, "privateKey": a.PrivateKey, "passphrase": a.Passphrase}})
 		a.wipe()
 	})
@@ -531,6 +563,11 @@ func (s *Server) sshCredRoutes(a func(string, http.HandlerFunc)) {
 				sid = v.SID
 				if sa, okA := s.savedAuth(v); okA {
 					if b.Password == sentinelPw {
+						if targetKey(b.Host, b.Port, b.Username) != targetKey(sa.Host, sa.Port, sa.Username) { // 不能把已存的密码发给别的地址
+							sa.wipe()
+							legacyFail(w, 400, "SSH_PASSWORD_REQUIRED", "地址、端口或用户名和已保存的不一样，请重新输入密码再测试")
+							return
+						}
 						b.Password = sa.Password
 					}
 					if b.PrivateKey == sentinelKey {
@@ -551,6 +588,10 @@ func (s *Server) sshCredRoutes(a func(string, http.HandlerFunc)) {
 		defer cancel()
 		c, err := s.dialSSH(ctx, sid, b.sshAuth)
 		b.sshAuth.wipe()
+		if errors.Is(err, errHostKeyChanged) {
+			legacyFail(w, 409, "SSH_HOST_KEY_CHANGED", err.Error())
+			return
+		}
 		if err != nil {
 			legacyFail(w, 400, "SSH_TEST_FAILED", err.Error())
 			return

@@ -3554,10 +3554,14 @@ function PluginsManager(n) {
       });
       return;
     }
-    if (isSpaHref(i)) {
-      navigate(i);
+    const target = safeNavigateHref(i); // 地址来自插件清单，只允许站内页面
+    if (!target) {
+      return;
+    }
+    if (isSpaHref(target)) {
+      navigate(target);
     } else {
-      window.location.assign(i);
+      window.location.assign(target);
     }
   }, []);
   const Cn = useCallback(

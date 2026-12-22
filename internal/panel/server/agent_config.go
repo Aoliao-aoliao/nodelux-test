@@ -280,6 +280,7 @@ func (s *Server) syncHostIP(sid, v4, v6 string) {
 	}
 	v.SetData("ssh", ssh)
 	if s.store.SaveServer(v) == nil {
+		s.retargetCred(v)
 		s.log.Info("公网 IP 变化，已更新节点地址", "sid", sid)
 		if r := s.systemRule("hostAddressChange"); r != nil && inScope(mm(r["scope_json"]), v) {
 			s.emit(r, nEvent{TargetKey: "sid:" + sid, SID: sid, Phase: "notice", Category: "other", Node: v.Name, Type: "hostAddressChange",

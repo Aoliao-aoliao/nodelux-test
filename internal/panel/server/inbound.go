@@ -11,21 +11,26 @@ package server
 //   - 地址里的令牌只存哈希用于匹配，另加密保存一份用于「复制地址」；重新生成后旧地址立即失效。
 
 import (
-	"nodelux/internal/panel/store"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"nodelux/internal/panel/store"
 )
 
 const (
@@ -96,7 +101,10 @@ var inboundDDL = []string{
 		PRIMARY KEY(endpoint_id, biz_key))`,
 }
 
-func init() { store.RegisterSchema(inboundDDL...) }
+func init() {
+	store.RegisterSchema(inboundDDL...)
+	store.RegisterColumn("inbound_messages", "event_id", "TEXT NOT NULL DEFAULT ''")
+}
 
 func (s *Server) inboundInitDB() {
 	for _, q := range inboundDDL {
@@ -252,14 +260,8 @@ func (s *Server) inboundChannels(kind string) map[string]any {
 	if r == nil || !ruleEnabled(r) {
 		return map[string]any{"allowed": false, "channels": []string{}, "reason": "BUILTIN_RULE_DISABLED"}
 	}
-	var chans []string
-	if act := mm(r["actions_json"]); act["channelMode"] == "only" {
-		chans = strs(act["channels"])
-	} else {
-		chans = s.policy().DefaultChannels
-	}
 	ready := []string{}
-	for _, c := range chans {
+	for _, c := range s.ruleChannels(r) {
 		if okC, _ := s.channelReady(c); okC {
 			ready = append(ready, c)
 		}
@@ -270,38 +272,130 @@ func (s *Server) inboundChannels(kind string) map[string]any {
 	return map[string]any{"allowed": true, "channels": ready}
 }
 
-// inboundEmit 按内置规则发通知；返回消息状态和原因。
-func (s *Server) inboundEmit(rule string, e *inboundEP, phase, severity, title, body, target string) (string, string) {
+// inboundEmit 按内置规则发通知；把消息状态、原因和对应的通知记到 m 上。
+func (s *Server) inboundEmit(m *inboundMsg, rule string, e *inboundEP, phase, severity, title, body, target string) {
+	m.Status, m.Reason, m.EventID = s.inboundSend(rule, e, phase, severity, title, body, target)
+}
+
+func (s *Server) inboundSend(rule string, e *inboundEP, phase, severity, title, body, target string) (status, reason, eventID string) {
 	r := s.inboundRule(rule)
 	if r == nil || !ruleEnabled(r) {
-		return "skipped", "BUILTIN_RULE_DISABLED"
+		return "skipped", "BUILTIN_RULE_DISABLED", ""
 	}
 	evKey := "inboundMessage"
 	if rule == inboundRuleHB {
 		evKey = "heartbeatMissed"
 	}
 	if v, has := mm(mm(r["condition_json"])["events"])[evKey]; has && v != true {
-		return "skipped", "BUILTIN_EVENT_DISABLED"
+		return "skipped", "BUILTIN_EVENT_DISABLED", ""
 	}
 	if ch := s.inboundChannels(e.Kind); ch["allowed"] != true {
-		return "skipped", fmt.Sprint(ch["reason"])
+		return "skipped", fmt.Sprint(ch["reason"]), ""
 	}
 	id := s.emit(r, nEvent{TargetKey: "inbound:" + e.ID + ":" + target, Phase: phase, Severity: severity, Category: "inbound",
 		Title: title, Body: body, Type: evKey, SID: e.SID, Payload: map[string]any{"endpointId": e.ID, "endpointName": e.Name}})
 	if id == "" {
-		return "failed", ""
+		return "failed", "", ""
 	}
 	if s.inDND(time.Now()) {
-		return "held", ""
+		return "held", "", id
 	}
-	return "delivered", ""
+	return "delivered", "", id // 真正的结果看这条通知的投递记录
+}
+
+// eventResults 一批通知实际发得怎么样：状态、原因代码、原因说明。
+func (s *Server) eventResults(ids []string) map[string][3]string {
+	out := map[string][3]string{}
+	if len(ids) == 0 {
+		return out
+	}
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	type sum struct {
+		sent, wait, held, failed int
+		code, text               string
+	}
+	by := map[string]*sum{}
+	for _, d := range s.deliveriesWhere(`event_id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")+`)`, args...) {
+		c := by[d.EventID]
+		if c == nil {
+			c = &sum{}
+			by[d.EventID] = c
+		}
+		switch d.Status {
+		case "success":
+			c.sent++
+		case "failed":
+			c.failed++
+			c.code, c.text = d.ReasonCode, d.ReasonText
+		case "held":
+			c.held++
+		case "skipped":
+			if c.failed == 0 {
+				c.code, c.text = d.ReasonCode, d.ReasonText
+			}
+		default:
+			c.wait++
+		}
+	}
+	for id, c := range by {
+		switch {
+		case c.wait > 0:
+			out[id] = [3]string{"queued", "", ""}
+		case c.held > 0:
+			out[id] = [3]string{"held", "", ""}
+		case c.sent > 0 && c.failed > 0:
+			out[id] = [3]string{"delivered", "partial", c.text}
+		case c.sent > 0:
+			out[id] = [3]string{"delivered", "", ""}
+		case c.failed > 0:
+			out[id] = [3]string{"failed", c.code, c.text}
+		default:
+			out[id] = [3]string{"skipped", c.code, c.text}
+		}
+	}
+	return out
+}
+
+// inboundTold 这个故障的告警到底有没有通知到人。
+func (s *Server) inboundTold(e *inboundEP, key string) bool {
+	var id string
+	if s.store.DB.QueryRow(`SELECT id FROM notify_events WHERE target_key=? AND phase='triggered' ORDER BY created_at DESC LIMIT 1`, "inbound:"+e.ID+":key:"+key).Scan(&id) != nil {
+		return true // 记录已经清理，按通知过算
+	}
+	st, has := s.eventResults([]string{id})[id]
+	return !has || st[0] != "failed" && st[0] != "skipped"
+}
+
+// inboundOpen 接收入口里还没恢复的告警（通知记录里的对象键）。
+func (s *Server) inboundOpen() map[string]bool {
+	out := map[string]bool{}
+	rows, err := s.store.DB.Query(`SELECT endpoint_id,biz_key FROM inbound_incidents`)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ep, key string
+		if rows.Scan(&ep, &key) == nil {
+			if key == "__heartbeat" {
+				out["inbound:"+ep+":hb"] = true
+			} else {
+				out["inbound:"+ep+":key:"+key] = true
+			}
+		}
+	}
+	return out
 }
 
 // ---------- 消息记录 ----------
 
 type inboundMsg struct {
-	ID, EndpointID, Kind, Title, Summary, Level, BizKey, Status, Reason, Extra, LastError string
-	At                                                                                   int64
+	ID, EndpointID, Kind, Title, Summary, Level, BizKey, Status, Reason, Extra, LastError, EventID string
+
+	At int64
 }
 
 func (s *Server) inboundAddMsg(m *inboundMsg) {
@@ -309,15 +403,15 @@ func (s *Server) inboundAddMsg(m *inboundMsg) {
 	if m.At == 0 {
 		m.At = time.Now().UnixMilli()
 	}
-	_, _ = s.store.DB.Exec(`INSERT INTO inbound_messages(id,endpoint_id,kind,title,summary,level,biz_key,status,status_reason,extra,last_error,received_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
-		m.ID, m.EndpointID, m.Kind, m.Title, m.Summary, m.Level, m.BizKey, m.Status, m.Reason, m.Extra, m.LastError, m.At)
+	_, _ = s.store.DB.Exec(`INSERT INTO inbound_messages(id,endpoint_id,kind,title,summary,level,biz_key,status,status_reason,extra,last_error,received_at,event_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		m.ID, m.EndpointID, m.Kind, m.Title, m.Summary, m.Level, m.BizKey, m.Status, m.Reason, m.Extra, m.LastError, m.At, m.EventID)
 	_, _ = s.store.DB.Exec(`DELETE FROM inbound_messages WHERE endpoint_id=? AND id NOT IN (SELECT id FROM inbound_messages WHERE endpoint_id=? ORDER BY received_at DESC LIMIT ?)`,
 		m.EndpointID, m.EndpointID, inboundPerEndpoint)
-	_, _ = s.store.DB.Exec(`DELETE FROM inbound_messages WHERE id IN (SELECT id FROM inbound_messages ORDER BY received_at DESC LIMIT -1 OFFSET ?)`, inboundTotal)
+	_, _ = s.store.DB.Exec(`DELETE FROM inbound_messages WHERE received_at < (SELECT received_at FROM inbound_messages ORDER BY received_at DESC LIMIT 1 OFFSET ?)`, inboundTotal)
 }
 
 func (s *Server) inboundMsgs(epID, where string, limit int, args ...any) []map[string]any {
-	q := `SELECT id,kind,title,summary,level,biz_key,status,status_reason,extra,last_error,received_at FROM inbound_messages WHERE endpoint_id=?`
+	q := `SELECT id,kind,title,summary,level,biz_key,status,status_reason,extra,last_error,received_at,event_id FROM inbound_messages WHERE endpoint_id=?`
 	if where != "" {
 		q += " AND " + where
 	}
@@ -326,12 +420,13 @@ func (s *Server) inboundMsgs(epID, where string, limit int, args ...any) []map[s
 	if err != nil {
 		return out
 	}
-	defer rows.Close()
+	var evs []string
 	for rows.Next() {
 		var m inboundMsg
-		if rows.Scan(&m.ID, &m.Kind, &m.Title, &m.Summary, &m.Level, &m.BizKey, &m.Status, &m.Reason, &m.Extra, &m.LastError, &m.At) != nil {
+		if rows.Scan(&m.ID, &m.Kind, &m.Title, &m.Summary, &m.Level, &m.BizKey, &m.Status, &m.Reason, &m.Extra, &m.LastError, &m.At, &m.EventID) != nil {
 			continue
 		}
+		evs = append(evs, m.EventID)
 		v := map[string]any{"id": m.ID, "kind": m.Kind, "title": m.Title, "summary": m.Summary, "level": m.Level, "bizKey": m.BizKey,
 			"status": m.Status, "statusReason": m.Reason, "receivedAt": m.At, "lastError": m.LastError}
 		if m.Extra != "" {
@@ -341,6 +436,13 @@ func (s *Server) inboundMsgs(epID, where string, limit int, args ...any) []map[s
 			}
 		}
 		out = append(out, v)
+	}
+	rows.Close() // 先关掉再查投递结果：数据库只有一个连接
+	res := s.eventResults(slices.DeleteFunc(slices.Clone(evs), func(id string) bool { return id == "" }))
+	for i, id := range evs {
+		if st, has := res[id]; has {
+			out[i]["status"], out[i]["statusReason"], out[i]["lastError"] = st[0], cmp.Or(st[1], fmt.Sprint(out[i]["statusReason"])), st[2]
+		}
 	}
 	return out
 }
@@ -692,7 +794,9 @@ func (s *Server) inboundWebhook(e *inboundEP, r *http.Request, body []byte, now 
 			return strings.TrimSpace(x)
 		case nil:
 			return ""
-		case float64, bool:
+		case float64:
+			return strconv.FormatFloat(x, 'f', -1, 64)
+		case bool:
 			return fmt.Sprint(x)
 		default:
 			b, _ := json.Marshal(x)
@@ -760,12 +864,12 @@ func (s *Server) inboundWebhook(e *inboundEP, r *http.Request, body []byte, now 
 	switch {
 	case key == "":
 		var n int
-		_ = s.store.DB.QueryRow(`SELECT COUNT(*) FROM inbound_messages WHERE endpoint_id=? AND kind='message' AND title=? AND summary=? AND status<>'dropped' AND received_at>?`,
+		_ = s.store.DB.QueryRow(`SELECT COUNT(*) FROM inbound_messages WHERE endpoint_id=? AND kind='message' AND title=? AND summary=? AND status NOT IN ('dropped','skipped','failed','merged') AND received_at>?`,
 			e.ID, title, content, now.Add(-inboundDedupWindow).UnixMilli()).Scan(&n)
 		if n > 0 {
 			m.Status, m.Reason = "merged", "duplicate"
 		} else {
-			m.Status, m.Reason = s.inboundEmit(inboundRuleWebhook, e, "notice", severity, title, body2, "msg:"+randHex(4))
+			s.inboundEmit(m, inboundRuleWebhook, e, "notice", severity, title, body2, "msg:"+randHex(4))
 		}
 	case resolved:
 		m.Kind = "resolved"
@@ -774,34 +878,36 @@ func (s *Server) inboundWebhook(e *inboundEP, r *http.Request, body []byte, now 
 		switch {
 		case err != nil:
 			m.Status, m.Reason = "skipped", "no_open_incident"
-		case notified == 0:
+		case notified == 0 || !s.inboundTold(e, key):
 			_, _ = s.store.DB.Exec(`DELETE FROM inbound_incidents WHERE endpoint_id=? AND biz_key=?`, e.ID, key)
 			m.Status, m.Reason = "skipped", "firing_not_notified"
 		default:
 			_, _ = s.store.DB.Exec(`DELETE FROM inbound_incidents WHERE endpoint_id=? AND biz_key=?`, e.ID, key)
-			m.Status, m.Reason = s.inboundEmit(inboundRuleWebhook, e, "recovered", "info", title, body2, "key:"+key)
+			s.inboundEmit(m, inboundRuleWebhook, e, "recovered", "info", title, body2, "key:"+key)
 		}
 	default:
 		m.Kind = "firing"
-		var cnt, open int
-		_ = s.store.DB.QueryRow(`SELECT COUNT(*) FROM inbound_incidents WHERE endpoint_id=? AND biz_key=?`, e.ID, key).Scan(&cnt)
+		var told, open int
+		err := s.store.DB.QueryRow(`SELECT notified FROM inbound_incidents WHERE endpoint_id=? AND biz_key=?`, e.ID, key).Scan(&told)
 		_ = s.store.DB.QueryRow(`SELECT COUNT(*) FROM inbound_incidents WHERE endpoint_id=?`, e.ID).Scan(&open)
 		switch {
-		case cnt > 0:
+		case err == nil && told == 1 && s.inboundTold(e, key):
 			_, _ = s.store.DB.Exec(`UPDATE inbound_incidents SET count=count+1 WHERE endpoint_id=? AND biz_key=?`, e.ID, key)
 			m.Status, m.Reason = "merged", "incident_open"
-		case open >= inboundMaxOpenKeys:
-			m.Status, m.Reason = s.inboundEmit(inboundRuleWebhook, e, "notice", severity, title, body2, "msg:"+randHex(4))
+		case err != nil && open >= inboundMaxOpenKeys:
+			s.inboundEmit(m, inboundRuleWebhook, e, "notice", severity, title, body2, "msg:"+randHex(4))
 			if m.Reason == "" {
 				m.Reason = "too_many_open_keys"
 			}
 		default:
-			m.Status, m.Reason = s.inboundEmit(inboundRuleWebhook, e, "triggered", severity, title, body2, "key:"+key)
+			// 新的故障；或者之前那次没通知出去（渠道没配好、规则停用、发送失败），再发一次
+			s.inboundEmit(m, inboundRuleWebhook, e, "triggered", severity, title, body2, "key:"+key)
 			notified := 0
 			if m.Status == "delivered" || m.Status == "held" {
 				notified = 1
 			}
-			_, _ = s.store.DB.Exec(`INSERT INTO inbound_incidents(endpoint_id,biz_key,opened_at,notified) VALUES(?,?,?,?)`, e.ID, key, now.UnixMilli(), notified)
+			_, _ = s.store.DB.Exec(`INSERT INTO inbound_incidents(endpoint_id,biz_key,opened_at,notified) VALUES(?,?,?,?)
+				ON CONFLICT(endpoint_id,biz_key) DO UPDATE SET notified=excluded.notified, count=inbound_incidents.count+1`, e.ID, key, now.UnixMilli(), notified)
 		}
 	}
 	s.inboundAddMsg(m)
@@ -835,20 +941,19 @@ func (s *Server) inboundHeartbeat(e *inboundEP, now time.Time) {
 		reason = "late"
 	}
 	if e.HBStatus == "missed" {
-		st, rs := s.inboundEmit(inboundRuleHB, e, "recovered", "info", "定时任务恢复上报："+e.Name, "已重新收到上报（"+now.In(cstZone).Format("01-02 15:04")+"）", "hb")
-		s.inboundAddMsg(&inboundMsg{EndpointID: e.ID, Kind: "recovered", Title: "恢复上报", Status: st, Reason: rs, At: t})
+		m := &inboundMsg{EndpointID: e.ID, Kind: "recovered", Title: "恢复上报", At: t}
+		s.inboundEmit(m, inboundRuleHB, e, "recovered", "info", "定时任务恢复上报："+e.Name, "已重新收到上报（"+now.In(cstZone).Format("01-02 15:04")+"）", "hb")
+		s.inboundAddMsg(m)
 		_, _ = s.store.DB.Exec(`DELETE FROM inbound_incidents WHERE endpoint_id=? AND biz_key='__heartbeat'`, e.ID)
 	}
-	// 新的截止时间：按时 / 宽限内迟到 → 本次截止的下一个；已经超时 → 从现在算下一个
+	// 新的截止时间：先按上报的时刻找出它满足的是哪一次截止（宽限内迟到的算上一次），再取下一次。
+	// 不能从原来的截止往后加：一天里多报几次，截止就会被推到好几天以后。已经超时的从现在算下一个。
 	switch {
 	case e.Schedule.Type == "interval":
 		e.DueAt = nextDue(e.Schedule, now).UnixMilli()
 	case e.DueAt > 0 && t <= e.DueAt+e.GraceSec*1000:
-		d := nextDue(e.Schedule, time.UnixMilli(e.DueAt))
-		for !d.After(now) {
-			d = nextDue(e.Schedule, d)
-		}
-		e.DueAt = d.UnixMilli()
+		met := nextDue(e.Schedule, now.Add(-time.Duration(e.GraceSec)*time.Second))
+		e.DueAt = nextDue(e.Schedule, met).UnixMilli()
 	default:
 		e.DueAt = nextDue(e.Schedule, now).UnixMilli()
 	}
@@ -871,6 +976,11 @@ func (s *Server) inboundCheck(now time.Time) {
 		}
 		t := now.UnixMilli()
 		changed := false
+		if e.SID != "" {
+			if _, err := s.store.Server(e.SID); errors.Is(err, store.ErrNotFound) { // 关联的服务器已经删掉，按没有关联继续判定
+				e.SID, e.HBState, e.RegraceUntil, changed = "", "", 0, true
+			}
+		}
 		if e.SID != "" {
 			if live == nil {
 				live = map[string]bool{}
@@ -909,8 +1019,9 @@ func (s *Server) inboundCheck(now time.Time) {
 			e.HBStatus, changed = "missed", true
 			title := "定时任务超时未上报：" + e.Name
 			body := "截止 " + time.UnixMilli(e.DueAt).In(cstZone).Format("01-02 15:04") + "（UTC+8），宽限 " + fmtDur(e.GraceSec) + " 内没有收到上报"
-			st, rs := s.inboundEmit(inboundRuleHB, e, "triggered", "warning", title, body, "hb")
-			s.inboundAddMsg(&inboundMsg{EndpointID: e.ID, Kind: "missed", Title: "超时未上报", Status: st, Reason: rs, At: t})
+			m := &inboundMsg{EndpointID: e.ID, Kind: "missed", Title: "超时未上报", At: t}
+			s.inboundEmit(m, inboundRuleHB, e, "triggered", "warning", title, body, "hb")
+			s.inboundAddMsg(m)
 			_, _ = s.store.DB.Exec(`INSERT OR REPLACE INTO inbound_incidents(endpoint_id,biz_key,opened_at,notified) VALUES(?,?,?,1)`, e.ID, "__heartbeat", t)
 		}
 		if e.HBState == "regrace" && t > e.RegraceUntil {

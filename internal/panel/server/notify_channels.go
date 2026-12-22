@@ -14,8 +14,11 @@ import (
 	"net/smtp"
 	"net/url"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 )
 
 // notifyChannels 支持的通知渠道
@@ -177,6 +180,7 @@ var notifyClient = &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*
 
 type sendErr struct {
 	code, text string
+	after      time.Duration // 对方限速时要求等多久再发
 }
 
 func (e *sendErr) Error() string { return e.text }
@@ -191,9 +195,9 @@ func classify(err error) *sendErr {
 	}
 	var ne net.Error
 	if errors.As(err, &ne) && ne.Timeout() || errors.Is(err, context.DeadlineExceeded) {
-		return &sendErr{"TIMEOUT", "请求超时"}
+		return &sendErr{code: "TIMEOUT", text: "请求超时"}
 	}
-	return &sendErr{"PROVIDER_ERROR", trimErr(err.Error())}
+	return &sendErr{code: "PROVIDER_ERROR", text: trimErr(err.Error())}
 }
 
 func trimErr(s string) string {
@@ -208,19 +212,22 @@ func (s *Server) sendTelegram(c tgConfig, chatID, text string) error {
 	if base == "" {
 		base = "https://api.telegram.org"
 	}
-	body, _ := json.Marshal(map[string]any{"chat_id": chatID, "text": text, "disable_web_page_preview": true})
+	body, _ := json.Marshal(map[string]any{"chat_id": chatID, "text": cutTelegram(text), "disable_web_page_preview": true})
 	resp, err := notifyClient.Post(base+"/bot"+c.Token+"/sendMessage", "application/json", bytes.NewReader(body))
 	if err != nil {
 		// 错误信息里带有完整地址（含 Token），不能原样记录
 		if e := classify(err); e.code == "TIMEOUT" {
 			return e
 		}
-		return &sendErr{"PROVIDER_ERROR", "连接 Telegram 失败"}
+		return &sendErr{code: "PROVIDER_ERROR", text: "连接 Telegram 失败"}
 	}
 	defer resp.Body.Close()
 	var r struct {
 		OK          bool   `json:"ok"`
 		Description string `json:"description"`
+		Parameters  struct {
+			RetryAfter int `json:"retry_after"`
+		} `json:"parameters"`
 	}
 	_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&r)
 	if !r.OK {
@@ -228,16 +235,32 @@ func (s *Server) sendTelegram(c tgConfig, chatID, text string) error {
 		if msg == "" {
 			msg = fmt.Sprintf("HTTP %d", resp.StatusCode)
 		}
-		return &sendErr{"PROVIDER_ERROR", "Telegram：" + trimErr(msg)}
+		e := &sendErr{code: "PROVIDER_ERROR", text: "Telegram：" + trimErr(msg)}
+		if resp.StatusCode == http.StatusTooManyRequests { // 短时间发得太多，按它要求的时间再发
+			e.after = time.Duration(min(max(r.Parameters.RetryAfter, 1), 300)) * time.Second
+		}
+		return e
 	}
 	return nil
+}
+
+// cutTelegram Telegram 一条消息最多 4096 个字符（按 UTF-16 算，多数表情占 2 个），超出的截掉，否则整条都发不出去。
+func cutTelegram(s string) string {
+	const limit = 4000
+	n := 0
+	for i, r := range s {
+		if n += max(1, utf16.RuneLen(r)); n > limit {
+			return s[:i] + "…"
+		}
+	}
+	return s
 }
 
 var headerSafe = regexp.MustCompile(`[\r\n]`)
 
 func (s *Server) sendEmail(c emailConfig, to []string, subject, text string) error {
 	if c.Host == "" || c.FromAddress == "" || len(to) == 0 {
-		return &sendErr{"EMAIL_NOT_CONFIGURED", "邮件未配置"}
+		return &sendErr{code: "EMAIL_NOT_CONFIGURED", text: "邮件未配置"}
 	}
 	port := c.Port
 	if port == 0 {
@@ -255,6 +278,8 @@ func (s *Server) sendEmail(c emailConfig, to []string, subject, text string) err
 		fmt.Fprintf(&msg, "Cc: %s\r\n", strings.Join(c.DefaultCC, ", "))
 	}
 	fmt.Fprintf(&msg, "Subject: =?UTF-8?B?%s?=\r\n", b64(headerSafe.ReplaceAllString(subject, " ")))
+	dom := c.FromAddress[strings.LastIndex(c.FromAddress, "@")+1:]
+	fmt.Fprintf(&msg, "Message-ID: <%s@%s>\r\n", randHex(16), dom) // 缺了它容易进垃圾箱
 	fmt.Fprintf(&msg, "Date: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n", time.Now().Format(time.RFC1123Z))
 	msg.WriteString(wrap76(b64(text)))
 
@@ -284,8 +309,11 @@ func (s *Server) sendEmail(c emailConfig, to []string, subject, text string) err
 		}
 	}
 	if c.AuthUser != "" {
-		if err := cl.Auth(smtp.PlainAuth("", c.AuthUser, c.AuthPass, c.Host)); err != nil {
-			return &sendErr{"PROVIDER_ERROR", "SMTP 认证失败"}
+		if err := cl.Auth(smtpAuth(cl, c)); err != nil {
+			if e := classify(err); e.code == "TIMEOUT" {
+				return e
+			}
+			return &sendErr{code: "PROVIDER_ERROR", text: "SMTP 认证失败：" + trimErr(err.Error())}
 		}
 	}
 	if err := cl.Mail(c.FromAddress); err != nil {
@@ -306,7 +334,41 @@ func (s *Server) sendEmail(c emailConfig, to []string, subject, text string) err
 	if err := wc.Close(); err != nil {
 		return classify(err)
 	}
-	return cl.Quit()
+	_ = cl.Quit() // 邮件已经被收下，告别时出错（有些邮箱会直接断开）不算失败，不然会重复发
+	return nil
+}
+
+// smtpAuth 选服务器支持的登录方式：优先 PLAIN，只支持 LOGIN 的用 LOGIN。
+func smtpAuth(cl *smtp.Client, c emailConfig) smtp.Auth {
+	_, list := cl.Extension("AUTH")
+	if ms := strings.Fields(strings.ToUpper(list)); !slices.Contains(ms, "PLAIN") && slices.Contains(ms, "LOGIN") {
+		return &loginAuth{c.AuthUser, c.AuthPass, c.Host}
+	}
+	return smtp.PlainAuth("", c.AuthUser, c.AuthPass, c.Host)
+}
+
+type loginAuth struct{ user, pass, host string }
+
+func (a *loginAuth) Start(si *smtp.ServerInfo) (string, []byte, error) {
+	if !si.TLS && si.Name != "localhost" && si.Name != "127.0.0.1" && si.Name != "::1" {
+		return "", nil, errors.New("连接没有加密，不能发送密码")
+	}
+	if si.Name != a.host {
+		return "", nil, errors.New("服务器名称不一致")
+	}
+	return "LOGIN", nil, nil
+}
+
+func (a *loginAuth) Next(from []byte, more bool) ([]byte, error) {
+	if !more {
+		return nil, nil
+	}
+	if p := strings.ToLower(string(from)); strings.Contains(p, "password") {
+		return []byte(a.pass), nil
+	} else if strings.Contains(p, "user") {
+		return []byte(a.user), nil
+	}
+	return nil, errors.New("不认识的登录提示")
 }
 
 var tplVar = regexp.MustCompile(`\{\{\s*([^{}]+?)\s*\}\}`)
@@ -343,7 +405,7 @@ func webhookVars(m outMsg) map[string]string {
 func (s *Server) sendWebhook(w webhookConfig, vars map[string]string) (int, error) {
 	u, err := url.Parse(w.URL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return 0, &sendErr{"WEBHOOK_NOT_CONFIGURED", "Webhook 地址无效"}
+		return 0, &sendErr{code: "WEBHOOK_NOT_CONFIGURED", text: "Webhook 地址无效"}
 	}
 	ct := "application/json"
 	for k, v := range w.Headers {
@@ -364,7 +426,7 @@ func (s *Server) sendWebhook(w webhookConfig, vars map[string]string) (int, erro
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, method, w.URL, strings.NewReader(body))
 	if err != nil {
-		return 0, &sendErr{"WEBHOOK_NOT_CONFIGURED", "Webhook 地址无效"}
+		return 0, &sendErr{code: "WEBHOOK_NOT_CONFIGURED", text: "Webhook 地址无效"}
 	}
 	req.Header.Set("Content-Type", ct)
 	req.Header.Set("User-Agent", "Nodelux-Notify/1.0")
@@ -378,14 +440,62 @@ func (s *Server) sendWebhook(w webhookConfig, vars map[string]string) (int, erro
 		if e := classify(err); e.code == "TIMEOUT" {
 			return 0, e
 		}
-		return 0, &sendErr{"PROVIDER_ERROR", "连接 Webhook 失败"}
+		return 0, &sendErr{code: "PROVIDER_ERROR", text: "连接 Webhook 失败"}
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 	if resp.StatusCode >= 300 {
-		return resp.StatusCode, &sendErr{"PROVIDER_ERROR", fmt.Sprintf("HTTP %d", resp.StatusCode)}
+		e := &sendErr{code: "PROVIDER_ERROR", text: fmt.Sprintf("HTTP %d", resp.StatusCode)}
+		if resp.StatusCode == http.StatusTooManyRequests {
+			sec, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
+			e.after = time.Duration(min(max(sec, 5), 300)) * time.Second
+		}
+		return resp.StatusCode, e
+	}
+	if e := webhookRefused(u.Hostname(), raw); e != nil {
+		return resp.StatusCode, e
 	}
 	return resp.StatusCode, nil
+}
+
+// webhookRefused 钉钉、企业微信、飞书等拒收时也回 HTTP 200，结果写在内容里，要看里面的错误码。
+func webhookRefused(host string, raw []byte) *sendErr {
+	var m map[string]any
+	if json.Unmarshal(raw, &m) != nil {
+		return nil
+	}
+	key, okCode := "", float64(0)
+	switch host = strings.ToLower(host); {
+	case m["errcode"] != nil: // 钉钉、企业微信
+		key = "errcode"
+	case strings.HasSuffix(host, "feishu.cn") || strings.HasSuffix(host, "larksuite.com"):
+		if key = "code"; m[key] == nil {
+			key = "StatusCode"
+		}
+	case strings.HasSuffix(host, "ftqq.com") || strings.HasSuffix(host, "pushdeer.com"):
+		key = "code"
+	case strings.HasSuffix(host, "pushplus.plus"):
+		key, okCode = "code", 200
+	default:
+		return nil
+	}
+	code := fnum(m[key], okCode)
+	if code == okCode {
+		return nil
+	}
+	text := ""
+	for _, k := range []string{"errmsg", "msg", "message", "StatusMessage", "error"} {
+		if t, _ := m[k].(string); t != "" {
+			text = "：" + trimErr(t)
+			break
+		}
+	}
+	e := &sendErr{code: "PROVIDER_ERROR", text: fmt.Sprintf("对方拒收（%.0f）%s", code, text)}
+	switch code {
+	case 130101, 660026, 45009, 9499, 11232: // 发得太快
+		e.after = time.Minute
+	}
+	return e
 }
 
 // maskURL 列表里只显示地址开头，隐藏密钥部分。

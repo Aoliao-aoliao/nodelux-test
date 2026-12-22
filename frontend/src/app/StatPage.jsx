@@ -330,6 +330,9 @@ function cycleSeconds(t, n) {
   if (s === "quarterly") {
     return a(3);
   }
+  if (s === "semiannual") {
+    return a(6);
+  }
   if (s === "yearly") {
     return a(12);
   }

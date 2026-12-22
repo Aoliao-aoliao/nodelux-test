@@ -1,9 +1,11 @@
 package server
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -28,7 +30,7 @@ func (d dlRow) view() map[string]any {
 }
 
 func (s *Server) eventsSince(since int64) []evRow {
-	rows, err := s.store.DB.Query(`SELECT id,rule_id,target_key,phase,severity,category,title,body,node,mount,payload,created_at FROM notify_events WHERE created_at>=? ORDER BY created_at, id LIMIT 20000`, since)
+	rows, err := s.store.DB.Query(`SELECT id,rule_id,target_key,phase,severity,category,title,body,node,mount,payload,created_at FROM notify_events WHERE created_at>=? ORDER BY created_at DESC, id DESC LIMIT 20000`, since)
 	if err != nil {
 		return nil
 	}
@@ -40,6 +42,7 @@ func (s *Server) eventsSince(since int64) []evRow {
 			out = append(out, e)
 		}
 	}
+	slices.Reverse(out) // 太多时留最新的，返回时仍按从旧到新
 	return out
 }
 
@@ -134,7 +137,10 @@ func (s *Server) notifyRecordRoutes(a func(string, http.HandlerFunc)) {
 			case "recovered":
 				state = "resolved"
 			}
-			inc := map[string]any{"id": e.ID, "ruleId": nilIfEmpty(e.RuleID), "ruleName": nilIfEmpty(names[e.RuleID]), "title": e.Title, "node": nilIfEmpty(e.Node),
+			var pl map[string]any
+			_ = json.Unmarshal([]byte(e.Payload), &pl)
+			_, known := names[e.RuleID]
+			inc := map[string]any{"id": e.ID, "ruleId": nilIfEmpty(e.RuleID), "ruleName": nilIfEmpty(names[e.RuleID]), "ruleDeleted": e.RuleID != "" && !known, "sid": pl["sid"], "title": e.Title, "node": nilIfEmpty(e.Node),
 				"mount": nilIfEmpty(e.Mount), "category": e.Category, "severity": nilIfEmpty(e.Severity), "state": state, "startedAt": e.At, "endedAt": nil,
 				"steps": []map[string]any{step}, "channels": []map[string]any{}, "failedCount": 0, "recipients": []string{}, "observation": nil,
 				"startBeforeWindow": e.Phase == "recovered", "historicalOnly": false}
@@ -150,15 +156,14 @@ func (s *Server) notifyRecordRoutes(a func(string, http.HandlerFunc)) {
 				open[key] = inc
 			}
 		}
-		// 当前已不在告警状态的（例如规则停用、主控重启）标记为已结束
-		n := s.nt()
-		n.mu.Lock()
+		// 当前已不在告警状态的（例如规则停用、对象已删除）标记为已结束
+		_, now := s.firingCounts()
+		inbound := s.inboundOpen()
 		for key, inc := range open {
-			if st := n.state[key]; st == nil || !st.Firing {
+			if _, target, _ := strings.Cut(key, "|"); !now[key] && !inbound[target] {
 				inc["state"] = "ended"
 			}
 		}
-		n.mu.Unlock()
 		sort.Slice(incidents, func(i, j int) bool { return incidents[i]["startedAt"].(int64) > incidents[j]["startedAt"].(int64) })
 		alerts, firing, failed := 0, 0, 0
 		for _, inc := range incidents {
@@ -170,6 +175,7 @@ func (s *Server) notifyRecordRoutes(a func(string, http.HandlerFunc)) {
 			}
 		}
 		chStat := map[string]map[string]any{}
+		why := map[string]map[string]int{} // 每个渠道没送达的原因各有几次
 		for _, d := range dls {
 			c := chStat[d.Channel]
 			if c == nil {
@@ -185,10 +191,25 @@ func (s *Server) notifyRecordRoutes(a func(string, http.HandlerFunc)) {
 			if d.Status == "failed" {
 				failed++
 			}
+			if reason := cmp.Or(d.ReasonText, d.ReasonCode); reason != "" && (d.Status == "failed" || d.Status == "skipped") {
+				if why[d.Channel] == nil {
+					why[d.Channel] = map[string]int{}
+				}
+				if d.Status == "failed" { // 有失败时优先显示失败原因
+					why[d.Channel][reason] += 1000
+				}
+				why[d.Channel][reason]++
+			}
 		}
 		chs := []any{}
 		for _, k := range notifyChannels {
 			if c := chStat[k]; c != nil {
+				best := 0
+				for reason, n := range why[k] {
+					if n > best || n == best && reason < fmt.Sprint(c["topReason"]) {
+						best, c["topReason"] = n, reason
+					}
+				}
 				chs = append(chs, c)
 			}
 		}

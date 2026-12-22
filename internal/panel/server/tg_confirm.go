@@ -66,7 +66,7 @@ func (s *Server) tgCall(c tgConfig, method string, body any, timeout time.Durati
 
 // sendLoginTelegram 发带按钮的登录确认消息；返回是否至少发出一条
 func (s *Server) sendLoginTelegram(p *pending2FA, code string) bool {
-	if ok, _ := s.channelReady("telegram"); !ok {
+	if !s.tgPrivateReady() {
 		return false
 	}
 	c := s.tgConf()
@@ -81,23 +81,10 @@ func (s *Server) sendLoginTelegram(p *pending2FA, code string) bool {
 		ua = "未知"
 	}
 	text := "🔐 " + site + " 后台登录确认\n\n" +
-		"IP：" + ip + "\n浏览器：" + cutUTF8(ua, 90) + "\n时间：" + time.Now().Format("2006-01-02 15:04:05") + "\n\n" +
+		"IP：" + ip + "\n浏览器：" + cutUTF8(ua, 90) + "\n时间：" + time.Now().In(cst).Format("2006-01-02 15:04:05") + "\n\n" +
 		"是你本人在登录吗？点「是我」直接登录，或在登录页输入验证码：" + code + "（5 分钟内有效）。\n" +
 		"不是你本人请点「不是我」，并尽快修改后台密码。"
-	kb := map[string]any{"inline_keyboard": [][]map[string]string{{
-		{"text": "✅ 是我", "callback_data": "nlx2fa:ok:" + nonce}, {"text": "❌ 不是我", "callback_data": "nlx2fa:no:" + nonce}}}}
-	var refs []tgMsgRef
-	for _, id := range c.ChatIDs {
-		res, err := s.tgCall(c, "sendMessage", map[string]any{"chat_id": id, "text": text, "disable_web_page_preview": true, "reply_markup": kb}, 0)
-		if err != nil {
-			continue
-		}
-		var m struct {
-			MessageID int64 `json:"message_id"`
-		}
-		_ = json.Unmarshal(res, &m)
-		refs = append(refs, tgMsgRef{id, m.MessageID})
-	}
+	refs, _ := s.tgAsk(c, text, nonce)
 	if len(refs) == 0 {
 		return false
 	}
@@ -106,6 +93,25 @@ func (s *Server) sendLoginTelegram(p *pending2FA, code string) bool {
 	s.tfMu.Unlock()
 	s.tgPollEnsure()
 	return true
+}
+
+// tgAsk 把带「是我 / 不是我」按钮的消息发给每个私聊；群和频道里谁都能看到验证码、点按钮，不发。
+func (s *Server) tgAsk(c tgConfig, text, nonce string) (refs []tgMsgRef, last error) {
+	kb := map[string]any{"inline_keyboard": [][]map[string]string{{
+		{"text": "✅ 是我", "callback_data": "nlx2fa:ok:" + nonce}, {"text": "❌ 不是我", "callback_data": "nlx2fa:no:" + nonce}}}}
+	for _, id := range privateChats(c.ChatIDs) {
+		res, err := s.tgCall(c, "sendMessage", map[string]any{"chat_id": id, "text": text, "disable_web_page_preview": true, "reply_markup": kb}, 0)
+		if err != nil {
+			last = err
+			continue
+		}
+		var m struct {
+			MessageID int64 `json:"message_id"`
+		}
+		_ = json.Unmarshal(res, &m)
+		refs = append(refs, tgMsgRef{id, m.MessageID})
+	}
+	return refs, last
 }
 
 // tgPollSync 第一次拉取前跳过以前积压的点击，避免旧按钮被误处理
@@ -130,11 +136,18 @@ func (s *Server) tgPollSync(c tgConfig) {
 	}
 }
 
-// tgWaiting 是否还有登录在等 Telegram 确认
+// tgWaiting 是否还有登录（或「开启 Telegram 确认」）在等 Telegram 里点按钮
 func (s *Server) tgWaiting() bool {
+	now := time.Now()
+	chanEnableMu.Lock()
+	p := chanEnables["telegram"]
+	enabling := p != nil && p.nonce != "" && p.state == "" && now.Before(p.exp)
+	chanEnableMu.Unlock()
+	if enabling {
+		return true
+	}
 	s.tfMu.Lock()
 	defer s.tfMu.Unlock()
-	now := time.Now()
 	for _, p := range s.tfPending {
 		if p.tgNonce != "" && p.tgState == "" && now.Before(p.expires) {
 			return true
@@ -156,11 +169,12 @@ func (s *Server) tgPollEnsure() {
 			tgPollMu.Lock()
 			tgPollRunning = false
 			tgPollMu.Unlock()
+			if s.tgWaiting() { // 正要停的时候又来了一次登录
+				s.tgPollEnsure()
+			}
 		}()
-		stop := time.Now().Add(6 * time.Minute)
 		warned := false
-		// 有登录在等确认时最多拉 6 分钟
-		for time.Now().Before(stop) && s.tgWaiting() {
+		for s.tgWaiting() { // 每次确认 5 分钟过期，都过期了就停
 			c := s.tgConf()
 			tgPollMu.Lock()
 			off := tgPollOffset
@@ -223,11 +237,30 @@ func (s *Server) tgHandleCallback(c tgConfig, cb *tgCallback) {
 		return
 	}
 	chat := strconv.FormatInt(cb.Message.Chat.ID, 10)
-	if !slices.Contains(c.ChatIDs, chat) {
+	if !slices.Contains(privateChats(c.ChatIDs), chat) || cb.From.ID != cb.Message.Chat.ID { // 只认私聊里本人点的
 		answer("这个聊天没有权限确认登录")
 		return
 	}
 	now := time.Now()
+	stamp := now.In(cst).Format("15:04:05")
+	edit := func(result string) {
+		_, _ = s.tgCall(c, "editMessageText", map[string]any{"chat_id": cb.Message.Chat.ID, "message_id": cb.Message.MessageID,
+			"text": cutUTF8(cb.Message.Text, 3500) + "\n\n" + result, "reply_markup": map[string]any{"inline_keyboard": []any{}}}, 0)
+	}
+	chanEnableMu.Lock()
+	if p := chanEnables["telegram"]; p != nil && p.nonce != "" && p.nonce == parts[2] && p.state == "" && now.Before(p.exp) { // 正在开启 Telegram 确认
+		p.state = parts[1]
+		chanEnableMu.Unlock()
+		if parts[1] == "ok" {
+			answer("已确认，后台会自动完成开启")
+			edit("✅ 已确认开启（" + stamp + "）")
+		} else {
+			answer("已取消开启")
+			edit("❌ 已取消开启（" + stamp + "）。如果不是你本人操作，请尽快修改后台密码。")
+		}
+		return
+	}
+	chanEnableMu.Unlock()
 	s.tfMu.Lock()
 	var hit *pending2FA
 	for _, p := range s.tfPending {
@@ -247,17 +280,16 @@ func (s *Server) tgHandleCallback(c tgConfig, cb *tgCallback) {
 	case "approved":
 		s.audit(nil, "telegram_login_confirm", map[string]any{"ip": ip})
 		answer("已确认，登录页会自动进入后台")
-		result = "✅ 已确认登录（" + now.Format("15:04:05") + "）"
+		result = "✅ 已确认登录（" + stamp + "）"
 	case "denied":
 		s.audit(nil, "telegram_login_denied", map[string]any{"ip": ip})
 		answer("已拒绝本次登录")
-		result = "❌ 已拒绝本次登录（" + now.Format("15:04:05") + "）。如果不是你本人操作，请尽快修改后台密码。"
+		result = "❌ 已拒绝本次登录（" + stamp + "）。如果不是你本人操作，请尽快修改后台密码。"
 	default:
 		answer("这个确认已过期或已处理")
 		result = "⌛ 已过期或已处理"
 	}
-	_, _ = s.tgCall(c, "editMessageText", map[string]any{"chat_id": cb.Message.Chat.ID, "message_id": cb.Message.MessageID,
-		"text": cutUTF8(cb.Message.Text, 3500) + "\n\n" + result, "reply_markup": map[string]any{"inline_keyboard": []any{}}}, 0)
+	edit(result)
 }
 
 // tgConfirmHTML 经典登录页：需要两步验证且开了 Telegram 时，等待 Telegram 里的「是我」并自动进入后台

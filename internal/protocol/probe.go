@@ -49,7 +49,7 @@ type ProbeResult struct {
 	Min         *float64 `json:"min"`
 	Max         *float64 `json:"max"`
 	StatusCode  int      `json:"statusCode,omitempty"`
-	FailureKind string   `json:"failureKind,omitempty"` // timeout / refused / dns / unreachable / status / assertion / tls / family
+	FailureKind string   `json:"failureKind,omitempty"` // timeout / refused / dns / unreachable / status / assertion / tls / family / no_ipv6（本机没有 IPv6，不算丢包）
 	Error       string   `json:"error,omitempty"`
 	Address     string   `json:"address,omitempty"` // 实际连接的 IP
 }
@@ -58,6 +58,17 @@ type ProbeResult struct {
 type ProbeReport struct {
 	Round   int64         `json:"round"` // 本轮开始时间（秒）
 	Results []ProbeResult `json:"results"`
+}
+
+// Shift 把结果里的时间整体移动 sec 秒（探针机器的时钟不准时用）。
+func (r *ProbeReport) Shift(sec int64) {
+	if sec == 0 {
+		return
+	}
+	r.Round += sec
+	for i := range r.Results {
+		r.Results[i].At += sec
+	}
 }
 
 // ProbeRun 后台"立即测试"：面板让指定探针马上跑一次，结果原样带回 ReqID。

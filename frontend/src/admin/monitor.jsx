@@ -738,7 +738,7 @@ function notifySettings(a) {
     d(a);
   }
 }
-function SettingsTab({ active, regions, targets, onRegionsChange, onReloadRegions, onConfirm }) {
+function SettingsTab({ active, regions, targets, onRegionsChange, onReloadRegions, onReloadAll, onConfirm }) {
   const k = useQuery((g) => getStatusPageSettings(g), [], {
     enabled: active,
     keepPrevious: true,
@@ -1016,7 +1016,7 @@ function SettingsTab({ active, regions, targets, onRegionsChange, onReloadRegion
     if (
       !(await onConfirm({
         title: `删除分组「${g.name}」`,
-        message: "若分组下仍存在监控目标，需先迁移或删除后再移除分组。",
+        message: "分组里的监控目标不会删除，会移到默认分组。",
         confirmLabel: "删除分组",
         tone: "danger",
       }))
@@ -1033,6 +1033,7 @@ function SettingsTab({ active, regions, targets, onRegionsChange, onReloadRegion
       ).ok
     ) {
       await onReloadRegions();
+      await onReloadAll?.();
     }
   };
   const xt = Ae && S;
@@ -2693,7 +2694,7 @@ function buildSchemeRows({
   const map_1 = new Map();
   for (const I of F) {
     const A = testTypeOf(I);
-    const oe = String(I.region_id || "region_default");
+    const oe = String(I.region_id || "");
     const J = `${oe}::${A}`;
     let ne = map.get(J);
     if (!ne) {
@@ -4230,13 +4231,12 @@ function SchemeEditorDrawer({
     if (!editingScheme) {
       return we;
     }
-    let s = we || editingScheme.regionId || "";
+    let s = we;
     const m = se.trim();
-    const M = editingScheme.groupName || "";
+    const M = editingScheme.groupName || editingScheme.name || "";
     if (
       editingScheme.kind === "target-group" &&
-      editingScheme.regionId &&
-      s === editingScheme.regionId &&
+      s === (editingScheme.regionId || "") &&
       la.current &&
       m &&
       m !== M
@@ -4246,6 +4246,7 @@ function SchemeEditorDrawer({
       const _ = (editingScheme.rawTargets || []).map((Pe) => String(Pe.id));
       const Z = new Set(withDualCompanions(_, ge));
       if (
+        editingScheme.regionId &&
         !Y.some(
           (Pe) => String(Pe.region_id || "") === String(editingScheme.regionId) && !Z.has(String(Pe.id)),
         )
@@ -4352,11 +4353,16 @@ function SchemeEditorDrawer({
           const Ne = new Map(nodes.map((Oe) => [String(Oe.sid || Oe.id), Oe.name]));
           const Pe = (Oe) => Ne.get(Oe) || Oe;
           try {
-            const Oe = await saveStreamingPlan(_, {
-              groups: O,
-              enabled: N,
-              cronExpr: Z,
-            });
+            const before = (editingScheme?.streamingPlan?.nodeIds || []).map(String);
+            const Oe = await saveStreamingPlan(
+              _,
+              {
+                groups: O,
+                enabled: N,
+                cronExpr: Z,
+              },
+              before.filter((id) => !_.includes(id)),
+            );
             batchResultMessage(Oe, Pe);
             if (s) {
               const Et = await batchSubmitStreamingChecks(_);
@@ -4454,7 +4460,7 @@ function SchemeEditorDrawer({
                 await runWithToast(
                   () =>
                     updateMonitorTarget(editingTarget.id, {
-                      region_id: we || editingTarget.region_id,
+                      region_id: we,
                       name: se.trim() || editingTarget.name,
                       test_type: "http",
                       description,
@@ -4524,7 +4530,7 @@ function SchemeEditorDrawer({
                     }
                     for (const Mt of ra) {
                       await updateMonitorTarget(Mt.existing.id, {
-                        region_id: gn || Mt.existing.region_id,
+                        region_id: gn,
                         name: Mt.existing.name,
                         test_type: "http",
                         description: Mt.existing.description || "",
@@ -4718,7 +4724,7 @@ function SchemeEditorDrawer({
               await runWithToast(
                 () =>
                   updateMonitorTarget(editingTarget.id, {
-                    region_id: we || editingTarget.region_id,
+                    region_id: we,
                     name: se.trim() || _.label,
                     host: _.host,
                     port: S === "tcping" ? Number(Ie || _.port || editingTarget.port || 80) : 0,
@@ -4788,7 +4794,7 @@ function SchemeEditorDrawer({
                   }
                   for (const { draft, existing } of Oe) {
                     await updateMonitorTarget(existing.id, {
-                      region_id: Z || existing.region_id,
+                      region_id: Z,
                       name: draft.label || existing.name,
                       host: draft.host,
                       port: S === "tcping" ? Number(draft.port || Ie || existing.port || 80) : 0,
@@ -4958,14 +4964,14 @@ function SchemeEditorDrawer({
     () => [
       {
         value: "",
-        label: W.length > 1 ? "按方案名称自动归组" : "默认分组",
+        label: W.length > 1 && !editingScheme ? "按方案名称自动归组" : "默认分组",
       },
       ...regions.map((s) => ({
         value: s.id,
         label: s.name,
       })),
     ],
-    [regions, W.length],
+    [regions, W.length, editingScheme],
   );
   const xl = useMemo(() => {
     if (S === "mtr" && Lt) {
@@ -7181,14 +7187,15 @@ function TargetsTab({
       return;
     }
     const x = withDualCompanions(Array.from(ke), _e);
-    if (
-      (
-        await runWithToast(() => batchDeleteTargets(x), {
-          action: "批量删除监控目标",
-          successMessage: `已删除 ${n.length} 个监控目标`,
-        })
-      ).ok
-    ) {
+    const result = await runWithToast(() => batchDeleteTargets(x), {
+      action: "批量删除监控目标",
+    });
+    if (result.ok) {
+      const { failed } = result.value;
+      n_2(
+        failed > 0 ? `有 ${failed} 个没有删除成功，请刷新后重试` : `已删除 ${n.length} 个监控目标`,
+        failed > 0 ? "warning" : "success",
+      );
       Me(new Set());
       await onReloadAll();
     }
@@ -8244,7 +8251,7 @@ function TargetsTab({
                     },
                     {
                       key: "total",
-                      label: "近 7 天探测总次数",
+                      label: `近 ${T}探测总次数`,
                       mono: true,
                       value: $t,
                     },
@@ -8254,7 +8261,7 @@ function TargetsTab({
                   <section className="mon-form-section">
                     <div className="flex items-center justify-between gap-2">
                       <h3 className="mon-form-section-title">{T}可用性走势</h3>
-                      <span className="mon-meta-text">{Ce === "90d" ? "按天" : "按小时"}</span>
+                      <span className="mon-meta-text">{Ce === "24h" ? "按小时" : "按天"}</span>
                     </div>
                     <div
                       className="flex items-stretch gap-0.5 h-5 w-full rounded overflow-hidden"
@@ -14390,6 +14397,7 @@ function MonitorPage(a) {
             targets={H.targets}
             onRegionsChange={onRegionsChange}
             onReloadRegions={onReloadRegions}
+            onReloadAll={onReloadAll}
             onConfirm={confirm}
           />
         ) : null}

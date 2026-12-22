@@ -5165,6 +5165,9 @@ function nodeRegion(e) {
   return (t && (t.code || t.country?.code)) || "UNKNOWN";
 }
 const primaryTemperatureValue = sensorModule.default.primaryTemperatureValue;
+function calendarDaysLeft(e, r) {
+  return Math.floor((e + 28800) / 86400) - Math.floor((r + 28800) / 86400);
+}
 function daysUntilExpiry(e, t, r) {
   if (typeof t === "number") {
     return t;
@@ -5172,7 +5175,7 @@ function daysUntilExpiry(e, t, r) {
   if (!e || e <= 0) {
     return 999;
   }
-  let n = Math.ceil((e - r) / 86400);
+  let n = calendarDaysLeft(e, r);
   if (n < 0) {
     return -1;
   }
@@ -7658,7 +7661,7 @@ function convertTotals(e, t, r) {
       }
     }
     if (g > 0) {
-      let f = Math.ceil((g - r) / 86400);
+      let f = calendarDaysLeft(g, r);
       if (f < 0) {
         stats.expired++;
       } else if (f <= 3) {
@@ -10652,6 +10655,9 @@ function cycleSeconds(e, t) {
   }
   if (r === "quarterly") {
     return n(3);
+  }
+  if (r === "semiannual") {
+    return n(6);
   }
   if (r === "yearly") {
     return n(12);

@@ -58,13 +58,15 @@ func (s *Server) publicBootstrap(r *http.Request) map[string]any {
 	st["name"] = site.Name
 	st["version"] = AppVersion
 	// 开启大屏主题时，点左上角 Logo 打开大屏（前端据此显示"打开大屏"）
-	if scr := s.screenTheme(); scr != "" {
+	sess := s.currentSession(r)
+	if scr := s.screenTheme(); scr != "" && (sess != nil || !s.adminOnly("/theme/"+scr)) {
 		sub(st, "navigation")["logoHref"] = "/theme/" + scr
 	}
-	sess := s.currentSession(r)
 	s.applyBootHome(sub(b, "home"), st, sess != nil)
 	s.applyBootStat(b, st, sess != nil)
 	s.applyBootNav(st, sess != nil)
+	cv, bq := s.curveConfig(), sub(b, "networkQuality")
+	bq["maxCurves"], bq["tooltipLimit"], bq["curvePriority"], bq["defaultNodeScope"] = cv.MaxCurves, cv.TooltipLimit, cv.CurvePriority, cv.DefaultNodeScope
 	sub(b, "serviceStatus")["siteName"] = site.Name
 	sub(b, "serviceStatus")["standalone"] = s.statusPageSettings().Mode == "standalone"
 	s.applyBootTheme(sub(b, "theme"))
@@ -82,7 +84,7 @@ func (s *Server) publicBootstrap(r *http.Request) map[string]any {
 	return b
 }
 
-// pageHome 首页：经典样式（与 Nodelux 2.26 一致），节点卡片由页面脚本根据内嵌快照生成。
+// pageHome 首页：节点卡片由页面脚本根据内嵌快照生成。
 func (s *Server) pageHome(w http.ResponseWriter, r *http.Request) {
 	if s.themeTakeover(w, r, "home") { // 托管展示页、?nlx_theme=off 固定用官方页面
 		return
@@ -102,19 +104,18 @@ func (s *Server) pagePublic(w http.ResponseWriter, r *http.Request) {
 		if _, okR := specFor(rng, time.Now().Unix()); !okR {
 			rng = "24h"
 		}
-		board := s.captureData(s.apiNQOverview, r, "/api/network-quality/nodes-overview?view=board&timeRange="+rng)
+		board := s.captureData(s.cached(s.apiNQOverview), r, "/api/network-quality/nodes-overview?view=board&timeRange="+rng)
 		pd = jsonScript("ds-page-data", map[string]any{"path": r.URL.Path + qs(r), "page": "network-quality",
 			"data": map[string]any{"range": rng, "board": board, "rangeDenied": false}})
 	case path == "/access/passphrase":
 		pd = jsonScript("ds-page-data", map[string]any{"path": r.URL.Path + qs(r), "data": map[string]any{"returnTo": safeReturn(r.URL.Query().Get("return"))}})
 	case path == "/service-status":
 		pd = jsonScript("ds-page-data", map[string]any{"path": r.URL.Path + qs(r), "page": "service-status",
-			"data": s.captureData(s.apiServiceStatus, r, "/api/service-status")})
+			"data": s.captureData(s.cached(s.apiServiceStatus), r, "/api/service-status")})
 	case strings.HasPrefix(path, "/stats/"):
 		sid := strings.TrimPrefix(path, "/stats/")
-		frame := s.buildFrame(s.currentSession(r) != nil, false)
-		if data, _ := frame["data"].(map[string]any); data != nil && data[sid] != nil {
-			pd = jsonScript("ds-page-data", map[string]any{"path": r.URL.Path + qs(r), "data": map[string]any{"sid": sid, "node": data[sid],
+		if v, okV := s.statVisible(r, sid); okV {
+			pd = jsonScript("ds-page-data", map[string]any{"path": r.URL.Path + qs(r), "data": map[string]any{"sid": sid, "node": s.liveNode(v, s.currentSession(r) != nil),
 				"realtime": map[string]any{"pushIntervalMs": s.pushMs, "realtimeRangeKey": "10min", "realtimeWindowMs": 600000, "arrivalDriven": true}}})
 		}
 	}

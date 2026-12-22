@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/netip"
@@ -48,7 +49,7 @@ func (s *Server) adminRoutes(m *http.ServeMux) {
 	// 服务器
 	a("GET /api/admin/v1/servers/add-context", func(w http.ResponseWriter, r *http.Request) { ok(w, s.addContext(r)) })
 	a("GET /api/admin/v1/servers/overview", func(w http.ResponseWriter, r *http.Request) {
-		ok(w, map[string]any{"servers": s.adminServerList()})
+		ok(w, map[string]any{"servers": s.adminServerList(), "groups": s.groupList(true)})
 	})
 	a("GET /api/admin/v1/servers/{sid}/detail", s.apiServerDetail)
 	// 首页节点"…"菜单：复制 IP 地址
@@ -141,9 +142,9 @@ func (s *Server) adminRoutes(m *http.ServeMux) {
 	})
 
 	// 控制台
-	s.onboardingRoutes(a) // onboarding.go
-	s.orphanRoutes(a)     // orphans.go
-	a("GET /api/admin/v1/dashboard/cost", s.apiDashboardCost) // dashboard_cost.go
+	s.onboardingRoutes(a)                                             // onboarding.go
+	s.orphanRoutes(a)                                                 // orphans.go
+	a("GET /api/admin/v1/dashboard/cost", s.apiDashboardCost)         // dashboard_cost.go
 	a("GET /api/admin/v1/dashboard/timeline", s.apiDashboardTimeline) // insights.go
 }
 
@@ -169,8 +170,8 @@ func (s *Server) addContext(r *http.Request) map[string]any {
 		"pageDefaultReportServer": o, "installScriptUrl": o + "/nodelux/install-nodelux-agent.sh",
 		"installContext": map[string]any{
 			"setting": map[string]any{
-				"site": map[string]any{"url": o},
-				"autodiscovery": s.discoveryConfigView(r),
+				"site":                map[string]any{"url": o},
+				"autodiscovery":       s.discoveryConfigView(r),
 				"agent_download_mode": "panel",
 			},
 			"groups": s.groupList(false), "pageDefaultReportServer": o,
@@ -247,10 +248,10 @@ func (s *Server) dashboardPageData(r *http.Request) map[string]any {
 		}
 	}
 	return map[string]any{
-		"pulse":           map[string]any{"total": total, "enabled": enabled, "online": online, "offline": enabled - online, "abnormal": s.alertingNodes(), "statsPending": false},
-		"installContext":  nil,
+		"pulse":            map[string]any{"total": total, "enabled": enabled, "online": online, "offline": enabled - online, "abnormal": s.alertingNodes(), "statsPending": false},
+		"installContext":   nil,
 		"onboardingBanner": nil,
-		"snapshot":        nil,
+		"snapshot":         nil,
 	}
 }
 
@@ -314,7 +315,7 @@ func (s *Server) apiServerDetail(w http.ResponseWriter, r *http.Request) {
 	d := s.addContext(r)
 	ok(w, map[string]any{
 		"ddnsPluginActive": false, "trafficTimeZone": "Etc/GMT-8",
-		"credentialPresence": mergeMap(s.credState(v.SID), map[string]any{"hasAgentKey": v.APIKey != ""}),
+		"credentialPresence":   mergeMap(s.credState(v.SID), map[string]any{"hasAgentKey": v.APIKey != ""}),
 		"sshCredentialWarning": nil, "overLimitFrozen": false, "server": srv,
 		"groups": d["groups"], "merchants": s.merchantRows(), "pageDefaultReportServer": d["pageDefaultReportServer"], "installScriptUrl": d["installScriptUrl"],
 	})
@@ -355,8 +356,9 @@ type serverForm struct {
 
 	MerchantID json.RawMessage `json:"merchant_id"`
 
-	sshErr, confErr, hostErr string
-	newURL          string // 改过的上报地址
+	sshErr           error
+	confErr, hostErr string
+	newURL           string // 改过的上报地址
 }
 
 func (s *Server) applyForm(v *store.Server, f *serverForm) {
@@ -395,9 +397,6 @@ func (s *Server) applyForm(v *store.Server, f *serverForm) {
 	if f.Data != nil {
 		// SSH 密码 / 私钥加密存到 ssh_credentials，不进 data
 		if ssh, okS := f.Data["ssh"].(map[string]any); okS {
-			if err := s.saveCredFromForm(v, ssh); err != nil {
-				f.sshErr = err.Error()
-			}
 			if h, okH := ssh["host"].(string); okH {
 				if h = strings.TrimSpace(h); h != v.Host && !validHost(h) {
 					f.hostErr = "主机地址只填 IP 或域名，不要带 http://、端口和路径"
@@ -409,6 +408,13 @@ func (s *Server) applyForm(v *store.Server, f *serverForm) {
 					f.hostErr = "IPv6 地址格式不正确"
 				}
 				v.IPv6 = h
+			}
+			if f.hostErr != "" { // 地址不对就不会保存节点，密码也先别动
+				for _, k := range []string{"password", "privateKey", "passphrase", "sshKeySourceSid"} {
+					delete(ssh, k)
+				}
+			} else if err := s.saveCredFromForm(v, ssh); err != nil {
+				f.sshErr = err
 			}
 		}
 		if loc, okL := f.Data["location"].(map[string]any); okL {
@@ -452,6 +458,14 @@ func (s *Server) applyForm(v *store.Server, f *serverForm) {
 	}
 }
 
+func failSSH(w http.ResponseWriter, err error) {
+	code := "SSH_CREDENTIAL_INVALID"
+	if errors.Is(err, errSSHPasswordRequired) {
+		code = "SSH_PASSWORD_REQUIRED" // 编辑页会自动跳到密码框
+	}
+	fail(w, 400, code, err.Error())
+}
+
 // validHost 空、IP 或域名；带协议、路径、空格的都不算。
 func validHost(h string) bool {
 	if h == "" || net.ParseIP(strings.Trim(h, "[]")) != nil {
@@ -481,8 +495,8 @@ func (s *Server) apiServerAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	v := &store.Server{SID: randID(10), Status: 1, TrafficReset: 1, Platform: "unix", APIKey: randHex(24)}
 	s.applyForm(v, &f)
-	if f.sshErr != "" {
-		fail(w, 400, "SSH_CREDENTIAL_INVALID", f.sshErr)
+	if f.sshErr != nil {
+		failSSH(w, f.sshErr)
 		return
 	}
 	if f.confErr != "" {
@@ -526,8 +540,8 @@ func (s *Server) apiServerEdit(w http.ResponseWriter, r *http.Request) {
 	}
 	wasPassive, oldKey, prevURL := isPassive(v), v.APIKey, s.reportURL(r, v)
 	s.applyForm(v, &f)
-	if f.sshErr != "" {
-		fail(w, 400, "SSH_CREDENTIAL_INVALID", f.sshErr)
+	if f.sshErr != nil {
+		failSSH(w, f.sshErr)
 		return
 	}
 	if f.confErr != "" {
@@ -555,7 +569,7 @@ func (s *Server) apiServerEdit(w http.ResponseWriter, r *http.Request) {
 		s.audit(r, "agent_key_rotated", map[string]any{"sid": v.SID})
 		s.hub.Kick(v.SID, "rekey") // 旧密钥马上失效
 	}
-	go s.syncMode(v.SID) // 改了通信模式 / 端口：通知探针
+	go s.syncMode(v.SID)       // 改了通信模式 / 端口：通知探针
 	s.pluginNodeUpdated(v.SID) // 名称、地址、到期时间等可能变了
 	res := map[string]any{"success": true, "status": 1, "code": 1, "message": "已保存", "msg": "已保存", "data": map[string]any{"sid": v.SID}}
 	if f.newURL != "" {
@@ -679,10 +693,18 @@ func (s *Server) apiEnrollNodes(w http.ResponseWriter, r *http.Request) {
 
 // applyTraffic 流量方向、提醒比例、手动校准（data 原样保存之后再写，避免被覆盖）。
 func (s *Server) applyTraffic(v *store.Server, f *serverForm) {
-	if f.TrafficDirection != nil {
+	if f.TrafficDirection != nil && *f.TrafficDirection != v.TrafficDirection() {
 		switch *f.TrafficDirection {
 		case "both", "in", "out", "max":
+			now := time.Now()
+			_, date, _ := v.Calibration()
+			used := s.trafficUsed(v, now)
 			v.SetData("traffic_direction", *f.TrafficDirection)
+			if date > 0 && date >= trafficStart(v, now).Unix() { // 本期校准过：已用量接着当前数字，往后按新方向累加
+				v.SetData("traffic_calibration_value", used)
+				v.SetData("traffic_calibration_date", now.Unix())
+				v.SetData("traffic_calibration_base", s.trafficRaw(v, now))
+			}
 		}
 	}
 	if f.TrafficAlert != nil && *f.TrafficAlert > 0 && *f.TrafficAlert <= 100 {
@@ -694,8 +716,7 @@ func (s *Server) applyTraffic(v *store.Server, f *serverForm) {
 		if diff < 0 {
 			diff = -diff
 		}
-		// 表单按 GB 回填会有取整误差，差得够多才算一次新校准
-		if diff > max(cur/200, 64<<20) {
+		if diff > 1<<20 {
 			raw := s.trafficRaw(v, time.Now())
 			v.SetData("traffic_calibration_value", *f.TrafficCalib)
 			v.SetData("traffic_calibration_kind", "manual")

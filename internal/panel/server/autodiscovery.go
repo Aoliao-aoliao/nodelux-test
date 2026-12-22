@@ -1,6 +1,7 @@
 package server
 
 import (
+	"slices"
 	"net/http"
 	"strings"
 	"time"
@@ -114,6 +115,7 @@ func (s *Server) dropServer(sid string) error {
 		`DELETE FROM agent_tasks WHERE sid=?`,
 		`DELETE FROM unlock_reports WHERE sid=?`,
 		`DELETE FROM mtr_snapshots WHERE sid=?`,
+		`DELETE FROM mtr_changes WHERE sid=?`,
 		`DELETE FROM share_access_logs WHERE token_id IN (SELECT id FROM share_tokens WHERE sid=?)`,
 		`DELETE FROM share_tokens WHERE sid=?`,
 	} {
@@ -121,9 +123,30 @@ func (s *Server) dropServer(sid string) error {
 	}
 	mtrMu.Lock()
 	s.saveMTRSchedules(sid, nil)
+	pols, changed := s.mtrPolicies(), false
+	for _, p := range pols {
+		same := func(x string) bool { return x == sid }
+		n := len(p.Scope.SIDs) + len(p.Scope.ExcludeSIDs)
+		p.Scope.SIDs, p.Scope.ExcludeSIDs = slices.DeleteFunc(p.Scope.SIDs, same), slices.DeleteFunc(p.Scope.ExcludeSIDs, same)
+		changed = changed || n != len(p.Scope.SIDs)+len(p.Scope.ExcludeSIDs)
+	}
+	if changed {
+		_ = s.saveMTRPolicies(pols)
+	}
 	mtrMu.Unlock()
 	_ = s.store.DeleteSetting("mtr.default." + sid)
+	_ = s.store.DeleteSetting("ipinfo." + sid)
+	if cfg := s.ispConfig(); cfg.Nodes != nil {
+		if _, has := cfg.Nodes[sid]; has {
+			delete(cfg.Nodes, sid)
+			_ = s.nq.SetKV("isp", cfg)
+		}
+	}
 	unlockMu.Lock()
+	if b := s.unlockBlacklist(); b[sid] {
+		delete(b, sid)
+		_ = s.store.SetSetting("unlock.blacklist", b)
+	}
 	if p := s.unlockPlans(); p[sid] != nil {
 		delete(p, sid)
 		_ = s.store.SetSetting("unlock.plans", p)

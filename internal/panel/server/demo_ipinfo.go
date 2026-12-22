@@ -64,7 +64,7 @@ func demoIPInfo(name, ip string) map[string]any {
 		"emojiFlag": flag, "flag": nil, "city": c.city, "region": c.region, "isEu": c.contCode == "EU" && c.cc != "GB",
 		"latitude": c.lat, "longitude": c.lon, "postalCode": nil,
 		"asn":     map[string]any{"asn": c.asn, "name": c.org, "route": ip, "domain": "", "type": "hosting"},
-		"asnName": c.org, "organization": c.org, "timezone": c.tz, "currency": nil, "callingCode": nil,
+		"asnName": c.org, "organization": c.org, "timezone": tzInfo(c.tz), "currency": nil, "callingCode": nil,
 		"languages": []any{}, "company": map[string]any{"name": c.org, "type": "hosting"},
 		"threat":           map[string]any{"isDatacenter": true, "isHosting": true, "isProxy": false, "isVpn": false, "isTor": false},
 		"aggregatedScores": nil, "divergence": map[string]any{"hasConflict": false, "fields": []any{}},

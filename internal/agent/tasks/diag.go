@@ -3,6 +3,8 @@ package tasks
 // 手动诊断：TCPing（连续建 TCP 连接测延迟）和 iperf3（调用节点上的 iperf3 测带宽）。
 
 import (
+	"math"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,6 +21,7 @@ type TCPingParams struct {
 	Port    int    `json:"port"`
 	Count   int    `json:"count"`
 	Timeout int    `json:"timeout"` // 秒
+	Family  string `json:"family"`  // auto | ipv4 | ipv6 | dual
 }
 
 type tcpingRow struct {
@@ -32,8 +35,47 @@ func RunTCPing(ctx context.Context, p TCPingParams) (map[string]any, error) {
 	if p.Count < 1 || p.Count > 100 || p.Port < 1 || p.Port > 65535 || p.Host == "" {
 		return nil, errors.New("参数无效")
 	}
+	if p.Family != "dual" {
+		t0 := time.Now()
+		res, err := tcpingOnce(ctx, p)
+		if res != nil {
+			res["durationMs"] = time.Since(t0).Milliseconds()
+		}
+		return res, err
+	}
+	out := map[string]any{"dual": true}
+	for _, fam := range []string{"ipv4", "ipv6"} { // 双栈：两种地址各测一遍，一边失败不影响另一边
+		q := p
+		q.Family = fam
+		t0 := time.Now()
+		side := map[string]any{}
+		if res, err := tcpingOnce(ctx, q); err != nil {
+			side["error"] = err.Error()
+		} else {
+			side["result"] = res
+		}
+		side["durationMs"] = time.Since(t0).Milliseconds()
+		out[fam] = side
+	}
+	return out, nil
+}
+
+const tcpingGap = 500 * time.Millisecond
+
+// tcpingOnce 先解析一次域名，再连续连同一个 IP：延迟里只有建连耗时。
+func tcpingOnce(ctx context.Context, p TCPingParams) (map[string]any, error) {
 	to := time.Duration(min(max(p.Timeout, 1), 10)) * time.Second
-	addr := net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
+	t0 := time.Now()
+	ip, err := resolveHost(ctx, p.Host, p.Family)
+	if err != nil {
+		return nil, err
+	}
+	resolveMs := float64(time.Since(t0).Microseconds()) / 1000
+	fam := "ipv4"
+	if ip.To4() == nil {
+		fam = "ipv6"
+	}
+	addr := net.JoinHostPort(ip.String(), strconv.Itoa(p.Port))
 	rows := []tcpingRow{}
 	okN := 0
 	var sum, mn, mx float64
@@ -66,12 +108,16 @@ func RunTCPing(ctx context.Context, p TCPingParams) (map[string]any, error) {
 		if i < p.Count {
 			select {
 			case <-ctx.Done():
-			case <-time.After(time.Second):
+			case <-time.After(tcpingGap):
 			}
 		}
 	}
 	out := map[string]any{"host": p.Host, "port": p.Port, "count": len(rows), "successful": okN, "results": rows,
-		"success_rate": 0.0, "avg_time": nil, "min_time": nil, "max_time": nil}
+		"success_rate": 0.0, "avg_time": nil, "min_time": nil, "max_time": nil,
+		"requested_family": cmp.Or(p.Family, "auto"), "family": fam, "address": ip.String(), "requested_count": p.Count, "partial": len(rows) < p.Count}
+	if net.ParseIP(strings.Trim(p.Host, "[]")) == nil {
+		out["resolve_ms"] = math.Round(resolveMs*10) / 10
+	}
 	if len(rows) > 0 {
 		out["success_rate"] = float64(okN) / float64(len(rows))
 	}
@@ -113,7 +159,8 @@ type iperfJSON struct {
 		Sum struct { // UDP
 			Start, End    float64
 			Bytes         float64
-			BitsPerSecond float64 `json:"bits_per_second"`
+			BitsPerSecond float64  `json:"bits_per_second"`
+			LostPercent   *float64 `json:"lost_percent"`
 		} `json:"sum"`
 	} `json:"end"`
 	Error string `json:"error"`
@@ -134,7 +181,9 @@ func RunIperf(ctx context.Context, p IperfParams) (map[string]any, error) {
 	if p.Reverse {
 		args = append(args, "-R")
 	}
+	t0 := time.Now()
 	out, runErr := exec.CommandContext(ctx, bin, args...).Output()
+	took := time.Since(t0).Milliseconds()
 	var j iperfJSON
 	if err := json.Unmarshal(out, &j); err != nil {
 		if ctx.Err() != nil {
@@ -157,7 +206,18 @@ func RunIperf(ctx context.Context, p IperfParams) (map[string]any, error) {
 	total := map[string]any{}
 	if p.Protocol == "udp" {
 		s := j.End.Sum
-		total = map[string]any{"interval": iv(s.Start, s.End), "bitrate": mbps(s.BitsPerSecond), "transfer": s.Bytes}
+		bps, bytes := j.End.SumReceived.BitsPerSecond, j.End.SumReceived.Bytes // 新版 iperf3 会给出接收端实际收到的
+		if bps == 0 {
+			bps, bytes = s.BitsPerSecond, s.Bytes
+			if s.LostPercent != nil {
+				got := 1 - min(max(*s.LostPercent, 0), 100)/100
+				bps, bytes = bps*got, bytes*got
+			}
+		}
+		total = map[string]any{"interval": iv(s.Start, s.End), "bitrate": mbps(bps), "transfer": bytes}
+		if s.LostPercent != nil {
+			total["lossPct"] = *s.LostPercent
+		}
 	} else {
 		s, rcv := j.End.SumSent, j.End.SumReceived
 		bps, bytes := rcv.BitsPerSecond, rcv.Bytes
@@ -166,5 +226,5 @@ func RunIperf(ctx context.Context, p IperfParams) (map[string]any, error) {
 		}
 		total = map[string]any{"interval": iv(s.Start, s.End), "bitrate": mbps(bps), "transfer": bytes, "retr": s.Retransmits}
 	}
-	return map[string]any{"success": len(stats) > 0, "total": total, "stats": stats, "host": p.Host, "port": p.Port, "protocol": p.Protocol}, nil
+	return map[string]any{"success": len(stats) > 0, "total": total, "stats": stats, "host": p.Host, "port": p.Port, "protocol": p.Protocol, "durationMs": took}, nil
 }

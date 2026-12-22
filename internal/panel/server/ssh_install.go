@@ -249,6 +249,7 @@ func (s *Server) sshInstallRoutes(a func(string, http.HandlerFunc)) {
 			return
 		}
 		s.audit(r, "ssh_secret_revealed", map[string]any{"sid": v.SID, "field": b.Field})
+		s.securityEvent("sensitiveExport", "SSH 密码已被查看", "服务器「"+v.Name+"」保存的 SSH 密码或私钥口令已被管理员查看（来源 IP "+clientIP(r)+"）")
 		ok(w, map[string]any{b.Field: val})
 	})
 }

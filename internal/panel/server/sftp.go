@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -27,8 +28,11 @@ type sftpConn struct {
 	ssh  *ssh.Client
 	sftp *sftp.Client
 	used time.Time
+	busy int // 正在进行的操作，大文件传输超过 5 分钟也不能断
 	mu   sync.Mutex
 }
+
+var errWebSSHOff = errors.New("网页终端与文件管理已在系统设置里关闭")
 
 var (
 	sftpMu   sync.Mutex
@@ -40,7 +44,7 @@ func init() {
 		for range time.Tick(time.Minute) {
 			sftpMu.Lock()
 			for k, c := range sftpPool {
-				if time.Since(c.used) > 5*time.Minute {
+				if c.busy == 0 && time.Since(c.used) > 5*time.Minute {
 					c.sftp.Close()
 					c.ssh.Close()
 					delete(sftpPool, k)
@@ -61,7 +65,31 @@ func dropSFTP(key string) {
 	sftpMu.Unlock()
 }
 
+// dropSFTPNode 节点的连接方式改了：所有会话的文件管理都重新连。
+func dropSFTPNode(sid string) {
+	sftpMu.Lock()
+	defer sftpMu.Unlock()
+	for k, c := range sftpPool {
+		if strings.HasSuffix(k, "|"+sid) {
+			c.sftp.Close()
+			c.ssh.Close()
+			delete(sftpPool, k)
+		}
+	}
+}
+
+func sftpBusy(key string, n int) {
+	sftpMu.Lock()
+	if c := sftpPool[key]; c != nil {
+		c.busy, c.used = max(c.busy+n, 0), time.Now()
+	}
+	sftpMu.Unlock()
+}
+
 func (s *Server) sftpClient(r *http.Request, sid string) (*sftp.Client, string, error) {
+	if s.misc().WebSSHOff {
+		return nil, "", errWebSSHOff
+	}
 	v, err := s.store.Server(sid)
 	if err != nil {
 		return nil, "", errors.New("节点不存在")
@@ -95,8 +123,13 @@ func (s *Server) sftpClient(r *http.Request, sid string) (*sftp.Client, string, 
 		return nil, "", errors.New("节点不支持 SFTP（sshd 未启用 sftp 子系统）")
 	}
 	sftpMu.Lock()
+	defer sftpMu.Unlock()
+	if old := sftpPool[key]; old != nil { // 同时来了两个请求，都去连了：留先连好的那条
+		sc.Close()
+		cli.Close()
+		return old.sftp, key, nil
+	}
 	sftpPool[key] = &sftpConn{ssh: cli, sftp: sc, used: time.Now()}
-	sftpMu.Unlock()
 	return sc, key, nil
 }
 
@@ -122,6 +155,8 @@ func sftpErr(err error) (int, string, string) {
 	switch {
 	case errors.Is(err, errNoSSHCred):
 		return 400, "SSH_CONFIG_MISSING", "该节点还没有 SSH 认证"
+	case errors.Is(err, errWebSSHOff):
+		return 403, "WEBSSH_DISABLED", err.Error()
 	case errors.Is(err, fs.ErrNotExist):
 		return 404, "NOT_FOUND", "文件或目录不存在"
 	case errors.Is(err, fs.ErrPermission):
@@ -140,7 +175,7 @@ func sftpErr(err error) (int, string, string) {
 			return 400, "SFTP_FAILED", "操作失败（目录非空或目标已存在）"
 		}
 	}
-	return 502, "SFTP_FAILED", err.Error()
+	return 424, "SFTP_FAILED", err.Error()
 }
 
 // 系统关键目录：不允许整个删除或改名，避免误操作把节点弄坏
@@ -158,6 +193,8 @@ func (s *Server) sftpRoutes(a func(string, http.HandlerFunc)) {
 				fail(w, code, ec, msg)
 				return
 			}
+			sftpBusy(key, 1)
+			defer sftpBusy(key, -1)
 			if err := h(w, r, c); err != nil {
 				if errors.Is(err, sftp.ErrSSHFxConnectionLost) || errors.Is(err, io.EOF) {
 					dropSFTP(key)
@@ -250,6 +287,7 @@ func (s *Server) sftpRoutes(a func(string, http.HandlerFunc)) {
 		var b struct {
 			Path        string `json:"path"`
 			IsDirectory bool   `json:"isDirectory"`
+			Recursive   bool   `json:"recursive"` // 连同目录里的内容一起删
 		}
 		_ = body(r, &b)
 		p := cleanRemote(b.Path)
@@ -261,22 +299,30 @@ func (s *Server) sftpRoutes(a func(string, http.HandlerFunc)) {
 		if err != nil {
 			return err
 		}
-		if fi.IsDir() {
-			err = c.RemoveAll(p)
-		} else {
+		switch {
+		case !fi.IsDir():
 			err = c.Remove(p)
+		case b.Recursive:
+			err = c.RemoveAll(p)
+		default: // 没说连内容一起删，就只删空目录
+			if list, e := c.ReadDir(p); e == nil && len(list) > 0 {
+				fail(w, 409, "DIR_NOT_EMPTY", fmt.Sprintf("「%s」里还有 %d 个项目，勾选「连同里面的内容一起删除」才能删", path.Base(p), len(list)))
+				return nil
+			}
+			err = c.RemoveDirectory(p)
 		}
 		if err != nil {
 			return err
 		}
-		s.audit(r, "sftp_delete", map[string]any{"sid": r.PathValue("sid"), "path": p, "dir": fi.IsDir()})
+		s.audit(r, "sftp_delete", map[string]any{"sid": r.PathValue("sid"), "path": p, "dir": fi.IsDir(), "recursive": fi.IsDir() && b.Recursive})
 		okMsg(w, "已删除", nil)
 		return nil
 	}))
 	a("POST "+base+"upload", with(func(w http.ResponseWriter, r *http.Request, c *sftp.Client) error {
 		var b struct {
-			Path    string `json:"path"`
-			Content string `json:"content"`
+			Path      string `json:"path"`
+			Content   string `json:"content"`
+			Overwrite bool   `json:"overwrite"`
 		}
 		raw, err := io.ReadAll(io.LimitReader(r.Body, sftpMaxFile*4/3+4096))
 		if err != nil {
@@ -296,6 +342,20 @@ func (s *Server) sftpRoutes(a func(string, http.HandlerFunc)) {
 			return nil
 		}
 		p := cleanRemote(b.Path)
+		old, _ := c.Stat(p)
+		if old != nil {
+			if old.IsDir() {
+				fail(w, 409, "ALREADY_EXISTS", "已有同名目录")
+				return nil
+			}
+			if !b.Overwrite {
+				fail(w, 409, "ALREADY_EXISTS", "同名文件已存在")
+				return nil
+			}
+			if real, err := c.RealPath(p); err == nil { // 软链接：改它指向的文件，不把链接换成普通文件
+				p = real
+			}
+		}
 		tmp := p + ".nlx-upload-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 		f, err := c.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
 		if err != nil {
@@ -306,7 +366,16 @@ func (s *Server) sftpRoutes(a func(string, http.HandlerFunc)) {
 			_ = c.Remove(tmp)
 			return err
 		}
-		f.Close()
+		if err = f.Close(); err != nil {
+			_ = c.Remove(tmp)
+			return err
+		}
+		if old != nil { // 覆盖时保留原来的权限和属主
+			if st, okS := old.Sys().(*sftp.FileStat); okS {
+				_ = c.Chown(tmp, int(st.UID), int(st.GID))
+			}
+			_ = c.Chmod(tmp, old.Mode())
+		}
 		if err := c.PosixRename(tmp, p); err != nil {
 			_ = c.Remove(p)
 			if err2 := c.Rename(tmp, p); err2 != nil {

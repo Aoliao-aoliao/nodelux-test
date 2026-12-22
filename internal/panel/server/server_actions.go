@@ -194,7 +194,7 @@ func (s *Server) applyBulkPatch(v *store.Server, p map[string]any) string {
 			return "分组不存在"
 		}
 	}
-	if f, okP := num(p["sshPort"]); okP {
+	if f, okP := num(p["sshPort"]); okP && s.credState(v.SID)["hasSavedPassword"] != true { // 存了密码的不改端口：密码不能自动发给新端口
 		ssh, _ := v.Data2("ssh")
 		ssh["port"] = int(f)
 		v.SetData("ssh", ssh)

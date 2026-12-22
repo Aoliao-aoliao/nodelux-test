@@ -75,7 +75,11 @@ func (s *Server) apiDashboardTimeline(w http.ResponseWriter, r *http.Request) {
 		} else {
 			offN++
 		}
-		off, unk, reboots := s.metrics.Spans(v.SID, fms, tms, v.CreatedAt, online || to < now-60)
+		past := to < now-60 // 查的是过去的一段：结尾那一刻在不在线，看数据，不看现在
+		off, unk, reboots := s.metrics.Spans(v.SID, fms, tms, v.CreatedAt, online && !past)
+		if n := len(off); past && n > 0 {
+			off[n-1].Open = false
+		}
 		down, blank := overlapSec(off, fms, tms), overlapSec(unk, fms, tms)
 		up := max(0, to-from-down-blank)
 		onS, offS, reN = onS+up, offS+down, reN+len(reboots)

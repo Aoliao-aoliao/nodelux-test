@@ -364,12 +364,13 @@ function batchResultMessage(e, t) {
   const f = l > 0 ? `已完成 ${l} 个，未完成 ${s.length} 个。${i}${o}` : `未完成（${s.length} 个）：${i}${o}`;
   throw new StreamingBatchPartialError(f, l, s);
 }
-async function saveStreamingPlan(e, plan) {
+async function saveStreamingPlan(e, plan, remove = []) {
   const n = await apiPost(
     "/api/admin/streaming-unlock/plans",
     {
       ids: e,
       plan,
+      remove,
     },
     {
       fallbackError: "保存流媒体检测配置失败",
@@ -1488,12 +1489,12 @@ function parseCronPreset(e) {
       minute: 0,
     };
   }
-  const hour = Math.min(23, Math.max(0, Number(s) || 3));
+  const hour = /^\d+$/.test(s) ? Math.min(23, Number(s)) : 3;
   if (l !== "*") {
     return {
       preset: "weekly",
       intervalHours: 6,
-      weekday: Number(l) || 1,
+      weekday: /^\d+$/.test(l) ? Number(l) % 7 : 1,
       hour,
       minute,
     };
@@ -2486,7 +2487,7 @@ function RoutePlanAssignDrawer({
         },
       ]);
       if (Ne.length > 50) {
-        v("单个方案最多包含 50 个检测目标");
+        v("单个方案最多包含 20 个检测目标");
         return T;
       }
       return Ne;
@@ -2511,7 +2512,7 @@ function RoutePlanAssignDrawer({
       M((c) => {
         const p = dedupeTargets([...c, ...d]);
         if (p.length > 50) {
-          v("单个方案最多包含 50 个检测目标");
+          v("单个方案最多包含 20 个检测目标");
           return c;
         }
         return p;
@@ -2540,7 +2541,7 @@ function RoutePlanAssignDrawer({
         },
       ]);
       if (T.length > 50) {
-        v("单个方案最多包含 50 个检测目标");
+        v("单个方案最多包含 20 个检测目标");
         return C;
       }
       return T;
@@ -2570,7 +2571,7 @@ function RoutePlanAssignDrawer({
         addressFamily: c.addressFamily,
         sourceMonitorTargetId: c.id,
       }));
-    M((c) => dedupeTargets([...c, ...d]).slice(0, 50));
+    M((c) => dedupeTargets([...c, ...d]).slice(0, 20));
     nt([]);
     _("none");
     n_1(`已导入 ${d.length} 个网络质量监控目标`, "success");
@@ -2599,7 +2600,7 @@ function RoutePlanAssignDrawer({
       return;
     }
     v(d.length > 0 ? `已忽略 ${d.length} 条格式不合法的目标` : "");
-    M((p) => dedupeTargets([...p, ...c]).slice(0, 50));
+    M((p) => dedupeTargets([...p, ...c]).slice(0, 20));
     at("");
     _("none");
     n_1(`已添加 ${c.length} 个检测目标`, "success");

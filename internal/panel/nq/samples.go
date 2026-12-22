@@ -2,8 +2,10 @@ package nq
 
 import (
 	"database/sql"
+	"maps"
 	"math"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -47,12 +49,103 @@ func (e *Engine) LatestFor(tid string) map[string]*Latest {
 	return out
 }
 
+// mergeMinute 探测间隔不到一分钟时，同一分钟的几轮合在一起，不能后一轮盖掉前一轮（会漏掉丢包）。
+const mergeMinute = ` ON CONFLICT(sid,tid,ts) DO UPDATE SET
+	avg=CASE WHEN nq_m.avg IS NULL THEN excluded.avg WHEN excluded.avg IS NULL THEN nq_m.avg
+		ELSE (nq_m.avg*nq_m.recv+excluded.avg*excluded.recv)/(nq_m.recv+excluded.recv) END,
+	min=CASE WHEN nq_m.min IS NULL OR excluded.min<nq_m.min THEN COALESCE(excluded.min,nq_m.min) ELSE nq_m.min END,
+	max=CASE WHEN nq_m.max IS NULL OR excluded.max>nq_m.max THEN COALESCE(excluded.max,nq_m.max) ELSE nq_m.max END,
+	loss=(nq_m.loss*nq_m.sent+excluded.loss*excluded.sent)/(nq_m.sent+excluded.sent),
+	lossmax=CASE WHEN excluded.lossmax>nq_m.lossmax THEN excluded.lossmax ELSE nq_m.lossmax END,
+	jit=COALESCE(excluded.jit,nq_m.jit), sent=nq_m.sent+excluded.sent, recv=nq_m.recv+excluded.recv`
+
+// notApplicable 这台节点本来就测不了这个目标（没有 IPv6，或目标没有该类地址）：不算丢包，也不告警。
+// oldNoV6：0.3.6 及更早的探针分不出「没有 IPv6」，而这台节点也没有 IPv6 地址，按报错内容判断。
+func notApplicable(t *Target, r protocol.ProbeResult, oldNoV6 bool) string {
+	v6 := t.AddressFamily == "ipv6" || strings.Contains(r.Address, ":")
+	switch {
+	case r.Recv > 0:
+		return ""
+	case r.FailureKind == "no_ipv6":
+		return "节点没有 IPv6"
+	case r.FailureKind == "family":
+		return "目标没有该类地址"
+	case oldNoV6 && v6 && (r.FailureKind == "unreachable" || strings.Contains(r.Error, "network is unreachable") || strings.Contains(r.Error, "cannot assign requested address")):
+		return "节点没有 IPv6"
+	}
+	return ""
+}
+
+// setNA 记下（why 为空时取消）「不适用」；返回是不是刚变成不适用。
+func (e *Engine) setNA(tid, sid, why string) bool {
+	e.latMu.Lock()
+	defer e.latMu.Unlock()
+	if why == "" {
+		delete(e.na[tid], sid)
+		return false
+	}
+	if e.na == nil {
+		e.na = map[string]map[string]string{}
+	}
+	if e.na[tid] == nil {
+		e.na[tid] = map[string]string{}
+	}
+	fresh := e.na[tid][sid] == ""
+	e.na[tid][sid] = why
+	delete(e.latest[tid], sid)
+	return fresh
+}
+
+// NotApplicable 目标对哪些节点不适用，以及原因。
+func (e *Engine) NotApplicable(tid string) map[string]string {
+	e.latMu.RLock()
+	defer e.latMu.RUnlock()
+	return maps.Clone(e.na[tid])
+}
+
+// dropDead 以前把「不适用」记成了一直 100% 丢包：从没成功过的，把这些假记录删掉。
+func (e *Engine) dropDead(sid, tid string) {
+	var got sql.NullInt64
+	if e.db.QueryRow(`SELECT SUM(recv) FROM nq_h WHERE sid=? AND tid=?`, sid, tid).Scan(&got) != nil || got.Int64 > 0 {
+		return
+	}
+	if e.db.QueryRow(`SELECT SUM(recv) FROM nq_m WHERE sid=? AND tid=?`, sid, tid).Scan(&got) != nil || got.Int64 > 0 {
+		return
+	}
+	for _, tb := range []string{"nq_m", "nq_5m", "nq_h", "nq_d"} {
+		_, _ = e.db.Exec(`DELETE FROM `+tb+` WHERE sid=? AND tid=?`, sid, tid)
+	}
+	e.forgetHourly()
+}
+
 // Ingest 写入探针一轮的结果。
-func (e *Engine) Ingest(sid string, rep protocol.ProbeReport) {
+func (e *Engine) Ingest(sid string, rep protocol.ProbeReport, oldNoV6 bool) {
 	ts := rep.Round / 60 * 60
+	tx, err := e.db.Begin()
+	if err != nil {
+		e.log.Warn("nq write", "err", err)
+		return
+	}
+	defer tx.Rollback()
+	var na []string
+	defer func() { // 等上面的事务结束再清
+		for _, tid := range na {
+			e.dropDead(sid, tid)
+		}
+	}()
 	for _, r := range rep.Results {
 		t := e.Target(r.ID)
-		if t == nil || r.Sent <= 0 {
+		if t == nil {
+			continue
+		}
+		if why := notApplicable(t, r, oldNoV6); why != "" {
+			if e.setNA(r.ID, sid, why) {
+				na = append(na, r.ID)
+			}
+			continue
+		}
+		e.setNA(r.ID, sid, "")
+		if r.Sent <= 0 {
 			continue
 		}
 		l := &Latest{At: r.At, Sent: r.Sent, Recv: r.Recv, Avg: r.Avg, StatusCode: r.StatusCode, FailureKind: r.FailureKind, Error: r.Error, Address: r.Address}
@@ -65,20 +158,24 @@ func (e *Engine) Ingest(sid string, rep protocol.ProbeReport) {
 		loss := l.Loss()
 		var avg, mn, mx any
 		if r.Avg != nil {
-			avg, mn, mx = *r.Avg, *r.Min, *r.Max
+			avg, mn, mx = *r.Avg, *r.Avg, *r.Avg
+			if r.Min != nil && r.Max != nil {
+				mn, mx = *r.Min, *r.Max
+			}
 		}
 		// 抖动：与上一分钟平均延迟的差值
 		var jit any
 		if r.Avg != nil {
 			var prev sql.NullFloat64
-			_ = e.db.QueryRow(`SELECT avg FROM nq_m WHERE sid=? AND tid=? AND ts<? ORDER BY ts DESC LIMIT 1`, sid, r.ID, ts).Scan(&prev)
+			_ = tx.QueryRow(`SELECT avg FROM nq_m WHERE sid=? AND tid=? AND ts<? ORDER BY ts DESC LIMIT 1`, sid, r.ID, ts).Scan(&prev)
 			if prev.Valid {
 				jit = math.Abs(*r.Avg - prev.Float64)
 			}
 		}
-		if _, err := e.db.Exec(`INSERT OR REPLACE INTO nq_m(sid,tid,ts,avg,min,max,loss,lossmax,jit,sent,recv) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+		if _, err := tx.Exec(`INSERT INTO nq_m(sid,tid,ts,avg,min,max,loss,lossmax,jit,sent,recv) VALUES(?,?,?,?,?,?,?,?,?,?,?)`+mergeMinute,
 			sid, r.ID, ts, avg, mn, mx, loss, loss, jit, r.Sent, r.Recv); err != nil {
 			e.log.Warn("nq write", "err", err)
+			return
 		}
 		if t.TestType == "http" {
 			ok := 0
@@ -90,10 +187,16 @@ func (e *Engine) Ingest(sid string, rep protocol.ProbeReport) {
 			if r.Avg != nil {
 				lat, n = *r.Avg, 1
 			}
-			_, _ = e.db.Exec(`INSERT INTO nq_http(tid,ts,ok,fail,lat_sum,lat_n) VALUES(?,?,?,?,?,?)
+			if _, err := tx.Exec(`INSERT INTO nq_http(tid,ts,ok,fail,lat_sum,lat_n) VALUES(?,?,?,?,?,?)
 				ON CONFLICT(tid,ts) DO UPDATE SET ok=nq_http.ok+excluded.ok, fail=nq_http.fail+excluded.fail, lat_sum=nq_http.lat_sum+excluded.lat_sum, lat_n=nq_http.lat_n+excluded.lat_n`,
-				r.ID, ts, ok, 1-ok, lat, n)
+				r.ID, ts, ok, 1-ok, lat, n); err != nil {
+				e.log.Warn("nq write", "err", err)
+				return
+			}
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		e.log.Warn("nq write", "err", err)
 	}
 }
 
@@ -150,7 +253,6 @@ func KeepDays(g Gran) int {
 	}
 	return g.Keep
 }
-
 
 var cst = time.FixedZone("UTC+8", 8*3600)
 
@@ -265,6 +367,9 @@ func group(in []Row, b int64) []Row {
 	return out
 }
 
+// Watermark 某粒度（5m / h / d）已经汇总到什么时间。
+func (e *Engine) Watermark(name string) int64 { return e.watermark(Gran{Name: name}) }
+
 func (e *Engine) watermark(g Gran) int64 {
 	var wm int64
 	e.GetKV("wm."+g.Name, &wm)
@@ -340,23 +445,54 @@ func (e *Engine) Rollup() {
 		if end <= wm {
 			continue
 		}
-		rows, err := e.scan("nq_m", "ts>=? AND ts<?", wm, end)
-		if err != nil {
+		if err := e.rollup(g, wm, end); err != nil {
 			e.log.Warn("nq rollup", "err", err)
 			continue
 		}
+		_ = e.SetKV("wm."+g.Name, end)
+	}
+}
+
+// rollup 一台节点一台节点地汇总：按天汇总时要读一整天的分钟数据，全部节点一起读会占很多内存。
+func (e *Engine) rollup(g Gran, from, to int64) error {
+	rows, err := e.db.Query(`SELECT DISTINCT sid FROM nq_m WHERE ts>=? AND ts<?`, from, to)
+	if err != nil {
+		return err
+	}
+	var sids []string
+	for rows.Next() {
+		var sid string
+		if err := rows.Scan(&sid); err != nil {
+			rows.Close()
+			return err
+		}
+		sids = append(sids, sid)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, sid := range sids {
+		in, err := e.scan("nq_m", "ts>=? AND ts<? AND sid=?"+bySidTids, from, to, sid)
+		if err != nil {
+			return err
+		}
 		tx, err := e.db.Begin()
 		if err != nil {
-			continue
+			return err
 		}
-		for _, r := range group(rows, g.Bucket) {
-			_, _ = tx.Exec(`INSERT OR REPLACE INTO `+g.Table+`(sid,tid,ts,avg,min,max,loss,lossmax,jit,sent,recv) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-				r.SID, r.TID, r.TS, ptr(r.Avg), ptr(r.Min), ptr(r.Max), ptr(r.Loss), ptr(r.LossMax), ptr(r.Jit), r.Sent, r.Recv)
+		for _, r := range group(in, g.Bucket) {
+			if _, err := tx.Exec(`INSERT OR REPLACE INTO `+g.Table+`(sid,tid,ts,avg,min,max,loss,lossmax,jit,sent,recv) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+				r.SID, r.TID, r.TS, ptr(r.Avg), ptr(r.Min), ptr(r.Max), ptr(r.Loss), ptr(r.LossMax), ptr(r.Jit), r.Sent, r.Recv); err != nil {
+				_ = tx.Rollback()
+				return err
+			}
 		}
-		if err := tx.Commit(); err == nil {
-			_ = e.SetKV("wm."+g.Name, end)
+		if err := tx.Commit(); err != nil {
+			return err
 		}
 	}
+	return nil
 }
 
 func ptr(p *float64) any {
@@ -393,27 +529,4 @@ func (e *Engine) Run(stop <-chan struct{}) {
 			}
 		}
 	}
-}
-
-// HTTPRound 一分钟内所有节点对一个 HTTP 目标的投票。
-type HTTPRound struct {
-	TS       int64
-	OK, Fail int
-	LatSum   float64
-	LatN     int
-}
-
-func (e *Engine) HTTPRounds(tid string, from, to int64) []HTTPRound {
-	rows, err := e.db.Query(`SELECT ts,ok,fail,lat_sum,lat_n FROM nq_http WHERE tid=? AND ts>=? AND ts<? ORDER BY ts`, tid, from, to)
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
-	var out []HTTPRound
-	for rows.Next() {
-		var r HTTPRound
-		_ = rows.Scan(&r.TS, &r.OK, &r.Fail, &r.LatSum, &r.LatN)
-		out = append(out, r)
-	}
-	return out
 }

@@ -25,6 +25,13 @@ var tmuxNameRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 
 func (s *Server) websshRoutes(a func(string, http.HandlerFunc)) {
 	const base = "/api/admin/v1/ai/webssh"
+	off := func(w http.ResponseWriter) bool {
+		if s.misc().WebSSHOff {
+			fail(w, 403, "WEBSSH_DISABLED", errWebSSHOff.Error())
+			return true
+		}
+		return false
+	}
 	srv := func(w http.ResponseWriter, r *http.Request, sid string) *store.Server {
 		v, err := s.store.Server(sid)
 		if err != nil {
@@ -89,6 +96,7 @@ func (s *Server) websshRoutes(a func(string, http.HandlerFunc)) {
 		}
 		sessCreds[k] = &sessionCred{auth: au, exp: exp}
 		sessCredMu.Unlock()
+		dropSFTP(k) // 换了账号，文件管理也要重新连
 		ok(w, map[string]any{"expiresAt": exp.UTC().Format(time.RFC3339)})
 	})
 	a("DELETE "+base+"/servers/{sid}/session-ssh", func(w http.ResponseWriter, r *http.Request) {
@@ -99,6 +107,7 @@ func (s *Server) websshRoutes(a func(string, http.HandlerFunc)) {
 			delete(sessCreds, k)
 		}
 		sessCredMu.Unlock()
+		dropSFTP(k)
 		okMsg(w, "已清除临时配置", nil)
 	})
 	a("POST "+base+"/execute", func(w http.ResponseWriter, r *http.Request) {
@@ -112,8 +121,7 @@ func (s *Server) websshRoutes(a func(string, http.HandlerFunc)) {
 		if v == nil {
 			return
 		}
-		if s.misc().WebSSHOff {
-			fail(w, 403, "WEBSSH_DISABLED", "网页终端已在设置中心关闭")
+		if off(w) {
 			return
 		}
 		if strings.TrimSpace(b.Command) == "" || len(b.Command) > 64<<10 {
@@ -130,6 +138,9 @@ func (s *Server) websshRoutes(a func(string, http.HandlerFunc)) {
 		ok(w, map[string]any{"stdout": out, "stderr": errOut, "exitCode": code})
 	})
 	a("POST "+base+"/servers/{sid}/tmux/install", func(w http.ResponseWriter, r *http.Request) {
+		if off(w) {
+			return
+		}
 		v := srv(w, r, r.PathValue("sid"))
 		if v == nil {
 			return
@@ -309,9 +320,30 @@ func (s *Server) websshWS(w http.ResponseWriter, r *http.Request) {
 	sendJSON(map[string]any{"type": "WEBSSH_MODE", "mode": mode, "tmuxAvailable": tmuxOK, "authSource": src})
 	_ = c.Write(ctx, websocket.MessageText, []byte(sshEstablished+"\r\n"))
 
-	// 节点 → 浏览器：文本帧必须是完整的 UTF-8，半个字符留到下一次
+	// 踢下线、改密码、一键收回、退出登录、关闭网页终端后，已经打开的终端也要断开
 	go func() {
-		defer cancel()
+		t := time.NewTicker(3 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if s.currentSession(r) != nil && !s.misc().WebSSHOff {
+					continue
+				}
+				_ = c.Write(ctx, websocket.MessageText, []byte("\r\n\x1b[31m登录已失效或网页终端已关闭，连接断开\x1b[0m\r\n"))
+				closeWith(websocket.StatusPolicyViolation, "revoked")
+				cancel()
+				return
+			}
+		}
+	}()
+
+	// 节点 → 浏览器：文本帧必须是完整的 UTF-8，半个字符留到下一次
+	outDone := make(chan struct{})
+	go func() {
+		defer close(outDone)
 		buf := make([]byte, 32<<10)
 		var carry []byte
 		for {
@@ -331,6 +363,7 @@ func (s *Server) websshWS(w http.ResponseWriter, r *http.Request) {
 				carry = append([]byte(nil), data[cut:]...)
 				out := strings.ToValidUTF8(string(data[:cut]), "�")
 				if out != "" && c.Write(ctx, websocket.MessageText, []byte(out)) != nil {
+					cancel()
 					return
 				}
 			}
@@ -339,7 +372,17 @@ func (s *Server) websshWS(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}()
-	go func() { _ = sess.Wait(); cancel() }()
+	go func() {
+		<-outDone // 剩下的输出先发完
+		err := sess.Wait()
+		var exit *ssh.ExitError
+		if err == nil || errors.As(err, &exit) { // 输入了 exit：先正常关闭再取消，不然浏览器当成断线，会自动重连又登录一次
+			closeWith(websocket.StatusNormalClosure, "bye")
+		} else {
+			closeWith(websocket.StatusInternalError, "ssh lost")
+		}
+		cancel()
+	}()
 
 	// 浏览器 → 节点
 	for {

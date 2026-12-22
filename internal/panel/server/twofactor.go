@@ -26,6 +26,9 @@ func (s *Server) twoFactorRoutes(a func(string, http.HandlerFunc)) {
 	})
 
 	a("POST /api/admin/2fa/generate", func(w http.ResponseWriter, r *http.Request) {
+		if s.needReauth(w, r) {
+			return
+		}
 		key, err := totp.Generate(totp.GenerateOpts{Issuer: s.site().Name, AccountName: "admin"})
 		if err != nil {
 			fail(w, 500, "INTERNAL", "生成动态码密钥失败")
@@ -97,7 +100,7 @@ func (s *Server) twoFactorRoutes(a func(string, http.HandlerFunc)) {
 		s.authMu.Lock()
 		defer s.authMu.Unlock()
 		au, _ := s.adminAuth()
-		if au.TOTPEnabled && !s.checkTOTP(au, strings.TrimSpace(req.Token)) {
+		if au.TOTPEnabled && !s.checkTOTP(au, strings.TrimSpace(req.Token)) && !useBackupCode(au, req.Token) { // 手机丢了可以用备用码关
 			fail(w, 400, "INVALID_CODE", "验证码错误")
 			return
 		}

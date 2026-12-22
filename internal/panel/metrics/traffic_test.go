@@ -29,12 +29,12 @@ func TestTraffic(t *testing.T) {
 		{"计数器清零", mk("eth0", dev{"eth0": 30}), 30},
 	} {
 		n := &node{lastDevs: last, hasNet: true}
-		if in, out := n.traffic(c.cur); in != c.want || out != c.want*2 {
+		if in, out := n.traffic(c.cur, 0); in != c.want || out != c.want*2 {
 			t.Errorf("%s：入 %d 出 %d，应该是 %d / %d", c.name, in, out, c.want, c.want*2)
 		}
 	}
 	n := &node{lastNet: protocol.InOut{In: 100, Out: 100}, hasNet: true} // 没有逐块网卡数据的
-	if in, out := n.traffic(&protocol.Net{Total: protocol.InOut{In: 150, Out: 40}}); in != 50 || out != 40 {
+	if in, out := n.traffic(&protocol.Net{Total: protocol.InOut{In: 150, Out: 40}}, 0); in != 50 || out != 40 {
 		t.Errorf("只有合计：%d %d", in, out)
 	}
 }

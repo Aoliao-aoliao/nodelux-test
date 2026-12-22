@@ -24,11 +24,25 @@ func Run(ctx context.Context, t protocol.AgentTask) protocol.AgentTaskResult {
 	if to <= 0 || to > 65*time.Minute {
 		to = 3 * time.Minute
 	}
-	ctx, cancel := context.WithTimeout(ctx, to)
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	running.Store(t.ID, cancel)
 	defer running.Delete(t.ID)
 	out := protocol.AgentTaskResult{ID: t.ID}
+	if t.Kind == "mtr" { // 同时最多跑 2 个，排队的时间不算进超时
+		select {
+		case mtrSem <- struct{}{}:
+			defer func() { <-mtrSem }()
+		case <-ctx.Done():
+			out.Status, out.Error = "failed", "已取消"
+			return out
+		case <-time.After(30 * time.Minute):
+			out.Status, out.Error = "failed", "排队等待超时"
+			return out
+		}
+	}
+	ctx, stop := context.WithTimeout(ctx, to)
+	defer stop()
 	var res any
 	var err error
 	switch t.Kind {

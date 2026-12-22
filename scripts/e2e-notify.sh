@@ -91,6 +91,11 @@ sleep 14
 R=$(curl -s -b $J $B/api/admin/v1/notifications/deliveries); check "静默期间不发送（记为跳过）" '[[ $R == *MUTED* ]]' "$(echo $R | head -c 300)"
 R=$(post -X PUT -d '{"mute_minutes":0}' $B/api/admin/v1/notification/nodes/$SA/settings); check "非法静默时长被拒" '[[ $R == *INVALID_MINUTES* ]]' "$R"
 post -X PUT -d '{"clear_mute":true}' $B/api/admin/v1/notification/nodes/$SA/settings >/dev/null
+check "静默结束后仍在告警会补发" 'waitfor CPU仍在告警 25' "$(tail -2 $D/hook.log)"
+R=$(curl -s -b $J "$B/api/admin/v1/notification/alert-rules?limit=200&offset=0" | J1 "[r['runtime']['firing'] for r in d['data'] if r['id']=='$RID'][0]"); check "规则列表显示正在告警的台数" '[[ $R == 1 ]]' "$R"
+R=$(post -X PUT -d "{\"scope\":{\"sids\":[\"$SA\"]}}" $B/api/admin/v1/notification/alert-rules/$RID | J1 "sorted(d['data']['scope_json'])"); check "改范围时整体替换（不留旧的分组和排除名单）" '[[ $R == "['"'"'sids'"'"']" ]]' "$R"
+R=$(post -d '{}' $B/api/admin/v1/notification/alert-rules/$RT/actions/preview); check "预览流量规则按实际用量计算" '[[ $R == *已用* && $R == *明细* ]]' "$R"
+R=$(post -d '{"channelMode":"x"}' $B/api/admin/v1/notification/alert-rules/$RID/actions/test); check "测试发送" '[[ $R == *测试通知已发送* ]]' "$R"
 
 echo "== 4 免打扰暂存与补发"
 post -d '{"defaultChannels":["webhook"],"doNotDisturb":{"enabled":true,"start":"00:00","end":"23:59","days":[0,1,2,3,4,5,6]}}' $B/api/admin/v1/notification/policy >/dev/null

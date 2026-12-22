@@ -111,11 +111,10 @@ func (s *Server) cleanRules() []cleanRule {
 		{"分钟级负载", "load_m", "metrics_m", "ts", true, d.int("load", "load_minute_days")},
 		{"小时级负载", "load_h", "metrics_h", "ts", true, d.int("load", "load_hour_days")},
 		{"在线状态事件", "status_events", "node_events", "at", true, d.int("statusEvents", "status_event_days")},
-		{"审计日志", "audit_logs", "audit_logs", "created_at", false, d.int("audit", "audit_log_days")},
+		{"审计日志", "audit_logs", "audit_logs", "created_at", true, d.int("audit", "audit_log_days")},
 		{"告警事件", "notify_events", "notify_events", "created_at", false, d.int("notificationLogs", "notification_event_days")},
 		{"通知投递记录", "notify_deliveries", "notify_deliveries", "created_at", false, d.int("notificationLogs", "notification_delivery_days")},
 		{"磁盘小时记录", "disk_h", "disk_h", "ts", true, 365},
-		{"流量小时记录", "traffic_hourly", "traffic_hourly", "ts", true, 730},
 	}
 }
 
@@ -598,7 +597,7 @@ func (s *Server) storageRoutes(a func(string, http.HandlerFunc)) {
 		}{
 			{`DELETE FROM sessions WHERE expires_at < ?`, now},
 			{`DELETE FROM enrollments WHERE expires_at > 0 AND expires_at < ?`, now},
-			{`DELETE FROM audit_logs WHERE created_at < ?`, time.Now().AddDate(0, 0, -s.retention().int("audit", "audit_log_days")).Unix()},
+			{`DELETE FROM audit_logs WHERE created_at < ?`, time.Now().AddDate(0, 0, -s.retention().int("audit", "audit_log_days")).UnixMilli()},
 		} {
 			if res, err := s.store.DB.Exec(q.sql, q.arg); err == nil {
 				c, _ := res.RowsAffected()

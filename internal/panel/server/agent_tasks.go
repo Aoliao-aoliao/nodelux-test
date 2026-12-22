@@ -125,7 +125,7 @@ func (s *Server) taskResult(sid string, raw json.RawMessage) {
 		return
 	}
 	t, err := s.getTask(r.ID)
-	if err != nil || t.SID != sid || t.FinishedAt > 0 {
+	if err != nil || t.SID != sid || t.FinishedAt > 0 && t.Status != "expired" { // 断线后补发的，过期了也收
 		return
 	}
 	st := "done"
@@ -135,15 +135,20 @@ func (s *Server) taskResult(sid string, raw json.RawMessage) {
 	if len(r.Error) > 300 {
 		r.Error = r.Error[:300]
 	}
-	s.finishTask(t.ID, st, r.Result, r.Error)
-	if st != "done" {
-		return
+	if st == "done" { // 先存结果再标记完成：页面一看到完成就会来取
+		switch t.Kind {
+		case "unlock":
+			s.ingestUnlock(t, r.Result)
+		case "mtr":
+			s.ingestMTR(t, r.Result)
+		}
 	}
-	switch t.Kind {
-	case "unlock":
-		s.ingestUnlock(t, r.Result)
-	case "mtr":
-		s.ingestMTR(t, r.Result)
+	s.finishTask(t.ID, st, r.Result, r.Error)
+	if t.Kind == "mtr" && t.Source == "schedule" {
+		var p mtrTaskParams
+		if json.Unmarshal(t.Params, &p) == nil && p.ScheduleID != "" {
+			s.scheduleDone(sid, p.ScheduleID, st == "done")
+		}
 	}
 }
 
@@ -174,6 +179,12 @@ func (s *Server) apiDiagTask(w http.ResponseWriter, r *http.Request) {
 			out["hops"] = s.enrichHops(mr.Hops)
 		}
 		out["result"] = res
+		if out["durationMs"] = res["durationMs"]; out["durationMs"] == nil && t.FinishedAt >= t.StartedAt { // 旧版探针不报耗时
+			out["durationMs"] = (t.FinishedAt - t.StartedAt) * 1000
+		}
+	}
+	if t.Kind == "tcping" && strings.HasPrefix(t.Error, "目标没有 ") {
+		out["errorCode"] = "TCPING_TARGET_FAMILY_UNAVAILABLE"
 	}
 	ok(w, out)
 }

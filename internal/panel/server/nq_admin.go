@@ -1,12 +1,18 @@
 package server
 
 import (
+	"database/sql"
+	"maps"
+	"regexp"
+	"net"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -40,7 +46,7 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 			fail(w, 404, "NOT_FOUND", "监控目标不存在")
 			return
 		}
-		if err := s.nq.DeleteTarget(r.PathValue("id")); err != nil {
+		if err := s.dropTarget(r.PathValue("id")); err != nil {
 			fail(w, 500, "INTERNAL", "删除失败")
 			return
 		}
@@ -53,7 +59,7 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 		_ = readJSON(r, &req)
 		deleted, failed := 0, 0
 		for _, id := range req.IDs {
-			if s.nq.Target(id) == nil || s.nq.DeleteTarget(id) != nil {
+			if s.nq.Target(id) == nil || s.dropTarget(id) != nil {
 				failed++
 			} else {
 				deleted++
@@ -65,13 +71,21 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 	a("POST /api/admin/v1/monitor/targets/batch-custom", s.apiTargetBatch)
 	a("PUT /api/admin/v1/monitor/targets/order", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			IDs   []string `json:"ids"`
-			Order []string `json:"order"`
+			TargetIDs []string `json:"targetIds"`
+			IDs       []string `json:"ids"`
+			Order     []string `json:"order"`
 		}
 		_ = readJSON(r, &req)
-		ids := req.IDs
+		ids := req.TargetIDs
+		if len(ids) == 0 {
+			ids = req.IDs
+		}
 		if len(ids) == 0 {
 			ids = req.Order
+		}
+		if len(ids) == 0 {
+			fail(w, 400, "BAD_REQUEST", "没有收到要保存的顺序")
+			return
 		}
 		if err := s.nq.SetOrder(ids); err != nil {
 			fail(w, 500, "INTERNAL", "保存目标顺序失败")
@@ -90,6 +104,10 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 				return
 			}
 			ids, err := s.nq.Bind(r.PathValue("id"), req.NodeID, on)
+			if errors.Is(err, nq.ErrAllNodes) {
+				fail(w, 409, "TARGET_ALL_NODES", "这个目标由全部节点探测，先把它改成「指定节点」")
+				return
+			}
 			if err != nil {
 				fail(w, 404, "NOT_FOUND", "监控目标不存在")
 				return
@@ -221,7 +239,7 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 		c := s.curveConfig()
 		_ = readJSON(r, &c)
 		c.MaxCurves = clampInt(c.MaxCurves, 0, 50)
-		c.TooltipLimit = clampInt(c.TooltipLimit, 1, 50)
+		c.TooltipLimit = clampInt(c.TooltipLimit, 0, 50) // 0 = 不限制
 		if err := s.nq.SetKV("curve", c); err != nil {
 			legacyFail(w, 500, "INTERNAL", "保存曲线配置失败")
 			return
@@ -257,9 +275,21 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 	})
 	a("POST /api/admin/monitor/isp-display-targets/clear-overrides", func(w http.ResponseWriter, r *http.Request) {
 		cfg := s.ispConfig()
-		n := len(cfg.Nodes)
-		cfg.Nodes = map[string]nodeISP{}
-		_ = s.nq.SetKV("isp", cfg)
+		n := 0
+		for sid, v := range cfg.Nodes { // 只清三网目标的锁定，手填的回程线路名留着
+			if len(v.Overrides) > 0 {
+				n++
+			}
+			if v.Overrides = nil; len(v.RouteOverrides) == 0 {
+				delete(cfg.Nodes, sid)
+				continue
+			}
+			cfg.Nodes[sid] = v
+		}
+		if err := s.nq.SetKV("isp", cfg); err != nil {
+			fail(w, 500, "INTERNAL", "保存三网展示目标失败")
+			return
+		}
 		ok(w, map[string]any{"cleared": n})
 	})
 	s.netPrefRoutes(a)
@@ -380,8 +410,16 @@ func (s *Server) targetJSON(t *nq.Target, withStates bool) map[string]any {
 		rs, rm = "no_nodes", "暂无可执行的在线节点"
 	}
 	var pc any
-	if t.ProbeConfig != nil {
-		pc = t.ProbeConfig
+	if t.ProbeConfig != nil { // 请求头的值和请求体可能是密钥，只告诉界面有哪些、有没有
+		c := maps.Clone(t.ProbeConfig)
+		hints := []map[string]any{}
+		for _, k := range slices.Sorted(maps.Keys(mm(c["headers"]))) {
+			hints = append(hints, map[string]any{"name": k})
+		}
+		c["headerHints"], c["bodySet"] = hints, c["body"] != nil && c["body"] != ""
+		delete(c, "headers")
+		delete(c, "body")
+		pc = c
 	}
 	m := map[string]any{
 		"id": t.ID, "region_id": nilIfEmpty(t.RegionID), "name": t.Name, "host": t.Host, "port": t.Port, "description": t.Description,
@@ -409,7 +447,7 @@ func (s *Server) targetJSON(t *nq.Target, withStates bool) map[string]any {
 		if l == nil {
 			continue
 		}
-		freshL := now-l.At <= freshSec
+		freshL := now-l.At <= s.nq.FreshSec()
 		states[sid] = map[string]any{"status": "completed", "family": nil, "address": nilIfEmpty(l.Address), "avgTime": numOrNil(l.Avg, r2),
 			"successRate": math.Round(l.SuccessRate()*10000) / 10000, "failureKind": nilIfEmpty(l.FailureKind), "reason": nilIfEmpty(l.Error), "checkedAt": l.At}
 		if !freshL {
@@ -495,12 +533,22 @@ func (s *Server) targetJSON(t *nq.Target, withStates bool) map[string]any {
 		m["latest_by_agent"] = byAgent
 	} else {
 		m["node_avg_times"] = nodeAvg
-		m["not_applicable_count"], m["not_applicable_message"], m["legacy_agent_count"] = 0, nil, 0
+		m["legacy_agent_count"] = 0
 		if addrs == nil {
 			addrs = []string{}
 		}
 		m["latest_addresses"] = uniq(addrs)
 	}
+	na := 0
+	m["not_applicable_message"] = nil
+	for sid, why := range s.nq.NotApplicable(t.ID) {
+		if slices.Contains(runtime, sid) {
+			na++
+			m["not_applicable_message"] = why
+			states[sid] = map[string]any{"status": "not_applicable", "reason": why, "failureKind": nil}
+		}
+	}
+	m["not_applicable_count"] = na
 	if withStates {
 		m["node_probe_states"] = states
 	}
@@ -541,6 +589,7 @@ type targetForm struct {
 	Description   *string        `json:"description"`
 	Mode          string         `json:"mode"`
 	NodeIDs       []string       `json:"node_ids"`
+	GroupID       string         `json:"group_id"` // 批量新建：把这个分组的节点都加为目标
 	ProbeConfig   map[string]any `json:"probe_config"`
 	ClearBody     bool           `json:"clearBody"`
 	AlertEnabled  *bool          `json:"alert_enabled"`
@@ -621,6 +670,9 @@ func (s *Server) buildTarget(f targetForm, base targetForm, old *nq.Target) (*nq
 	} else if base.RegionID != nil {
 		t.RegionID = *base.RegionID
 	}
+	if t.RegionID != "" && !slices.ContainsFunc(s.nq.Regions(), func(g *nq.Region) bool { return g.ID == t.RegionID }) {
+		t.RegionID = "" // 分组已经不在了：算默认分组
+	}
 	if name := strings.TrimSpace(f.Name); name != "" {
 		t.Name = name
 	}
@@ -632,6 +684,9 @@ func (s *Server) buildTarget(f targetForm, base targetForm, old *nq.Target) (*nq
 	fam := f.AddressFamily
 	if fam == "" {
 		fam = base.AddressFamily
+	}
+	if fam == "" && old != nil {
+		fam = old.AddressFamily
 	}
 	if fam == "" {
 		fam = "auto"
@@ -647,6 +702,8 @@ func (s *Server) buildTarget(f targetForm, base targetForm, old *nq.Target) (*nq
 		t.AlertEnabled = *f.AlertEnabled
 	} else if base.AlertEnabled != nil {
 		t.AlertEnabled = *base.AlertEnabled
+	} else if old == nil {
+		t.AlertEnabled = tt == "http"
 	}
 	mode := f.Mode
 	if mode == "" {
@@ -735,6 +792,9 @@ func (s *Server) buildTarget(f targetForm, base targetForm, old *nq.Target) (*nq
 	if badNameChars(t.Name) || badNameChars(t.Description) {
 		return nil, nil, badNameMsg
 	}
+	if t.AddressFamily == "dual" && t.TestType != "http" && pairHost6(t.Host) == "" {
+		return nil, nil, "这个 IP 只有 IPv4，双栈请填域名"
+	}
 	return t, nodes, ""
 }
 
@@ -749,17 +809,122 @@ func atoiDef(s string, d int) int {
 	return n
 }
 
+// 界面目录里的公共 DNS：IPv4 和 IPv6 是两个地址。
+var dualHosts = map[string]string{"1.1.1.1": "2606:4700:4700::1111", "8.8.8.8": "2001:4860:4860::8888", "9.9.9.9": "2620:fe::fe", "223.5.5.5": "2400:3200::1"}
+
+var zstaticV4 = regexp.MustCompile(`^([a-z]{2}-(?:cu|cm|ct))-v4(\.ip\.zstaticcdn\.com)$`)
+
+// pairHost6 双栈目标的 IPv6 那条该测哪个地址；空 = 只有 IPv4，配不出来。
+func pairHost6(host string) string {
+	h := strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]"))
+	if v, has := dualHosts[h]; has {
+		return v
+	}
+	if m := zstaticV4.FindStringSubmatch(h); m != nil {
+		return m[1] + "-v6" + m[2]
+	}
+	if ip := net.ParseIP(h); ip != nil && ip.To4() != nil {
+		return ""
+	}
+	return host
+}
+
+// fixDualHosts 以前双栈的 IPv6 那条直接抄了 IPv4 的地址，一直 100% 丢包：启动时换成对应的 IPv6 地址。
+func (s *Server) fixDualHosts() {
+	for _, x := range s.nq.Targets() {
+		p := s.nq.Target(x.DualParentID)
+		if x.DualParentID == "" || p == nil || x.TestType == "http" || x.Host != p.Host {
+			continue
+		}
+		c := *x
+		if c.Host = pairHost6(p.Host); c.Host == x.Host {
+			continue
+		}
+		if c.Host == "" { // 纯 IPv4 地址，本来就没有 IPv6 可测
+			_ = s.nq.DeleteTarget(x.ID)
+			continue
+		}
+		if err := s.nq.SaveTarget(&c, nil); err != nil {
+			s.log.Warn("修正双栈目标失败", "target", x.Name, "err", err)
+		}
+	}
+}
+
+// dropTarget 删除监控目标，并从三网展示目标、节点默认目标里去掉它。
+func (s *Server) dropTarget(id string) error {
+	if err := s.nq.DeleteTarget(id); err != nil {
+		return err
+	}
+	gone := func(x string) bool { return s.nq.Target(x) == nil } // 双栈的 IPv6 那条也一起删了
+	cfg, changed := s.ispConfig(), false
+	clean := func(m map[string][]string) {
+		for k, ids := range m {
+			if left := slices.DeleteFunc(slices.Clone(ids), gone); len(left) != len(ids) {
+				if m[k], changed = left, true; len(left) == 0 {
+					delete(m, k)
+				}
+			}
+		}
+	}
+	clean(cfg.Global)
+	for _, n := range cfg.Nodes {
+		clean(n.Overrides)
+	}
+	if changed {
+		_ = s.nq.SetKV("isp", cfg)
+	}
+	prefs, changed := s.netPrefs(), false
+	for sid, p := range prefs {
+		if p.TargetID != "" && gone(p.TargetID) {
+			delete(prefs, sid)
+			changed = true
+		}
+	}
+	if changed {
+		_ = s.nq.SetKV("nodePref", prefs)
+	}
+	return nil
+}
+
 // saveWithDual 双栈：建一个 IPv4 目标，再建一个 IPv6 配对目标。
 func (s *Server) saveWithDual(t *nq.Target, nodes []string) error {
 	if t.AddressFamily != "dual" {
 		return s.nq.SaveTarget(t, nodes)
 	}
 	t.AddressFamily = "ipv4"
+	return s.savePaired(t, true, nodes)
+}
+
+// savePaired 保存目标和它的 IPv6 配对目标：dual 为 true 时没有配对就补建，有就跟着同步；
+// 改成单栈就删掉配对。nodes 为 nil 表示保持原来绑定的节点。
+func (s *Server) savePaired(t *nq.Target, dual bool, nodes []string) error {
+	dual = dual && (t.TestType == "http" || pairHost6(t.Host) != "") // 改成了只有 IPv4 的地址，就不再有 IPv6 那条
 	if err := s.nq.SaveTarget(t, nodes); err != nil {
 		return err
 	}
+	var pair *nq.Target
+	for _, x := range s.nq.Targets() {
+		if x.DualParentID == t.ID {
+			pair = x
+		}
+	}
+	if !dual {
+		if pair == nil {
+			return nil
+		}
+		return s.nq.DeleteTarget(pair.ID)
+	}
 	c := *t
-	c.ID, c.AddressFamily, c.DualParentID, c.PublicStatusKey = "", "ipv6", t.ID, ""
+	c.ID, c.CreatedAt, c.PublicStatusKey = "", 0, ""
+	if pair != nil {
+		c.ID, c.CreatedAt, c.PublicStatusKey, c.Sort = pair.ID, pair.CreatedAt, pair.PublicStatusKey, pair.Sort
+	} else if nodes == nil {
+		nodes = s.nq.Bindings(t.ID)
+	}
+	c.AddressFamily, c.DualParentID = "ipv6", t.ID
+	if t.TestType != "http" {
+		c.Host = pairHost6(t.Host)
+	}
 	return s.nq.SaveTarget(&c, nodes)
 }
 
@@ -813,23 +978,18 @@ func (s *Server) apiTargetUpdate(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "INVALID_TARGET", msg)
 		return
 	}
-	if t.AddressFamily == "dual" {
+	dual := t.AddressFamily == "dual"
+	if dual {
 		t.AddressFamily = "ipv4"
+	} else if f.AddressFamily == "" { // 没提交地址类型：原来有配对就继续保持
+		dual = slices.ContainsFunc(s.nq.Targets(), func(x *nq.Target) bool { return x.DualParentID == t.ID })
 	}
 	if f.Mode == "" {
 		nodes = nil // 没提交模式：保持原绑定
 	}
-	if err := s.nq.SaveTarget(t, nodes); err != nil {
+	if err := s.savePaired(t, dual, nodes); err != nil {
 		fail(w, 500, "INTERNAL", "更新监控目标失败")
 		return
-	}
-	// 配对的 IPv6 目标同步名称、端口与节点
-	for _, c := range s.nq.Targets() {
-		if c.DualParentID == t.ID {
-			cc := *c
-			cc.Name, cc.Host, cc.Port, cc.RegionID, cc.Mode, cc.Description = t.Name, t.Host, t.Port, t.RegionID, t.Mode, t.Description
-			_ = s.nq.SaveTarget(&cc, nodes)
-		}
 	}
 	ok(w, s.targetJSON(s.nq.Target(t.ID), true))
 }
@@ -846,11 +1006,27 @@ func (s *Server) apiTargetBatch(w http.ResponseWriter, r *http.Request) {
 	if len(items) == 0 {
 		items = f.Targets
 	}
+	created, failed, skipped := []any{}, []any{}, []any{}
+	if len(items) == 0 && (len(f.NodeIDs) > 0 || f.GroupID != "") { // 把节点本身加为目标，让其他节点来测它
+		servers, _ := s.store.Servers()
+		for _, v := range servers {
+			if !slices.Contains(f.NodeIDs, v.SID) && (f.GroupID == "" || !slices.Contains(v.GroupIDs, f.GroupID)) {
+				continue
+			}
+			host := s.nodeAddr(v)
+			if host == "" {
+				failed = append(failed, map[string]any{"name": v.Name, "host": "", "error": v.Name + " 没有地址"})
+				continue
+			}
+			items = append(items, targetForm{Name: v.Name, Host: host})
+		}
+		f.NodeIDs = nil // 这里的节点是目标，不是负责测的节点
+	}
+	total := len(items) + len(failed)
 	existing := map[string]bool{}
 	for _, x := range s.nq.Targets() {
 		existing[x.IdentityKey()] = true
 	}
-	created, failed, skipped := []any{}, []any{}, []any{}
 	for _, it := range items {
 		t, nodes, msg := s.buildTarget(it, f, nil)
 		label := it.Name
@@ -872,7 +1048,7 @@ func (s *Server) apiTargetBatch(w http.ResponseWriter, r *http.Request) {
 		existing[t.IdentityKey()] = true
 		created = append(created, s.targetJSON(s.nq.Target(t.ID), false))
 	}
-	summary := map[string]any{"total": len(items), "created": len(created), "failed": len(failed), "skipped": len(skipped)}
+	summary := map[string]any{"total": total, "created": len(created), "failed": len(failed), "skipped": len(skipped)}
 	writeJSON(w, 200, map[string]any{"success": true, "data": map[string]any{"created": created, "failed": failed, "skipped": skipped, "summary": summary},
 		"summary": summary})
 }
@@ -985,36 +1161,8 @@ func contains(xs []string, x string) bool {
 
 // httpBuckets 按小时/天统计 HTTP 可用率。
 func (s *Server) httpBuckets(t *nq.Target, from, to, step int64) ([]map[string]any, map[string]any) {
-	rounds := s.nq.HTTPRounds(t.ID, from, to)
-	type agg struct{ obs, ok, fail, partial, latN int; lat float64 }
-	m := map[int64]*agg{}
-	for _, rd := range rounds {
-		b := (rd.TS+8*3600)/step*step - 8*3600
-		if step < 86400 {
-			b = rd.TS / step * step
-		}
-		a := m[b]
-		if a == nil {
-			a = &agg{}
-			m[b] = a
-		}
-		a.obs++
-		switch {
-		case rd.OK > 0 && rd.Fail == 0:
-			a.ok++
-		case rd.OK == 0:
-			a.fail++
-		default:
-			a.partial++
-			if rd.OK >= rd.Fail {
-				a.ok++
-			} else {
-				a.fail++
-			}
-		}
-		a.lat += rd.LatSum
-		a.latN += rd.LatN
-	}
+	m := s.nq.HTTPSums(t.ID, from, to, step)
+	every := max(60, s.nq.Interval()) // 一轮占多久：结果按分钟存，间隔不到一分钟的合成一轮
 	var out []map[string]any
 	totExp, totRel, totOK := 0, 0, 0
 	var latSum float64
@@ -1025,17 +1173,17 @@ func (s *Server) httpBuckets(t *nq.Target, from, to, step int64) ([]map[string]a
 		expStart := max(b, created)
 		exp := 0
 		if expStart < min(end, time.Now().Unix()) {
-			exp = int((min(end, time.Now().Unix()) - expStart) / 60)
+			exp = int((min(end, time.Now().Unix()) - expStart) / every)
 		}
 		a := m[b]
 		item := map[string]any{"start_at": b, "end_at": end, "state": "no_data", "quality": "no_data", "availability": nil, "coverage": nil,
 			"avg_latency_ms": nil, "latency_count": 0, "expected_rounds": exp, "observed_rounds": 0, "reliable_rounds": 0,
 			"successful_rounds": 0, "failed_rounds": 0, "partial_failure_rounds": 0, "no_data_rounds": exp}
-		if a != nil && a.obs > 0 {
-			avail := float64(a.ok) / float64(a.obs) * 100
+		if a.Obs > 0 {
+			avail := float64(a.OK) / float64(a.Obs) * 100
 			cov := 100.0
 			if exp > 0 {
-				cov = math.Min(100, float64(a.obs)/float64(exp)*100)
+				cov = math.Min(100, float64(a.Obs)/float64(exp)*100)
 			}
 			state, quality := "operational", "stable"
 			switch {
@@ -1045,17 +1193,17 @@ func (s *Server) httpBuckets(t *nq.Target, from, to, step int64) ([]map[string]a
 				state, quality = "degraded", "fluctuating"
 			}
 			var lat any
-			if a.latN > 0 {
-				lat = math.Round(a.lat / float64(a.latN))
-				latSum += a.lat
-				latN += a.latN
+			if a.LatN > 0 {
+				lat = math.Round(a.LatSum / float64(a.LatN))
+				latSum += a.LatSum
+				latN += a.LatN
 			}
 			item["state"], item["quality"], item["availability"], item["coverage"] = state, quality, r2(avail), r2(cov)
-			item["avg_latency_ms"], item["latency_count"] = lat, a.latN
-			item["observed_rounds"], item["reliable_rounds"], item["successful_rounds"] = a.obs, a.obs, a.ok
-			item["failed_rounds"], item["partial_failure_rounds"], item["no_data_rounds"] = a.fail, a.partial, max(exp-a.obs, 0)
-			totRel += a.obs
-			totOK += a.ok
+			item["avg_latency_ms"], item["latency_count"] = lat, a.LatN
+			item["observed_rounds"], item["reliable_rounds"], item["successful_rounds"] = a.Obs, a.Obs, a.OK
+			item["failed_rounds"], item["partial_failure_rounds"], item["no_data_rounds"] = a.Fail, a.Partial, max(exp-a.Obs, 0)
+			totRel += a.Obs
+			totOK += a.OK
 		}
 		totExp += exp
 		out = append(out, item)
@@ -1101,44 +1249,29 @@ func (s *Server) apiHTTPHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	buckets, sum := s.httpBuckets(t, from, now+1, step)
 	tj := s.targetJSON(t, false)
-	// 每分钟一轮：汇总所有节点的结果
-	rounds := s.nq.HTTPRounds(t.ID, from, now+1)
-	okR, failR, partR := 0, 0, 0
-	var latSum float64
-	latN := 0
 	runs := []map[string]any{}
-	for i := len(rounds) - 1; i >= 0; i-- {
-		rd := rounds[i]
-		switch {
-		case rd.OK > 0 && rd.Fail == 0:
-			okR++
-		case rd.OK == 0:
-			failR++
-		default:
-			partR++
+	for _, rd := range s.nq.HTTPRecent(t.ID, from, 500) {
+		var lat any
+		if rd.LatN > 0 {
+			lat = math.Round(rd.LatSum / float64(rd.LatN))
 		}
-		latSum += rd.LatSum
-		latN += rd.LatN
-		if len(runs) < 500 {
-			var lat any
-			if rd.LatN > 0 {
-				lat = math.Round(rd.LatSum / float64(rd.LatN))
-			}
-			name := "全部节点"
-			if rd.OK+rd.Fail > 1 {
-				name = fmt.Sprintf("%d 个节点（%d 正常）", rd.OK+rd.Fail, rd.OK)
-			}
-			runs = append(runs, map[string]any{"checked_at": rd.TS, "success": rd.OK >= rd.Fail && rd.OK > 0, "latency_ms": lat, "node_name": name})
+		name := "全部节点"
+		if rd.OK+rd.Fail > 1 {
+			name = fmt.Sprintf("%d 个节点（%d 正常）", rd.OK+rd.Fail, rd.OK)
 		}
+		runs = append(runs, map[string]any{"checked_at": rd.TS, "success": rd.OK >= rd.Fail && rd.OK > 0, "latency_ms": lat, "node_name": name})
 	}
-	total := len(rounds)
-	summary := map[string]any{"total_rounds": total, "reliable_rounds": total, "successful_rounds": okR, "failed_rounds": failR,
-		"no_data_rounds": 0, "partial_failure_rounds": partR, "availability_rate": nil, "avg_latency_ms": nil}
-	if total > 0 {
-		summary["availability_rate"] = float64(okR) / float64(total)
+	var all nq.HTTPSum
+	for _, x := range s.nq.HTTPSums(t.ID, from, now+1, step) {
+		all.Add(x)
 	}
-	if latN > 0 {
-		summary["avg_latency_ms"] = math.Round(latSum / float64(latN))
+	summary := map[string]any{"total_rounds": all.Obs, "reliable_rounds": all.Obs, "successful_rounds": all.Obs - all.Down - all.Partial, "failed_rounds": all.Down,
+		"no_data_rounds": 0, "partial_failure_rounds": all.Partial, "availability_rate": nil, "avg_latency_ms": nil}
+	if all.Obs > 0 {
+		summary["availability_rate"] = float64(all.OK) / float64(all.Obs) // 口径和按天、按小时的可用率一样
+	}
+	if all.LatN > 0 {
+		summary["avg_latency_ms"] = math.Round(all.LatSum / float64(all.LatN))
 	}
 	ok(w, map[string]any{"range": rng, "granularity": gran, "bucket_summary": sum, "buckets": buckets, "summary": summary,
 		"runs": runs, "latest_by_agent": tj["latest_by_agent"], "http_health": tj["http_health"], "alert_owner": nil})
@@ -1147,41 +1280,116 @@ func (s *Server) apiHTTPHistory(w http.ResponseWriter, r *http.Request) {
 // ---------- 系统健康 ----------
 
 func (s *Server) apiNQHealth(w http.ResponseWriter, r *http.Request) {
-	targets := s.nq.Targets()
 	now := time.Now()
-	health := map[string]any{"status": "unknown", "title": "暂时无法判断", "summary": "尚未配置监控目标。"}
-	issues := []any{}
-	var reported, expected int
-	if len(targets) > 0 {
-		for _, t := range targets {
-			for _, n := range s.nqNodes(true) {
-				if !n.Online || !s.nq.Applies(t, n.SID) {
-					continue
-				}
-				expected++
-				if l := s.nq.LatestFor(t.ID)[n.SID]; l != nil && now.Unix()-l.At <= freshSec {
-					reported++
-				}
+	// 该上报的探测和真的报上来的。暂停的网页监控、测不了这个目标的节点不算。
+	type lane struct{ want, got int }
+	var ping, web lane
+	var late []string
+	nodes := s.nqNodes(true)
+	targets := s.nq.Targets()
+	for _, t := range targets {
+		l := &ping
+		if t.TestType == "http" {
+			if en, has := t.ProbeConfig["enabled"].(bool); has && !en {
+				continue
+			}
+			l = &web
+		}
+		na, latest := s.nq.NotApplicable(t.ID), s.nq.LatestFor(t.ID)
+		for _, n := range nodes {
+			if !n.Online || na[n.SID] != "" || !s.nq.Applies(t, n.SID) {
+				continue
+			}
+			l.want++
+			if x := latest[n.SID]; x != nil && now.Unix()-x.At <= s.nq.FreshSec() {
+				l.got++
+			} else if !slices.Contains(late, n.Name) {
+				late = append(late, n.Name)
 			}
 		}
-		switch {
-		case expected == 0:
-			health = map[string]any{"status": "warning", "title": "没有可执行的节点", "summary": "当前没有在线节点可以执行探测任务。"}
-		case reported == expected:
-			health = map[string]any{"status": "healthy", "title": "运行正常", "summary": "所有探测任务都按时上报。"}
-		case reported == 0:
-			health = map[string]any{"status": "warning", "title": "等待首轮结果", "summary": "探测任务已下发，等待节点上报结果。"}
-		default:
-			health = map[string]any{"status": "warning", "title": "部分任务未上报", "summary": "部分节点最近一轮没有上报结果。"}
-			issues = append(issues, map[string]any{"code": "missing_reports", "level": "warning", "message": "部分节点最近 3 分钟没有上报"})
+	}
+	want, got := ping.want+web.want, ping.got+web.got
+
+	issues, flow := []map[string]any{}, []map[string]any{}
+	issue := func(sev, stage, text string) {
+		issues = append(issues, map[string]any{"severity": sev, "stage": stage, "text": text})
+	}
+	lanes := func(chain, label string, l lane) {
+		if l.want == 0 {
+			return
+		}
+		st := "ok"
+		if l.got < l.want {
+			st = "overdue"
+		}
+		flow = append(flow, map[string]any{"chain": chain, "stage": "report", "label": label, "status": st, "text": fmt.Sprintf("%d / %d 已上报", l.got, l.want)})
+	}
+	lanes("latency", "延迟与丢包探测", ping)
+	lanes("http", "网页检测", web)
+	if len(targets) > 0 {
+		for _, g := range []struct {
+			name, label string
+			size        int64
+		}{{"5m", "5 分钟汇总", 300}, {"h", "小时汇总", 3600}, {"d", "按天汇总", 86400}} {
+			wm := s.nq.Watermark(g.name)
+			st := "ok"
+			switch {
+			case wm == 0:
+				st = "idle" // 刚开始监控，还没到第一次汇总
+			case now.Unix()-wm > 2*g.size+900:
+				st = "overdue"
+				issue("warning", "processing", g.label+"没有按时生成，图表里较早的数据可能不全")
+			}
+			flow = append(flow, map[string]any{"chain": "rollup", "stage": g.name, "label": g.label, "status": st})
 		}
 	}
-	var rate any
-	if expected > 0 {
-		rate = math.Round(float64(reported)/float64(expected)*10000) / 10000 // 前端按 0~1 显示百分比
+
+	health := map[string]any{"status": "ok", "title": "运行正常", "summary": "所有探测任务都按时上报。"}
+	set := func(st, title, sum string) {
+		health = map[string]any{"status": st, "title": title, "summary": sum}
+	}
+	switch {
+	case len(targets) == 0:
+		set("unknown", "还没有监控目标", "添加监控目标后，这里会显示探测是否正常。")
+	case want == 0:
+		set("attention", "没有可执行的节点", "当前没有在线节点可以执行探测任务。")
+	case got == 0 && now.Sub(s.nt().started) < time.Duration(s.nq.FreshSec()+60)*time.Second:
+		set("attention", "等待首轮结果", "面板刚启动，等待节点上报结果。")
+	case got == 0:
+		set("critical", "没有收到探测结果", "在线节点都没有上报探测结果。")
+		issue("critical", "report", "所有节点最近都没有上报探测结果")
+	case got < want:
+		set("attention", "部分任务未上报", fmt.Sprintf("%d 项探测里有 %d 项最近没有上报。", want, want-got))
+		names := strings.Join(late[:min(len(late), 5)], "、")
+		if len(late) > 5 {
+			names += fmt.Sprintf(" 等 %d 台", len(late))
+		}
+		issue("warning", "report", "最近没有上报的节点："+names)
+	case len(issues) > 0:
+		set("attention", "数据汇总延迟", "探测正常，但历史数据的汇总没有按时完成。")
+	}
+
+	// 面板下发给探针的任务（路由检测、流媒体检测、手动诊断），最近 1 小时
+	var created, sent, back, running int
+	var queue, exec sql.NullFloat64
+	_ = s.store.DB.QueryRow(`SELECT COUNT(*),
+		COALESCE(SUM(CASE WHEN error='下发到节点失败' THEN 0 ELSE 1 END),0),
+		COALESCE(SUM(CASE WHEN status='done' OR (status='failed' AND error<>'下发到节点失败') THEN 1 ELSE 0 END),0),
+		COALESCE(SUM(CASE WHEN status IN ('running','canceled') THEN 1 ELSE 0 END),0),
+		AVG(started_at-created_at), AVG(CASE WHEN status='done' THEN finished_at-started_at END)
+		FROM agent_tasks WHERE created_at>=?`, now.Unix()-3600).Scan(&created, &sent, &back, &running, &queue, &exec)
+	var rate, avgQueue, avgExec any
+	if n := created - running; n > 0 {
+		rate = math.Round(float64(back)/float64(n)*10000) / 10000 // 前端按 0~1 显示百分比
+	}
+	if created > 0 && queue.Valid {
+		avgQueue = queue.Float64
+	}
+	if exec.Valid {
+		avgExec = math.Round(exec.Float64*10) / 10
 	}
 	okMsg(w, "获取当前系统健康成功", map[string]any{"asOf": now.UTC().Format(time.RFC3339), "health": health,
-		"metrics":  map[string]any{"window": "1h", "reportSuccessRate": rate, "avgQueueSec": nil, "avgExecutionSec": nil},
-		"taskFlow": map[string]any{"window": "1h", "created": expected * 60, "dispatched": expected * 60, "reported": reported * 60},
-		"issues":   issues, "dataFlow": []any{}})
+		"metrics":  map[string]any{"window": "1h", "reportSuccessRate": rate, "avgQueueSec": avgQueue, "avgExecutionSec": avgExec},
+		"taskFlow": map[string]any{"window": "1h", "created": created, "dispatched": sent, "reported": back},
+		"issues":   issues, "dataFlow": flow})
 }

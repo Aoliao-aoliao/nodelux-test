@@ -57,7 +57,9 @@ R=$(post -d '{"expiresInSec":3600,"remark":"临时看一下"}' $B/api/admin/v1/a
 TURL=$(echo "$R" | J1 "d['data']['shareUrl']"); TID=$(echo "$R" | J1 "d['data']['id']")
 check "生成临时访问令牌" '[[ $TURL == *"/access/token?share_token="* ]]' "$R"
 TPATH=${TURL#*18089}
-R=$(gcode "$B$TPATH"); check "打开令牌链接后跳首页" '[[ $R == 302*/ ]]' "$R"
+R=$(gcode "$B$TPATH"); check "严格私有时令牌链接无效" '[[ $R == 403* ]]' "$R"
+post -d '{"mode":"passphrase"}' $B/api/admin/v1/access-control/mode >/dev/null
+R=$(gcode "$B$TPATH"); check "口令模式下打开令牌链接后跳首页" '[[ $R == 302*/ ]]' "$R"
 check "凭令牌能看首页" '[[ $(gcode $B/) == 200* ]]' "$(gcode $B/)"
 post -X POST $B/api/admin/v1/stats-share-tokens/$TID/actions/revoke >/dev/null
 R=$(gcode $B/); check "撤销令牌后立即失效" '[[ $R == 302* ]]' "$R"
@@ -69,15 +71,22 @@ R=$(post -d "{\"sid\":\"$SA\",\"expiresInSec\":86400,\"remark\":\"给朋友\"}" 
 SURL=$(echo "$R" | J1 "d['data']['shareUrl']"); SID2=$(echo "$R" | J1 "d['data']['id']")
 check "创建分享链接" '[[ $SURL == *"/stats/$SA/?share_token="* ]]' "$R"
 rm -f $G
-R=$(gcode "$B${SURL#*18089}"); check "私有模式下凭分享链接能看节点" '[[ $R == 200* ]]' "$R"
+post -d '{"mode":"private"}' $B/api/admin/v1/access-control/mode >/dev/null
+R=$(gcode "$B${SURL#*18089}"); check "严格私有时分享链接无效" '[[ $R == 302*/login ]]' "$R"
+post -d '{"mode":"passphrase"}' $B/api/admin/v1/access-control/mode >/dev/null
+R=$(gcode "$B${SURL#*18089}"); check "口令模式下凭分享链接能看节点" '[[ $R == 200* ]]' "$R"
 check "能读该节点数据" '[[ $(gcode $B/stats/$SA/latest) == 200* && $(gcode "$B/api/stats/$SA/bandwidth/history?range=10min") == 200* ]]' "$(gcode $B/stats/$SA/latest)"
-check "不能看其他节点" '[[ $(gcode $B/stats/$SB/latest) == 403* ]]' "$(gcode $B/stats/$SB/latest)"
-check "不能看全部节点" '[[ $(gcode $B/api/allnode_status) == 403* ]]' ""
+check "不能看其他节点" '[[ $(gcode $B/stats/$SB/latest) == 401* ]]' "$(gcode $B/stats/$SB/latest)"
+check "不能看全部节点" '[[ $(gcode $B/api/allnode_status) == 401* ]]' ""
 check "不能看首页" '[[ $(gcode $B/) == 302* ]]' ""
+post -d '{"personalization":{"navigation":{"node":{"items":{"ip-info":"admin","network-quality":"admin"}}}}}' $B/api/admin/personalization >/dev/null
+R=$(curl -s -b $G "$B/api/servers/$SA/ip-info"); check "分享链接看不到仅管理员的 IP 信息" '[[ $R == *NAV_ADMIN_ONLY* ]]' "$R"
+R=$(curl -s -b $G "$B/api/monitor/targets?node_id=$SA"); check "分享链接看不到仅管理员的网络质量" '[[ $R == *NAV_ADMIN_ONLY* ]]' "$R"
+post -d '{"personalization":{"navigation":{"node":{"items":{"ip-info":"all","network-quality":"all"}}}}}' $B/api/admin/personalization >/dev/null
 R=$(curl -s -b $J "$B/api/admin/v1/stats-share-tokens?status=active"); check "列表显示访问次数" '[[ $R == *'"'"'"accessCount":1'"'"'* && $R == *给朋友* ]]' "$(echo $R | head -c 300)"
 R=$(curl -s -b $J $B/api/admin/v1/stats-share-tokens/$SID2/access-logs); check "访问日志（IP 打码）" '[[ $R == *'"'"'"ipMasked":"127.0.*.*"'"'"'* ]]' "$(echo $R | head -c 300)"
 post -X POST $B/api/admin/v1/stats-share-tokens/$SID2/actions/revoke >/dev/null
-check "撤销后分享链接失效" '[[ $(gcode $B/stats/$SA/latest) == 403* ]]' ""
+check "撤销后分享链接失效" '[[ $(gcode $B/stats/$SA/latest) == 401* ]]' ""
 R=$(curl -s -b $J "$B/api/admin/v1/stats-share-tokens?status=revoked"); check "已撤销列表" '[[ $(echo $R | J1 "len(d[\"data\"][\"items\"])") == 2 ]]' "$(echo $R | head -c 200)"
 
 echo "== 5 个性化"

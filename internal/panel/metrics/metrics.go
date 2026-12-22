@@ -10,8 +10,8 @@
 package metrics
 
 import (
-	"nodelux/internal/panel/store"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"math"
@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"nodelux/internal/panel/store"
 	"nodelux/internal/protocol"
 )
 
@@ -83,6 +84,8 @@ type node struct {
 	lastNet   protocol.InOut
 	lastDevs  map[string]protocol.InOut // 每块网卡上次的累计值
 	hasNet    bool
+	lastAt    int64  // 上次上报的时间（毫秒）
+	boot      int64  // 按上次上报推出的开机时间（毫秒，面板时钟）；0 = 不知道
 	pendIn    uint64 // 尚未写库的流量增量
 	pendOut   uint64
 	diskHour  int64 // 上次记录分区用量的整点
@@ -141,6 +144,9 @@ DROP TABLE IF EXISTS traffic_daily;
 CREATE TABLE IF NOT EXISTS traffic_hourly (
   sid TEXT NOT NULL, ts INTEGER NOT NULL, rx INTEGER NOT NULL DEFAULT 0, tx INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (sid, ts)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS traffic_last (
+  sid TEXT PRIMARY KEY, at INTEGER NOT NULL, boot INTEGER NOT NULL DEFAULT 0,
+  rx INTEGER NOT NULL, tx INTEGER NOT NULL, devs TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS disk_h (
   sid TEXT NOT NULL, mount TEXT NOT NULL, ts INTEGER NOT NULL, used INTEGER, total INTEGER, avail INTEGER,
   PRIMARY KEY (sid, mount, ts)) WITHOUT ROWID;
@@ -161,7 +167,30 @@ func New(db *sql.DB, log *slog.Logger) (*Recorder, error) {
 	if _, err := db.Exec(schema); err != nil {
 		return nil, fmt.Errorf("metrics schema: %w", err)
 	}
-	return &Recorder{db: db, log: log, loc: Location(), nodes: map[string]*node{}}, nil
+	r := &Recorder{db: db, log: log, loc: Location(), nodes: map[string]*node{}}
+	r.loadLast()
+	return r, nil
+}
+
+// loadLast 读回每台节点上次记账时的网卡累计值，面板重启期间跑掉的流量才能补上。
+func (r *Recorder) loadLast() {
+	rows, err := r.db.Query(`SELECT sid, at, boot, rx, tx, devs FROM traffic_last`)
+	if err != nil {
+		r.log.Warn("read traffic counters", "err", err)
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var sid, devs string
+		var rx, tx int64
+		n := &node{hasNet: true}
+		if rows.Scan(&sid, &n.lastAt, &n.boot, &rx, &tx, &devs) != nil {
+			continue
+		}
+		n.lastNet = protocol.InOut{In: uint64(rx), Out: uint64(tx)}
+		_ = json.Unmarshal([]byte(devs), &n.lastDevs)
+		r.nodes[sid] = n
+	}
 }
 
 func pct(used, total uint64) float64 {
@@ -199,7 +228,6 @@ func toVec(st *protocol.Stat) vec {
 	return v
 }
 
-
 // Add 记录一次采样。at 为面板收到的时间。
 func (r *Recorder) Add(sid string, st *protocol.Stat, at time.Time) {
 	ms := at.UnixMilli()
@@ -234,9 +262,12 @@ func (r *Recorder) Add(sid string, st *protocol.Stat, at time.Time) {
 		n.aMin = &acc{start: bm}
 	}
 	n.aMin.add(v)
-	// 重启检测：开机时长变短
-	var reboot int64
-	if n.lastUp > 0 && st.Uptime+60 < n.lastUp {
+	// 重启检测：开机时长变短；断开期间重启过的，看开机时间是不是在上次见到它之后
+	var boot, reboot int64
+	if st.Uptime > 0 {
+		boot = ms - int64(st.Uptime)*1000
+	}
+	if n.lastUp > 0 && st.Uptime+60 < n.lastUp || n.boot > 0 && boot > n.boot+bootSlack && boot >= n.lastAt-bootSlack {
 		reboot = ms - int64(st.Uptime)*1000
 	}
 	n.lastUp = st.Uptime
@@ -246,31 +277,39 @@ func (r *Recorder) Add(sid string, st *protocol.Stat, at time.Time) {
 		diskRec = st.Disks
 	}
 	// 流量记账：累计计数器的增量；计数器变小说明重启过，从 0 算起
-	tot := st.Net.Total
+	var gap *gapTraffic
 	if n.hasNet {
-		din, dout := n.traffic(&st.Net)
-		// 单次增量超过 1 TB 视为异常，丢弃
-		if din < 1<<40 && dout < 1<<40 {
-			n.pendIn += din
-			n.pendOut += dout
+		din, dout := n.traffic(&st.Net, boot)
+		away := ms - n.lastAt
+		// 增量超过每小时 1 TB 视为异常，丢弃
+		if limit := uint64(max(1, away/3600000)) << 40; din < limit && dout < limit {
+			if away > gapMs && din+dout > 0 { // 断开过一段时间：这些流量摊到断开的各个小时
+				gap = &gapTraffic{n.lastAt, ms, din, dout}
+			} else {
+				n.pendIn += din
+				n.pendOut += dout
+			}
 		}
 	}
-	n.lastNet, n.hasNet, n.lastDevs = tot, true, nil
+	n.lastNet, n.hasNet, n.lastDevs, n.lastAt, n.boot = st.Net.Total, true, nil, ms, boot
 	if len(st.Net.Devices) > 0 {
 		n.lastDevs = make(map[string]protocol.InOut, len(st.Net.Devices))
 		for k, d := range st.Net.Devices {
 			n.lastDevs[k] = d.Total
 		}
 	}
-	var tin, tout uint64
-	if flushMin != nil {
-		tin, tout = n.pendIn, n.pendOut
-		n.pendIn, n.pendOut = 0, 0
+	var w *flush
+	if flushMin != nil || gap != nil {
+		w = n.flush(ms)
+		w.min, w.gap = flushMin, gap
+		if flushMin != nil {
+			w.at = flushMin.ts
+		}
 	}
 	r.mu.Unlock()
 
-	if flushMin != nil {
-		r.writeMinute(sid, *flushMin, tin, tout, time.UnixMilli(flushMin.ts))
+	if w != nil {
+		r.write(sid, w)
 	}
 	if reboot > 0 {
 		_, _ = r.db.Exec(`INSERT OR IGNORE INTO node_events(sid,kind,at) VALUES(?,?,?)`, sid, "reboot", reboot/60000*60000)
@@ -282,10 +321,45 @@ func (r *Recorder) Add(sid string, st *protocol.Stat, at time.Time) {
 	}
 }
 
+const (
+	gapMs     = 10 * 60000 // 两次上报隔得比这久，就当中间断开过
+	bootSlack = 120000     // 推算开机时间的误差
+)
+
+// gapTraffic 断开期间（毫秒）跑掉的流量。
+type gapTraffic struct {
+	from, to int64
+	in, out  uint64
+}
+
+// flush 要一起写库的内容：一分钟的负载、这段时间的流量，以及记到哪个累计值为止。
+type flush struct {
+	min     *point
+	gap     *gapTraffic
+	at      int64 // 流量记在哪个时刻（毫秒）
+	in, out uint64
+	last    node
+}
+
+// flush 取走还没写库的流量（调用方已加锁）。
+func (n *node) flush(at int64) *flush {
+	w := &flush{at: at, in: n.pendIn, out: n.pendOut, last: node{lastNet: n.lastNet, lastDevs: n.lastDevs, lastAt: n.lastAt, boot: n.boot, hasNet: n.hasNet}}
+	n.pendIn, n.pendOut = 0, 0
+	return w
+}
+
 // traffic 这次上报比上次多了多少流量。按计入的网卡逐块算：换统计网卡、网卡消失或新出现时，合计值会跳变，但不是真的流量。
-func (n *node) traffic(cur *protocol.Net) (in, out uint64) {
+// boot 是这次推出的开机时间：比上次晚说明重启过，计数器从 0 算起；上次见到它之前就开机的，是换了一台机器，不算。
+func (n *node) traffic(cur *protocol.Net, boot int64) (in, out uint64) {
+	restarted := false
+	if d := boot - n.boot; boot > 0 && n.boot > 0 && (d > bootSlack || d < -bootSlack) {
+		if boot < n.lastAt-bootSlack {
+			return 0, 0
+		}
+		restarted = true
+	}
 	step := func(now, last uint64) uint64 {
-		if now >= last {
+		if now >= last && !restarted {
 			return now - last
 		}
 		return now // 计数器变小说明重新开始计数，从 0 算起
@@ -304,18 +378,16 @@ func (n *node) traffic(cur *protocol.Net) (in, out uint64) {
 	return step(cur.Total.In, n.lastNet.In), step(cur.Total.Out, n.lastNet.Out)
 }
 
-// Disconnect 探针断开：把未满一分钟的流量记账写库，下次连上从新计数器开始。
+// Disconnect 探针断开：把未满一分钟的流量记账写库。下次连上时，断开期间的流量会接着补记。
 func (r *Recorder) Disconnect(sid string) {
 	r.mu.Lock()
-	n := r.nodes[sid]
-	var tin, tout uint64
-	if n != nil {
-		tin, tout = n.pendIn, n.pendOut
-		n.pendIn, n.pendOut, n.hasNet = 0, 0, false
+	var w *flush
+	if n := r.nodes[sid]; n != nil && n.hasNet {
+		w = n.flush(n.lastAt)
 	}
 	r.mu.Unlock()
-	if tin+tout > 0 {
-		r.addTraffic(sid, time.Now(), tin, tout)
+	if w != nil {
+		r.write(sid, w)
 	}
 }
 
@@ -324,7 +396,7 @@ func (r *Recorder) Forget(sid string) {
 	r.mu.Lock()
 	delete(r.nodes, sid)
 	r.mu.Unlock()
-	for _, t := range []string{"metrics_m", "metrics_h", "traffic_hourly", "node_events", "disk_h"} {
+	for _, t := range []string{"metrics_m", "metrics_h", "traffic_hourly", "traffic_last", "node_events", "disk_h"} {
 		_, _ = r.db.Exec(`DELETE FROM `+t+` WHERE sid=?`, sid)
 	}
 }
@@ -336,32 +408,117 @@ func nullable(x float64) any {
 	return x
 }
 
-func (r *Recorder) writeMinute(sid string, p point, tin, tout uint64, at time.Time) {
-	args := []any{sid, p.ts}
-	for _, x := range p.v {
-		args = append(args, nullable(x))
+// write 写库；没写成（比如正在切换数据库）就把流量还回去，下次一起写。
+func (r *Recorder) write(sid string, w *flush) {
+	if r.save(sid, w) {
+		return
 	}
-	q := `INSERT OR REPLACE INTO metrics_m(sid,ts,` + strings.Join(Fields, ",") + `) VALUES(?,?` + strings.Repeat(",?", nf) + `)`
-	if _, err := r.db.Exec(q, args...); err != nil {
-		r.log.Warn("write metrics", "err", err)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := r.nodes[sid]
+	if n == nil {
+		return
 	}
-	if tin+tout > 0 {
-		r.addTraffic(sid, at, tin, tout)
+	n.pendIn, n.pendOut = n.pendIn+w.in, n.pendOut+w.out
+	if w.gap != nil {
+		n.pendIn, n.pendOut = n.pendIn+w.gap.in, n.pendOut+w.gap.out
 	}
 }
 
-func (r *Recorder) addTraffic(sid string, at time.Time, rx, tx uint64) {
-	h := at.UnixMilli() / 3600000 * 3600000
-	if r.Split != nil { // 重置时刻不在整点：这一小时从该分钟切成两条
-		if m := int64(r.Split(sid)) * 60000; m > 0 && at.UnixMilli() >= h+m {
-			h += m
+// save 负载、流量和"记到哪了"放在一个事务里写，中途断电也不会多记或漏记。
+func (r *Recorder) save(sid string, w *flush) bool {
+	var split int64
+	if r.Split != nil && (w.gap != nil || w.in+w.out > 0) { // 要在事务外查：SQLite 只有一个连接
+		split = int64(r.Split(sid)) * 60000
+	}
+	tx, err := r.db.Begin()
+	if err != nil {
+		r.log.Warn("write metrics", "err", err)
+		return false
+	}
+	defer tx.Rollback()
+	exec := func(what, q string, args ...any) bool {
+		if _, err := tx.Exec(q, args...); err != nil {
+			r.log.Warn(what, "err", err)
+			return false
+		}
+		return true
+	}
+	if w.min != nil {
+		args := []any{sid, w.min.ts}
+		for _, x := range w.min.v {
+			args = append(args, nullable(x))
+		}
+		if !exec("write metrics", `INSERT OR REPLACE INTO metrics_m(sid,ts,`+strings.Join(Fields, ",")+`) VALUES(?,?`+strings.Repeat(",?", nf)+`)`, args...) {
+			return false
 		}
 	}
-	_, err := r.db.Exec(`INSERT INTO traffic_hourly(sid,ts,rx,tx) VALUES(?,?,?,?)
-		ON CONFLICT(sid,ts) DO UPDATE SET rx=traffic_hourly.rx+excluded.rx, tx=traffic_hourly.tx+excluded.tx`, sid, h, int64(rx), int64(tx))
-	if err != nil {
-		r.log.Warn("write traffic", "err", err)
+	add := func(at int64, in, out uint64) bool {
+		if in+out == 0 {
+			return true
+		}
+		return exec("write traffic", `INSERT INTO traffic_hourly(sid,ts,rx,tx) VALUES(?,?,?,?)
+			ON CONFLICT(sid,ts) DO UPDATE SET rx=traffic_hourly.rx+excluded.rx, tx=traffic_hourly.tx+excluded.tx`, sid, slot(at, split), int64(in), int64(out))
 	}
+	if !add(w.at, w.in, w.out) {
+		return false
+	}
+	if g := w.gap; g != nil {
+		for _, p := range g.spread(split) {
+			if !add(p.from, p.in, p.out) {
+				return false
+			}
+		}
+	}
+	if w.last.hasNet {
+		devs := ""
+		if len(w.last.lastDevs) > 0 {
+			b, _ := json.Marshal(w.last.lastDevs)
+			devs = string(b)
+		}
+		if !exec("write traffic", `INSERT INTO traffic_last(sid,at,boot,rx,tx,devs) VALUES(?,?,?,?,?,?)
+			ON CONFLICT(sid) DO UPDATE SET at=excluded.at, boot=excluded.boot, rx=excluded.rx, tx=excluded.tx, devs=excluded.devs`,
+			sid, w.last.lastAt, w.last.boot, int64(w.last.lastNet.In), int64(w.last.lastNet.Out), devs) {
+			return false
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		r.log.Warn("write metrics", "err", err)
+		return false
+	}
+	return true
+}
+
+// slot 这一刻的流量记在哪一格：每小时一格；重置时刻不在整点时，那一小时从该分钟切成两格。
+func slot(at, split int64) int64 {
+	h := at / 3600000 * 3600000
+	if split > 0 && at >= h+split {
+		h += split
+	}
+	return h
+}
+
+// spread 把断开期间的流量按时长摊到各格。
+func (g *gapTraffic) spread(split int64) []gapTraffic {
+	var out []gapTraffic
+	var doneIn, doneOut uint64
+	total := float64(g.to - g.from)
+	for a := g.from; a < g.to; {
+		h := a / 3600000 * 3600000
+		b := h + 3600000
+		if split > 0 && a < h+split {
+			b = h + split
+		}
+		b = min(b, g.to)
+		in, o := g.in, g.out
+		if b < g.to {
+			k := float64(b-g.from) / total
+			in, o = uint64(float64(g.in)*k), uint64(float64(g.out)*k)
+		}
+		out = append(out, gapTraffic{a, b, in - doneIn, o - doneOut})
+		doneIn, doneOut, a = in, o, b
+	}
+	return out
 }
 
 // Run 后台任务：每 5 分钟汇总整点小时数据，每天清理过期数据。
@@ -386,8 +543,9 @@ func (r *Recorder) Run(stop <-chan struct{}) {
 }
 
 func (r *Recorder) rollup() {
+	to := time.Now().UnixMilli() / 3600000 * 3600000 // 只汇总已经结束的小时
 	var last int64
-	_ = r.db.QueryRow(`SELECT COALESCE(MAX(ts),0) FROM metrics_h`).Scan(&last)
+	_ = r.db.QueryRow(`SELECT COALESCE(MAX(ts),0) FROM metrics_h WHERE ts<?`, to).Scan(&last) // 系统时间错过又改回来时，忽略"未来"的行
 	from := last + 3600000
 	if last == 0 {
 		_ = r.db.QueryRow(`SELECT COALESCE(MIN(ts),0) FROM metrics_m`).Scan(&from)
@@ -396,7 +554,6 @@ func (r *Recorder) rollup() {
 		}
 		from = from / 3600000 * 3600000
 	}
-	to := time.Now().UnixMilli() / 3600000 * 3600000 // 只汇总已经结束的小时
 	if from >= to {
 		return
 	}
@@ -425,8 +582,31 @@ func (r *Recorder) cleanup() {
 	if ev := keepOr(&r.keepEventDays, 91); ev > 0 {
 		_, _ = r.db.Exec(`DELETE FROM node_events WHERE at < ?`, now.UnixMilli()-ev*day)
 	}
-	_, _ = r.db.Exec(`DELETE FROM traffic_hourly WHERE ts < ?`, now.AddDate(-2, 0, 0).UnixMilli())
+	r.compactTraffic(now.AddDate(-1, 0, 0))
 	_, _ = r.db.Exec(`DELETE FROM disk_h WHERE ts < ?`, now.AddDate(-1, 0, 0).UnixMilli())
+}
+
+// compactTraffic 早于 before 的流量每天合成一条。只合并不删除：累计不清零、两三年一个周期的节点还要用。
+func (r *Recorder) compactTraffic(before time.Time) {
+	const day, cn = int64(86400000), int64(8 * 3600000)
+	cut := (before.UnixMilli()+cn)/day*day - cn
+	tx, err := r.db.Begin()
+	if err != nil {
+		return
+	}
+	defer tx.Rollback()
+	for _, q := range []string{
+		`INSERT INTO traffic_hourly(sid,ts,rx,tx)
+			SELECT sid, (ts+28800000)/86400000*86400000-28800000 AS d, SUM(rx), SUM(tx) FROM traffic_hourly WHERE ts<? GROUP BY sid, d HAVING COUNT(*)>1
+			ON CONFLICT(sid,ts) DO UPDATE SET rx=excluded.rx, tx=excluded.tx`,
+		`DELETE FROM traffic_hourly WHERE ts<? AND (ts+28800000)%86400000<>0`,
+	} {
+		if _, err := tx.Exec(q, cut); err != nil {
+			r.log.Warn("compact traffic", "err", err)
+			return
+		}
+	}
+	_ = tx.Commit()
 }
 
 // ---------- 查询 ----------
@@ -568,39 +748,10 @@ func (r *Recorder) Events(sid, rng string, online bool) (offline []Offline, rebo
 		return nil, nil, fmt.Errorf("bad range")
 	}
 	now := time.Now().UnixMilli()
-	from := now - dur.Milliseconds()
-	table, step := "metrics_m", int64(60000)
-	if dur > 72*time.Hour {
-		table, step = "metrics_h", 3600000
-	}
-	rows, err := r.db.Query(`SELECT ts FROM `+table+` WHERE sid=? AND ts>=? ORDER BY ts`, sid, from)
-	if err != nil {
-		return nil, nil, err
-	}
-	var prev int64
-	for rows.Next() {
-		var t int64
-		_ = rows.Scan(&t)
-		if prev > 0 && t-prev > 3*step {
-			offline = append(offline, Offline{From: prev + step, To: t, Brief: t-prev < 10*60000})
-		}
-		prev = t
-	}
-	rows.Close()
-	if prev > 0 && !online && now-prev > 2*step {
-		offline = append(offline, Offline{From: prev + step, To: now, Ongoing: true})
-	}
-	rs, err := r.db.Query(`SELECT at FROM node_events WHERE sid=? AND kind='reboot' AND at>=? ORDER BY at`, sid, from)
-	if err == nil {
-		for rs.Next() {
-			var t int64
-			_ = rs.Scan(&t)
-			reboots = append(reboots, t)
-		}
-		rs.Close()
-	}
-	if offline == nil {
-		offline = []Offline{}
+	off, _, reboots := r.Spans(sid, now-dur.Milliseconds(), now, 0, online)
+	offline = []Offline{}
+	for _, x := range off {
+		offline = append(offline, Offline{From: x.From, To: x.To, Ongoing: x.Open, Brief: !x.Open && x.To-x.From < 10*60000})
 	}
 	if reboots == nil {
 		reboots = []int64{}
@@ -631,35 +782,18 @@ func (r *Recorder) UsageAll(starts map[string]time.Time) map[string]Traffic {
 		return out
 	}
 	now := time.Now()
-	earliest := now
-	for _, s := range starts {
-		if s.Before(earliest) {
-			earliest = s
-		}
-	}
 	today := r.todayStart(now)
-	rows, err := r.db.Query(`SELECT sid, ts, rx, tx FROM traffic_hourly WHERE ts>=?`, earliest.UnixMilli())
-	if err == nil {
-		for rows.Next() {
-			var sid string
-			var ts, rx, tx int64
-			_ = rows.Scan(&sid, &ts, &rx, &tx)
-			st, ok := starts[sid]
-			if !ok {
-				continue
-			}
-			t := out[sid]
-			if ts >= st.UnixMilli() {
-				t.In += uint64(rx)
-				t.Out += uint64(tx)
-			}
-			if ts >= today {
-				t.TodayIn += uint64(rx)
-				t.TodayOut += uint64(tx)
-			}
-			out[sid] = t
+	for sid, s := range starts { // 按节点查才用得上主键，不用每次扫全表
+		from := s.UnixMilli()
+		var in, o, tin, tout int64
+		err := r.db.QueryRow(`SELECT COALESCE(SUM(CASE WHEN ts>=? THEN rx ELSE 0 END),0), COALESCE(SUM(CASE WHEN ts>=? THEN tx ELSE 0 END),0),
+			COALESCE(SUM(CASE WHEN ts>=? THEN rx ELSE 0 END),0), COALESCE(SUM(CASE WHEN ts>=? THEN tx ELSE 0 END),0)
+			FROM traffic_hourly WHERE sid=? AND ts>=?`, from, from, today, today, sid, min(from, today)).Scan(&in, &o, &tin, &tout)
+		if err != nil {
+			r.log.Warn("read traffic", "err", err)
+			continue
 		}
-		rows.Close()
+		out[sid] = Traffic{In: uint64(in), Out: uint64(o), TodayIn: uint64(tin), TodayOut: uint64(tout)}
 	}
 	r.mu.Lock()
 	for sid, n := range r.nodes {
@@ -782,10 +916,10 @@ func (r *Recorder) LoadSummary(sid string, since int64) (days, hours int, cpu, m
 
 // DayAgg 一天（记账时区）里所有指定节点的汇总。
 type DayAgg struct {
-	Rx, Tx       int64   // 流量字节
-	HasTraffic   bool
-	CPU, Mem     float64 // 小时平均值之和
-	LoadN        int     // 有负载数据的小时数（所有节点合计）
+	Rx, Tx     int64 // 流量字节
+	HasTraffic bool
+	CPU, Mem   float64 // 小时平均值之和
+	LoadN      int     // 有负载数据的小时数（所有节点合计）
 }
 
 // DailyAgg 从 since（毫秒）起按天汇总负载和流量。
@@ -839,66 +973,18 @@ func (r *Recorder) DailyAgg(sids []string, since int64) map[string]*DayAgg {
 	return out
 }
 
-// Uptime 估算 [from, to)（毫秒）内的在线 / 掉线 / 未知秒数：有数据点的分钟（或小时）算在线，
-// 空档超过 3 个步长算一次掉线；节点接入前算未知。分钟数据覆盖不到 from 时改用小时数据。
+// Uptime [from, to)（毫秒）内的在线 / 掉线 / 没有数据的秒数和掉线次数。online 是现在在不在线。
 func (r *Recorder) Uptime(sid string, from, to, createdAt int64, online bool) (on, off, unk int64, outages int, ongoing bool) {
-	table, step := "metrics_m", int64(60000)
-	var minTs int64
-	_ = r.db.QueryRow(`SELECT COALESCE(MIN(ts),0) FROM metrics_m WHERE sid=?`, sid).Scan(&minTs)
-	if minTs == 0 || minTs > from+3*step {
-		table, step = "metrics_h", 3600000
-	}
-	start := from
-	if createdAt > start {
-		unk += (min(createdAt, to) - start) / 1000
-		start = createdAt
-	}
-	if start >= to {
+	if from >= to {
 		return
 	}
-	rows, err := r.db.Query(`SELECT ts FROM `+table+` WHERE sid=? AND ts>=? AND ts<? ORDER BY ts`, sid, start-step, to)
-	if err != nil {
-		unk += (to - start) / 1000
-		return
+	past := to < time.Now().UnixMilli()-60000 // 查的是过去的一段：结尾那一刻在不在线，看数据
+	down, blank, _ := r.Spans(sid, from, to, createdAt, online && !past)
+	for _, x := range down {
+		off += (x.To - x.From) / 1000
 	}
-	defer rows.Close()
-	prev := start - step
-	for rows.Next() {
-		var t int64
-		if rows.Scan(&t) != nil {
-			continue
-		}
-		if t < start-step {
-			continue
-		}
-		gap := t - prev
-		if gap > 3*step {
-			off += (gap - step) / 1000
-			outages++
-		} else if gap > step {
-			on += (gap - step) / 1000
-		}
-		seg := step
-		if t+seg > to {
-			seg = to - t
-		}
-		if t < start {
-			seg -= start - t
-		}
-		if seg > 0 {
-			on += seg / 1000
-		}
-		prev = t
+	for _, x := range blank {
+		unk += (x.To - x.From) / 1000
 	}
-	tail := to - (prev + step)
-	if tail > 0 {
-		if !online && tail > 2*step {
-			off += tail / 1000
-			outages++
-			ongoing = true
-		} else {
-			on += tail / 1000
-		}
-	}
-	return
+	return max(0, (to-from)/1000-off-unk), off, unk, len(down), len(down) > 0 && down[len(down)-1].Open && !past
 }

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"nodelux/internal/panel/hub"
+	"nodelux/internal/panel/nq"
 	"nodelux/internal/panel/store"
 )
 
@@ -110,23 +111,33 @@ func fmtNum(f float64) string {
 // ---------- 引擎 ----------
 
 type alertState struct {
-	CondSince   int64   // 条件开始满足的时间
-	Hits        int     // 连续命中次数
-	Firing      bool    // 是否处于告警中
-	Level       float64 // 当前达到的阈值
-	FiredAt     int64
-	LastSent    int64
-	Repeats     int
-	RecoveredAt int64
-	Value       float64
-	EscIdx      int // 已发到第几级升级通知
+	CondSince   int64   `json:"-"`           // 条件开始满足的时间
+	Hits        int     `json:"-"`           // 连续命中次数
+	Sample      int64   `json:"-"`           // 上次计入「连续命中」的那轮结果
+	Value       float64 `json:"-"`           // 当前值
+	Firing      bool    `json:"f,omitempty"` // 是否处于告警中
+	Level       float64 `json:"l,omitempty"` // 当前达到的阈值
+	FiredAt     int64   `json:"t,omitempty"`
+	LastSent    int64   `json:"s,omitempty"`
+	Repeats     int     `json:"n,omitempty"`
+	RecoveredAt int64   `json:"r,omitempty"`
+	EscIdx      int     `json:"e,omitempty"` // 已发到第几级升级通知
+	Since       int64   `json:"b,omitempty"` // 从什么时候开始离线
+	Silent      bool    `json:"q,omitempty"` // 告警时处于静默，还没通知到人
+	RecSince    int64   `json:"-"`           // 从什么时候起低于恢复线
+
+	EscTo []string `json:"c,omitempty"` // 升级通知发到过的渠道，恢复时也要通知
 }
 
 type notifier struct {
 	mu      sync.Mutex
 	started time.Time
 	state   map[string]*alertState // ruleID|targetKey
+	dirty   bool                   // state 有变化，还没存进数据库
+	routeMu sync.Mutex             // 保护 notify.route_marks 的读改写
 	failIP  map[string][]int64     // 登录失败去抖
+	failAt  map[string]int64       // 上次为这个 IP 发登录失败提醒的时间
+	watch   map[string]int64       // 从什么时候开始盯这台节点（新加、停用后再启用都重新算）
 	bw      map[string][]bwSample  // 近一小时的带宽采样
 	rules   []map[string]any
 	loaded  bool
@@ -134,7 +145,7 @@ type notifier struct {
 
 func (s *Server) nt() *notifier {
 	s.ntOnce.Do(func() {
-		s.ntf = &notifier{started: time.Now(), state: map[string]*alertState{}, failIP: map[string][]int64{}}
+		s.ntf = &notifier{started: time.Now(), state: map[string]*alertState{}, failIP: map[string][]int64{}, failAt: map[string]int64{}, watch: map[string]int64{}}
 	})
 	return s.ntf
 }
@@ -142,6 +153,8 @@ func (s *Server) nt() *notifier {
 // RunNotifier 每 10 秒评估一次告警规则；每分钟处理状态汇总、续费提醒、免打扰补发。
 func (s *Server) RunNotifier(ctx context.Context) {
 	s.ensureBuiltinRules()
+	s.loadAlertState()
+	s.resumeDeliveries()
 	t := time.NewTicker(10 * time.Second)
 	defer t.Stop()
 	n := 0
@@ -163,9 +176,10 @@ func (s *Server) RunNotifier(ctx context.Context) {
 			if n%6 == 0 {
 				s.minuteJobs(time.Now())
 			}
-			if n%8640 == 0 {
+			if n%360 == 12 { // 启动 2 分钟后一次，之后每小时一次
 				s.pruneNotify()
 			}
+			s.saveAlertState(time.Now())
 		}()
 	}
 }
@@ -222,16 +236,19 @@ func inScope(scope map[string]any, v *store.Server) bool {
 }
 
 func (s *Server) muted(sid string, now time.Time) bool {
-	m := map[string]map[string]any{}
+	return sid != "" && s.mutedNodes(now)[sid]
+}
+
+// mutedNodes 正在静默的节点。
+func (s *Server) mutedNodes(now time.Time) map[string]bool {
+	m, out := map[string]map[string]any{}, map[string]bool{}
 	_, _ = s.store.GetSetting(keyNodeMute, &m)
-	c := m[sid]
-	if c == nil {
-		return false
+	for sid, c := range m {
+		if b, _ := c["muteForever"].(bool); b || int64(fnum(c["mute_until"], 0)) > now.Unix() {
+			out[sid] = true
+		}
 	}
-	if b, _ := c["muteForever"].(bool); b {
-		return true
-	}
-	return int64(fnum(c["mute_until"], 0)) > now.Unix()
+	return out
 }
 
 func (s *Server) evaluate(now time.Time) {
@@ -241,6 +258,7 @@ func (s *Server) evaluate(now time.Time) {
 	}
 	live := s.hub.Snapshot()
 	s.nt().sampleBandwidth(live, now)
+	s.nt().watchNodes(servers, now.Unix())
 	rules := s.rulesCached()
 	for _, r := range rules {
 		if !ruleEnabled(r) {
@@ -261,10 +279,16 @@ func (s *Server) evaluate(now time.Time) {
 
 // step 推进一个目标的告警状态，返回要发出的事件阶段（"" 表示不发）。
 func (s *Server) step(r map[string]any, key string, met bool, level float64, value float64, recovered bool, now time.Time) (string, *alertState) {
+	return s.stepSample(r, key, met, level, value, recovered, 0, now)
+}
+
+// stepSample 同 step；sample 是这轮数据的时间，同一轮数据被多次判断时「连续命中」只算一次（0 = 每次都是新数据）。
+func (s *Server) stepSample(r map[string]any, key string, met bool, level float64, value float64, recovered bool, sample int64, now time.Time) (string, *alertState) {
 	n := s.nt()
+	id := fmt.Sprint(r["id"]) + "|" + key
+	quiet := n.firing(id) && s.quietFor(r, key, now)
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	id := fmt.Sprint(r["id"]) + "|" + key
 	st := n.state[id]
 	if st == nil {
 		st = &alertState{}
@@ -281,22 +305,39 @@ func (s *Server) step(r map[string]any, key string, met bool, level float64, val
 		if st.CondSince == 0 {
 			st.CondSince = ts
 		}
-		st.Hits++
+		if sample == 0 || sample != st.Sample {
+			st.Hits, st.Sample = st.Hits+1, sample
+		}
 		if st.Hits < int(math.Max(1, fnum(sup["consecutiveHits"], 1))) || ts-st.CondSince < int64(fnum(sup["sustainSec"], 0)) {
 			return "", st
 		}
 		if cd := int64(fnum(sup["cooldownSec"], 0)); st.RecoveredAt > 0 && ts-st.RecoveredAt < cd {
 			return "", st
 		}
-		st.Firing, st.FiredAt, st.LastSent, st.Repeats, st.EscIdx, st.Level = true, ts, ts, 0, 0, level
+		if dd := int64(fnum(sup["dedupSec"], 0)); st.FiredAt > 0 && ts-st.FiredAt < dd { // 去重：这段时间内同样的告警只发一次
+			return "", st
+		}
+		st.Firing, st.FiredAt, st.LastSent, st.Repeats, st.EscIdx, st.Level, st.Since = true, ts, ts, 0, 0, level, 0
+		st.Silent, st.EscTo, st.RecSince = false, nil, 0
+		n.dirty = true
 		return "triggered", st
 	}
 	if recovered {
-		st.Firing, st.CondSince, st.Hits, st.RecoveredAt = false, 0, 0, ts
+		st.Firing, st.CondSince, st.Hits, st.Sample, st.RecoveredAt = false, 0, 0, 0, ts
+		n.dirty = true
 		return "recovered", st
+	}
+	if quiet { // 静默期间不发，也不占用重复和升级的次数
+		return "", st
+	}
+	if st.Silent { // 静默结束了还没恢复：补发
+		st.Silent, st.LastSent, st.Level = false, ts, max(st.Level, level)
+		n.dirty = true
+		return "repeated", st
 	}
 	if met && level > st.Level {
 		st.Level, st.LastSent = level, ts
+		n.dirty = true
 		return "escalated", st
 	}
 	if rp := mm(sup["repeat"]); rp["enabled"] == true {
@@ -304,6 +345,7 @@ func (s *Server) step(r map[string]any, key string, met bool, level float64, val
 		if iv >= 60 && ts-st.LastSent >= iv && st.Repeats < int(fnum(rp["maxCount"], 3)) {
 			st.LastSent = ts
 			st.Repeats++
+			n.dirty = true
 			return "repeated", st
 		}
 	}
@@ -332,23 +374,34 @@ func (s *Server) evalOffline(r map[string]any, servers []*store.Server, live map
 		}
 		l, has := live[v.SID]
 		online := has && l.Online(now)
-		since := s.nt().started.Unix()
+		since, seen := s.nt().watchedSince(v.SID), v.LastOnline
 		if has && l.UpdatedAt > 0 {
-			since = max(since, l.UpdatedAt/1000)
+			since, seen = max(since, l.UpdatedAt/1000), max(seen, l.UpdatedAt/1000)
 		}
-		off := now.Unix() - since
+		off := now.Unix() - since // 用来判断：面板自己没在运行的时间不算
 		phase, st := s.step(r, "sid:"+v.SID, !online && off >= delay, 1, float64(off), online, now)
+		if seen > 0 { // 通知里写的：从最后一次上报算起
+			off = max(off, now.Unix()-seen)
+		}
+		lasted := now.Unix() - st.FiredAt + delay
+		if st.Since > 0 {
+			lasted = now.Unix() - st.Since
+		}
 		switch phase {
 		case "triggered":
+			s.nt().mu.Lock()
+			st.Since = now.Unix() - off
+			s.nt().mu.Unlock()
 			s.emit(r, nEvent{TargetKey: "sid:" + v.SID, SID: v.SID, Phase: phase, Severity: "critical", Category: "availability",
 				Title: v.Name + " 离线", Body: fmt.Sprintf("服务器「%s」已离线 %s", v.Name, fmtDur(off)), Node: v.Name, Type: "serverOffline", Status: "离线", Vars: map[string]string{"duration": fmtDur(off)}})
 		case "recovered":
 			s.emit(r, nEvent{TargetKey: "sid:" + v.SID, SID: v.SID, Phase: phase, Category: "availability",
-				Title: v.Name + " 恢复在线", Body: fmt.Sprintf("服务器「%s」已恢复在线，离线时长 %s", v.Name, fmtDur(now.Unix()-st.FiredAt+delay)), Node: v.Name, Type: "serverOnline", Status: "在线",
-				Vars: map[string]string{"duration": fmtDur(now.Unix() - st.FiredAt + delay)}})
+				Title: v.Name + " 恢复在线", Body: fmt.Sprintf("服务器「%s」已恢复在线，离线时长 %s", v.Name, fmtDur(lasted)), Node: v.Name, Type: "serverOnline", Status: "在线",
+				Vars: map[string]string{"duration": fmtDur(lasted)}})
 		case "repeated":
 			s.emit(r, nEvent{TargetKey: "sid:" + v.SID, SID: v.SID, Phase: phase, Severity: "critical", Category: "availability",
-				Title: v.Name + " 仍然离线", Body: fmt.Sprintf("服务器「%s」已离线 %s", v.Name, fmtDur(off)), Node: v.Name, Type: "serverOffline", Status: "离线"})
+				Title: v.Name + " 仍然离线", Body: fmt.Sprintf("服务器「%s」已离线 %s", v.Name, fmtDur(off)), Node: v.Name, Type: "serverOffline", Status: "离线",
+				Vars: map[string]string{"duration": fmtDur(off)}})
 		}
 	}
 }
@@ -401,15 +454,19 @@ func (s *Server) evalStats(rules []map[string]any, r map[string]any, servers []*
 		}
 		l, has := live[v.SID]
 		if !has || !l.Online(now) {
+			s.nt().resetHold(fmt.Sprint(r["id"]) + "|sid:" + v.SID) // 离线了，「持续多久」重新算
 			continue
 		}
 		if metric != "disk" {
 			s.evalStat(r, v, &l, "sid:"+v.SID, diskUse{}, now)
 			continue
 		}
+		prefix, keep := "sid:"+v.SID+":disk:", []string{}
 		for _, d := range scopedDisks(&l, cond, v.SID) { // 每块盘单独计时、单独恢复
-			s.evalStat(r, v, &l, "sid:"+v.SID+":disk:"+d.Mount, d, now)
+			s.evalStat(r, v, &l, prefix+d.Mount, d, now)
+			keep = append(keep, fmt.Sprint(r["id"])+"|"+prefix+d.Mount)
 		}
+		s.nt().dropMissing(fmt.Sprint(r["id"])+"|"+prefix, keep)
 	}
 }
 
@@ -464,22 +521,30 @@ func (s *Server) evalStat(r map[string]any, v *store.Server, l *hub.Live, key st
 					met, level = true, t
 				}
 			}
-			recBelow := fnum(cond["recoveryBelow"], ths[0])
 			if metric == "bandwidth" {
-				recBelow = fnum(cond["recoveryMbps"], ths[0])
+				rec = val < fnum(cond["recoveryMbps"], ths[0])
+			} else {
+				rec = val < fnum(cond["recoveryBelow"], recoverLine(metric, ths[0]))
+				// 要连续低于恢复线这么久才算恢复，免得在告警线附近反复通知
+				rec = s.nt().holdRecover(fmt.Sprint(r["id"])+"|"+key, rec, int64(fnum(mm(r["suppression_json"])["sustainSec"], 0)), now.Unix())
 			}
-			rec = val < recBelow
+		}
+		phase, st := s.step(r, key, met, level, val, rec, now)
+		if metric != "combo" {
 			name := metricLabel[metric]
 			if mount != "" {
 				name += "（" + mount + "）"
 			}
-			detail = fmt.Sprintf("%s %s%s（告警线 %s%s）", name, fmtNum(val), metricUnit[metric], fmtNum(level), metricUnit[metric])
+			detail = fmt.Sprintf("%s %s%s（告警线 %s%s）", name, fmtNum(val), metricUnit[metric], fmtNum(max(level, st.Level)), metricUnit[metric])
 		}
-		phase, st := s.step(r, key, met, level, val, rec, now)
 		var force []string
 		if phase == "" || phase == "repeated" {
 			if chans, due := s.escalateDue(r, key, now); due {
-				phase, force = "escalated", chans
+				force = chans
+				if phase == "repeated" { // 重复和升级同时到点：合成一条，平时的渠道也要收到
+					force = mergeStrs(s.ruleChannels(r), chans)
+				}
+				phase = "escalated"
 			}
 		}
 		if phase == "" {
@@ -588,17 +653,17 @@ func (s *Server) evalTraffic(rules []map[string]any, servers []*store.Server, no
 		return
 	}
 	period, recent := s.metrics.UsageAll(starts), s.metrics.UsageAll(ago)
-	marks := map[string]trafficMark{}
+	marks, mute := map[string]trafficMark{}, s.mutedNodes(now)
 	_, _ = s.store.GetSetting("notify.traffic_marks", &marks)
 	changed := false
 	for _, r := range rules {
-		if !ruleEnabled(r) || r["type"] != "traffic-threshold" {
+		if !ruleEnabled(r) || r["type"] != "traffic-threshold" || inQuiet(mm(mm(r["suppression_json"])["quietHours"]), now) { // 静默时段里先不判断，结束后照常
 			continue
 		}
 		cond, scope := mm(r["condition_json"]), mm(r["scope_json"])
 		for _, v := range servers {
 			ps, ok := starts[v.SID]
-			if !ok || !inScope(scope, v) || takenOver(rules, r, v) {
+			if !ok || mute[v.SID] || !inScope(scope, v) || takenOver(rules, r, v) {
 				continue
 			}
 			ths := nums(cond["thresholds"])
@@ -614,11 +679,18 @@ func (s *Server) evalTraffic(rules []map[string]any, servers []*store.Server, no
 			mk := marks[k]
 			old := mk
 			if mk.Period != ps.Unix() {
-				if mk.Period != 0 && mk.Level > 0 && cond["notifyPeriodReset"] != false {
+				// 改了重置日也会换周期，那不算「新周期开始」
+				real := ps.Unix() > mk.Period && trafficStart(v, time.Unix(mk.Period, 0)).Unix() == mk.Period
+				if mk.Period != 0 && mk.Level > 0 && real && cond["notifyPeriodReset"] != false {
 					s.emit(r, nEvent{TargetKey: "sid:" + v.SID, SID: v.SID, Phase: "recovered", Category: "alert", Node: v.Name,
 						Title: v.Name + "：流量周期已重置", Body: "新的流量周期已开始，用量重新计算", Type: "trafficAlert", Status: "流量告警", Slot: "period_reset"})
 				}
 				mk = trafficMark{Period: ps.Unix()}
+				s.nt().clearState(fmt.Sprint(r["id"]) + "|sid:" + v.SID)
+			}
+			level := trafficLevel(ratio, ths)
+			if ratio < mk.Level-1 && level < mk.Level { // 调高了上限、改了比例或校准了用量：按现在的档位重新算
+				mk.Level, mk.Forecast = level, false
 			}
 			end := trafficWindow(v, now).End
 			if end.IsZero() { // 累计不清零
@@ -629,13 +701,13 @@ func (s *Server) evalTraffic(rules []map[string]any, servers []*store.Server, no
 			ev := nEvent{TargetKey: "sid:" + v.SID, SID: v.SID, Phase: "triggered", Severity: "warning", Category: "alert", Node: v.Name, Type: "trafficAlert", Status: "流量告警",
 				Body: fmt.Sprintf("本周期已用 %s / %s（%s%%）", humanBytes(used), humanBytes(v.TrafficLimit), fmtNum(math.Round(ratio*10)/10))}
 			ev.Vars = map[string]string{"used": humanBytes(used), "limit": humanBytes(v.TrafficLimit), "ratio": fmtNum(math.Round(ratio*10)/10) + "%"}
-			if level := trafficLevel(ratio, ths); level > mk.Level {
-				ev.Vars["threshold"] = fmtNum(level) + "%"
+			ev.Vars["threshold"] = fmtNum(max(level, mk.Level)) + "%"
+			if level >= 100 || (len(ths) > 1 && level >= ths[len(ths)-1]) {
+				ev.Severity = "critical"
+			}
+			if level > mk.Level {
 				if mk.Level > 0 {
 					ev.Phase = "escalated"
-				}
-				if level >= 100 || (len(ths) > 1 && level >= ths[len(ths)-1]) {
-					ev.Severity = "critical"
 				}
 				ev.Title = v.Name + "：流量用量达到 " + fmtNum(level) + "%"
 				if level >= 100 {
@@ -651,6 +723,7 @@ func (s *Server) evalTraffic(rules []map[string]any, servers []*store.Server, no
 				ev.Body += "\n按最近 3 天的用量，预计约 " + ev.Vars["days"] + " 天后用完"
 				mk.Forecast = true
 			}
+			s.trafficRemind(r, &ev, mk.Level, ratio, now)
 			if ev.Title != "" {
 				s.emit(r, ev)
 			}
@@ -661,6 +734,24 @@ func (s *Server) evalTraffic(rules []map[string]any, servers []*store.Server, no
 	}
 	if changed {
 		_ = s.store.SetSetting("notify.traffic_marks", marks)
+	}
+}
+
+// trafficRemind 用量还在告警线以上：按规则设的间隔重复提醒、逐级升级。ev 已经有标题（刚到新的一档）时只更新状态。
+func (s *Server) trafficRemind(r map[string]any, ev *nEvent, level, ratio float64, now time.Time) {
+	sup := map[string]any{"repeat": mm(r["suppression_json"])["repeat"]}
+	phase, _ := s.step(map[string]any{"id": r["id"], "suppression_json": sup}, ev.TargetKey, level > 0, level, ratio, level == 0, now)
+	if level == 0 || ev.Title != "" {
+		return
+	}
+	if phase == "repeated" {
+		ev.Phase, ev.Title = phase, ev.Node+"：流量用量仍超过 "+fmtNum(level)+"%"
+	}
+	if chans, due := s.escalateDue(r, ev.TargetKey, now); due {
+		if phase == "repeated" {
+			chans = mergeStrs(s.ruleChannels(r), chans)
+		}
+		ev.Phase, ev.Title, ev.ForceChannels = "escalated", ev.Node+"：流量告警升级", chans
 	}
 }
 
@@ -696,25 +787,29 @@ func (s *Server) evalService(rules []map[string]any, r map[string]any, now time.
 		if t.TestType != "http" || slices.Contains(owned, t.ID) || slices.Contains(excl, t.ID) || (r["type"] != "builtin" && !slices.Contains(only, t.ID)) {
 			continue
 		}
+		key := "target:" + t.ID
+		if !t.AlertEnabled { // 目标上关掉了「服务异常告警」
+			s.nt().clearState(fmt.Sprint(r["id"]) + "|" + key)
+			continue
+		}
 		lat := s.nq.LatestFor(t.ID)
 		if len(lat) == 0 {
 			continue
 		}
 		okAny, fresh := false, false
 		for _, l := range lat {
-			if now.UnixMilli()-l.At > 10*60*1000 {
+			if now.Unix()-l.At > alertFresh(s.nq) {
 				continue
 			}
 			fresh = true
-			if l.Recv > 0 && l.StatusCode < 400 && l.FailureKind == "" {
+			if l.Recv > 0 && l.FailureKind == "" { // 状态码对不对由探针按「预期状态码」判断
 				okAny = true
 			}
 		}
 		if !fresh {
 			continue
 		}
-		key := "target:" + t.ID
-		r2 := map[string]any{"id": r["id"], "suppression_json": map[string]any{"sustainSec": mins * 60}}
+		r2 := map[string]any{"id": r["id"], "suppression_json": map[string]any{"sustainSec": mins * 60, "quietHours": mm(r["suppression_json"])["quietHours"]}}
 		met := !okAny
 		phase, st2 := s.step(r2, key, met, 1, 0, okAny, now)
 		switch phase {
@@ -722,6 +817,11 @@ func (s *Server) evalService(rules []map[string]any, r map[string]any, now time.
 			s.emit(r, nEvent{TargetKey: key, Phase: phase, Severity: "critical", Category: "alert", Node: t.Name,
 				Title: "服务异常：" + t.Name, Body: fmt.Sprintf("HTTP 服务「%s」已连续 %s 检测失败", t.Name, fmtDur(int64(mins*60))), Type: "serviceDown", Status: "服务告警",
 				Vars: map[string]string{"target": t.Name, "duration": fmtDur(int64(mins * 60))}})
+		case "repeated":
+			lasted := fmtDur(now.Unix() - st2.FiredAt + int64(mins*60))
+			s.emit(r, nEvent{TargetKey: key, Phase: phase, Severity: "critical", Category: "alert", Node: t.Name,
+				Title: "服务仍异常：" + t.Name, Body: fmt.Sprintf("HTTP 服务「%s」已异常 %s", t.Name, lasted), Type: "serviceDown", Status: "服务告警",
+				Vars: map[string]string{"target": t.Name, "duration": lasted}})
 		case "recovered":
 			s.emit(r, nEvent{TargetKey: key, Phase: phase, Category: "alert", Node: t.Name,
 				Title: "服务恢复：" + t.Name, Body: fmt.Sprintf("HTTP 服务「%s」已恢复，异常持续 %s", t.Name, fmtDur(now.Unix()-st2.FiredAt+int64(mins*60))), Type: "serviceUp", Status: "服务告警",
@@ -730,6 +830,9 @@ func (s *Server) evalService(rules []map[string]any, r map[string]any, now time.
 	}
 }
 
+// alertFresh 多久以内的探测结果还能拿来判断告警（秒）。
+func alertFresh(e *nq.Engine) int64 { return max(600, 2*e.FreshSec()) }
+
 func (s *Server) evalMonitor(r map[string]any, servers []*store.Server, now time.Time) {
 	if s.nq == nil {
 		return
@@ -737,7 +840,11 @@ func (s *Server) evalMonitor(r map[string]any, servers []*store.Server, now time
 	sig, cond, scope := mm(r["signal_json"]), mm(r["condition_json"]), mm(r["scope_json"])
 	ths := nums(cond["thresholds"])
 	lossT := fnum(cond["failureRateThresholdPct"], math.NaN())
-	r2 := map[string]any{"id": r["id"], "suppression_json": joinMap(mm(r["suppression_json"]), map[string]any{"sustainSec": fnum(sig["durationSec"], 0)})}
+	sup := mm(r["suppression_json"])
+	if sup["sustainSec"] == nil { // 旧规则的持续时长存在 signal 里
+		sup = joinMap(sup, map[string]any{"sustainSec": fnum(sig["durationSec"], 0)})
+	}
+	r2 := map[string]any{"id": r["id"], "suppression_json": sup}
 	for _, tid := range strs(sig["targetIds"]) {
 		t := s.nq.Target(tid)
 		if t == nil {
@@ -746,25 +853,31 @@ func (s *Server) evalMonitor(r map[string]any, servers []*store.Server, now time
 		lat := s.nq.LatestFor(tid)
 		for _, v := range servers {
 			l := lat[v.SID]
-			if l == nil || v.Status == 0 || !inScope(scope, v) || now.UnixMilli()-l.At > 10*60*1000 {
+			if l == nil || v.Status == 0 || !inScope(scope, v) {
+				continue
+			}
+			if now.Unix()-l.At > alertFresh(s.nq) { // 很久没有新结果，「持续多久」重新算
+				s.nt().resetHold(fmt.Sprint(r["id"]) + "|monitor:" + tid + ":" + v.SID)
 				continue
 			}
 			loss := l.Loss()
-			avg := -1.0
+			avg, latency := -1.0, "无响应"
 			if l.Avg != nil {
 				avg = *l.Avg
+				latency = fmtNum(math.Round(avg)) + "ms"
 			}
-			met := (len(ths) > 0 && avg >= ths[0]) || (!math.IsNaN(lossT) && loss >= lossT)
+			// 完全没有响应比延迟高更严重，只设了延迟线的规则也算超标
+			met := (len(ths) > 0 && (avg < 0 || avg >= ths[0])) || (!math.IsNaN(lossT) && loss >= lossT)
 			key := "monitor:" + tid + ":" + v.SID
-			phase, _ := s.step(r2, key, met, 1, avg, !met, now)
+			phase, _ := s.stepSample(r2, key, met, 1, avg, !met, l.At, now)
 			if phase == "" {
 				continue
 			}
-			desc := fmt.Sprintf("延迟 %sms，丢包 %s%%", fmtNum(math.Round(avg)), fmtNum(math.Round(loss)))
+			desc := fmt.Sprintf("延迟 %s，丢包 %s%%", latency, fmtNum(math.Round(loss)))
 			title := map[string]string{"triggered": v.Name + " → " + t.Name + "：探测异常", "recovered": v.Name + " → " + t.Name + "：探测恢复",
 				"repeated": v.Name + " → " + t.Name + "：探测仍异常", "escalated": v.Name + " → " + t.Name + "：探测异常"}[phase]
 			s.emit(r, nEvent{TargetKey: key, SID: v.SID, Phase: phase, Severity: "warning", Category: "alert", Node: v.Name, Title: title, Body: desc, Type: "monitorAlert", Status: "探测告警",
-				Vars: map[string]string{"target": t.Name, "latency": fmtNum(math.Round(avg)) + "ms", "loss": fmtNum(math.Round(loss)) + "%"},
+				Vars: map[string]string{"target": t.Name, "latency": latency, "loss": fmtNum(math.Round(loss)) + "%"},
 				Payload: map[string]any{"type": "monitor", "kind": "tcping", "sid": v.SID, "targetId": tid, "latency": avg, "loss": loss}})
 		}
 	}
@@ -790,6 +903,7 @@ func (s *Server) minuteJobs(now time.Time) {
 		if slices.ContainsFunc(rules, func(r map[string]any) bool { return ruleEnabled(r) && r["type"] == "traffic-threshold" }) {
 			s.evalTraffic(rules, servers, now)
 		}
+		s.pruneAlertState(rules, servers)
 	}
 	for _, r := range rules {
 		if !ruleEnabled(r) {
@@ -802,9 +916,7 @@ func (s *Server) minuteJobs(now time.Time) {
 			s.runRenewal(r, now)
 		}
 	}
-	if !s.inDND(now) {
-		s.flushHeld()
-	}
+	s.flushHeld(now)
 }
 
 func (s *Server) runSummary(r map[string]any, now time.Time) {
@@ -812,17 +924,11 @@ func (s *Server) runSummary(r map[string]any, now time.Time) {
 	if mm(cond["events"])["statusSummary"] == false {
 		return
 	}
-	hm := now.In(cst).Format("15:04")
-	day := now.In(cst).Format("2006-01-02")
-	if !slices.Contains(strs(mm(cond["params"])["times"]), hm) {
-		return
-	}
 	marks := map[string]string{}
 	_, _ = s.store.GetSetting("notify.summary_marks", &marks)
-	if marks[hm] == day {
+	if !summaryDue(strs(mm(cond["params"])["times"]), marks, int64(fnum(r["updated_at"], 0)), now) {
 		return
 	}
-	marks[hm] = day
 	_ = s.store.SetSetting("notify.summary_marks", marks)
 	servers, _ := s.store.Servers()
 	live := s.hub.Snapshot()
@@ -870,12 +976,16 @@ func (s *Server) runRenewal(r map[string]any, now time.Time) {
 		if exp > 1e12 {
 			exp /= 1000
 		}
-		left := float64(exp-now.Unix()) / 86400
-		if left <= 0 {
+		left := daysLeft(exp, now.Unix())
+		if exp <= now.Unix() {
 			continue
 		}
+		when := fmt.Sprintf("将在 %d 天后到期", left)
+		if left == 0 {
+			when = "今天到期"
+		}
 		for _, d := range days {
-			if left > d || left <= d-1 {
+			if left != int(d) {
 				continue
 			}
 			k := fmt.Sprintf("%v|%s|%d|%v", r["id"], v.SID, exp, d)
@@ -884,8 +994,8 @@ func (s *Server) runRenewal(r map[string]any, now time.Time) {
 			}
 			marks[k], changed = true, true
 			s.emit(r, nEvent{TargetKey: "sid:" + v.SID, SID: v.SID, Phase: "notice", Category: "billing", Node: v.Name,
-				Title: fmt.Sprintf("%s 将在 %d 天内到期", v.Name, int(math.Ceil(left))), Type: "renewalReminder", Status: "续费提醒", Slot: "reminder",
-				Vars: map[string]string{"days": strconv.Itoa(int(math.Ceil(left))), "expire": time.Unix(exp, 0).In(cst).Format("2006-01-02")},
+				Title: v.Name + " " + when, Type: "renewalReminder", Status: "续费提醒", Slot: "reminder",
+				Vars: map[string]string{"days": strconv.Itoa(left), "expire": time.Unix(exp, 0).In(cst).Format("2006-01-02")},
 				Body: "到期时间：" + time.Unix(exp, 0).In(cst).Format("2006-01-02 15:04")})
 		}
 	}
@@ -944,10 +1054,13 @@ func (s *Server) loginFailed(ip string) {
 	}
 	list = append(list, now)
 	n.failIP[ip] = list
-	fire := len(list) == th
+	fire := len(list) >= th && now-n.failAt[ip] >= win // 同一个 IP 一个窗口只提醒一次
+	if fire {
+		n.failAt[ip] = now
+	}
 	n.mu.Unlock()
 	if fire {
-		s.securityEvent("loginFailure", "后台登录失败", fmt.Sprintf("来自 %s 的登录在 %s 内失败 %d 次", ip, fmtDur(win), th))
+		s.securityEvent("loginFailure", "后台登录失败", fmt.Sprintf("来自 %s 的登录在 %s 内失败 %d 次", ip, fmtDur(win), len(list)))
 	}
 }
 
@@ -1002,15 +1115,6 @@ func (s *Server) emit(r map[string]any, e nEvent) string {
 		e.Payload["sid"] = e.SID
 	}
 	custom := customMessage(r, &e)
-	pl, _ := json.Marshal(e.Payload)
-	_, err := s.store.DB.Exec(`INSERT INTO notify_events(id,rule_id,target_key,phase,severity,category,title,body,node,mount,payload,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
-		e.ID, e.RuleID, e.TargetKey, e.Phase, e.Severity, e.Category, e.Title, e.Body, e.Node, e.Mount, string(pl), e.At)
-	if err != nil {
-		s.log.Error("notify event", "err", err)
-		return ""
-	}
-	site, siteURL := s.site2()
-	msg := outMsg{Title: e.Title, Body: e.Body, Type: e.Type, Server: e.Node, Status: e.Status, Mount: e.Mount, At: now, Site: site, SiteURL: siteURL}
 	icon := defaultIcons[e.Phase]
 	if e.Category == "availability" && e.Phase == "triggered" {
 		icon = "🔴"
@@ -1021,45 +1125,53 @@ func (s *Server) emit(r map[string]any, e nEvent) string {
 	if custom != "" {
 		icon = custom
 	}
-	msg.Title = strings.TrimSpace(icon + " " + msg.Title)
+	e.Payload["eventType"], e.Payload["statusText"], e.Payload["icon"] = e.Type, e.Status, icon // 补发时要用
+	pl, _ := json.Marshal(e.Payload)
+	_, err := s.store.DB.Exec(`INSERT INTO notify_events(id,rule_id,target_key,phase,severity,category,title,body,node,mount,payload,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+		e.ID, e.RuleID, e.TargetKey, e.Phase, e.Severity, e.Category, e.Title, e.Body, e.Node, e.Mount, string(pl), e.At)
+	if err != nil {
+		s.log.Error("notify event", "err", err)
+		return ""
+	}
+	site, siteURL := s.site2()
+	msg := outMsg{Title: strings.TrimSpace(icon + " " + e.Title), Body: e.Body, Type: e.Type, Server: e.Node, Status: e.Status, Mount: e.Mount, At: now, Site: site, SiteURL: siteURL}
 
 	chans := e.ForceChannels
 	if chans == nil {
-		act := mm(r["actions_json"])
-		if act["channelMode"] == "only" {
-			chans = strs(act["channels"])
-		} else {
-			chans = s.policy().DefaultChannels
-			if act["channelMode"] == "add" { // 加发到
-				chans = append(slices.Clone(chans), strs(act["channels"])...)
-				slices.Sort(chans)
-				chans = slices.Compact(chans)
-			}
-		}
+		chans = s.ruleChannels(r)
 	}
-	held := !e.Test && s.inDND(now)
+	firing, unsent, escTo := s.nt().told(e.RuleID + "|" + e.TargetKey)
+	if e.Phase == "recovered" { // 升级时通知过的渠道，恢复也要告诉
+		chans = mergeStrs(chans, escTo)
+	}
+	unsent = unsent && e.Phase == "recovered"
+	held := !e.Test && !dndExempt(e.Category) && s.inDND(now)
 	quiet := !e.Test && r != nil && inQuiet(mm(mm(r["suppression_json"])["quietHours"]), now)
 	mutedNode := !e.Test && e.SID != "" && e.Category != "billing" && s.muted(e.SID, now)
+	if firing && (quiet || mutedNode) { // 记下还没通知到人，静默结束仍然异常再发
+		s.nt().setSilent(e.RuleID + "|" + e.TargetKey)
+	}
 	for _, ch := range chans {
 		if !slices.Contains(notifyChannels, ch) {
 			continue
 		}
 		list := s.recipients(ch, e.ForceChatIDs)
-		if ch == "telegram" && e.Category == "security" && !e.Test { // 安全通知只发私聊，不发群和频道（它们的 ID 以 - 或 @ 开头）
-			list = slices.DeleteFunc(list, func(rc recipient) bool {
-				id := strings.TrimPrefix(rc.key, "chat:")
-				return strings.HasPrefix(id, "-") || strings.HasPrefix(id, "@")
-			})
-		}
 		for _, rc := range list {
+			if ch == "telegram" && e.Category == "security" && !e.Test && rc.unavailable == "" && len(privateChats([]string{strings.TrimPrefix(rc.key, "chat:")})) == 0 {
+				rc.unavailable = "GROUP_SKIPPED" // 安全通知只发私聊，不发群和频道
+			}
 			d := delivery{ID: newUUID(), EventID: e.ID, Channel: ch, RecipientKey: rc.key, RecipientDisplay: rc.display, CreatedAt: e.At}
 			switch {
 			case rc.unavailable != "":
 				d.Status, d.ReasonCode = "skipped", rc.unavailable
+			case unsent: // 告警本身没发出去过，单独来一条「已恢复」只会让人疑惑
+				d.Status, d.ReasonCode, d.ReasonText = "skipped", "NOT_NOTIFIED", "告警时处于静默，恢复不再通知"
 			case mutedNode:
 				d.Status, d.ReasonCode, d.ReasonText = "skipped", "MUTED", "节点通知已静默"
-			case quiet:
+			case quiet && firing:
 				d.Status, d.ReasonCode = "skipped", "QUIET_HOURS"
+			case quiet:
+				d.Status, d.ReasonCode, d.ReasonText = "held", "QUIET_HOURS", "静默时段，结束后补发"
 			case held:
 				d.Status, d.ReasonCode, d.ReasonText = "held", "DND", "免打扰时段，结束后补发"
 			default:
@@ -1134,7 +1246,12 @@ func (s *Server) sendOne(d delivery, msg outMsg) error {
 	text := msg.text(s.policy().SourceDisplay)
 	switch d.Channel {
 	case "telegram":
-		return s.sendTelegram(s.tgConf(), strings.TrimPrefix(d.RecipientKey, "chat:"), text)
+		chat, perMin := strings.TrimPrefix(d.RecipientKey, "chat:"), 40 // Telegram 的限制：一个私聊大约每秒 1 条，一个群每分钟 20 条
+		if len(privateChats([]string{chat})) == 0 {
+			perMin = 18
+		}
+		waitSendSlot(d.RecipientKey, perMin)
+		return s.sendTelegram(s.tgConf(), chat, text)
 	case "email":
 		c := s.emailConf()
 		waitSendSlot("email", c.RatePerMin)
@@ -1148,77 +1265,59 @@ func (s *Server) sendOne(d delivery, msg outMsg) error {
 				return err
 			}
 		}
-		return &sendErr{"WEBHOOK_NOT_CONFIGURED", "Webhook 已删除"}
+		return &sendErr{code: "WEBHOOK_NOT_CONFIGURED", text: "Webhook 已删除"}
 	}
-	return &sendErr{"NOTIFICATION_UNAVAILABLE", "渠道不可用"}
+	return &sendErr{code: "NOTIFICATION_UNAVAILABLE", text: "渠道不可用"}
 }
 
-// deliver 发送一条投递，失败自动重试 2 次（5 秒、30 秒后）。
-func (s *Server) deliver(d delivery, msg outMsg) {
+// deliver 发送一条投递，失败自动重试 2 次（5 秒、30 秒后）。also 是合并在同一条消息里的其它投递，结果一起记。
+func (s *Server) deliver(d delivery, msg outMsg, also ...delivery) {
 	defer guard(s.log, "发送通知")
+	save := func() {
+		s.saveDelivery(&d)
+		for _, x := range also {
+			x.Status, x.ReasonCode, x.ReasonText, x.LatencyMs, x.Attempts = d.Status, d.ReasonCode, d.ReasonText, d.LatencyMs, d.Attempts
+			s.saveDelivery(&x)
+		}
+	}
 	waits := []time.Duration{0, 5 * time.Second, 30 * time.Second}
-	for _, w := range s.webhooks() { // Webhook 按各自设置的重试次数
-		if "webhook:"+w.ID == d.RecipientKey {
+	for _, w := range s.webhooks() { // Webhook 按各自设置的重试次数，没设过的默认 2 次
+		if "webhook:"+w.ID == d.RecipientKey && w.RetryCount > 0 {
 			waits = waits[:1]
-			for i := 0; i < min(max(w.RetryCount, 0), 10); i++ {
+			for i := 0; i < min(w.RetryCount, 10); i++ {
 				waits = append(waits, min(5*time.Second<<i, time.Minute))
 			}
 		}
 	}
-	for i, w := range waits {
-		time.Sleep(w)
+	limited := 0
+	for i := 0; i < len(waits); i++ {
+		time.Sleep(waits[i])
 		start := time.Now()
 		err := s.sendOne(d, msg)
 		lat := time.Since(start).Milliseconds()
 		d.Attempts, d.LatencyMs = i+1, &lat
 		if err == nil {
 			d.Status, d.ReasonCode, d.ReasonText = "success", "SENT", "已投递"
-			s.saveDelivery(&d)
+			save()
 			s.logFull(d, msg)
 			return
 		}
 		e := classify(err)
 		d.ReasonCode, d.ReasonText = e.code, e.text
+		if e.after > 0 && limited < 10 { // 对方限速：按它要求的时间再发，不占重试次数
+			limited++
+			waits = slices.Insert(waits, i+1, e.after)
+		}
 		if i < len(waits)-1 && e.code != "EMAIL_NOT_CONFIGURED" && e.code != "WEBHOOK_NOT_CONFIGURED" {
 			d.Status = "retrying"
-			s.saveDelivery(&d)
+			save()
 			continue
 		}
 		d.Status = "failed"
-		s.saveDelivery(&d)
+		save()
 		s.logFull(d, msg)
 		s.log.Warn("通知发送失败", "source", "notification", "channel", d.Channel, "err", e.text)
 		return
-	}
-}
-
-// flushHeld 免打扰结束后补发暂存的通知。
-func (s *Server) flushHeld() {
-	site, siteURL := s.site2() // 必须在打开查询前读：数据库只有一个连接，查询未关闭时再读会卡死
-	rows, err := s.store.DB.Query(`SELECT d.id,d.event_id,d.channel,d.recipient_key,d.recipient_display,d.created_at,e.title,e.body,e.node,e.phase,e.category
-		FROM notify_deliveries d JOIN notify_events e ON e.id=d.event_id WHERE d.status='held' LIMIT 200`)
-	if err != nil {
-		return
-	}
-	type item struct {
-		d   delivery
-		msg outMsg
-	}
-	var list []item
-	for rows.Next() {
-		var it item
-		var phase, cat string
-		if rows.Scan(&it.d.ID, &it.d.EventID, &it.d.Channel, &it.d.RecipientKey, &it.d.RecipientDisplay, &it.d.CreatedAt, &it.msg.Title, &it.msg.Body, &it.msg.Server, &phase, &cat) == nil {
-			it.msg.At, it.msg.Site, it.msg.SiteURL = time.Unix(it.d.CreatedAt, 0), site, siteURL
-			it.msg.Title = "[免打扰补发] " + it.msg.Title
-			list = append(list, it)
-		}
-	}
-	rows.Close()
-	for _, it := range list {
-		it.d.Status = "queued"
-		s.saveDelivery(&it.d)
-		go s.deliver(it.d, it.msg)
 	}
 }
 
@@ -1277,7 +1376,8 @@ func (s *Server) pruneNotify() {
 	now := time.Now()
 	_, _ = s.store.DB.Exec(`DELETE FROM notify_deliveries WHERE created_at < ?`, now.AddDate(0, 0, -d.int("notificationLogs", "notification_delivery_days")).Unix())
 	_, _ = s.store.DB.Exec(`DELETE FROM notify_events WHERE created_at < ?`, now.AddDate(0, 0, -d.int("notificationLogs", "notification_event_days")).Unix())
-	_, _ = s.store.DB.Exec(`DELETE FROM audit_logs WHERE created_at < ?`, now.AddDate(0, 0, -d.int("audit", "audit_log_days")).Unix())
+	_, _ = s.store.DB.Exec(`DELETE FROM audit_logs WHERE created_at < ?`, now.AddDate(0, 0, -d.int("audit", "audit_log_days")).UnixMilli())
+	_, _ = s.store.DB.Exec(`DELETE FROM inbound_messages WHERE received_at < ?`, now.AddDate(0, 0, -d.int("notificationLogs", "notification_event_days")).UnixMilli())
 }
 
 func newUUID() string {
@@ -1295,6 +1395,7 @@ func (n *notifier) pruneFailIP(now int64) {
 	for k, ts := range n.failIP {
 		if len(ts) == 0 || now-ts[len(ts)-1] > 3600 {
 			delete(n.failIP, k)
+			delete(n.failAt, k)
 		}
 	}
 }
@@ -1324,15 +1425,16 @@ func (s *Server) loginSucceeded(ip string) {
 	s.securityEvent("loginSuccess", "后台登录成功", "管理员从 "+ip+" 登录了后台")
 }
 
-// sendLoginPath 把当前登录入口发到 Telegram 和邮件（不经过规则，全站 10 分钟一次）。
-func (s *Server) sendLoginPath(base string) {
+// sendLoginPath 把当前登录入口发到 Telegram 和邮件（不经过规则，全站 10 分钟一次），返回这次发没发。
+// 谁都能触发，所以不能用请求里带的域名拼地址，不然会把管理员引到假网站。
+func (s *Server) sendLoginPath() bool {
 	n := s.nt()
 	n.mu.Lock()
 	last := n.failIP["sendpath"]
 	now := time.Now().Unix()
 	if len(last) > 0 && now-last[0] < 600 {
 		n.mu.Unlock()
-		return
+		return false
 	}
 	n.failIP["sendpath"] = []int64{now}
 	n.mu.Unlock()
@@ -1340,7 +1442,8 @@ func (s *Server) sendLoginPath(base string) {
 	if e := GetLoginEntry(s.store); e.Enabled && e.Path != "" {
 		p = e.Path
 	}
-	go func() { _ = s.pushLoginPath(base, p) }()
+	go func() { _ = s.pushLoginPath("", p) }()
+	return true
 }
 
 // pushLoginPath 把登录入口发到已配置的 Telegram 私聊和邮箱，返回发成功了几个。
@@ -1349,7 +1452,11 @@ func (s *Server) pushLoginPath(base, path string) int {
 	if siteURL != "" {
 		base = strings.TrimRight(siteURL, "/")
 	}
-	msg := outMsg{Title: "🔑 后台登录入口", Body: "登录地址：" + base + path + "\n\n如果不是你本人操作，请忽略。", At: time.Now(), Site: site, SiteURL: siteURL}
+	body := "登录地址：" + base + path
+	if base == "" {
+		body = "登录入口：" + path + "\n（接在面板地址后面打开；在后台「站点设置」填好站点网址，以后会直接给出完整地址）"
+	}
+	msg := outMsg{Title: "🔑 后台登录入口", Body: body + "\n\n如果不是你本人操作，请忽略。", At: time.Now(), Site: site, SiteURL: siteURL}
 	sent := 0
 	if s.tgPrivateReady() {
 		c := s.tgConf()

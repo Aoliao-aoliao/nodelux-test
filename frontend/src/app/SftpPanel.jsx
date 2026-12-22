@@ -172,7 +172,7 @@ const renamePath = (sid, oldPath, newPath, u) =>
     oldPath,
     newPath,
   });
-const removePath = (sid, t, r) =>
+const removePath = (sid, t, r, recursive) =>
   postAction(
     sid,
     "delete",
@@ -180,6 +180,7 @@ const removePath = (sid, t, r) =>
     {
       path: t.path,
       isDirectory: t.isDirectory,
+      recursive,
     },
     "DELETE",
   );
@@ -191,7 +192,7 @@ function toBase64(e) {
   }
   return btoa(r);
 }
-async function uploadFile(sid, t, r, u) {
+async function uploadFile(sid, t, r, u, overwrite) {
   u.throwIfAborted();
   if (r.size > MAX_UPLOAD) {
     throw new Error(TOO_LARGE_TEXT);
@@ -202,6 +203,7 @@ async function uploadFile(sid, t, r, u) {
   await postAction(sid, "upload", u, {
     path: g,
     content: toBase64(l),
+    overwrite,
   });
   return g;
 }
@@ -232,6 +234,7 @@ function actionError(e, t, r = {}) {
   return describeRequestError(e, t, r);
 }
 function useSftp(e) {
+  const [conflicts, setConflicts] = useState([]); // 已有同名文件，等用户决定覆盖还是跳过
   const t = useRef(e);
   t.current = e;
   const [r, u] = useState("/");
@@ -328,7 +331,7 @@ function useSftp(e) {
       h(
         c
           ? `${c}（${F.items.length} 项）`
-          : `${F.items.length} 项${E ? " · 缓存" : ""}`,
+          : `${F.items.length} 项${F.items.length >= 5000 ? "（太多，只显示前 5000 项）" : ""}${E ? " · 缓存" : ""}`,
       );
     } catch (error) {
       if (
@@ -414,10 +417,11 @@ function useSftp(e) {
       },
     );
   }
-  async function upload(o) {
+  async function upload(o, overwrite = false) {
     if (!o.length) {
       return;
     }
+    const existing = [];
     const l_current = l.current;
     await z(
       {
@@ -433,7 +437,7 @@ function useSftp(e) {
             break;
           }
           try {
-            const y = await N(c, () => uploadFile(e.sid, l_current, f, c));
+            const y = await N(c, () => uploadFile(e.sid, l_current, f, c, overwrite));
             if (!m(c)) {
               return;
             }
@@ -456,6 +460,10 @@ function useSftp(e) {
             ) {
               throw error;
             }
+            if (!overwrite && errorPayload(error).errorCode === "ALREADY_EXISTS") {
+              existing.push(f);
+              continue;
+            }
             G(error, "上传", {
               prefix: `${f.name}：`,
             });
@@ -463,6 +471,7 @@ function useSftp(e) {
         }
         if (m(c)) {
           h(`已上传 ${s} / ${o.length}`);
+          setConflicts(existing);
         }
       },
     );
@@ -533,7 +542,7 @@ function useSftp(e) {
       },
     );
   }
-  async function remove(o) {
+  async function remove(o, recursive = false) {
     await z(
       {
         action: "删除",
@@ -547,7 +556,7 @@ function useSftp(e) {
             break;
           }
           try {
-            await N(i, () => removePath(e.sid, s, i));
+            await N(i, () => removePath(e.sid, s, i, recursive));
             if (!m(i)) {
               return;
             }
@@ -605,6 +614,9 @@ function useSftp(e) {
     }
     const o = () => {
       d.current = false;
+      if (x.current) {
+        toast("离开了文件管理，正在进行的传输已取消", "warning");
+      }
       v.current?.abort();
       x.current?.abort();
       v.current = x.current = null;
@@ -646,6 +658,8 @@ function useSftp(e) {
     uploading,
     info,
     setInfo: A,
+    conflicts,
+    setConflicts,
     navigate,
     download,
     upload,
@@ -676,6 +690,7 @@ function SftpView(e) {
   const [r, u] = useState("/");
   const [l, g] = useState(null);
   const [D, T] = useState("");
+  const [deep, setDeep] = useState(false);
   const [S, M] = useState(false);
   const h = useRef(null);
   const U = useRef(null);
@@ -730,7 +745,7 @@ function SftpView(e) {
     const n = l;
     g(null);
     if (n?.type === "delete") {
-      await t.remove(n.items);
+      await t.remove(n.items, deep);
     } else if (n?.type === "mkdir" && D.trim()) {
       await t.mkdir(D);
     } else if (n?.type === "rename") {
@@ -811,12 +826,13 @@ function SftpView(e) {
             label="删除选中"
             text="删除"
             disabled={disabled}
-            onClick={() =>
+            onClick={() => {
+              setDeep(false);
               g({
                 type: "delete",
                 items: [...$],
-              })
-            }
+              });
+            }}
           />
         )}
         {$.length === 1 && (
@@ -998,8 +1014,16 @@ function SftpView(e) {
             }}
           >
             {l.type === "delete" ? (
-              <p className="whitespace-pre-line break-words">{`将删除：${l.items.map((n) => n.name).join("、")}
-删除后无法恢复；目录需为空才能删除`}</p>
+              <>
+                <p className="whitespace-pre-line break-words">{`将删除：${l.items.map((n) => n.name).join("、")}
+删除后无法恢复`}</p>
+                {l.items.some((n) => n.isDirectory) && (
+                  <label className="mt-2 flex items-start gap-2">
+                    <input type="checkbox" className="mt-1" checked={deep} onChange={(n) => setDeep(n.target.checked)} />
+                    <span>连同目录里的内容一起删除（不勾选只能删除空目录）</span>
+                  </label>
+                )}
+              </>
             ) : (
               <label>
                 {l.type === "mkdir" ? "目录名称:" : "新名称:"}
@@ -1033,6 +1057,29 @@ function SftpView(e) {
               </button>
             </div>
           </form>
+        </Dialog>
+      )}
+      {e.active && t.conflicts.length > 0 && (
+        <Dialog title={`${t.conflicts.length} 个文件已存在`} onClose={() => t.setConflicts([])}>
+          <div className="sftp-dialog-form">
+            <p className="break-words">{`这里已经有同名文件：${t.conflicts.map((n) => n.name).join("、")}。覆盖后原来的内容无法恢复。`}</p>
+            <div className="sftp-dialog-actions">
+              <button type="button" className="ds-dialog-button" onClick={() => t.setConflicts([])}>
+                跳过
+              </button>
+              <button
+                type="button"
+                className="ds-dialog-button"
+                onClick={() => {
+                  const n = t.conflicts;
+                  t.setConflicts([]);
+                  t.upload(n, true);
+                }}
+              >
+                覆盖
+              </button>
+            </div>
+          </div>
         </Dialog>
       )}
       {e.active && t.info && (

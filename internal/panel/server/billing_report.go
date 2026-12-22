@@ -91,10 +91,10 @@ func trafficFee(mode string, b map[string]any, used, limit int64) (int64, map[st
 	return 0, det
 }
 
-// periodUsed 账期内按方向统计的流量。
+// periodUsed 账期内按方向统计的流量。计费按原始流量，手动校准只影响页面显示和提醒。
 func (s *Server) periodUsed(v *store.Server, ps int64) int64 {
 	if ps <= 0 {
-		return s.trafficUsed(v, time.Now())
+		return s.trafficRaw(v, time.Now())
 	}
 	return int64(dirUsed(v, s.metrics.Usage(v.SID, time.Unix(ps, 0))))
 }
@@ -149,29 +149,32 @@ func (m money) view() map[string]any {
 
 // renewals 未来 days 天内的续费日期（按周期往后推）。
 func renewals(v *store.Server, b map[string]any, now int64, days int) []int64 {
-	if v.ExpireTime <= 0 {
-		return nil
-	}
+	exp := expireSec(v)
 	cycle, _ := b["cycle"].(string)
-	if cycle == "one_time" || cycle == "once" {
+	if exp <= 0 || cycle == "one_time" || cycle == "once" {
 		return nil
 	}
 	end := now + int64(days)*86400
-	t := v.ExpireTime
 	var out []int64
-	for i := 0; i < 400 && t <= end; i++ {
-		if t >= now {
-			out = append(out, t)
+	if exp >= now {
+		if exp > end {
+			return nil
 		}
-		if mo, ok := cycleMonths[cycle]; ok {
-			t = time.Unix(t, 0).AddDate(0, mo, 0).Unix()
+		out = append(out, exp)
+	}
+	if mo := cycleMonths[cycle]; mo == 0 && cycle != "" { // 自定义天数；没填天数按 30 天
+		if d, _ := bnum(b, "periodDays"); d < 1 {
+			b = map[string]any{"cycle": "custom", "periodDays": 30.0}
 		} else {
-			d, _ := bnum(b, "periodDays")
-			if d <= 0 {
-				d = 30
-			}
-			t += int64(d) * 86400
+			b = map[string]any{"cycle": "custom", "periodDays": d}
 		}
+	}
+	for t := max(exp, now-1); len(out) < 400; {
+		next, _, ok := nextExpire(b, exp, time.Unix(t, 0))
+		if !ok || next > end {
+			break
+		}
+		out, t = append(out, next), next
 	}
 	return out
 }

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"net/netip"
 	"strings"
 	"time"
@@ -8,13 +9,19 @@ import (
 
 // alertingNodes 正在告警（还没恢复）的节点数。
 func (s *Server) alertingNodes() int {
+	traffic := map[string]bool{} // 流量到了提醒线要到下个周期才会恢复，不算「异常」
+	for _, r := range s.rulesCached() {
+		if r["type"] == "traffic-threshold" {
+			traffic[fmt.Sprint(r["id"])] = true
+		}
+	}
 	n := s.nt()
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	sids := map[string]bool{}
 	for k, st := range n.state {
-		_, target, _ := strings.Cut(k, "|")
-		if !st.Firing || !strings.HasPrefix(target, "sid:") {
+		id, target, _ := strings.Cut(k, "|")
+		if !st.Firing || traffic[id] || !strings.HasPrefix(target, "sid:") {
 			continue
 		}
 		sid, _, _ := strings.Cut(strings.TrimPrefix(target, "sid:"), ":")
@@ -25,12 +32,12 @@ func (s *Server) alertingNodes() int {
 
 // loginCounts 今天的登录成功、失败次数，近 30 天的登录次数，以及因为失败太多正被限制的 IP 数。
 func (s *Server) loginCounts() (today, failed, total, locked int) {
-	now := time.Now()
-	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).Unix()
-	const success = `event_type IN ('login_success','login')`
-	_ = s.store.DB.QueryRow(`SELECT COUNT(*) FROM audit_logs WHERE created_at>=? AND `+success, day).Scan(&today)
-	_ = s.store.DB.QueryRow(`SELECT COUNT(*) FROM audit_logs WHERE created_at>=? AND event_type='login_failure'`, day).Scan(&failed)
-	_ = s.store.DB.QueryRow(`SELECT COUNT(*) FROM audit_logs WHERE created_at>=? AND `+success, day-30*86400).Scan(&total)
+	now := time.Now().In(cst)
+	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, cst)
+	const n = `SELECT COUNT(*) FROM audit_logs WHERE created_at>=? AND event_type=?` // 审计时间按毫秒存
+	_ = s.store.DB.QueryRow(n, day.UnixMilli(), "login_success").Scan(&today)
+	_ = s.store.DB.QueryRow(n, day.UnixMilli(), "login_failure").Scan(&failed)
+	_ = s.store.DB.QueryRow(n, day.AddDate(0, 0, -30).UnixMilli(), "login_success").Scan(&total)
 	return today, failed, total, s.loginLimit.blocked(loginMax)
 }
 

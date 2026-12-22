@@ -30,7 +30,9 @@ var entryPathRe = regexp.MustCompile(`^/[A-Za-z0-9_-]{4,49}$`)
 
 var entryReserved = map[string]bool{"login": true, "admin": true, "api": true, "stats": true, "assets": true, "js": true, "img": true,
 	"theme": true, "network-quality": true, "service-status": true, "status": true, "nodelux": true, "ws": true, "bgsvg": true,
-	"_nlx": true, "manifest.json": true, "favicon.ico": true, "verify-2fa": true, "send-login-path": true, "access": true, "github": true}
+	"_nlx": true, "manifest.json": true, "favicon.ico": true, "verify-2fa": true, "send-login-path": true, "access": true, "github": true,
+	"health": true, "logout": true, "demo": true, "globe": true, "go": true, "mcp": true, "media": true, "oauth": true, "vendor": true,
+	"secure-input": true, "theme-assets": true, "plugin-ui-sdk": true, "_plugin": true, "_t": true, "_theme-sdk": true}
 
 func GetLoginEntry(st *store.Store) LoginEntry {
 	var e LoginEntry
@@ -119,7 +121,7 @@ func (s *Server) pageEntry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: entryCookie, Value: entryToken(e), Path: "/", MaxAge: 1800,
-		HttpOnly: true, Secure: isHTTPS(r), SameSite: http.SameSiteStrictMode})
+		HttpOnly: true, Secure: cookieSecure(r), SameSite: http.SameSiteStrictMode})
 	s.serveLoginPage(w, r)
 }
 
@@ -127,8 +129,9 @@ func (s *Server) loginEntryRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /{p}", s.pageEntry)
 	m.HandleFunc("POST /send-login-path", func(w http.ResponseWriter, r *http.Request) {
 		// 把登录入口发到已配置的 Telegram / 邮件。全站 10 分钟内只发一次，回复内容固定，不透露是否配置了渠道。
-		s.audit(r, "send_login_path", nil)
-		s.sendLoginPath(origin(r))
+		if GetLoginEntry(s.store).Enabled && s.sendLoginPath() { // 没开动态入口时地址就是 /login，不用发
+			s.audit(r, "send_login_path", nil)
+		}
 		legacyOK(w, "如果已配置通知渠道，登录入口已发送；也可在服务器执行 nodelux-panel login-path 查看")
 	})
 	a := func(pattern string, h http.HandlerFunc) { m.Handle(pattern, s.requireAdmin(h)) }
@@ -157,8 +160,12 @@ func (s *Server) loginEntryRoutes(m *http.ServeMux) {
 		}
 		cur := GetLoginEntry(s.store)
 		if body.AllowRandomize {
-			if !cur.Enabled && !s.switchEntry(w, r, cur.Path) {
-				return
+			if !cur.Enabled {
+				if !s.switchEntry(w, r, cur.Path) {
+					return
+				}
+				s.audit(r, "login_path_changed", map[string]any{"method": "enabled"})
+				s.securityEvent("loginPathChange", "动态登录入口已开启", "后台登录地址不再是 /login（来自 "+clientIP(r)+"）")
 			}
 			ok(w, map[string]any{"allowRandomize": true})
 			return
@@ -170,6 +177,10 @@ func (s *Server) loginEntryRoutes(m *http.ServeMux) {
 		}
 		s.issueEntryCookie(w, r, e)
 		s.log.Info("login entry", "enabled", e.Enabled)
+		if cur.Enabled {
+			s.audit(r, "login_path_changed", map[string]any{"method": "disabled"})
+			s.securityEvent("loginPathChange", "动态登录入口已关闭", "后台登录地址恢复为 /login（来自 "+clientIP(r)+"）")
+		}
 		ok(w, map[string]any{"allowRandomize": e.Enabled})
 	})
 	a("POST /admin/login-path", func(w http.ResponseWriter, r *http.Request) {
@@ -244,5 +255,5 @@ func (s *Server) issueEntryCookie(w http.ResponseWriter, r *http.Request, e Logi
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: entryCookie, Value: entryToken(e), Path: "/", MaxAge: 1800,
-		HttpOnly: true, Secure: isHTTPS(r), SameSite: http.SameSiteStrictMode})
+		HttpOnly: true, Secure: cookieSecure(r), SameSite: http.SameSiteStrictMode})
 }

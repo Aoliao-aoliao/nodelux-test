@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math/big"
 	"net/http"
@@ -34,7 +35,9 @@ type trustedDev struct {
 }
 
 // anyTwoFA 是否开了任一种两步验证。
-func (a *AdminAuth) anyTwoFA() bool { return a != nil && (a.TOTPEnabled || a.TGEnabled || a.MailEnabled) }
+func (a *AdminAuth) anyTwoFA() bool {
+	return a != nil && (a.TOTPEnabled || a.TGEnabled || a.MailEnabled)
+}
 
 func (a *AdminAuth) methods() []string {
 	m := []string{}
@@ -80,7 +83,7 @@ func (s *Server) sendChanCode(ch, code, purpose string) error {
 			}
 		}
 		if sent == 0 && last == nil {
-			return &sendErr{"NOTIFICATION_UNAVAILABLE", "Telegram 里只填了群或频道，验证码只能发到私聊"}
+			return &sendErr{code: "NOTIFICATION_UNAVAILABLE", text: "Telegram 里只填了群或频道，验证码只能发到私聊"}
 		}
 		if sent == 0 {
 			return last
@@ -89,6 +92,25 @@ func (s *Server) sendChanCode(ch, code, purpose string) error {
 	}
 	c := s.emailConf()
 	return s.sendEmail(c, c.DefaultTo, "["+site+"] "+purpose+"验证码", msg.text("none"))
+}
+
+// askEnableTelegram 开启前先确认消息收得到：发一条带按钮的消息，点「是我」或输入验证码都行。
+func (s *Server) askEnableTelegram(code, ip string) (nonce string, err error) {
+	if ok, _ := s.channelReady("telegram"); !ok {
+		return "", errors.New("Telegram 通知渠道未就绪")
+	}
+	if !s.tgPrivateReady() {
+		return "", errors.New("Telegram 里只填了群或频道，登录确认只能发到私聊")
+	}
+	c := s.tgConf()
+	s.tgPollSync(c)
+	site, _ := s.site2()
+	nonce = randHex(12)
+	refs, err := s.tgAsk(c, "🔐 "+site+" 开启登录确认\n\nIP："+ip+"\n\n以后登录后台会把确认消息发到这里。\n点「是我」完成开启，或在后台输入验证码："+code+"（5 分钟内有效）。", nonce)
+	if len(refs) == 0 {
+		return "", err
+	}
+	return nonce, nil
 }
 
 // ---------- 记住的浏览器 ----------
@@ -133,7 +155,7 @@ func (s *Server) rememberBrowser(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.saveAdminAuth(a) == nil {
 		http.SetCookie(w, &http.Cookie{Name: trustCookie, Value: id + "." + secret, Path: "/", Expires: now.Add(trustTTL),
-			HttpOnly: true, Secure: isHTTPS(r), SameSite: http.SameSiteLaxMode})
+			HttpOnly: true, Secure: cookieSecure(r), SameSite: http.SameSiteLaxMode})
 	}
 }
 
@@ -174,8 +196,10 @@ func (s *Server) sendLoginCodes(p *pending2FA, a *AdminAuth, only string) []stri
 // ---------- 设置页接口 ----------
 
 type chanEnable struct {
-	hash string
-	exp  time.Time
+	hash  string
+	exp   time.Time
+	nonce string // Telegram 按钮编号
+	state string // "" / ok / no
 }
 
 var (
@@ -199,6 +223,9 @@ func (s *Server) secondFactorView(r *http.Request) map[string]any {
 	}
 	ch := func(name string, on bool) map[string]any {
 		ready, _ := s.channelReady(name)
+		if name == "telegram" {
+			ready = s.tgPrivateReady()
+		}
 		reason := map[string]string{"telegram": "需先在通知设置中启用 Telegram 并填写私聊 Chat ID", "email": "需先在通知设置中配置邮件和收件人"}[name]
 		m := map[string]any{"enabled": on, "available": ready, "deliverable": nil, "reason": nil}
 		if !ready {
@@ -237,7 +264,7 @@ func (s *Server) secondFactorView(r *http.Request) map[string]any {
 func (s *Server) twoFactorChannelRoutes(a func(string, http.HandlerFunc)) {
 	a("GET /api/admin/v1/auth/second-factor", func(w http.ResponseWriter, r *http.Request) { okMsg(w, "ok", s.secondFactorView(r)) })
 
-	a("PUT /api/admin/v1/auth/second-factor", func(w http.ResponseWriter, r *http.Request) {
+	policy := func(w http.ResponseWriter, r *http.Request) {
 		var b struct {
 			LoginPolicy string `json:"loginPolicy"`
 		}
@@ -251,6 +278,9 @@ func (s *Server) twoFactorChannelRoutes(a func(string, http.HandlerFunc)) {
 			fail(w, 400, "TWO_FACTOR_DISABLED", "需先开启任一验证方式")
 			return
 		}
+		if s.needReauth(w, r) {
+			return
+		}
 		au.LoginPolicy = b.LoginPolicy
 		if b.LoginPolicy == "every" {
 			au.Trusted = nil
@@ -261,9 +291,11 @@ func (s *Server) twoFactorChannelRoutes(a func(string, http.HandlerFunc)) {
 		}
 		s.audit(r, "2fa_login_policy", map[string]any{"policy": b.LoginPolicy})
 		okMsg(w, "已保存", s.secondFactorView(r))
-	})
+	}
+	a("PUT /api/admin/v1/auth/second-factor", policy)
+	a("PATCH /api/admin/v1/auth/second-factor", policy)
 
-	a("PUT /api/admin/v1/auth/second-factor/preferred-method", func(w http.ResponseWriter, r *http.Request) {
+	prefer := func(w http.ResponseWriter, r *http.Request) {
 		var b struct {
 			PreferredMethod string `json:"preferredMethod"`
 		}
@@ -274,14 +306,22 @@ func (s *Server) twoFactorChannelRoutes(a func(string, http.HandlerFunc)) {
 			return
 		}
 		au.Preferred = b.PreferredMethod
-		_ = s.saveAdminAuth(au)
+		if err := s.saveAdminAuth(au); err != nil {
+			fail(w, 500, "INTERNAL", "保存失败")
+			return
+		}
 		okMsg(w, "已保存", s.secondFactorView(r))
-	})
+	}
+	a("PUT /api/admin/v1/auth/second-factor/preferred-method", prefer)
+	a("PATCH /api/admin/v1/auth/second-factor/preferred-method", prefer)
 
 	a("DELETE /api/admin/v1/auth/second-factor/trusted-devices", func(w http.ResponseWriter, r *http.Request) {
 		au, _ := s.adminAuth()
 		au.Trusted = nil
-		_ = s.saveAdminAuth(au)
+		if err := s.saveAdminAuth(au); err != nil {
+			fail(w, 500, "INTERNAL", "保存失败")
+			return
+		}
 		http.SetCookie(w, &http.Cookie{Name: trustCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true})
 		s.audit(r, "2fa_trusted_cleared", nil)
 		okMsg(w, "已清除", s.secondFactorView(r))
@@ -321,14 +361,27 @@ func (s *Server) twoFactorChannelRoutes(a func(string, http.HandlerFunc)) {
 		if ch == "" {
 			return
 		}
+		if s.needReauth(w, r) {
+			return
+		}
 		code := sixDigitCode()
-		if err := s.sendChanCode(ch, code, "开启两步验证"); err != nil {
-			fail(w, 400, "SEND_FAILED", "验证码发送失败："+err.Error())
+		p := &chanEnable{hash: sha(code), exp: time.Now().Add(chanCodeTTL)}
+		var err error
+		if ch == "telegram" {
+			p.nonce, err = s.askEnableTelegram(code, clientIP(r))
+		} else {
+			err = s.sendChanCode(ch, code, "开启两步验证")
+		}
+		if err != nil {
+			fail(w, 424, "SEND_FAILED", "验证码发送失败："+err.Error())
 			return
 		}
 		chanEnableMu.Lock()
-		chanEnables[ch] = &chanEnable{hash: sha(code), exp: time.Now().Add(chanCodeTTL)}
+		chanEnables[ch] = p
 		chanEnableMu.Unlock()
+		if ch == "telegram" {
+			s.tgPollEnsure()
+		}
 		okMsg(w, "验证码已发送", map[string]any{"state": "pending", "channel": ch, "expiresAt": time.Now().Add(chanCodeTTL).UTC().Format(time.RFC3339)})
 	})
 	a("POST /api/admin/v1/auth/second-factor/{method}/actions/confirm-enable", func(w http.ResponseWriter, r *http.Request) {
@@ -340,13 +393,25 @@ func (s *Server) twoFactorChannelRoutes(a func(string, http.HandlerFunc)) {
 			Code string `json:"code"`
 		}
 		_ = readJSON(r, &b)
+		b.Code = strings.TrimSpace(b.Code)
 		chanEnableMu.Lock()
 		p := chanEnables[ch]
-		good := p != nil && time.Now().Before(p.exp) && subtle.ConstantTimeCompare([]byte(p.hash), []byte(sha(strings.TrimSpace(b.Code)))) == 1
-		if good {
+		live := p != nil && time.Now().Before(p.exp)
+		good := live && (p.state == "ok" || p.state == "" && subtle.ConstantTimeCompare([]byte(p.hash), []byte(sha(b.Code))) == 1)
+		state := "expired"
+		if live && p.state == "no" {
+			state = "denied"
+		} else if live {
+			state = "pending"
+		}
+		if good || state == "denied" {
 			delete(chanEnables, ch)
 		}
 		chanEnableMu.Unlock()
+		if !good && b.Code == "" { // 弹窗在等 Telegram 里点「是我」
+			okMsg(w, "等待确认", map[string]any{"state": state, "channel": ch})
+			return
+		}
 		if !good {
 			fail(w, 400, "INVALID_CODE", "验证码不正确或已过期")
 			return
@@ -374,6 +439,9 @@ func (s *Server) twoFactorChannelRoutes(a func(string, http.HandlerFunc)) {
 	a("POST /api/admin/v1/auth/second-factor/{method}/actions/disable", func(w http.ResponseWriter, r *http.Request) {
 		ch := chOK(w, r)
 		if ch == "" {
+			return
+		}
+		if s.needReauth(w, r) {
 			return
 		}
 		au, _ := s.adminAuth()
@@ -407,7 +475,7 @@ func (s *Server) verify2FAChannelRoutes(m *http.ServeMux) {
 		_ = readJSON(r, &b)
 		s.tfMu.Lock()
 		p := s.tfPending[b.TempToken]
-		valid := p != nil && time.Now().Before(p.expires)
+		valid := p != nil && p.tgState != "denied" && time.Now().Before(p.expires)
 		wait := valid && time.Since(p.sentAt) < 30*time.Second
 		if valid && !wait {
 			p.sentAt = time.Now() // 先占住，同时点多次也只发一条

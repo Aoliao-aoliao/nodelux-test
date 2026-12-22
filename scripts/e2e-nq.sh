@@ -9,6 +9,7 @@ put()  { curl -s -b $J -X PUT -H "Content-Type: application/json" -H "X-CSRF-Tok
 get()  { curl -s -b $J "$@"; }
 pj()   { python3 -c "import json,sys; d=json.load(sys.stdin); $1"; }
 
+PASS=0; FAIL=0; check(){ if eval "$2"; then PASS=$((PASS+1)); echo "  ok  $1"; else FAIL=$((FAIL+1)); echo "  FAIL $1  $3"; fi; }
 pkill -f "listen :18081" 2>/dev/null; pkill -f "nlx-nq/agent" 2>/dev/null; sleep 1
 rm -rf $D; mkdir -p $D/data/agents
 cp /opt/nodelux/data/agents/nodelux-agent-linux-amd64 $D/data/agents/
@@ -72,7 +73,23 @@ get $B/api/admin/monitor/isp-display-targets | pj 'x=d["data"]; print(x["summary
 get $B/api/admin/servers/$SID/isp-targets | pj 'print(d["data"]["effective"]["telecom"])'
 put -d '{"intervalSec":30,"probeCount":4,"probeTimeoutSec":3,"probeIntervalMs":100}' $B/api/admin/monitor/schedule-config | pj 'print("schedule", d["data"]["intervalSec"], d["data"]["probeCount"])'
 get $B/api/admin/v1/monitor/health/overview | pj 'print(d["data"]["health"])'
+echo "== 系统健康：都是真实数字"
+R=$(get $B/api/admin/v1/monitor/health/overview)
+check "有探测在跑，状态能识别" '[[ $(echo "$R" | pj "print(d[\"data\"][\"health\"][\"status\"] in (\"ok\",\"attention\"))") == True ]]' "$(echo $R | head -c 400)"
+check "数据处理列出延迟和网页检测" '[[ $R == *延迟与丢包探测* && $R == *网页检测* ]]' "$(echo $R | head -c 400)"
+echo "== 新增能力"
+R=$(post -d "{\"region_id\":\"\",\"node_ids\":[\"$SID\"],\"test_type\":\"tcping\",\"port\":22,\"skip_duplicates\":true}" $B/api/admin/monitor/targets/batch)
+check "把节点加为监控目标" '[[ $(echo "$R" | pj "print(d[\"summary\"][\"created\"]+d[\"summary\"][\"failed\"])") == 1 ]]' "$(echo $R | head -c 300)"
+R=$(post -d '{"name":"双栈","host":"8.8.8.8","port":443,"test_type":"tcping","address_family":"dual","mode":"all"}' $B/api/admin/monitor/targets)
+DID=$(echo "$R" | pj 'print(d["data"]["id"])'); check "新建双栈目标" '[[ -n $DID ]]' "$(echo $R | head -c 300)"
+R=$(get $B/api/admin/monitor/targets); check "IPv6 那条用的是 IPv6 地址" '[[ $R == *2001:4860:4860::8888* ]]' ""
+R=$(post -d '{"name":"x","host":"203.0.113.9","port":443,"test_type":"tcping","address_family":"dual"}' $B/api/admin/monitor/targets); check "只有 IPv4 的地址不能选双栈" '[[ $R == *INVALID_TARGET* ]]' "$R"
+R=$(curl -s -X DELETE -b $J -H "X-CSRF-Token: $CSRF" $B/api/admin/monitor/targets/$DID); check "删除双栈目标" '[[ $(get $B/api/admin/monitor/targets) != *2001:4860:4860::8888* ]]' "$R"
+R=$(get "$B/api/network-quality/nodes-overview?view=series&timeRange=1h&sid=$SID&fields=range"); check "区间图有最低、最高延迟" '[[ $R == *"\"min\":["* && $R == *"\"max\":["* ]]' "$(echo $R | head -c 200)"
+check "平时不带区间数据" '[[ $(get "$B/api/network-quality/nodes-overview?view=series&timeRange=1h&sid=$SID") != *"\"min\":["* ]]' ""
 echo "== 绑定 / 排序 / 删除"
+R=$(post -d "{\"node_id\":\"$SID\"}" $B/api/admin/monitor/targets/$TID/nodes/unbind); check "全部节点的目标不能单独解绑" '[[ $R == *TARGET_ALL_NODES* ]]' "$R"
+put -d "{\"mode\":\"specific\",\"node_ids\":[\"$SID\"],\"test_type\":\"tcping\"}" $B/api/admin/monitor/targets/$TID >/dev/null
 post -d "{\"node_id\":\"$SID\"}" $B/api/admin/monitor/targets/$TID/nodes/unbind | pj 'print("unbind", d["data"])'
 get "$B/api/monitor/targets?node_id=$SID" | pj 'print("解绑后节点目标数", len(d["data"]))'
 post -d "{\"node_id\":\"$SID\"}" $B/api/admin/monitor/targets/$TID/nodes/bind | pj 'print("bind", d["data"])'
@@ -83,5 +100,8 @@ echo "== 其他页面接口"
 for p in /api/admin/monitor/regions /api/admin/monitor/scheduler-settings /api/admin/monitor/status-page-settings /admin/advanced-settings/network-quality /api/admin/v1/monitor/target-catalog /api/admin/v1/mtr/policies /api/admin/v1/mtr/nodes /api/admin/streaming-unlock/nodes /api/monitor/nodes; do
   C=$(curl -s -o /dev/null -w %{http_code} -b $J $B$p); echo "  $C $p"; done
 grep -E "ERROR|panic" $D/panel.log | head -5
+check "面板没有报错" '! grep -qE "level=ERROR|panic" $D/panel.log' ""
 echo "== 探针日志"; tail -3 $D/agent.log
 pkill -f "listen :18081"; pkill -f "nlx-nq/agent"
+echo "结果：通过 $PASS，失败 $FAIL"
+[[ $FAIL == 0 ]]

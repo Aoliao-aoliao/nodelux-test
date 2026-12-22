@@ -9,6 +9,7 @@ import (
 	"math/rand"
 	"net"
 	"os"
+	"runtime"
 	"sort"
 	"sync"
 	"time"
@@ -95,6 +96,9 @@ func lastHop(got map[probeKey]reply, maxHops int) int {
 
 // RunMTR 逐跳发 ICMP Echo（递增 TTL），统计每跳丢包与延迟。需要 root。
 func RunMTR(ctx context.Context, p protocol.MTRParams) (*protocol.MTRResult, error) {
+	if runtime.GOOS == "windows" {
+		return nil, errors.New("Windows 探针暂不支持路由检测")
+	}
 	if os.Geteuid() != 0 {
 		return nil, errors.New("路由检测需要以 root 运行探针")
 	}
@@ -102,12 +106,6 @@ func RunMTR(ctx context.Context, p protocol.MTRParams) (*protocol.MTRResult, err
 	maxHops := p.MaxHops
 	if maxHops <= 0 || maxHops > 40 {
 		maxHops = 30
-	}
-	select {
-	case mtrSem <- struct{}{}:
-		defer func() { <-mtrSem }()
-	case <-ctx.Done():
-		return nil, ctx.Err()
 	}
 	dst, err := resolveHost(ctx, p.Host, p.Family)
 	if err != nil {

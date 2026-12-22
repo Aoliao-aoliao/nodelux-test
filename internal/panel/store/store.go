@@ -106,7 +106,15 @@ func openPG(dir string) (*Store, error) {
 var (
 	regMu    sync.Mutex
 	registry []string
+	addCols  [][3]string
 )
+
+// RegisterColumn 给已经发布过的表加一列；没有这一列的旧库在打开时补上。
+func RegisterColumn(table, column, def string) {
+	regMu.Lock()
+	addCols = append(addCols, [3]string{table, column, def})
+	regMu.Unlock()
+}
 
 // RegisterSchema 各模块登记自己的建表语句（SQLite 写法），换库复制数据时先在新库建好全部表。
 func RegisterSchema(stmts ...string) {
@@ -124,10 +132,19 @@ func InitSchema(db *sql.DB) error {
 		return fmt.Errorf("migrate: %w", err)
 	}
 	regMu.Lock()
-	list := append([]string{}, registry...)
+	list, cols := append([]string{}, registry...), append([][3]string{}, addCols...)
 	regMu.Unlock()
 	for _, q := range list {
 		if _, err := db.Exec(q); err != nil {
+			return fmt.Errorf("schema: %w", err)
+		}
+	}
+	for _, c := range cols {
+		if rows, err := db.Query(`SELECT ` + c[1] + ` FROM ` + c[0] + ` LIMIT 1`); err == nil {
+			rows.Close()
+			continue
+		}
+		if _, err := db.Exec(`ALTER TABLE ` + c[0] + ` ADD COLUMN ` + c[1] + ` ` + c[2]); err != nil {
 			return fmt.Errorf("schema: %w", err)
 		}
 	}
@@ -169,6 +186,10 @@ var migrations = []string{
 	  address TEXT NOT NULL DEFAULT '', reached INTEGER NOT NULL DEFAULT 0, endpoint_avg REAL, endpoint_loss REAL NOT NULL DEFAULT 0,
 	  route_hash TEXT NOT NULL DEFAULT '', hops TEXT NOT NULL, created_at INTEGER NOT NULL)`,
 	`CREATE INDEX IF NOT EXISTS idx_mtr_snap_sid ON mtr_snapshots(sid, trigger_type, target_key, created_at)`,
+	`CREATE INDEX IF NOT EXISTS idx_mtr_snap_at ON mtr_snapshots(created_at)`,
+	`CREATE TABLE IF NOT EXISTS mtr_changes (id TEXT PRIMARY KEY, sid TEXT NOT NULL, target_key TEXT NOT NULL, started_at INTEGER NOT NULL,
+	  from_line TEXT NOT NULL DEFAULT '', to_line TEXT NOT NULL DEFAULT '', samples INTEGER NOT NULL DEFAULT 1, avg REAL, loss REAL NOT NULL DEFAULT 0, hops TEXT NOT NULL)`,
+	`CREATE INDEX IF NOT EXISTS idx_mtr_changes_key ON mtr_changes(sid, target_key, started_at)`,
 	`CREATE TABLE IF NOT EXISTS ssh_credentials (sid TEXT PRIMARY KEY, password TEXT NOT NULL DEFAULT '', private_key TEXT NOT NULL DEFAULT '',
 	  passphrase TEXT NOT NULL DEFAULT '', target TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL)`,
 	`CREATE TABLE IF NOT EXISTS ssh_host_keys (sid TEXT NOT NULL, addr TEXT NOT NULL, key TEXT NOT NULL, seen_at INTEGER NOT NULL, PRIMARY KEY(sid, addr))`,

@@ -304,7 +304,7 @@ func (s *Server) legacyOverview(w http.ResponseWriter, r *http.Request, admin bo
 	data := map[string]any{"timeRange": rng, "targetOrder": order, "lastUpdated": time.Now().UnixMilli(), "granularityMeta": meta,
 		"pagination": map[string]any{"totalNodes": len(nodes), "hasMore": false},
 		"scope":      map[string]any{"appliedFilters": map[string]any{"groupId": nilIfEmpty(fg), "region": nilIfEmpty(fr), "status": nilIfEmpty(fs), "q": fq}},
-		"config":     map[string]any{"maxCurves": 0, "tooltipLimit": 10, "curvePriority": "default"},
+		"config":     s.curveConfig(),
 	}
 	if inc("nodes") {
 		data["nodes"] = outNodes

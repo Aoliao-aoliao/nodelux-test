@@ -388,8 +388,24 @@ func (p *plugMgr) view(r *plugRec) map[string]any {
 		"hasSettingsSchema": m.settingsSchema != nil, "pages": pages, "tools": tools, "enabled": enabled, "state": state, "error": errV, "failure": failV,
 		"revoked": revV, "data": map[string]any{"onUninstall": firstNonEmpty(m.Data.OnUninstall, "keep"), "retentionDays": m.Data.RetentionDays},
 		"placement": "worker", "protocol": pluginProtocol, "format": 1, "primaryAction": primary, "showcase": rawOr(m.Showcase, nil),
-		"details": rawOr(m.Details, map[string]any{}), "engines": m.Engines, "resources": map[string]any{"memoryMb": m.memoryMb(), "storageMb": m.storageMb()},
+		"details": safeDetails(m.Details), "engines": m.Engines, "resources": map[string]any{"memoryMb": m.memoryMb(), "storageMb": m.storageMb()},
 		"installedAt": r.InstalledAt, "updatedAt": r.UpdatedAt}
+}
+
+// safeDetails 清单里「设置项」的链接只留站内地址，javascript: 之类的去掉。
+func safeDetails(raw json.RawMessage) any {
+	var d map[string]any
+	if json.Unmarshal(raw, &d) != nil || d == nil {
+		return map[string]any{}
+	}
+	list, _ := d["settings"].([]any)
+	for _, x := range list {
+		m := mm(x)
+		if u, _ := m["href"].(string); m["href"] != nil && (!strings.HasPrefix(u, "/") || safeReturn(u) != u) {
+			delete(m, "href")
+		}
+	}
+	return d
 }
 
 var knownIcons = map[string]bool{"extension": true, "world-www": true, "bell": true, "clock": true, "database": true, "report": true, "key": true,

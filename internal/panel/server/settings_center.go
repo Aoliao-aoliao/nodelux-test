@@ -146,6 +146,9 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if v, okk := bln("webssh_enabled"); okk {
 		ms.WebSSHOff, msChanged = !v, true
+		if !v {
+			s.dropSessionSecretsExcept("") // 文件管理的连接也断开
+		}
 		changed = append(changed, "webssh_enabled")
 	}
 	if v, okk := str("agent_download_mode"); okk {

@@ -25,6 +25,12 @@ func expireSec(v *store.Server) int64 {
 	return v.ExpireTime
 }
 
+// daysLeft 离到期还有几天，按北京时间的日历日算：今天到期是 0，过期是负数。
+func daysLeft(exp, now int64) int {
+	const day, cn = 86400, 8 * 3600
+	return int((exp+cn)/day - (now+cn)/day)
+}
+
 // trafficPeriod 每月 resetDay 日的第 minute 分钟（UTC+8）为一个周期。
 func trafficPeriod(now time.Time, resetDay, minute int) (start, end time.Time) {
 	if resetDay < 1 || resetDay > 31 {

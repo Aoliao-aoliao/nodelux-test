@@ -1,0 +1,278 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"nodelux/internal/panel/store"
+)
+
+// 静默、免打扰、补发：
+//   - 免打扰（全局）：先存着，结束后按时间补发；掉线和安全提醒不受影响。
+//   - 规则的静默时段、节点静默：期间不发，结束后仍然异常再通知一次。
+
+// dndExempt 免打扰期间照常发送的通知。
+func dndExempt(category string) bool { return category == "availability" || category == "security" }
+
+// ruleChannels 规则平时发到哪些渠道。
+func (s *Server) ruleChannels(r map[string]any) []string {
+	act := mm(r["actions_json"])
+	switch act["channelMode"] {
+	case "only":
+		return strs(act["channels"])
+	case "add":
+		return mergeStrs(s.policy().DefaultChannels, strs(act["channels"]))
+	}
+	return s.policy().DefaultChannels
+}
+
+// mergeStrs 合并两份名单，去掉重复的。
+func mergeStrs(a, b []string) []string {
+	out := []string{}
+	for _, x := range append(slices.Clone(a), b...) {
+		if !slices.Contains(out, x) {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// recoverLine 没设恢复线时的默认值：比告警线低一截，免得在线附近反复告警（界面上的提示用同样的算法）。
+func recoverLine(metric string, line float64) float64 {
+	switch {
+	case metric == "connections_total":
+		return math.Floor(line * 0.9)
+	case line > 20:
+		return line - 10
+	}
+	return line / 2
+}
+
+// quietFor 这个告警现在是不是处于静默：规则的静默时段，或节点被静默。
+func (s *Server) quietFor(r map[string]any, key string, now time.Time) bool {
+	return inQuiet(mm(mm(r["suppression_json"])["quietHours"]), now) || s.muted(keySID(key), now)
+}
+
+// keySID 告警状态的键对应的节点（服务类的没有）。
+func keySID(key string) string {
+	kind, rest, _ := strings.Cut(key, ":")
+	switch kind {
+	case "sid":
+		sid, _, _ := strings.Cut(rest, ":")
+		return sid
+	case "monitor":
+		_, sid, _ := strings.Cut(rest, ":")
+		return sid
+	}
+	return ""
+}
+
+func (n *notifier) firing(id string) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	st := n.state[id]
+	return st != nil && st.Firing
+}
+
+// told 告警现在的情况：是否还在告警、是不是一直没通知到人、升级时发到过哪些渠道。
+func (n *notifier) told(id string) (firing, silent bool, escTo []string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if st := n.state[id]; st != nil {
+		return st.Firing, st.Silent, slices.Clone(st.EscTo)
+	}
+	return false, false, nil
+}
+
+func (n *notifier) setSilent(id string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if st := n.state[id]; st != nil && !st.Silent {
+		st.Silent, n.dirty = true, true
+	}
+}
+
+// holdRecover 连续低于恢复线满 need 秒才算恢复。
+func (n *notifier) holdRecover(id string, below bool, need, now int64) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	st := n.state[id]
+	if st == nil || !st.Firing {
+		return below
+	}
+	if !below {
+		st.RecSince = 0
+		return false
+	}
+	if st.RecSince == 0 {
+		st.RecSince = now
+	}
+	return now-st.RecSince >= need
+}
+
+// resetHold 离线或没有新数据时，「持续多久」「连续几次」重新算。
+func (n *notifier) resetHold(id string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for k, st := range n.state {
+		if k == id || strings.HasPrefix(k, id+":") {
+			st.CondSince, st.Hits, st.RecSince = 0, 0, 0
+		}
+	}
+}
+
+// watchNodes 记下从什么时候开始盯每台节点；停用的不盯，再启用时重新算。
+func (n *notifier) watchNodes(servers []*store.Server, now int64) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	on := map[string]bool{}
+	for _, v := range servers {
+		if v.Status == 0 {
+			continue
+		}
+		on[v.SID] = true
+		if n.watch[v.SID] == 0 {
+			n.watch[v.SID] = now
+		}
+	}
+	for sid := range n.watch {
+		if !on[sid] {
+			delete(n.watch, sid)
+		}
+	}
+}
+
+func (n *notifier) watchedSince(sid string) int64 {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return max(n.started.Unix(), n.watch[sid])
+}
+
+// ---------- 补发 ----------
+
+type heldItem struct {
+	d              delivery
+	msg            outMsg
+	rule, category string
+	icon           string
+}
+
+// storedDeliveries 读出还没发的投递和当时的内容，按时间从早到晚。
+func (s *Server) storedDeliveries(where string, args ...any) []heldItem {
+	site, siteURL := s.site2() // 必须在打开查询前读：数据库只有一个连接，查询未关闭时再读会卡死
+	rows, err := s.store.DB.Query(`SELECT d.id,d.event_id,d.channel,d.recipient_key,d.recipient_display,d.reason_code,d.created_at,e.rule_id,e.category,e.title,e.body,e.node,e.mount,e.payload
+		FROM notify_deliveries d JOIN notify_events e ON e.id=d.event_id WHERE `+where+` ORDER BY d.created_at, e.rowid LIMIT 500`, args...)
+	if err != nil {
+		s.log.Warn("读取待发通知失败", "err", err, "source", "notification")
+		return nil
+	}
+	defer rows.Close()
+	var list []heldItem
+	for rows.Next() {
+		var it heldItem
+		var pl string
+		if rows.Scan(&it.d.ID, &it.d.EventID, &it.d.Channel, &it.d.RecipientKey, &it.d.RecipientDisplay, &it.d.ReasonCode, &it.d.CreatedAt, &it.rule, &it.category,
+			&it.msg.Title, &it.msg.Body, &it.msg.Server, &it.msg.Mount, &pl) != nil {
+			continue
+		}
+		var p map[string]any
+		_ = json.Unmarshal([]byte(pl), &p)
+		it.msg.Type, _ = p["eventType"].(string)
+		it.msg.Status, _ = p["statusText"].(string)
+		it.icon, _ = p["icon"].(string)
+		it.msg.At, it.msg.Site, it.msg.SiteURL = time.Unix(it.d.CreatedAt, 0), site, siteURL
+		list = append(list, it)
+	}
+	return list
+}
+
+// flushHeld 免打扰、静默时段结束后补发：Telegram 和邮件合并成一条，Webhook 按顺序逐条发。
+func (s *Server) flushHeld(now time.Time) {
+	list := s.storedDeliveries(`d.status='held'`)
+	if len(list) == 0 {
+		return
+	}
+	dnd, quiet := s.inDND(now), map[string]bool{}
+	for _, r := range s.rulesCached() {
+		quiet[fmt.Sprint(r["id"])] = inQuiet(mm(mm(r["suppression_json"])["quietHours"]), now)
+	}
+	groups, order := map[string][]heldItem{}, []string{}
+	for _, it := range list {
+		if quiet[it.rule] || dnd && !dndExempt(it.category) {
+			continue
+		}
+		it.d.Status = "queued"
+		s.saveDelivery(&it.d)
+		k := it.d.Channel + "|" + it.d.RecipientKey
+		if groups[k] == nil {
+			order = append(order, k)
+		}
+		groups[k] = append(groups[k], it)
+	}
+	for _, k := range order {
+		if items := groups[k]; items[0].d.Channel == "webhook" {
+			go func() {
+				for _, it := range items {
+					s.deliver(it.d, it.late())
+				}
+			}()
+		} else {
+			go s.deliverDigest(items)
+		}
+	}
+}
+
+// late 单独补发一条时的内容。
+func (it heldItem) late() outMsg {
+	m, tag := it.msg, "[免打扰补发] "
+	if it.d.ReasonCode == "QUIET_HOURS" {
+		tag = "[静默后补发] "
+	}
+	m.Title = tag + m.Title
+	return m
+}
+
+// deliverDigest 同一个收件人的多条合并成一条，太长时分几条。
+func (s *Server) deliverDigest(items []heldItem) {
+	for len(items) > 0 {
+		n, body := 0, ""
+		for n < len(items) && n < 50 {
+			it := items[n]
+			part := it.msg.At.In(cst).Format("01-02 15:04") + " " + strings.TrimSpace(it.icon+" "+it.msg.Title)
+			if it.msg.Body != "" {
+				part += "\n" + it.msg.Body
+			}
+			if n > 0 && utf8.RuneCountInString(body)+utf8.RuneCountInString(part) > 3000 {
+				break
+			}
+			body += part + "\n\n"
+			n++
+		}
+		if n == 1 {
+			s.deliver(items[0].d, items[0].late())
+		} else {
+			also := []delivery{}
+			for _, it := range items[1:n] {
+				also = append(also, it.d)
+			}
+			m := items[0].msg
+			s.deliver(items[0].d, outMsg{Title: fmt.Sprintf("[免打扰补发] %d 条通知", n), Body: strings.TrimSpace(body), Type: "digest", At: time.Now(), Site: m.Site, SiteURL: m.SiteURL}, also...)
+		}
+		items = items[n:]
+	}
+}
+
+// resumeDeliveries 面板重启前没发完的通知：一小时内的重新发，更早的记为失败。
+func (s *Server) resumeDeliveries() {
+	start := s.nt().started.Unix()
+	_, _ = s.store.DB.Exec(`UPDATE notify_deliveries SET status='failed', reason_code='PANEL_RESTARTED', reason_text='面板重启，没有发完' WHERE status IN ('queued','retrying') AND created_at<?`, start-3600)
+	for _, it := range s.storedDeliveries(`d.status IN ('queued','retrying') AND d.created_at<?`, start) {
+		it.msg.Title = strings.TrimSpace(it.icon + " " + it.msg.Title)
+		go s.deliver(it.d, it.msg)
+	}
+}

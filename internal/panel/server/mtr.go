@@ -1,6 +1,9 @@
 package server
 
 import (
+	"slices"
+	"maps"
+	"cmp"
 	"bytes"
 	"context"
 	"crypto/sha1"
@@ -12,8 +15,10 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"nodelux/internal/protocol"
@@ -46,22 +51,46 @@ func isPublicIP(s string) bool {
 		!(ip.To4() != nil && ip.To4()[0] == 100 && ip.To4()[1]&0xc0 == 64) // 100.64/10 运营商内网
 }
 
-// lookupGeo 批量查询 IP 归属，最多 100 个；失败的不影响结果。
-func lookupGeo(ctx context.Context, ips []string) map[string]*hopGeo {
+var (
+	geoReqMu sync.Mutex // 一次只发一个查询，两次之间至少隔 5 秒：免费接口一分钟只让查十几次
+	geoLast  time.Time
+)
+
+// geoCached 已经查过的归属，以及还缺哪些。
+func geoCached(ips []string) (map[string]*hopGeo, []string) {
 	out := map[string]*hopGeo{}
 	var need []string
 	geoMu.Lock()
+	defer geoMu.Unlock()
 	for _, ip := range ips {
 		if g, ok := geoCache[ip]; ok && time.Now().Unix()-g.At < 7*86400 {
 			out[ip] = g
-		} else if isPublicIP(ip) {
+		} else if isPublicIP(ip) && !slices.Contains(need, ip) {
 			need = append(need, ip)
 		}
 	}
-	geoMu.Unlock()
+	return out, need
+}
+
+// lookupGeo 批量查询 IP 归属，最多 100 个；失败的不影响结果。
+func lookupGeo(ctx context.Context, ips []string) map[string]*hopGeo {
+	out, need := geoCached(ips)
 	if len(need) == 0 {
 		return out
 	}
+	geoReqMu.Lock()
+	defer geoReqMu.Unlock()
+	if out, need = geoCached(ips); len(need) == 0 { // 排队时别的检测可能已经查到了
+		return out
+	}
+	if d := 5*time.Second - time.Since(geoLast); d > 0 {
+		select {
+		case <-time.After(d):
+		case <-ctx.Done():
+			return out
+		}
+	}
+	defer func() { geoLast = time.Now() }()
 	if len(need) > 100 {
 		need = need[:100]
 	}
@@ -93,10 +122,10 @@ func lookupGeo(ctx context.Context, ips []string) map[string]*hopGeo {
 		geoCache = map[string]*hopGeo{}
 	}
 	for _, r := range res {
-		if r.Status != "success" {
-			continue
-		}
 		g := r.hopGeo
+		if r.Status != "success" { // 保留地址之类本来就查不到的，也记下来，不反复查
+			g = hopGeo{}
+		}
 		g.At = time.Now().Unix()
 		geoCache[r.Query] = &g
 		out[r.Query] = &g
@@ -106,13 +135,20 @@ func lookupGeo(ctx context.Context, ips []string) map[string]*hopGeo {
 
 // enrichHops 把探针的原始跳点加上归属信息，字段名和前端一致。
 func (s *Server) enrichHops(hops []protocol.MTRHop) []map[string]any {
+	return decorateHops(hops, lookupGeo(context.Background(), hopIPs(hops)))
+}
+
+func hopIPs(hops []protocol.MTRHop) []string {
 	var ips []string
 	for _, h := range hops {
 		if h.Host != "*" {
 			ips = append(ips, h.Host)
 		}
 	}
-	geo := lookupGeo(context.Background(), ips)
+	return ips
+}
+
+func decorateHops(hops []protocol.MTRHop, geo map[string]*hopGeo) []map[string]any {
 	out := []map[string]any{}
 	for _, h := range hops {
 		m := map[string]any{"hop": h.Hop, "host": h.Host, "hopIp": h.Host, "sent": h.Sent, "loss": h.Loss, "lossPct": h.Loss,
@@ -202,7 +238,9 @@ func (s *Server) ingestMTR(t *taskRow, raw json.RawMessage) {
 	if json.Unmarshal(raw, &res) != nil || json.Unmarshal(t.Params, &p) != nil {
 		return
 	}
-	hops := s.enrichHops(res.Hops)
+	ips := hopIPs(res.Hops)
+	geo, need := geoCached(ips) // 先用查过的，不等联网：这里占着探针的连接
+	hops := decorateHops(res.Hops, geo)
 	var path []string
 	for _, h := range res.Hops {
 		path = append(path, h.Host)
@@ -229,8 +267,15 @@ func (s *Server) ingestMTR(t *taskRow, raw json.RawMessage) {
 	s.lines.mu.Lock()
 	s.lines.data = nil
 	s.lines.mu.Unlock()
-	if trig == "schedule" {
-		s.routeChecked(t.SID, key, p.Host, p.ScheduleID, hops)
+	check := func(hops []map[string]any) {
+		if trig == "schedule" {
+			s.routeChecked(t.SID, key, p, hops, avg, loss)
+		}
+	}
+	if len(need) == 0 {
+		check(hops)
+	} else {
+		go s.enrichLater(t.ID, res.Hops, ips, check)
 	}
 	// 每个目标最多留 200 份；手动快照只留最近 20 份
 	keep := 200
@@ -241,11 +286,33 @@ func (s *Server) ingestMTR(t *taskRow, raw json.RawMessage) {
 		t.SID, key, t.SID, key, keep)
 }
 
+// enrichLater 联网查跳点归属，查到后更新快照，再判断线路有没有变；没查全的过几分钟再试，最多 4 次。
+func (s *Server) enrichLater(id string, raw []protocol.MTRHop, ips []string, check func([]map[string]any)) {
+	for i := range 4 {
+		time.Sleep(time.Duration(i) * time.Minute)
+		geo := lookupGeo(context.Background(), ips)
+		if _, need := geoCached(ips); len(need) > 0 && i < 3 {
+			continue
+		}
+		hops := decorateHops(raw, geo)
+		b, _ := json.Marshal(hops)
+		if _, err := s.store.DB.Exec(`UPDATE mtr_snapshots SET hops=? WHERE id=?`, string(b), id); err != nil {
+			return
+		}
+		s.lines.mu.Lock()
+		s.lines.data = nil
+		s.lines.mu.Unlock()
+		check(hops)
+		return
+	}
+}
+
 // ---------- 定时计划 ----------
 
 type mtrSchedule struct {
 	ID            string `json:"id"`
 	TargetHost    string `json:"targetHost"`
+	Label         string `json:"label,omitempty"` // 方案里填的目标名称
 	AddressFamily string `json:"addressFamily"`
 	IntervalType  string `json:"intervalType"`
 	MtrCount      int    `json:"mtrCount"`
@@ -253,6 +320,8 @@ type mtrSchedule struct {
 	ConfigVersion int    `json:"configVersion"`
 	CreatedAt     int64  `json:"createdAt"`
 	LastRunAt     int64  `json:"lastRunAt"`
+	RetryAt       int64  `json:"retryAt,omitempty"` // 上次没测成，这个时间再试
+	Fails         int    `json:"fails,omitempty"`   // 连续没测成的次数
 	PolicyID      string `json:"policyId,omitempty"`      // 由路由监控方案生成的受管计划
 	PolicyEnabled bool   `json:"policyEnabled,omitempty"` // 上次同步时方案的开关
 }
@@ -362,14 +431,14 @@ func (s *Server) runningMTR(sid, scheduleID string) bool {
 }
 
 func (s *Server) runSchedule(v *store.Server, sc *mtrSchedule, source string) error {
-	_, err := s.dispatchTask(v, "mtr", mtrTaskParams{Host: sc.TargetHost, Count: sc.MtrCount, Family: sc.AddressFamily, ScheduleID: sc.ID},
+	_, err := s.dispatchTask(v, "mtr", mtrTaskParams{Host: sc.TargetHost, Label: sc.Label, Count: sc.MtrCount, Family: sc.AddressFamily, ScheduleID: sc.ID},
 		source, 30+sc.MtrCount*3)
 	return err
 }
 
 // RunMTRScheduler 每分钟检查到点的计划。
 func (s *Server) RunMTRScheduler(ctx context.Context) {
-	tk := time.NewTicker(time.Minute)
+	tk := time.NewTicker(20 * time.Second)
 	defer tk.Stop()
 	var lastResync time.Time
 	for {
@@ -381,8 +450,14 @@ func (s *Server) RunMTRScheduler(ctx context.Context) {
 		if time.Since(lastResync) >= 10*time.Minute { // 方案的动态范围（分组、标签变化）每 10 分钟同步一次
 			lastResync = time.Now()
 			s.resyncPolicies()
+			// 快照保留 30 天
+			_, _ = s.store.DB.Exec(`DELETE FROM mtr_snapshots WHERE created_at < ?`, time.Now().Unix()-30*86400)
+			_, _ = s.store.DB.Exec(`DELETE FROM mtr_changes WHERE started_at < ?`, time.Now().Unix()-90*86400)
 		}
 		now := time.Now().Unix()
+		mtrTick.Store(now)
+		s.expireSchedules(now)
+		busy := s.mtrRunning(now)
 		type job struct {
 			sid string
 			sc  mtrSchedule
@@ -391,33 +466,153 @@ func (s *Server) RunMTRScheduler(ctx context.Context) {
 		mtrMu.Lock()
 		var all map[string][]*mtrSchedule
 		_, _ = s.store.GetSetting("mtr.schedules", &all)
-		changed := false
 		for sid, list := range all {
 			if s.agent(sid) == nil {
 				continue
 			}
+			wait := []*mtrSchedule{}
 			for _, sc := range list {
-				if sc.Enabled && now-sc.LastRunAt >= intervalSec[sc.IntervalType] {
-					sc.LastRunAt = now
-					due = append(due, job{sid, *sc})
-					changed = true
+				if sc.Enabled && (now-sc.LastRunAt >= intervalSec[sc.IntervalType] || sc.RetryAt > 0 && now >= sc.RetryAt) {
+					wait = append(wait, sc)
 				}
 			}
-		}
-		if changed {
-			_ = s.store.SetSetting("mtr.schedules", all)
+			// 一台节点同时只测 2 个，其余的下一轮接着测；最久没测的先来，不然排在后面的永远轮不到
+			sort.SliceStable(wait, func(i, j int) bool { return wait[i].LastRunAt < wait[j].LastRunAt })
+			for _, sc := range wait[:min(len(wait), max(0, mtrPerNode-busy[sid]))] {
+				due = append(due, job{sid, *sc})
+			}
 		}
 		mtrMu.Unlock()
 		for i, j := range due {
-			if v, err := s.store.Server(j.sid); err == nil {
-				_ = s.runSchedule(v, &j.sc, "schedule")
+			if v, err := s.store.Server(j.sid); err == nil && s.runSchedule(v, &j.sc, "schedule") == nil {
+				s.markScheduleRun(j.sid, j.sc.ID, now) // 真的发出去了才算测过
 			}
 			if i%5 == 4 {
 				time.Sleep(2 * time.Second) // 别一下子全发出去
 			}
 		}
-		// 快照保留 30 天
-		_, _ = s.store.DB.Exec(`DELETE FROM mtr_snapshots WHERE created_at < ?`, now-30*86400)
+	}
+}
+
+const mtrPerNode = 2
+
+var mtrTick atomic.Int64 // 定时检测上次检查的时间
+
+// mtrSchedulerHealth 「路由自动调度状态」：有多少到点了还没测、最久等了多长时间。
+func (s *Server) mtrSchedulerHealth(now int64) map[string]any {
+	mtrMu.Lock()
+	var all map[string][]*mtrSchedule
+	_, _ = s.store.GetSetting("mtr.schedules", &all)
+	mtrMu.Unlock()
+	due, lag := 0, int64(0)
+	for sid, list := range all {
+		if s.agent(sid) == nil {
+			continue
+		}
+		for _, sc := range list {
+			if at := max(sc.LastRunAt+intervalSec[sc.IntervalType], sc.CreatedAt); sc.Enabled && now >= at {
+				due, lag = due+1, max(lag, now-at)
+			}
+		}
+	}
+	state, tick := "running", mtrTick.Load()
+	var last any
+	switch {
+	case tick == 0:
+		state = "unknown"
+	case now-tick > 180:
+		state = "stale"
+	case lag >= 900:
+		state = "degraded"
+	}
+	if tick > 0 {
+		last = time.Unix(tick, 0).UTC().Format(time.RFC3339)
+	}
+	return map[string]any{"running": state == "running", "paused": false, "inFlight": false, "state": state, "queueRecoveryState": "not_required",
+		"lastTickAt": last, "lastErrorAt": nil, "updatedAt": last, "dueCount": due, "backlogLagSec": lag}
+}
+
+// mtrRunning 每台节点正在跑几个路由检测。
+func (s *Server) mtrRunning(now int64) map[string]int {
+	out := map[string]int{}
+	rows, err := s.store.DB.Query(`SELECT sid,COUNT(*) FROM agent_tasks WHERE kind='mtr' AND status='running' AND expire_at>? GROUP BY sid`, now)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var sid string
+		var n int
+		if rows.Scan(&sid, &n) == nil {
+			out[sid] = n
+		}
+	}
+	return out
+}
+
+// scheduleRules 只管这一个计划的「路由变化」规则。
+func (s *Server) scheduleRules(id string) []map[string]any {
+	var out []map[string]any
+	for _, r := range s.loadRules() {
+		if r["type"] == "mtr-route-change" && mm(r["signal_json"])["scheduleId"] == id {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// markScheduleRun 记下计划这次的检测时间。
+func (s *Server) markScheduleRun(sid, id string, at int64) {
+	mtrMu.Lock()
+	defer mtrMu.Unlock()
+	list := s.mtrSchedules(sid)
+	for _, sc := range list {
+		if sc.ID == id {
+			sc.LastRunAt, sc.RetryAt = at, 0
+			s.saveMTRSchedules(sid, list)
+			return
+		}
+	}
+}
+
+// scheduleDone 定时检测有结果了。没测成就过 5、10、15 分钟各补测一次，不用等下一个周期。
+func (s *Server) scheduleDone(sid, id string, ok bool) {
+	mtrMu.Lock()
+	defer mtrMu.Unlock()
+	list := s.mtrSchedules(sid)
+	for _, sc := range list {
+		if sc.ID != id || ok && sc.Fails == 0 {
+			continue
+		}
+		if ok {
+			sc.Fails, sc.RetryAt = 0, 0
+		} else if sc.Fails++; sc.Fails <= 3 {
+			sc.RetryAt = time.Now().Unix() + int64(sc.Fails)*300
+		}
+		s.saveMTRSchedules(sid, list)
+		return
+	}
+}
+
+// expireSchedules 探针断线等原因没有回音的定时检测，按没测成处理。
+func (s *Server) expireSchedules(now int64) {
+	rows, err := s.store.DB.Query(`SELECT `+taskCols+` FROM agent_tasks WHERE kind='mtr' AND source='schedule' AND status='running' AND expire_at<? LIMIT 200`, now)
+	if err != nil {
+		return
+	}
+	var lost []*taskRow
+	for rows.Next() {
+		if t, err := scanTask(rows); err == nil {
+			lost = append(lost, t)
+		}
+	}
+	rows.Close()
+	for _, t := range lost {
+		s.finishTask(t.ID, "expired", nil, "探针未在规定时间内返回结果")
+		var p mtrTaskParams
+		if json.Unmarshal(t.Params, &p) == nil && p.ScheduleID != "" {
+			s.scheduleDone(t.SID, p.ScheduleID, false)
+		}
 	}
 }
 
@@ -451,30 +646,34 @@ func mtrLabel(host string) string {
 	return host
 }
 
+// snapName 快照对应目标的显示名称：方案里填的优先，其次是预设里的名称。
+func snapName(m *mtrSnap) string {
+	if m.Label != "" {
+		return m.Label
+	}
+	return mtrLabel(m.TargetHost)
+}
+
 // boardTarget 一个目标在看板上的样子（取最近一次快照，结合历史算变更与稳定时长）。
 func (s *Server) boardTarget(sid, key string, masked bool) map[string]any {
-	hist := s.snaps(`sid=? AND target_key=? ORDER BY created_at DESC LIMIT 200`, sid, key)
+	hist := s.snaps(`sid=? AND target_key=? ORDER BY created_at DESC LIMIT 24`, sid, key)
 	if len(hist) == 0 {
 		return nil
 	}
 	m := hist[0]
-	label := m.Label
-	if label == "" {
-		label = mtrLabel(m.TargetHost)
-	}
+	label := snapName(m)
 	carrier := carrierOf(label, m.TargetHost)
-	changes, stable, run := 0, m.CreatedAt, 1
-	monthAgo := time.Now().Unix() - 30*86400
-	for i := 1; i < len(hist); i++ { // 最近连续多少次路径没变
-		if hist[i].RouteHash != m.RouteHash {
-			break
-		}
-		run, stable = run+1, hist[i].CreatedAt
-	}
-	for i := 1; i < len(hist); i++ {
-		if hist[i].RouteHash != hist[i-1].RouteHash && hist[i-1].CreatedAt >= monthAgo {
+	events := s.mtrChanges(sid, key, masked)
+	changes, stable, run := 0, int64(0), 0
+	for _, e := range events {
+		if e["startedAt"].(int64) >= time.Now().Unix()-30*86400 {
 			changes++
 		}
+	}
+	if len(events) > 0 { // 从最近一次变更算起
+		stable, run = events[0]["startedAt"].(int64), int(events[0]["sampleCount"].(int64))
+	} else {
+		_ = s.store.DB.QueryRow(`SELECT MIN(created_at),COUNT(*) FROM mtr_snapshots WHERE sid=? AND target_key=?`, sid, key).Scan(&stable, &run)
 	}
 	var stops []map[string]any
 	var bottleneck any
@@ -491,27 +690,17 @@ func (s *Server) boardTarget(sid, key string, masked bool) map[string]any {
 	}
 	trends := hopTrends(hist, run)
 	var anomaly any // 从什么时候开始一直有丢包
-	for _, x := range hist {
-		if x.EndpointLoss < 1 {
-			break
-		}
-		anomaly = x.CreatedAt
+	if m.EndpointLoss >= 1 {
+		var at sql.NullInt64
+		_ = s.store.DB.QueryRow(`SELECT MIN(created_at) FROM mtr_snapshots WHERE sid=? AND target_key=? AND created_at>COALESCE((SELECT MAX(created_at) FROM mtr_snapshots WHERE sid=? AND target_key=? AND endpoint_loss<1),0)`,
+			sid, key, sid, key).Scan(&at)
+		anomaly = at.Int64
 	}
 	hops := m.Hops
 	host := m.TargetHost
 	if masked { // 访客看到的跳点 IP 打码
-		host = maskHost(host)
-		hops = nil
-		for _, h := range m.Hops {
-			c := map[string]any{}
-			for k, v := range h {
-				c[k] = v
-			}
-			if ip, _ := c["host"].(string); ip != "" {
-				c["host"], c["hopIp"] = maskHost(ip), maskHost(ip)
-			}
-			hops = append(hops, c)
-		}
+		host, label = maskHost(host), maskHost(label)
+		hops = maskHops(hops)
 	}
 	if hops == nil {
 		hops = []map[string]any{}
@@ -519,12 +708,65 @@ func (s *Server) boardTarget(sid, key string, masked bool) map[string]any {
 	if stops == nil {
 		stops = []map[string]any{}
 	}
-	return map[string]any{"targetKey": key, "targetHost": host, "displayName": label, "carrierTag": carrier, "isp": carrier,
+	return map[string]any{"targetKey": key, "targetHost": host, "displayName": label, "carrierTag": lineTag(carrier, m.Hops), "isp": carrier,
 		"addressFamily": m.Family, "createdAt": m.CreatedAt, "snapshotId": m.ID, "endpointAvgMs": m.EndpointAvg,
 		"endpointLossPct": m.EndpointLoss, "destinationReached": m.Reached, "hops": hops, "summaryStops": stops,
 		"changeCount30d": changes, "stableSinceAt": stable, "probeCountInRun": run, "bottleneck": bottleneck,
-		"anomalySinceAt": anomaly, "events": []any{}, "hopTrends": trends,
+		"anomalySinceAt": anomaly, "events": events, "hopTrends": trends,
 		"endpoint": map[string]any{"resolvedAddress": map[bool]string{true: "", false: m.Address}[masked]}}
+}
+
+// lineTag 识别出的线路（cn2-gia、cu-9929…），认不出是 unknown。
+func lineTag(carrier string, hops []map[string]any) string {
+	if l := detectLine(carrier, hops); l != nil {
+		return l.Tag
+	}
+	return "unknown"
+}
+
+func maskHops(hops []map[string]any) []map[string]any {
+	var out []map[string]any
+	for _, h := range hops {
+		c := maps.Clone(h)
+		if ip, _ := c["host"].(string); ip != "" {
+			c["host"], c["hopIp"] = maskHost(ip), maskHost(ip)
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// mtrChanges 一个目标的线路变更记录，新的在前，最多 20 条。
+func (s *Server) mtrChanges(sid, key string, masked bool) []map[string]any {
+	out := []map[string]any{}
+	rows, err := s.store.DB.Query(`SELECT id,started_at,from_line,to_line,samples,avg,loss,hops FROM mtr_changes WHERE sid=? AND target_key=? ORDER BY started_at DESC LIMIT 20`, sid, key)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	until := time.Now().Unix()
+	for rows.Next() {
+		var id, from, to, raw string
+		var at, n int64
+		var avg sql.NullFloat64
+		var loss float64
+		if rows.Scan(&id, &at, &from, &to, &n, &avg, &loss, &raw) != nil {
+			continue
+		}
+		var hops []map[string]any
+		_ = json.Unmarshal([]byte(raw), &hops)
+		if masked {
+			hops = maskHops(hops)
+		}
+		e := map[string]any{"id": id, "startedAt": at, "durationSec": max(0, until-at), "sampleCount": n, "fromCarrierTag": from, "toCarrierTag": to,
+			"carrierTag": to, "endpointAvgMs": nil, "endpointLossPct": loss, "hops": hops}
+		if avg.Valid {
+			e["endpointAvgMs"] = avg.Float64
+		}
+		out = append(out, e)
+		until = at
+	}
+	return out
 }
 
 // hopTrends 路径没变过的最近几次检测里，每一跳的延迟变化（从旧到新，最多 24 次）。同时按「国家:城市」给一份，和地图上的站点对应。
@@ -598,7 +840,11 @@ func (s *Server) mtrBoard(v *store.Server, trigger, focusKey string, masked bool
 		} else if trigger != "manual" {
 			for _, sc := range s.mtrSchedules(v.SID) {
 				if "sch:"+sc.ID == k {
-					pending = append(pending, map[string]any{"targetKey": k, "targetHost": sc.TargetHost, "displayName": mtrLabel(sc.TargetHost)})
+					host, name := sc.TargetHost, cmp.Or(sc.Label, mtrLabel(sc.TargetHost))
+					if masked {
+						host, name = maskHost(host), maskHost(name)
+					}
+					pending = append(pending, map[string]any{"targetKey": k, "targetHost": host, "displayName": name})
 				}
 			}
 		}
@@ -607,7 +853,7 @@ func (s *Server) mtrBoard(v *store.Server, trigger, focusKey string, masked bool
 	_, _ = s.store.GetSetting("mtr.default."+v.SID, &def)
 	defKey := ""
 	for _, t := range targets {
-		if def != "" && t["targetHost"] == def {
+		if def != "" && (t["targetHost"] == def || masked && t["targetHost"] == maskHost(def)) {
 			defKey = t["targetKey"].(string)
 		}
 	}
@@ -620,7 +866,7 @@ func (s *Server) mtrBoard(v *store.Server, trigger, focusKey string, masked bool
 		fk = defKey
 	}
 	for _, t := range targets {
-		if t["targetKey"] == fk {
+		if t["targetKey"] == fk || focus == nil && fk != "" && strings.EqualFold(fmtStr(t["targetHost"]), fk) { // 快速检测后点「查看快照」传的是地址
 			focus = t
 		}
 	}
@@ -693,6 +939,8 @@ func (s *Server) mtrRoutes(a func(string, http.HandlerFunc), m *http.ServeMux) {
 		IntervalType  string `json:"intervalType"`
 		MtrCount      int    `json:"mtrCount"`
 		Enabled       *bool  `json:"enabled"`
+
+		ConfirmDisableLinkedRules []any `json:"confirmDisableLinkedRules"`
 	}
 	check := func(b *schedBody) string {
 		b.TargetHost = strings.TrimSpace(b.TargetHost)
@@ -739,9 +987,10 @@ func (s *Server) mtrRoutes(a func(string, http.HandlerFunc), m *http.ServeMux) {
 		s.saveMTRSchedules(v.SID, append(list, sc))
 		s.audit(r, "mtr_schedule_created", map[string]any{"sid": v.SID, "host": sc.TargetHost})
 		if sc.Enabled { // 新计划马上测一次
-			_ = s.runSchedule(v, sc, "schedule")
-			sc.LastRunAt = time.Now().Unix()
-			s.saveMTRSchedules(v.SID, append(list, sc))
+			if s.runSchedule(v, sc, "schedule") == nil { // 节点离线时不算测过，上线后马上补测
+				sc.LastRunAt = time.Now().Unix()
+				s.saveMTRSchedules(v.SID, append(list, sc))
+			}
 		}
 		ok(w, s.scheduleView(v.SID, sc))
 	})
@@ -767,6 +1016,28 @@ func (s *Server) mtrRoutes(a func(string, http.HandlerFunc), m *http.ServeMux) {
 				if e := check(&b); e != "" {
 					fail(w, 400, "INVALID_SCHEDULE", e)
 					return
+				}
+				if sc.TargetHost != b.TargetHost || sc.AddressFamily != b.AddressFamily { // 换了目标：专属告警不再适用，历史也分开记
+					rules := s.scheduleRules(sc.ID)
+					var on []map[string]any
+					for _, r := range rules {
+						if ruleEnabled(r) {
+							on = append(on, map[string]any{"id": r["id"], "name": r["name"], "fingerprint": fmt.Sprint(r["updated_at"])})
+						}
+					}
+					if len(on) > 0 && len(b.ConfirmDisableLinkedRules) == 0 {
+						writeJSON(w, 409, map[string]any{"success": false, "errorCode": "MTR_LINKED_RULES_CONFIRM_REQUIRED",
+							"message": "目标变更会停用这个计划的专属告警", "data": map[string]any{"linkedRules": on}})
+						return
+					}
+					for _, r := range rules {
+						r["enabled"] = false
+						if err := s.saveRule(r); err != nil {
+							fail(w, 500, "INTERNAL", "停用关联告警失败，计划没有修改")
+							return
+						}
+					}
+					sc.ID, sc.LastRunAt, sc.Label = randHex(6), 0, ""
 				}
 				sc.TargetHost, sc.AddressFamily, sc.IntervalType, sc.MtrCount = b.TargetHost, b.AddressFamily, b.IntervalType, b.MtrCount
 				if b.Enabled != nil {
@@ -796,6 +1067,11 @@ func (s *Server) mtrRoutes(a func(string, http.HandlerFunc), m *http.ServeMux) {
 			return
 		}
 		s.saveMTRSchedules(sid, out)
+		for _, x := range s.scheduleRules(r.PathValue("id")) {
+			_, _ = s.store.DB.Exec(`DELETE FROM notify_rules WHERE id=?`, x["id"])
+			s.resetRuleState(fmt.Sprint(x["id"]))
+		}
+		s.rulesChanged()
 		if r.URL.Query().Get("retainHistory") == "false" {
 			_, _ = s.store.DB.Exec(`DELETE FROM mtr_snapshots WHERE sid=? AND target_key=?`, sid, "sch:"+r.PathValue("id"))
 		}
@@ -873,13 +1149,33 @@ func (s *Server) mtrRoutes(a func(string, http.HandlerFunc), m *http.ServeMux) {
 		if at > 1e12 {
 			at /= 1000
 		}
-		items := []map[string]any{}
-		for _, m := range s.snaps(`sid=? AND trigger_type='schedule' AND created_at BETWEEN ? AND ? ORDER BY ABS(created_at-?) LIMIT 10`,
-			r.PathValue("sid"), at-3*3600, at+3*3600, at) {
-			items = append(items, map[string]any{"snapshotId": m.ID, "targetKey": m.TargetKey, "targetHost": m.TargetHost,
-				"displayName": mtrLabel(m.TargetHost), "createdAt": m.CreatedAt, "endpointAvgMs": m.EndpointAvg,
-				"endpointLossPct": m.EndpointLoss, "destinationReached": m.Reached, "hops": m.Hops})
+		// 每个路由目标给出这一刻之前、之后最近的一份（前后 24 小时内）；和监控目标同一地址的排最前面
+		host := ""
+		if t := s.nq.Target(r.URL.Query().Get("targetId")); t != nil {
+			host = strings.ToLower(t.Host)
 		}
+		items := []map[string]any{}
+		byKey := map[string]map[string]any{}
+		for _, m := range s.snaps(`sid=? AND trigger_type='schedule' AND created_at BETWEEN ? AND ? ORDER BY ABS(created_at-?) LIMIT 200`,
+			r.PathValue("sid"), at-86400, at+86400, at) {
+			it := byKey[m.TargetKey]
+			if it == nil {
+				it = map[string]any{"targetKey": m.TargetKey, "targetHost": m.TargetHost, "displayName": snapName(m),
+					"matched": host != "" && strings.ToLower(m.TargetHost) == host, "before": nil, "after": nil}
+				byKey[m.TargetKey] = it
+				items = append(items, it)
+			}
+			side := "before"
+			if m.CreatedAt > at {
+				side = "after"
+			}
+			if it[side] == nil {
+				it[side] = map[string]any{"snapshotId": m.ID, "targetKey": m.TargetKey, "targetHost": m.TargetHost,
+					"displayName": snapName(m), "carrierTag": lineTag(carrierOf(snapName(m), m.TargetHost), m.Hops), "createdAt": m.CreatedAt, "endpointAvgMs": m.EndpointAvg,
+					"endpointLossPct": m.EndpointLoss, "destinationReached": m.Reached, "hops": m.Hops}
+			}
+		}
+		sort.SliceStable(items, func(i, j int) bool { return items[i]["matched"] == true && items[j]["matched"] != true })
 		okMsg(w, "获取同期路由快照成功", map[string]any{"items": items})
 	})
 }

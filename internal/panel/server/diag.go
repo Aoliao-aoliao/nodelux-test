@@ -31,7 +31,10 @@ func (s *Server) diagRoutes(a func(string, http.HandlerFunc)) {
 		ok(w, map[string]any{"mode": "task", "taskId": t.ID, "expireAt": t.ExpireAt})
 	}
 	a("POST /api/admin/v1/servers/{sid}/tcping/diagnose", func(w http.ResponseWriter, r *http.Request) {
-		var b struct{ Host string; Port, Count, Timeout int }
+		var b struct {
+			Host, AddressFamily  string
+			Port, Count, Timeout int
+		}
 		_ = readJSON(r, &b)
 		b.Host = strings.Trim(strings.TrimSpace(b.Host), "[]")
 		if !validTarget(b.Host) {
@@ -47,8 +50,16 @@ func (s *Server) diagRoutes(a func(string, http.HandlerFunc)) {
 			return
 		}
 		b.Timeout = min(max(b.Timeout, 1), 10)
-		start(w, r, "tcping", map[string]any{"host": b.Host, "port": b.Port, "count": b.Count, "timeout": b.Timeout},
-			b.Count*(b.Timeout+1)+10, map[string]any{"host": b.Host, "port": b.Port})
+		rounds := 1
+		switch b.AddressFamily {
+		case "ipv4", "ipv6":
+		case "dual":
+			rounds = 2
+		default:
+			b.AddressFamily = "auto"
+		}
+		start(w, r, "tcping", map[string]any{"host": b.Host, "port": b.Port, "count": b.Count, "timeout": b.Timeout, "family": b.AddressFamily},
+			rounds*(b.Count*(b.Timeout+1)+10), map[string]any{"host": b.Host, "port": b.Port})
 	})
 	a("POST /api/admin/v1/servers/{sid}/iperf3/diagnose", func(w http.ResponseWriter, r *http.Request) {
 		var b struct {

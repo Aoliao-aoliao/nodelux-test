@@ -217,14 +217,14 @@ func TestRouteChange(t *testing.T) {
 		h    []map[string]any
 		want int
 	}{{x, 0}, {y, 0}, {x, 0}, {y, 0}, {hops("", ""), 0}, {y, 1}, {y, 1}, {x, 1}, {x, 2}} {
-		s.routeChecked("a", "sch:1", "1.2.3.4", "1", c.h)
+		s.routeChecked("a", "sch:1", mtrTaskParams{Host: "1.2.3.4", ScheduleID: "1"}, c.h, nil, 0)
 		if n := events(); n != c.want {
 			t.Fatalf("第 %d 次检测后 %d 条通知，应该是 %d", i+1, n, c.want)
 		}
 	}
-	s.routeChecked("a", "sch:2", "5.6.7.8", "2", x)
-	s.routeChecked("a", "sch:2", "5.6.7.8", "2", y)
-	s.routeChecked("a", "sch:2", "5.6.7.8", "2", y)
+	s.routeChecked("a", "sch:2", mtrTaskParams{Host: "5.6.7.8", ScheduleID: "2"}, x, nil, 0)
+	s.routeChecked("a", "sch:2", mtrTaskParams{Host: "5.6.7.8", ScheduleID: "2"}, y, nil, 0)
+	s.routeChecked("a", "sch:2", mtrTaskParams{Host: "5.6.7.8", ScheduleID: "2"}, y, nil, 0)
 	if events() != 2 {
 		t.Error("别的目标不该触发这条规则")
 	}

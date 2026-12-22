@@ -70,6 +70,11 @@ const CHANNEL_LABELS = {
 };
 const SKIP_REASONS = {
   NO_RECIPIENTS: "无收件人",
+  MUTED: "节点通知已静默",
+  DND: "免打扰时段，结束后补发",
+  NOT_NOTIFIED: "告警时处于静默，恢复不再通知",
+  GROUP_SKIPPED: "安全通知只发私聊，不发到群和频道",
+  PANEL_RESTARTED: "面板重启，没有发完",
   DEDUP: "重复通知，已合并",
   QUIET_HOURS: "处于静默时段",
   MAINTENANCE: "处于维护时段",
@@ -143,7 +148,7 @@ const BUILTIN_RULES = {
     name: "登录与安全",
     group: "安全",
     icon: "shield-lock",
-    description: "登录、MCP 授权、2FA 变更与数据库下载；Telegram 只发私聊",
+    description: "登录、MCP 授权、2FA 与通行密钥变更、敏感数据导出；Telegram 只发私聊",
     events: toEventList([
       ["loginSuccess", "登录成功"],
       ["loginFailure", "登录失败"],
@@ -153,7 +158,7 @@ const BUILTIN_RULES = {
       ["mcpCredentialReplayed", "凭证重复使用"],
       ["mcpTokenNewNetwork", "令牌新网段"],
       ["twoFactorChange", "2FA 设置变更"],
-      ["sensitiveExport", "数据库被下载"],
+      ["sensitiveExport", "下载数据库、查看 SSH 密码"],
     ]),
     params: {
       loginFailureDebounceWindow: 300000,
@@ -177,6 +182,16 @@ const BUILTIN_RULES = {
       warningThresholdMb: 500,
       growthWarningMbPerDay: 50,
     },
+    scope: true,
+  },
+  "route-policy": {
+    key: "route-policy",
+    name: "线路变更",
+    group: "探测",
+    icon: "route",
+    description: "路由监控方案打开「线路变更时通知」后，连续两次测到同一条新线路时通知",
+    events: toEventList([["routeChange", "线路变更"]]),
+    params: {},
     scope: true,
   },
   "inbound-webhook": {
@@ -411,6 +426,7 @@ const RULE_TYPES = [
     apiType: "traffic-threshold",
     metric: "traffic.ratio",
     defaultThresholds: [80],
+    noiseFields: [],
     quietHours: true,
     advanced: true,
     defaultName: "流量阈值告警",
@@ -448,11 +464,7 @@ const RULE_TYPES = [
     description: "路由或运营商变化",
     icon: "git-branch",
     apiType: "mtr-route-change",
-    noiseDefaults: {
-      hits: 1,
-      cooldown: 0,
-      dedup: 300,
-    },
+    noiseFields: ["cooldown"],
     defaultName: "MTR 路由变化告警",
   }),
   ruleType({
@@ -868,7 +880,7 @@ function ruleConditionText(e) {
     const g = thresholdText(o, "%");
     return {
       primary: g ? `流量使用率 ≥ ${g}` : "流量阈值未配置",
-      secondary: [...c, p].filter(Boolean).join(" · "),
+      secondary: p,
     };
   }
   if (s === "stats-cpu" || s === "stats-mem" || s === "stats-disk") {
@@ -1629,7 +1641,6 @@ function newRuleDraft(e) {
     failureMinutes: "5",
     target: "",
     latency: "200",
-    duration: 300,
     failures: "",
     host: "",
     schedule: "",
@@ -1843,7 +1854,6 @@ function ruleToDraft(e) {
   } else if (n === "monitor-tcping") {
     m.target = uniqueStrings(s.targetIds).join(",");
     m.latency = Array.isArray(i.thresholds) && i.thresholds.length ? String(i.thresholds[0]) : "200";
-    m.duration = Number(s.durationSec) || 300;
     const h = i.failureRateThresholdPct ?? i.timeoutThreshold;
     m.failures = h == null ? "" : String(h);
   } else if (n === "mtr-route-change") {
@@ -1887,8 +1897,9 @@ function ruleToDraft(e) {
     m.notifyPeriodReset = i.notifyPeriodReset !== false;
   }
   if (SUSTAIN_TYPES.has(n)) {
-    m.sustain =
-      a.sustainSec === undefined ? "0" : String(Math.round((Number(a.sustainSec) / 60) * 100) / 100);
+    // TCPing 的旧规则把持续时长存在 signal 里
+    const sustainSec = a.sustainSec ?? (n === "monitor-tcping" ? s.durationSec : 0) ?? 0;
+    m.sustain = String(Math.round((Number(sustainSec) / 60) * 100) / 100);
     if (THRESHOLD_TYPES.has(n)) {
       m.recoveryBelow =
         i.recoveryBelow === null || i.recoveryBelow === undefined ? "" : String(i.recoveryBelow);
@@ -2278,7 +2289,7 @@ function draftToPayload(e, n, s = false) {
   } else if (e_uiType === "monitor-tcping") {
     signal.metric = "avg_time";
     signal.targetIds = uniqueStrings(e.target.split(","));
-    signal.durationSec = Number(e.duration);
+    signal.durationSec = Math.round(Number(e.sustain || 0) * 60);
     condition.thresholds = [Number(e.latency)];
     const g = !!(i && n?.condition_json && "timeoutThreshold" in n.condition_json);
     if (e.failures.trim()) {
@@ -2521,14 +2532,6 @@ function MessagePreview({ catalog, slot, draft, sample }) {
   const m = !!(o || c || u);
   const b = catalog.variables || {};
   const p = o ?? slot.icon ?? "";
-  if (draft.uiType === "stats-disk" && draft.diskScope !== "system" && !m) {
-    const k = slot.slot === "recovered";
-    return {
-      headline: `${p ? `${p} ` : ""}2 块盘${k ? "已恢复" : "超线"} · hk-01`,
-      body: `/ ${k ? "72" : "93.5"}%
-/data ${k ? "76" : "95"}%`,
-    };
-  }
   const g = sample === "batch" && slot.batch ? slot.batch : null;
   const r = m ? null : g ? g.defaultCopy : slot.defaultCopy;
   const h = {
@@ -2685,11 +2688,7 @@ function draftSummary(e, metadata, s = []) {
     const A =
       e.recoveryBelow.trim() !== ""
         ? Number(e.recoveryBelow)
-        : Number.isFinite(_)
-          ? e.uiType === "stats-connections-total"
-            ? Math.floor(_ * 0.9)
-            : Math.max(0, _ - 10)
-          : NaN;
+        : autoRecoverLine(e.uiType, _);
     main = S.length
       ? `${r}达到 ${S.map((k) => `${k}${h}`).join(" / ")}${C ? ` 并持续 ${C}` : ""}时通知${C && Number.isFinite(A) ? `；回落到 ${A}${h} 以下恢复` : ""}`
       : "填写告警阈值";
@@ -2819,7 +2818,7 @@ function channelAvailability(e) {
   const i = Array.isArray(e.webhooks) ? e.webhooks : [];
   return {
     telegram: !!(n.enabled && (n.hasToken || n.token) && Array.isArray(n.chatIds) && n.chatIds.length > 0),
-    email: !!(s.enabled && s.from_address && Array.isArray(s.default_to) && s.default_to.length > 0),
+    email: !!(s.enabled && s.host && s.from_address && Array.isArray(s.default_to) && s.default_to.length > 0),
     webhook: i.some((l) => !!l.enabled),
   };
 }
@@ -3693,6 +3692,16 @@ function webhookToDraft(data) {
       : {}),
   };
 }
+// 没填恢复线时的默认值，和后端 recoverLine 的算法一致
+function autoRecoverLine(uiType, line) {
+  if (!Number.isFinite(line)) {
+    return NaN;
+  }
+  if (uiType === "stats-connections-total") {
+    return Math.floor(line * 0.9);
+  }
+  return line > 20 ? line - 10 : line / 2;
+}
 function buildWebhookUrl(e, n = false) {
   const urlStructure = WEBHOOK_PRESETS[e.presetKey].urlStructure;
   if (urlStructure.type === "custom" || urlStructure.type === "full") {
@@ -4081,12 +4090,20 @@ const WEBHOOK_ADVANCED_FIELDS = [
       max: 120000,
     },
   ],
+  [
+    {
+      key: "retryCount",
+      label: "失败重试次数",
+      kind: "number",
+      min: 1,
+      max: 10,
+    },
+  ],
 ];
 const isEmail = (e) => /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(e);
 const splitList = (e) =>
   String(e || "")
-    .split(",")
-    .map((n) => n.trim())
+    .split(/[,，;；、\s]+/)
     .filter(Boolean);
 const isSlotLoaded = (e, n) => {
   if (e.loaded) {
@@ -4462,7 +4479,7 @@ function ChannelsPanel({
       </div>
       {incidents?.truncated ? (
         <Banner tone="info" className="mt-3">
-          当前时段记录超过 3000 条，仅统计最近 3000 条
+          当前时段记录超过 2000 条，列表只显示最近 2000 条
         </Banner>
       ) : null}
     </Card>
@@ -4515,6 +4532,10 @@ function PolicyDrawer({ open, overview, sourceSite, onClose, onSaved, onSlotLoad
     const _ = /^([01]\d|2[0-3]):[0-5]\d$/;
     if (draft.dndEnabled && (!_.test(draft.dndStart) || !_.test(draft.dndEnd))) {
       n_2("免打扰时间格式需为 HH:MM", "warning");
+      return;
+    }
+    if (draft.dndEnabled && draft.dndStart === draft.dndEnd) {
+      n_2("免打扰的开始和结束时间不能相同", "warning");
       return;
     }
     const A = await p.run(
@@ -5458,7 +5479,7 @@ function WebhookDrawer({ open, overview, onClose, onSaved, onSlotLoaded, onDirty
               />
             </FormField>
             <details className="notif-details">
-              <summary className="notif-details-summary">高级配置（HTTP 方法、请求头、消息体模板）</summary>
+              <summary className="notif-details-summary">高级配置（HTTP 方法、重试次数、请求头、消息体模板）</summary>
               <div className="notif-details-body">
                 <FormFields
                   idPrefix="notif-wh"
@@ -5466,6 +5487,7 @@ function WebhookDrawer({ open, overview, onClose, onSaved, onSlotLoaded, onDirty
                   values={{
                     method: draft.method,
                     timeout: draft.timeout,
+                    retryCount: draft.retryCount || 2,
                   }}
                   errors={A}
                   onChange={(T, Q) =>
@@ -5474,9 +5496,13 @@ function WebhookDrawer({ open, overview, onClose, onSaved, onSlotLoaded, onDirty
                         ? {
                             method: Q === "PUT" ? "PUT" : "POST",
                           }
-                        : {
-                            timeout: String(Q),
-                          },
+                        : T === "retryCount"
+                          ? {
+                              retryCount: Number(Q) || 0,
+                            }
+                          : {
+                              timeout: String(Q),
+                            },
                     )
                   }
                 />
@@ -6629,6 +6655,9 @@ function EventsTab({
                                 </span>
                               </div>
                               {x ? <div className="notif-text-danger">{x}</div> : null}
+                              {y.length === 0 && Number(B.attempt_count) > 1 ? (
+                                <div className="notif-muted-text">{`共发送 ${B.attempt_count} 次`}</div>
+                              ) : null}
                               {(B.status === "failed" || Number(B.attempt_count) > 1) && y.length > 0 ? (
                                 <div className="notif-attempt-list">
                                   {y.map((K) => (
@@ -6831,6 +6860,7 @@ const INBOUND_KINDS = {
   recovered: "恢复",
 };
 const INBOUND_SKIP_REASONS = {
+  ...SKIP_REASONS,
   incident_open: "同一 key 告警仍在进行，已合并",
   no_open_incident: "无对应告警，恢复未发送",
   resolved_before_delivery: "告警发出前已恢复",
@@ -9791,11 +9821,7 @@ function RuleDrawer({
                   const v = THRESHOLD_TYPES.has(r.uiType) && d > 0;
                   const E = r.thresholds.map(Number).filter((z) => Number.isFinite(z) && z > 0);
                   const j = E.length ? Math.min(...E) : NaN;
-                  const V = Number.isFinite(j)
-                    ? r.uiType === "stats-connections-total"
-                      ? Math.floor(j * 0.9)
-                      : Math.max(0, j - 10)
-                    : "";
+                  const V = Number.isFinite(j) ? autoRecoverLine(r.uiType, j) : "";
                   return (
                     <div className="admin-form-stack">
                       <div className="admin-form-grid">
@@ -10315,7 +10341,11 @@ function RuleDrawer({
                   {N.noiseFields.includes("hits") || N.noiseFields.includes("dedup") ? (
                     <div className="admin-form-grid">
                       {N.noiseFields.includes("hits") ? (
-                        <FormField label="连续命中（次）" htmlFor="notif-hits">
+                        <FormField
+                          label="连续命中（次）"
+                          htmlFor="notif-hits"
+                          hint="连续几次检查都超标才通知"
+                        >
                           <NumberInput
                             id="notif-hits"
                             min={1}
@@ -10330,7 +10360,11 @@ function RuleDrawer({
                         </FormField>
                       ) : null}
                       {N.noiseFields.includes("dedup") ? (
-                        <FormField label="去重（秒）" htmlFor="notif-dedup">
+                        <FormField
+                          label="去重（秒）"
+                          htmlFor="notif-dedup"
+                          hint="这段时间内同样的告警只发一次"
+                        >
                           <NumberInput
                             id="notif-dedup"
                             min={0}

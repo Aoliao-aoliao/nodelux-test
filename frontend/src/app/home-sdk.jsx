@@ -43,7 +43,7 @@ import {
   usagePercent,
   nonNegative,
 } from "./node-numbers";
-import { daysUntilExpiry } from "./format";
+import { calendarDaysLeft, daysUntilExpiry } from "./format";
 import { BusinessTime } from "./business-time";
 import { summarizePremium } from "./purchase-premium";
 import { HIDDEN_PAUSE_MS, createStatsSocket } from "./stats-socket";
@@ -2944,7 +2944,7 @@ function convertTotals(e, t, r) {
       }
     }
     if (g > 0) {
-      const c = Math.ceil((g - r) / 86400);
+      const c = calendarDaysLeft(g, r);
       if (c < 0) {
         stats.expired++;
       } else if (c <= 3) {

@@ -6,13 +6,18 @@ function daysUntilExpiry(t, e, n) {
   if (!t || t <= 0) {
     return 999;
   }
-  const i = Math.ceil((t - n) / 86400);
+  const i = calendarDaysLeft(t, n);
   if (i < 0) {
     return -1;
   }
   return i;
 }
 export { daysUntilExpiry };
+// 按北京时间的日历日算还剩几天：今天到期是 0，和后台一致
+function calendarDaysLeft(t, n) {
+  return Math.floor((t + 28800) / 86400) - Math.floor((n + 28800) / 86400);
+}
+export { calendarDaysLeft };
 function expiryState(t, e, n) {
   const daysLeft = daysUntilExpiry(t, e, n);
   if (t === undefined && e == null) {
@@ -39,9 +44,6 @@ function expiryState(t, e, n) {
   };
 }
 export { expiryState };
-function daysBetween(t, e) {
-  return Math.ceil((t - e) / 86400);
-}
 function offlineDuration(t, e, n) {
   if (e || !t) {
     return null;
@@ -268,7 +270,7 @@ function expiryLabel(t) {
   if (!t) {
     return "永久";
   }
-  const e = daysBetween(t, Math.floor(Date.now() / 1000));
+  const e = calendarDaysLeft(t, Math.floor(Date.now() / 1000));
   if (e < 0) {
     return "已过期";
   }

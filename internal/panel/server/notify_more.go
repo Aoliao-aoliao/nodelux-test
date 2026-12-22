@@ -1,6 +1,8 @@
 package server
 
 import (
+	"encoding/json"
+	"cmp"
 	"fmt"
 	"math"
 	"slices"
@@ -143,10 +145,13 @@ func (s *Server) escalateDue(r map[string]any, key string, now time.Time) ([]str
 	if len(levels) == 0 {
 		levels = []any{map[string]any{"channels": s.policy().DefaultChannels}}
 	}
-	n := s.nt()
+	n, id := s.nt(), fmt.Sprint(r["id"])+"|"+key
+	if !n.firing(id) || s.quietFor(r, key, now) {
+		return nil, false
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	st := n.state[fmt.Sprint(r["id"])+"|"+key]
+	st := n.state[id]
 	if st == nil || !st.Firing || st.EscIdx >= len(levels) {
 		return nil, false
 	}
@@ -160,6 +165,8 @@ func (s *Server) escalateDue(r map[string]any, key string, now time.Time) ([]str
 	}
 	chans := strs(mm(levels[st.EscIdx])["channels"])
 	st.EscIdx++
+	st.EscTo = mergeStrs(st.EscTo, chans)
+	n.dirty = true
 	return chans, true
 }
 
@@ -183,6 +190,7 @@ func asPath(hops []map[string]any) []string {
 type routeMark struct {
 	Path string `json:"path"`           // 已确认的路由
 	Next string `json:"next,omitempty"` // 上一次看到的不同路由，再看到一次才算变化
+	Line string `json:"line,omitempty"` // 已确认路由的线路标签
 }
 
 // routeRuleFor 这条规则管不管这个路由检测。
@@ -196,57 +204,99 @@ func routeRuleFor(r map[string]any, v *storeServer, host, scheduleID string) boo
 	return want == "" || want == scheduleID
 }
 
+// policyAlertsOn 这个计划来自路由监控方案，并且方案打开了「线路变更时通知」。
+func (s *Server) policyAlertsOn(sid, scheduleID string) bool {
+	for _, sc := range s.mtrSchedules(sid) {
+		if sc.ID != scheduleID || sc.PolicyID == "" {
+			continue
+		}
+		for _, p := range s.mtrPolicies() {
+			if p.ID == sc.PolicyID {
+				return p.AlertOnChange
+			}
+		}
+	}
+	return false
+}
+
 // routeChecked 每次路由检测完成后判断：连续两次都是同一条新路由才通知，避免偶尔丢一跳误报。
-func (s *Server) routeChecked(sid, key, host, scheduleID string, hops []map[string]any) {
+func (s *Server) routeChecked(sid, key string, p mtrTaskParams, hops []map[string]any, avg *float64, loss float64) {
+	host, scheduleID := p.Host, p.ScheduleID
 	path := strings.Join(asPath(hops), " → ")
 	if path == "" { // 没查到运营商信息，不判断
 		return
 	}
+	s.nt().routeMu.Lock()
 	marks := map[string]routeMark{}
 	_, _ = s.store.GetSetting("notify.route_marks", &marks)
 	k := sid + "|" + key
 	mk, has := marks[k]
-	old := mk.Path
+	old, oldLine := mk.Path, ""
+	line := lineTag(carrierOf(cmp.Or(p.Label, mtrLabel(host)), host), hops)
 	changed := false
 	switch {
 	case !has:
-		mk = routeMark{Path: path}
+		mk = routeMark{Path: path, Line: line}
 	case path == mk.Path:
-		mk.Next = ""
+		mk.Next, mk.Line = "", line
 	case path == mk.Next:
-		mk, changed = routeMark{Path: path}, true
+		oldLine = mk.Line
+		mk, changed = routeMark{Path: path, Line: line}, true
 	default:
 		mk.Next = path
 	}
-	if marks[k] == mk {
-		return
-	}
-	marks[k] = mk
-	if len(marks) > 5000 {
-		clear(marks)
+	if marks[k] != mk {
 		marks[k] = mk
+		if len(marks) > 5000 {
+			clear(marks)
+			marks[k] = mk
+		}
+		_ = s.store.SetSetting("notify.route_marks", marks)
 	}
-	_ = s.store.SetSetting("notify.route_marks", marks)
+	s.nt().routeMu.Unlock()
 	if !changed {
+		if path == mk.Path { // 和已确认的路由一样：最近一条变更记录的次数加一
+			_, _ = s.store.DB.Exec(`UPDATE mtr_changes SET samples=samples+1 WHERE id=(SELECT id FROM mtr_changes WHERE sid=? AND target_key=? ORDER BY started_at DESC LIMIT 1)`, sid, key)
+		}
 		return
+	}
+	hb, _ := json.Marshal(hops)
+	var avgAny any
+	if avg != nil {
+		avgAny = *avg
+	}
+	if _, err := s.store.DB.Exec(`INSERT INTO mtr_changes(id,sid,target_key,started_at,from_line,to_line,samples,avg,loss,hops) VALUES(?,?,?,?,?,?,2,?,?,?)`,
+		randHex(10), sid, key, time.Now().Unix(), cmp.Or(oldLine, "unknown"), line, avgAny, loss, string(hb)); err != nil {
+		s.log.Warn("保存路由变更记录失败", "err", err)
 	}
 	v, err := s.store.Server(sid)
 	if err != nil || v.Status == 0 {
 		return
 	}
 	now := time.Now()
+	var rules []map[string]any
 	for _, r := range s.rulesCached() {
-		if !routeRuleFor(r, v, host, scheduleID) {
-			continue
+		if routeRuleFor(r, v, host, scheduleID) {
+			rules = append(rules, r)
 		}
-		if cd := int64(fnum(mm(r["suppression_json"])["cooldownSec"], 0)); cd > 0 {
+	}
+	if len(rules) == 0 && s.policyAlertsOn(sid, scheduleID) { // 没有单独的规则，方案又打开了「线路变更时通知」
+		for _, r := range s.rulesCached() {
+			if r["type"] == "builtin" && mm(r["signal_json"])["builtin"] == "route-policy" && ruleEnabled(r) && inScope(mm(r["scope_json"]), v) {
+				rules = append(rules, r)
+			}
+		}
+	}
+	for _, r := range rules {
+		sup := mm(r["suppression_json"])
+		if cd := int64(max(fnum(sup["cooldownSec"], 0), fnum(sup["dedupSec"], 0))); cd > 0 {
 			n := s.nt()
 			id := fmt.Sprint(r["id"]) + "|route:" + k
 			n.mu.Lock()
 			st := n.state[id]
 			hot := st != nil && now.Unix()-st.LastSent < cd
 			if !hot {
-				n.state[id] = &alertState{LastSent: now.Unix()}
+				n.state[id], n.dirty = &alertState{LastSent: now.Unix()}, true
 			}
 			n.mu.Unlock()
 			if hot {

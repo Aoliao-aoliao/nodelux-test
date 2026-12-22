@@ -196,10 +196,10 @@ func (s *Server) agentSession(ctx context.Context, c *websocket.Conn, v *store.S
 	s.log.Info("agent online", "sid", sid, "ip", ip, "mode", mode)
 	defer func() {
 		s.hub.AgentDisconnected(sid, ac)
-		if s.agent(sid) == ac {
+		if s.agent(sid) == ac { // 已经被新连接顶替时，新连接的数据不能动
 			s.setAgent(sid, nil)
+			s.metrics.Disconnect(sid)
 		}
-		s.metrics.Disconnect(sid)
 		_ = s.store.TouchServer(sid, time.Now().Unix())
 		s.clearEffMode(sid, ac)
 		ac.Kick("bye")
@@ -214,6 +214,7 @@ func (s *Server) agentSession(ctx context.Context, c *websocket.Conn, v *store.S
 	}
 
 	lastTouch := time.Time{}
+	oldNoV6 := false
 	for {
 		rctx, cancel := context.WithTimeout(ctx, 90*time.Second) // 90 秒没有任何消息就断开
 		_, msg, err := c.Read(rctx)
@@ -230,6 +231,7 @@ func (s *Server) agentSession(ctx context.Context, c *websocket.Conn, v *store.S
 			var h protocol.Hello
 			if json.Unmarshal(env.D, &h) == nil {
 				ac.hostname.Store(h.Hostname)
+				oldNoV6 = !verGE(h.Version, "0.3.7") && h.IPv6 == ""
 				hi, _ := json.Marshal(map[string]any{"platform": h.Platform, "platformVersion": h.PlatformVersion, "hostname": h.Hostname,
 					"os": h.OS, "arch": h.Arch, "features": h.Features, "kernel": h.Kernel, "virtualization": h.Virtualization, "cpuModel": h.CPUModel, "cpuCores": h.CPUCores})
 				_ = s.store.SetAgentInfo(sid, h.Version, hi, h.IPv4, h.IPv6)
@@ -258,7 +260,8 @@ func (s *Server) agentSession(ctx context.Context, c *websocket.Conn, v *store.S
 		case "probe":
 			var rep protocol.ProbeReport
 			if json.Unmarshal(env.D, &rep) == nil {
-				s.nq.Ingest(sid, rep)
+				rep.Shift(clockSkew(env.TS, time.Now()))
+				s.nq.Ingest(sid, rep, oldNoV6)
 			}
 		case "probe_run_result":
 			s.probeRunResult(env.D)
@@ -274,6 +277,17 @@ func (s *Server) agentSession(ctx context.Context, c *websocket.Conn, v *store.S
 			s.agentExecState(sid, env.D)
 		}
 	}
+}
+
+// clockSkew 探针那台机器的时钟和面板差多少秒。相差 5 秒以内当作网络延迟，不调整。
+func clockSkew(sentMs int64, now time.Time) int64 {
+	if sentMs <= 0 {
+		return 0
+	}
+	if d := (now.UnixMilli() - sentMs) / 1000; d > 5 || d < -5 {
+		return d
+	}
+	return 0
 }
 
 // ---------- 安装脚本与探针下载 ----------

@@ -86,7 +86,7 @@ func (d *docsServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// /xxx.html → /xxx（VitePress 干净地址）
 	if strings.HasSuffix(p, ".html") {
-		t := strings.TrimSuffix(p, ".html")
+		t := path.Clean("/" + strings.ReplaceAll(strings.TrimSuffix(p, ".html"), "\\", "/")) // "//别的网站/x.html" 不能跳出去
 		if t == "/index" {
 			t = "/"
 		}

@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -123,8 +124,44 @@ func network(base, family string) string {
 	return base
 }
 
+// hasIPv6 本机有没有能出网的 IPv6：只问系统有没有路由，不发数据包，一分钟查一次。
+func hasIPv6() bool {
+	v6mu.Lock()
+	defer v6mu.Unlock()
+	if time.Since(v6at) > time.Minute {
+		c, err := net.Dial("udp6", "[2606:4700:4700::1111]:53")
+		if err == nil {
+			_ = c.Close()
+		}
+		v6ok, v6at = err == nil, time.Now()
+	}
+	return v6ok
+}
+
+var (
+	v6mu sync.Mutex
+	v6at time.Time
+	v6ok bool
+)
+
+// unresolved 没拿到可用地址时的结果。本机没有 IPv6 不算丢包：Sent 为 0，面板显示「不适用」。
+func unresolved(id string, count int, kind, msg string) protocol.ProbeResult {
+	if kind == "no_ipv6" {
+		count = 0
+	}
+	return protocol.ProbeResult{ID: id, At: time.Now().Unix(), Sent: count, FailureKind: kind, Error: msg}
+}
+
 // resolve 先解析一次地址，后面几次探测都连同一个 IP（排除 DNS 耗时）。
 func resolve(ctx context.Context, host, family string) (net.IP, string, string) {
+	ip, kind, msg := lookup(ctx, host, family)
+	if ip != nil && ip.To4() == nil && !hasIPv6() {
+		return nil, "no_ipv6", "本机没有 IPv6"
+	}
+	return ip, kind, msg
+}
+
+func lookup(ctx context.Context, host, family string) (net.IP, string, string) {
 	host = strings.Trim(host, "[]")
 	if ip := net.ParseIP(host); ip != nil {
 		if family == "ipv4" && ip.To4() == nil || family == "ipv6" && ip.To4() != nil {
@@ -200,7 +237,7 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 func tcping(ctx context.Context, t protocol.ProbeTask, count int, timeout, gap time.Duration) protocol.ProbeResult {
 	ip, kind, msg := resolve(ctx, t.Host, t.Family)
 	if ip == nil {
-		return protocol.ProbeResult{ID: t.ID, At: time.Now().Unix(), Sent: count, FailureKind: kind, Error: msg}
+		return unresolved(t.ID, count, kind, msg)
 	}
 	addr := net.JoinHostPort(ip.String(), itoa(t.Port))
 	var rtts []float64
@@ -230,13 +267,13 @@ func tcping(ctx context.Context, t protocol.ProbeTask, count int, timeout, gap t
 func icmpPing(ctx context.Context, t protocol.ProbeTask, count int, timeout, gap time.Duration) protocol.ProbeResult {
 	ip, kind, msg := resolve(ctx, t.Host, t.Family)
 	if ip == nil {
-		return protocol.ProbeResult{ID: t.ID, At: time.Now().Unix(), Sent: count, FailureKind: kind, Error: msg}
+		return unresolved(t.ID, count, kind, msg)
 	}
 	pg := probing.New(ip.String())
 	pg.Count = count
 	pg.Interval = max(gap, 100*time.Millisecond)
 	pg.Timeout = time.Duration(count)*pg.Interval + timeout
-	pg.SetPrivileged(os.Geteuid() == 0) // root 用原始套接字，否则用无特权 UDP ping
+	pg.SetPrivileged(os.Geteuid() == 0 || runtime.GOOS == "windows") // root 用原始套接字，否则用无特权 UDP ping；Windows 只支持前一种，且不需要管理员
 	var rtts []float64
 	pg.OnRecv = func(p *probing.Packet) { rtts = append(rtts, float64(p.Rtt.Microseconds())/1000) }
 	if err := pg.RunWithContext(ctx); err != nil {
@@ -256,6 +293,9 @@ func httpProbe(ctx context.Context, t protocol.ProbeTask) protocol.ProbeResult {
 	if h == nil || h.URL == "" {
 		r.FailureKind, r.Error = "config", "缺少网址"
 		return r
+	}
+	if t.Family == "ipv6" && !hasIPv6() {
+		return unresolved(t.ID, 0, "no_ipv6", "本机没有 IPv6")
 	}
 	timeout := time.Duration(max(h.TimeoutSec, 1)) * time.Second
 	var addr string
@@ -298,6 +338,10 @@ func httpProbe(ctx context.Context, t protocol.ProbeTask) protocol.ProbeResult {
 		}
 	}
 	for k, v := range h.Headers {
+		if strings.EqualFold(k, "host") { // Host 不走普通请求头
+			req.Host = v
+			continue
+		}
 		req.Header.Set(k, v)
 	}
 	st := time.Now()
