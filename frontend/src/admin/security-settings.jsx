@@ -3705,7 +3705,7 @@ function McpDrawer({ open, onClose, requestReauth, onUpdated }) {
                       <div>
                         <div className="admin-setting-row-title">交给 AI 接入</div>
                         <div className="admin-setting-row-desc">
-                          复制这句话发给外部 Agent，它会安装 Nodelux Skill 并引导完成浏览器授权
+                          复制这句话发给外部 Agent，它会接入面板，并引导你完成浏览器授权
                         </div>
                       </div>
                       <CopyButton

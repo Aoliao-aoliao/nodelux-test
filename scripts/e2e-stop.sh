@@ -41,6 +41,8 @@ def call(tool, args):
     except ValueError: return {"_text": t, "isError": v["result"].get("isError")}
     return r["results"][0] if isinstance(r, dict) and r.get("results") else r
 def ps(c, mark): return subprocess.run(["docker", "exec", "nlxs-" + c, "sh", "-c", "cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\\0' ' ' | grep -o '[s]leep %s'" % mark], capture_output=True, text=True).stdout.count("sleep")
+# dropbear 不给命令单独的进程组，面板确认不了时要如实说"没能确认"；其余系统停下了就要明说
+def says(t, left, c): return ("已停止运行" in t and left == 0) or ("没能确认" in t and (left > 0 or c == "openwrt"))
 key = open(D + "/id").read()
 print("== 0 等容器里的 SSH 就绪", flush=True)
 def ready(port):
@@ -65,7 +67,7 @@ for c, port, user, name in N:
     check("退出码如实返回", v.get("exitCode") == 5, t); check("输出里没有多出别的内容", "NLX_" not in t, t)
     mark += 1; t0 = time.time(); v = call("run_command", {"sid": sid, "command": f"echo begin; sh -c 'sleep {mark}; echo no'; echo never", "timeoutMs": 4000}); t = json.dumps(v, ensure_ascii=False)
     left = ps(c, mark); check("超时：进程真的停了", left == 0, f"还剩 {left} 个 {t}")
-    check("超时：提示和实际一致", "超时" in t and (("已停止运行" in t) == (left == 0)), t); check("超时：留着已有的输出，30 秒内返回", "begin" in t and "never" not in t and time.time() - t0 < 30, t)
+    check("超时：没停下就不能说已停止", "超时" in t and says(t, left, c), t); check("超时：留着已有的输出，30 秒内返回", "begin" in t and "never" not in t and time.time() - t0 < 30, t)
     mark += 1; v = call("run_command", {"sid": sid, "command": f"echo begin; sleep {mark}; echo never"}); t = json.dumps(v, ensure_ascii=False); j = re.search(r"cmd_[0-9a-f]{16}", t)
     if check("长命令转到后台，进程在跑", bool(j) and ps(c, mark) > 0, t) or not j: continue
     call("cancel_command", {"jobId": j.group(0)}); w = {}
@@ -73,7 +75,7 @@ for c, port, user, name in N:
         w = call("command_output", {"jobId": j.group(0)})
         if w.get("status") != "running": break
         time.sleep(1)
-    t = json.dumps(w, ensure_ascii=False); left = ps(c, mark); check("取消：进程真的停了", left == 0, f"还剩 {left} 个 {t}"); check("取消：状态和提示正确", w.get("status") == "cancelled" and (("已停止运行" in t) == (left == 0)), t)
+    t = json.dumps(w, ensure_ascii=False); left = ps(c, mark); check("取消：进程真的停了", left == 0, f"还剩 {left} 个 {t}"); check("取消：状态正确，没停下就不能说已停止", w.get("status") == "cancelled" and says(t, left, c), t)
     if user == "root" and c in ("alpine", "openwrt"):
         r = req("POST", f"/admin/servers/{sid}/probe-install-ssh", {}); t = json.dumps(r, ensure_ascii=False); check("一键安装：没有 bash 时说清楚怎么办", "没有 bash" in t and "bash" in t, t)
     mark += 1; v = call("run_command", {"sid": sid, "command": f"sleep {mark} & echo bg-ok"}); check("留了后台进程照样算成功", v.get("exitCode") == 0 and "bg-ok" in str(v.get("output")), v)

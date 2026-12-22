@@ -282,6 +282,10 @@ func dsaPrintStatus(asJSON bool) int {
 		return 0
 	}
 	if !st.Configured {
+		if _, err := os.ReadFile(cfgFile); os.IsPermission(err) {
+			fmt.Println("没有权限读取探针的配置，请加 sudo：sudo nlxa status")
+			return 1
+		}
 		fmt.Println("这台机器还没注册到面板（找不到 " + cfgFile + "）")
 		return 1
 	}

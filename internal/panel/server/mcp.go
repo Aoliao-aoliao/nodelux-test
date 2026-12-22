@@ -133,7 +133,7 @@ func (s *Server) mcpView(r *http.Request) map[string]any {
 		"toolGroups": s.mcpGroupRows(c),
 		"endpoint": ep,
 		"bootstrap": map[string]any{"userPrompt": "请把 " + ep + " 作为 Streamable HTTP 类型的 MCP 服务器接入当前客户端，" +
-			"按提示在浏览器登录面板后台并点「允许连接」（客户端不能拉起浏览器时，改用请求头 Authorization: Bearer <我给你的 MCP Token>）。" +
+			"按提示在浏览器登录面板后台并点「允许」（客户端不能拉起浏览器时，改用请求头 Authorization: Bearer <我给你的 MCP Token>）。" +
 			"接好后调用 status 工具，真实返回面板数据后再告诉我接入完成。"},
 		"tokens": tokens, "oauthGrants": s.oauthGrantsView(c),
 	}

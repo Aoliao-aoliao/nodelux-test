@@ -760,7 +760,7 @@ function execDisabledNote(t, agentSid) {
   const s = a.find((o) => String(o.sid || "") === String(agentSid || ""));
   const off = (s ? [s] : a).filter((o) => o.openGuide?.command); // 关着开关的；离线、版本旧等原因写在节点名后面
   const how = off.length
-    ? `到节点上运行 ${off[0].openGuide.command} 打开${off.some((o) => o.openGuide.canUseSsh) ? "；存了 SSH 的节点也可以在服务器编辑页「高级」里打开" : ""}`
+    ? `到节点上运行 ${off[0].openGuide.command} 打开${off.some((o) => o.openGuide.canUseSsh) ? "；存了 SSH 的节点也可以在服务器编辑页「高级与通知」里打开" : ""}`
     : "";
   if (s) {
     return `所选节点现在不能运行脚本（${s.reason || "未允许运行脚本"}），到点不会执行。${how}`;

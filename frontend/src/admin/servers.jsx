@@ -14563,7 +14563,7 @@ ${tt.message}`
                             决定安装与接入方式
                           </span>
                         }
-                        hint="Windows 走当前用户安装和 PowerShell 命令；Linux / macOS 支持终端命令或 SSH 代装"
+                        hint="Windows 走当前用户安装和 PowerShell 命令；Linux 支持终端命令或 SSH 代装；macOS 用终端命令"
                       >
                         <SegmentedControl
                           role="group"

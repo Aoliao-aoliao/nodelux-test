@@ -1589,7 +1589,7 @@ function EnrollWorkbench({
               id={O.allowExec}
               checked={ge}
               label="允许面板在这台机器上运行脚本"
-              description="本面板的节点脚本经 SSH 执行，这个选项不影响安装；可在服务器编辑页单独开关"
+              description="打开后，面板可以在这台机器上运行定时脚本和命令；以后也能在服务器编辑页开关"
               onChange={Vr}
             />
             {showSpecialNetwork && variant !== "drawer" ? (

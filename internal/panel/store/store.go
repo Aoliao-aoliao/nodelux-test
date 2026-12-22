@@ -160,7 +160,7 @@ func InitSchema(db *sql.DB) error {
 // SchemaVersion 当前程序的数据版本（迁移条数）。
 func SchemaVersion() int { return len(migrations) }
 
-// migrations 按顺序执行，已执行的版本记在 settings.schema_version。
+// migrations 按顺序执行，已执行的版本记在 settings.schema_version。新的只能加在最后，插在中间会让老库错位、面板起不来。
 var migrations = []string{
 	`ALTER TABLE servers ADD COLUMN machine_id TEXT NOT NULL DEFAULT ''`,
 	`CREATE INDEX IF NOT EXISTS idx_servers_machine ON servers(machine_id)`,
@@ -192,10 +192,6 @@ var migrations = []string{
 	  address TEXT NOT NULL DEFAULT '', reached INTEGER NOT NULL DEFAULT 0, endpoint_avg REAL, endpoint_loss REAL NOT NULL DEFAULT 0,
 	  route_hash TEXT NOT NULL DEFAULT '', hops TEXT NOT NULL, created_at INTEGER NOT NULL)`,
 	`CREATE INDEX IF NOT EXISTS idx_mtr_snap_sid ON mtr_snapshots(sid, trigger_type, target_key, created_at)`,
-	`CREATE INDEX IF NOT EXISTS idx_mtr_snap_at ON mtr_snapshots(created_at)`,
-	`CREATE TABLE IF NOT EXISTS mtr_changes (id TEXT PRIMARY KEY, sid TEXT NOT NULL, target_key TEXT NOT NULL, started_at INTEGER NOT NULL,
-	  from_line TEXT NOT NULL DEFAULT '', to_line TEXT NOT NULL DEFAULT '', samples INTEGER NOT NULL DEFAULT 1, avg REAL, loss REAL NOT NULL DEFAULT 0, hops TEXT NOT NULL)`,
-	`CREATE INDEX IF NOT EXISTS idx_mtr_changes_key ON mtr_changes(sid, target_key, started_at)`,
 	`CREATE TABLE IF NOT EXISTS ssh_credentials (sid TEXT PRIMARY KEY, password TEXT NOT NULL DEFAULT '', private_key TEXT NOT NULL DEFAULT '',
 	  passphrase TEXT NOT NULL DEFAULT '', target TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL)`,
 	`CREATE TABLE IF NOT EXISTS ssh_host_keys (sid TEXT NOT NULL, addr TEXT NOT NULL, key TEXT NOT NULL, seen_at INTEGER NOT NULL, PRIMARY KEY(sid, addr))`,
@@ -208,6 +204,10 @@ var migrations = []string{
 	`CREATE TABLE IF NOT EXISTS share_access_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, token_id TEXT NOT NULL, accessed_at INTEGER NOT NULL,
 	  ip_masked TEXT NOT NULL DEFAULT '', path TEXT NOT NULL DEFAULT '', referer TEXT NOT NULL DEFAULT '', ua TEXT NOT NULL DEFAULT '')`,
 	`ALTER TABLE sessions ADD COLUMN demo INTEGER NOT NULL DEFAULT 0`,
+	`CREATE INDEX IF NOT EXISTS idx_mtr_snap_at ON mtr_snapshots(created_at)`,
+	`CREATE TABLE IF NOT EXISTS mtr_changes (id TEXT PRIMARY KEY, sid TEXT NOT NULL, target_key TEXT NOT NULL, started_at INTEGER NOT NULL,
+	  from_line TEXT NOT NULL DEFAULT '', to_line TEXT NOT NULL DEFAULT '', samples INTEGER NOT NULL DEFAULT 1, avg REAL, loss REAL NOT NULL DEFAULT 0, hops TEXT NOT NULL)`,
+	`CREATE INDEX IF NOT EXISTS idx_mtr_changes_key ON mtr_changes(sid, target_key, started_at)`,
 }
 
 func migrate(db *sql.DB) error {

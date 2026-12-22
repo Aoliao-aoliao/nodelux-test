@@ -4766,7 +4766,7 @@ function TelegramDrawer({ open, overview, onClose, onSaved, onSlotLoaded, onDirt
         label: "API 基础地址",
         kind: "text",
         mono: true,
-        hint: "默认使用官方 API。可填写反向代理地址，如 https://botapi.ipxxxx.com",
+        hint: "默认使用官方 API。可填写反向代理地址，如 https://tg.example.com",
         placeholder: "https://api.telegram.org",
       },
     ],
