@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# front-func.js 要用的：本机临时 sshd（一次性密钥）、iperf3 服务端、一台有公网 IP 的节点。先跑 seed.sh。
+set -u; B=http://127.0.0.1:18140; D=/tmp/nlx-ui; J=$D/jar; S=$D/sshd
+SID=$(grep -oE '"sid": "[a-z0-9]+"' $D/agent.json | cut -d'"' -f4)
+sudo apt-get update -qq >/dev/null; sudo apt-get install -y -qq iperf3 openssh-server tmux >/dev/null 2>&1
+sudo mkdir -p $S /run/sshd; ssh-keygen -q -t ed25519 -N '' -f $D/id; sudo ssh-keygen -q -t ed25519 -N '' -f $S/host; sudo cp $D/id.pub $S/keys
+printf 'ListenAddress 127.0.0.1\nPort 2222\nHostKey %s/host\nAuthorizedKeysFile %s/keys\nPermitRootLogin prohibit-password\nPasswordAuthentication no\nStrictModes no\nUsePAM yes\nPidFile %s/pid\nSubsystem sftp internal-sftp\n' $S $S $S | sudo tee $S/conf >/dev/null
+sudo /usr/sbin/sshd -f $S/conf; iperf3 -s -B 127.0.0.1 -p 15202 >/dev/null 2>&1 &
+CSRF=$(curl -s -b $J $B/admin/servers | grep -oE '"csrfToken":"[0-9a-f]{64}"' | cut -d'"' -f4)
+p(){ curl -s -b $J -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF" -d "$2" $B$1; }
+KEY=$(python3 -c "import json;print(json.dumps(open('$D/id').read()))")
+R=$(p /admin/servers/$SID/edit "{\"data\":{\"ssh\":{\"host\":\"127.0.0.1\",\"port\":2222,\"username\":\"root\",\"privateKey\":$KEY}}}"); [[ $R == *'"success":true'* ]] || echo "SEED ssh -> ${R:0:300}"
+p /admin/servers/add '{"name":"公网机","status":1,"data":{"ssh":{"host":"1.1.1.1"}}}' | grep -oE '"sid":"[a-z0-9]+"' | head -1 | cut -d'"' -f4 > $D/ip-sid
+sleep 1; echo "SSH $(ss -ltn | grep -c :2222) iperf3 $(ss -ltn | grep -c :15202) 公网机 $(cat $D/ip-sid)"

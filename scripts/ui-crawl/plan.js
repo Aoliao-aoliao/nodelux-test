@@ -31,4 +31,5 @@ for (const m of ['click', 'save', 'danger']) if (M.includes(m)) add(m, admin);
 if (M.includes('mobile')) add('click', admin, 'mobile');
 if (M.includes('front')) for (const v of ['', 'mobile']) { add('click', front, v, 'guest'); add('click', front.filter((x) => O || !x.includes('/login')).concat(O ? [] : ['/service-status/services/@svc,/theme/orbit']), v, 'admin'); }
 if (M.includes('data')) out.push({ mode: 'data', pages: '前台数字', view: '', as: '' });
+if (M.includes('func')) for (const v of ['', 'mobile']) out.push({ mode: 'func', pages: '前台功能', view: v, as: '' });
 console.log(JSON.stringify(out));

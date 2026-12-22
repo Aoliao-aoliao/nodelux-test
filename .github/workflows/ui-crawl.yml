@@ -4,8 +4,8 @@ on:
   workflow_dispatch:
     inputs:
       only: { description: "只跑哪一页，例如 /admin/servers（留空全部）", required: false, default: "" }
-      modes: { description: "click 点遍 save 保存检查 danger 真的删除 mobile 手机宽度 front 前台 data 核对数字", required: false, default: "click save danger mobile front data" }
-concurrency: { group: "ui-crawl-${{ inputs.only }}", cancel-in-progress: true }
+      modes: { description: "click 点遍 save 保存检查 danger 真的删除 mobile 手机宽度 front 前台 data 核对数字", required: false, default: "click save danger mobile front data func" }
+concurrency: { group: "ui-crawl-${{ inputs.only }}-${{ inputs.modes }}", cancel-in-progress: true }
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -42,6 +42,7 @@ jobs:
         run: |
           export NODE_PATH="$PWD/node_modules"
           if [ "$MODE" = data ]; then timeout 600 node scripts/ui-crawl/front-data.js http://127.0.0.1:18140 Test-Pass-123 || echo "FOUND [脚本] 退出码 $?"
+          elif [ "$MODE" = func ]; then bash scripts/ui-crawl/func-env.sh; timeout 900 node scripts/ui-crawl/front-func.js http://127.0.0.1:18140 Test-Pass-123 || echo "FOUND [脚本] 退出码 $?"
           else timeout 1900 node scripts/ui-crawl/crawl.js http://127.0.0.1:18140 Test-Pass-123 "$PAGES" || echo "FOUND [脚本] 退出码 $?"; fi
           echo "== 前端发了、后端没读的字段"; grep -E "字段没有被读取|空值被当成没填" /tmp/nlx-ui/panel.log | sed -E 's/^time=[^ ]+ //; s/^/FIELD /' | sort | uniq -c || true
           echo "== 面板日志里的错误"; grep -E "panic|level=ERROR" /tmp/nlx-ui/panel.log | sort | uniq -c | head -20 || true
