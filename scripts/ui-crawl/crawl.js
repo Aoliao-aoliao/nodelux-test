@@ -1,11 +1,13 @@
 // 把后台每一页的按钮、标签、开关、菜单都点一遍，记下报错；再把每个表单改一遍、保存、刷新，看有没有真的存下来。
 // 用法：node crawl.js <面板地址> <密码> <页面1,页面2…>
+// 环境变量 MODE：click 点遍 / save 改完保存再看 / danger 真的点删除、清空、重置；VIEW=mobile 用手机宽度；AS=guest 不登录（只用于前台页面）
 const { chromium } = require('playwright-core');
 const fs = require('fs');
 const [,, BASE, PASS, PAGES] = process.argv;
 const LIMIT = Number(process.env.LIMIT_MS || 11 * 60000), T0 = Date.now();
 const left = () => LIMIT - (Date.now() - T0);
 const DANGER = /退出|登出|删除|清空|清除全部|重置|恢复备份|开始恢复|卸载|切换数据库|重启|注销|停用全部|撤销|踢|下线|升级面板|立即更新/;
+const MOBILE = process.env.VIEW === 'mobile', GUEST = process.env.AS === 'guest';
 const SAVE = /^(保存|保存.*|应用|确定|确认修改)$/;
 const found = new Map(), notes = [];
 const note = (page, path, kind, detail) => {
@@ -19,7 +21,7 @@ const scan = () => {
   const vis = (e) => { const r = e.getBoundingClientRect(), c = getComputedStyle(e); return e.checkVisibility() && r.width > 2 && r.height > 2 && c.visibility !== 'hidden' && c.display !== 'none' && c.pointerEvents !== 'none'; };
   const ds = [...document.querySelectorAll('[role=dialog],dialog[open]')].filter(vis);
   const pops = [...document.querySelectorAll('[role=menu],[role=listbox]')].filter(vis);
-  const scope = pops.at(-1) || ds.at(-1) || document.querySelector('main') || document.body;
+  const scope = pops.at(-1) || ds.at(-1) || (/^\/admin\/(?!dashboard)/.test(location.pathname) && document.querySelector('main')) || document.body;
   const name = (e) => (e.getAttribute('aria-label') || e.innerText || e.title || e.getAttribute('data-tooltip') || '').trim().replace(/\s+/g, ' ').slice(0, 60);
   const seen = {}, out = [];
   scope.querySelectorAll('button,[role=tab],[role=switch],[role=menuitem],[role=radio],summary,a[href^="#"]').forEach((e) => {
@@ -36,7 +38,7 @@ const clickBy = async (it) => p.evaluate(({ it, scanSrc }) => {
   const vis = (e) => { const r = e.getBoundingClientRect(), c = getComputedStyle(e); return e.checkVisibility() && r.width > 2 && r.height > 2 && c.visibility !== 'hidden' && c.display !== 'none' && c.pointerEvents !== 'none'; };
   const ds = [...document.querySelectorAll('[role=dialog],dialog[open]')].filter(vis);
   const pops = [...document.querySelectorAll('[role=menu],[role=listbox]')].filter(vis);
-  const scope = pops.at(-1) || ds.at(-1) || document.querySelector('main') || document.body;
+  const scope = pops.at(-1) || ds.at(-1) || (/^\/admin\/(?!dashboard)/.test(location.pathname) && document.querySelector('main')) || document.body;
   const name = (e) => (e.getAttribute('aria-label') || e.innerText || e.title || e.getAttribute('data-tooltip') || '').trim().replace(/\s+/g, ' ').slice(0, 60);
   let n = -1;
   for (const e of scope.querySelectorAll('button,[role=tab],[role=switch],[role=menuitem],[role=radio],summary,a[href^="#"]')) {
@@ -58,6 +60,18 @@ const texts = async () => {
     return out.slice(0, 5);
   }, BADTEXT.source).catch(() => []);
   for (const t of r) note(ctx.page, ctx.path, '界面文字', t);
+  if (!MOBILE) return;
+  const w = await p.evaluate(() => {
+    const W = document.documentElement.clientWidth, out = [];
+    if (document.scrollingElement.scrollWidth > W + 2) out.push('整页能左右滑，宽 ' + document.scrollingElement.scrollWidth);
+    const clip = (e) => { for (let x = e.parentElement; x && x !== document.body; x = x.parentElement) { const c = getComputedStyle(x); if (/auto|scroll|hidden|clip/.test(c.overflowX)) return true; } return false; };
+    for (const e of document.querySelectorAll('button,input,[role=switch],[role=combobox],h1,h2,h3')) {
+      const b = e.getBoundingClientRect(); if (!e.checkVisibility() || b.width < 3 || b.height < 3) continue;
+      if ((b.right > W + 3 || b.left < -3) && !clip(e)) out.push('超出屏幕：' + (e.getAttribute('aria-label') || e.innerText || e.id || e.tagName).trim().slice(0, 30) + ` ${Math.round(b.left)}~${Math.round(b.right)}`);
+    }
+    return out.slice(0, 4);
+  }).catch(() => []);
+  for (const t of w) note(ctx.page, ctx.path, '手机排版', t);
 };
 const settle = async (ms = 350) => { await p.waitForTimeout(ms); await p.waitForLoadState('networkidle', { timeout: 1500 }).catch(() => {}); };
 const EMPTY = { dialogs: 0, pops: 0, title: '', items: [] };
@@ -102,10 +116,10 @@ async function explore(u, visit, clickAll) {
       if (!x.name && clickAll) note(u, ctx.path, '没有名字的按钮', '');
       let done = await clickBy(x);
       if (!done && (await goState(u, path))) done = await clickBy(x);
-      if (!done) { missed++; if (process.env.DEBUG) notes.push(`点不到「${ctx.path}」${JSON.stringify(x)}；此时有：${(await look()).items.map((y) => y.role + ':' + y.name).join(' / ').slice(0, 500)}`); continue; }
+      if (!done) { missed++; notes.push(`没点到「${ctx.path}」`); if (process.env.DEBUG) notes.push(`点不到「${ctx.path}」${JSON.stringify(x)}；此时有：${(await look()).items.map((y) => y.role + ':' + y.name).join(' / ').slice(0, 500)}`); continue; }
       n++; await settle(300); if (clickAll) await texts();
       const t = await look();
-      if (!new RegExp('^' + BASE + '/admin').test(p.url()) || new URL(p.url()).pathname !== new URL(BASE + u).pathname) { await goState(u, path); continue; }
+      if (!p.url().startsWith(BASE) || new URL(p.url()).pathname.replace(/\/$/, '') !== new URL(BASE + u).pathname.replace(/\/$/, '')) { await goState(u, path); continue; }
       const fresh = t.dialogs > s.dialogs || t.pops > s.pops || t.items.some((y) => !here.has(idOf(y)));
       if (fresh && path.length < 3 && !seen.has(sigOf(t))) queue.push([...path, x]);
       if (sigOf(t) !== sig) await goState(u, path);
@@ -120,6 +134,18 @@ const snap = () => {
   const ds = [...document.querySelectorAll('[role=dialog],dialog[open]')].filter(vis);
   const scope = ds.at(-1) || document.querySelector('main') || document.body, cnt = {}, out = {};
   const lab = (e) => { const l = e.getAttribute('aria-label') || (e.id && document.querySelector(`label[for="${CSS.escape(e.id)}"]`)?.innerText) || e.closest('label')?.innerText || e.placeholder || e.name || ''; return l.trim().replace(/\s+/g, ' ').slice(0, 50); };
+  scope.querySelectorAll('[role=combobox]').forEach((e) => { // 自绘下拉框
+    if (!vis(e) || e.disabled || e.tagName === 'INPUT') return;
+    const near = e.closest('.admin-form-field')?.querySelector('label')?.innerText || '';
+    let k = '下拉 ' + (e.getAttribute('aria-label') || near).trim().slice(0, 50); cnt[k] = (cnt[k] || 0) + 1; if (cnt[k] > 1) k += ' #' + cnt[k];
+    out[k] = e.innerText.trim().replace(/\s+/g, ' '); e.setAttribute('data-rt', k);
+  });
+  scope.querySelectorAll('[role=radiogroup]').forEach((e) => { // 单选、分段按钮
+    const on = e.querySelector('[role=radio][aria-checked=true]'); if (!vis(e) || !on) return;
+    const near = e.closest('.admin-form-field')?.querySelector('label')?.innerText || '';
+    let k = '单选 ' + (e.getAttribute('aria-label') || near).trim().slice(0, 50); cnt[k] = (cnt[k] || 0) + 1; if (cnt[k] > 1) k += ' #' + cnt[k];
+    out[k] = on.innerText.trim().replace(/\s+/g, ' '); e.setAttribute('data-rt', k);
+  });
   scope.querySelectorAll('[role=switch],input,textarea,select').forEach((e) => {
     if (!vis(e) || e.disabled || e.readOnly || ['password', 'file', 'search', 'hidden'].includes(e.type)) return;
     let k = (e.getAttribute('role') === 'switch' ? '开关 ' : '输入 ') + lab(e); cnt[k] = (cnt[k] || 0) + 1; if (cnt[k] > 1) k += ' #' + cnt[k];
@@ -131,10 +157,27 @@ const snap = () => {
 async function change(k, v) {
   const e = p.locator(`[data-rt="${k.replace(/["\\]/g, '\\$&')}"]`).last();
   if (k.startsWith('开关') || v === 'true' || v === 'false') { await e.click({ timeout: 1500, force: true }).catch(() => {}); return; }
-  const info = await e.evaluate((x) => ({ type: x.type, min: x.min, max: x.max, step: x.step, mode: x.inputMode })).catch(() => null);
+  if (k.startsWith('单选')) { await e.locator('[role=radio][aria-checked=false]:not([disabled])').first().click({ timeout: 1500, force: true }).catch(() => {}); return; }
+  if (k.startsWith('下拉')) {
+    await e.click({ timeout: 1500 }).catch(() => {}); await p.waitForTimeout(250);
+    await p.locator('[role=listbox] [role=option][aria-selected=false]:not([aria-disabled=true]):not([disabled])').first().click({ timeout: 1500 }).catch(() => {});
+    return;
+  }
+  const info = await e.evaluate((x) => ({ tag: x.tagName, type: x.type, min: x.min, max: x.max, step: x.step, mode: x.inputMode })).catch(() => null);
   if (!info || /搜索|筛选/.test(k)) return;
   const num = info.type === 'number' || info.mode === 'numeric' || info.mode === 'decimal' || (/^\d+$/.test(v) && v.length < 7);
-  if (!num) return; // 文字内容含义太多，只试数字和开关
+  if (!num) {
+    if (['date', 'time', 'datetime-local', 'color', 'range'].includes(info.type)) {
+      const t = { date: '2027-06-15', time: '05:30', 'datetime-local': '2027-06-15T05:30', color: '#336699', range: String(Number(v) > Number(info.min || 0) ? info.min || 0 : info.max || 100) }[info.type];
+      await e.fill(t, { timeout: 1500 }).catch(() => {});
+    } else { // 文字：空的填一段，网址加一截，邮箱换一个，其余末尾加字
+      const url = /网址|地址|链接|URL|https?:/i.test(k + v), mail = /邮箱|邮件|@/.test(k + v);
+      const t = v ? (/^https?:/.test(v) ? v.replace(/\/?$/, '/t') : /@/.test(v) ? 'x' + v : url ? v : info.tag === 'TEXTAREA' && /^[[{]/.test(v.trim()) ? v : v + '2') : mail ? 'x@example.com' : url ? 'https://example.com/t' : '测试2';
+      if (t === v) return;
+      await e.fill(t, { timeout: 1500 }).catch(() => {});
+    }
+    await e.blur({ timeout: 1500 }).catch(() => {}); return;
+  }
   const n = Number(v || info.min || 1), st = Number(info.step) || 1, max = info.max === '' ? Infinity : Number(info.max);
   await e.fill(String(n + st <= max ? n + st : n - st), { timeout: 1500 }).catch(() => {});
   await e.blur({ timeout: 1500 }).catch(() => {}); // 有的输入框离开时才保存
@@ -162,13 +205,45 @@ async function roundtrip(u, path) {
     const err = await p.evaluate(() => [...document.querySelectorAll('.ds-toast,[role=alert]')].map((e) => e.innerText.trim()).filter(Boolean).slice(0, 2).join('；')).catch(() => '');
     if (!(await goState(u, path))) return;
     const after = (await p.evaluate(snap).catch(() => ({})))[k]; checked++;
-    if (after !== want) { unsaved++; note(u, ctx.path, '没存下来', `原来 ${cur}，改成 ${want}，刷新后是 ${after}${err ? '；提示：' + err : ''}${save ? '' : '（没有保存按钮）'}`); }
+    if (after !== want) { unsaved++; note(u, ctx.path, after === undefined ? '回看时没找到' : /失败|无效|不能|需|请|填写|至少|格式|范围|冲突|已存在|不支持/.test(err) ? '被拦下' : '没存下来', `原来 ${cur}，改成 ${want}，刷新后是 ${after}${err ? '；提示：' + err : ''}${save ? '' : '（没有保存按钮）'}`); }
   }
+}
+
+// ---------- 真的点删除、清空、重置，确认后看结果 ----------
+// 会让面板停掉或换数据库的不点：升级、恢复备份、卸载这些由 e2e 测试覆盖
+const NODANGER = /退出|登出|切换数据库|升级面板|立即更新|重启面板|恢复数据库|清除筛选|清空筛选|重置筛选|清空搜索|清除搜索/;
+async function danger(u) {
+  const did = new Set(); let n = 0;
+  await explore(u, async (path, s0) => {
+    for (const x of s0.items) {
+      if (!DANGER.test(x.name) || NODANGER.test(x.name) || x.nth) continue;
+      const key = s0.title + '|' + x.name.replace(/\d+/g, '#'); if (did.has(key) || left() < 45000) continue; did.add(key);
+      ctx = { page: u, path: nameOf([...path, x]) };
+      if (!(await goState(u, path))) return;
+      const cnt = async () => (await look()).items.filter((y) => y.role === x.role && y.name === x.name).length, c0 = await cnt();
+      if (!(await clickBy(x))) { notes.push(`没点到「${ctx.path}」`); continue; }
+      n++; await settle(500); let said = '';
+      for (let i = 0; i < 3; i++) { // 确认框；要求输入的照提示填
+        const s = await look(); if (s.dialogs <= s0.dialogs) break;
+        const ask = await p.evaluate(() => { const d = [...document.querySelectorAll('[role=dialog],dialog[open]')].filter((e) => e.checkVisibility()).at(-1); return d ? d.innerText.replace(/\s+/g, ' ').slice(0, 160) : ''; });
+        said += (i ? ' ⇒ ' : '') + ask; const m = ask.match(/输入[^「]{0,12}「([^」]+)」|输入 ([A-Z]{4,})/), box = p.locator('[role=dialog]').last().locator('input:not([type=checkbox]):not([type=radio])').last();
+        if (m) await box.fill(m[1] || m[2], { timeout: 1500 }).catch(() => {});
+        else if (/密码/.test(ask)) await box.fill(PASS, { timeout: 1500 }).catch(() => {});
+        await p.waitForTimeout(200);
+        const y = (await look()).items.filter((z) => /^(确认|确定|继续|仍要|删除|清空|清除|重置|撤销|恢复|停用|注销|踢|下线|卸载|全部|验证)/.test(z.name)).at(-1); if (!y) break;
+        await clickBy(y); await settle(900);
+      }
+      const toast = await p.evaluate(() => [...document.querySelectorAll('.ds-toast')].map((e) => e.innerText.trim()).filter(Boolean).slice(-2).join('；')).catch(() => '');
+      await texts(); const open1 = (await look()).dialogs; await goState(u, path); const c1 = await cnt();
+      notes.push(`危险操作「${ctx.path}」：${said ? '确认框：' + said + '；' : '没有确认框；'}提示：${toast || '无'}；同名按钮 ${c0} → ${c1}${open1 > s0.dialogs ? '；弹窗没关' : ''}`);
+    }
+  }, false);
+  notes.push(`${u}：真的点了 ${n} 个删除类按钮`);
 }
 
 (async () => {
   const b = await chromium.launch({ executablePath: process.env.CHROME || '/usr/bin/google-chrome', args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
-  const c = await b.newContext({ viewport: { width: 1440, height: 1000 }, locale: 'zh-CN', timezoneId: 'Asia/Shanghai', permissions: ['clipboard-read', 'clipboard-write'] });
+  const c = await b.newContext({ ...(MOBILE ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 } : { viewport: { width: 1440, height: 1000 } }), locale: 'zh-CN', timezoneId: 'Asia/Shanghai', permissions: ['clipboard-read', 'clipboard-write'] });
   p = await c.newPage(); p.setDefaultTimeout(8000);
   p.on('dialog', (d) => d.accept().catch(() => {}));
   p.on('pageerror', (e) => note(ctx.page, ctx.path, '脚本错误', e.message + ' ' + (e.stack || '').split('\n')[1]));
@@ -178,13 +253,17 @@ async function roundtrip(u, path) {
     const at = { ...ctx }; let t = ''; try { t = (await r.text()).slice(0, 200); } catch {}
     note(at.page, at.path, '接口 ' + r.status(), r.request().method() + ' ' + r.url().slice(BASE.length).split('?')[0] + ' ' + t + ' 提交：' + (r.request().postData() || '').slice(0, 160));
   });
+  if (!GUEST) {
   await p.goto(BASE + '/login'); await p.fill('input[type=password]', PASS); await p.click('button[type=submit]');
   await p.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 20000 });
   await p.goto(BASE + '/admin/servers'); await p.waitForTimeout(4000); // 登录后第一次进后台才弹的提示，先让它弹掉
-  const list = PAGES.replace(/@sid/g, () => JSON.parse(fs.readFileSync('/tmp/nlx-ui/agent.json', 'utf8')).sid).split(',');
+  }
+  const svc = /@svc/.test(PAGES) ? (JSON.stringify(await (await c.request.get(BASE + '/api/service-status')).json()).match(/"key":"([^"]+)"/) || [])[1] || 'none' : '';
+  const list = PAGES.replace(/@sid/g, () => JSON.parse(fs.readFileSync('/tmp/nlx-ui/agent.json', 'utf8')).sid).replace(/@svc/g, svc).split(',');
   for (const u of list) {
     ctx = { page: u, path: '打开页面' };
-    if (process.env.MODE !== 'save') await explore(u, null, true).catch((e) => note(u, ctx.path, '点击脚本出错', e.message));
+    if (process.env.MODE === 'danger') await danger(u).catch((e) => note(u, ctx.path, '删除脚本出错', e.message));
+    else if (process.env.MODE !== 'save') await explore(u, null, true).catch((e) => note(u, ctx.path, '点击脚本出错', e.message));
     else { checked = 0; unsaved = 0; await explore(u, (path) => roundtrip(u, path), false).catch((e) => note(u, ctx.path, '保存脚本出错', e.message)); notes.push(`${u}：检查了 ${checked} 项设置能不能存下来，${unsaved} 项没存下来`); }
   }
   await b.close();

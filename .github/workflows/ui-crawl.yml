@@ -1,15 +1,20 @@
-# 手动运行：用真浏览器把后台每一页的按钮都点一遍、每个表单都改一遍，列出报错和没存下来的设置。发版前跑一次。
+# 手动运行：用真浏览器把每一页的按钮都点一遍、每个表单都改一遍，列出报错和没存下来的设置。发版前跑一次。
 name: ui-crawl
 on:
   workflow_dispatch:
     inputs:
       only: { description: "只跑哪一页，例如 /admin/servers（留空全部）", required: false, default: "" }
+      modes: { description: "click 点遍 save 保存检查 danger 真的删除 mobile 手机宽度 front 前台 data 核对数字", required: false, default: "click save danger mobile front data" }
 concurrency: { group: "ui-crawl-${{ inputs.only }}", cancel-in-progress: true }
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs: { jobs: "${{ steps.plan.outputs.jobs }}" }
     steps:
       - uses: actions/checkout@v4
+      - id: plan
+        env: { MODES: "${{ inputs.modes }}", ONLY: "${{ inputs.only }}" }
+        run: echo "jobs=$(node scripts/ui-crawl/plan.js)" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@v5
         with: { go-version: "1.27", check-latest: true }
       - run: |
@@ -19,13 +24,12 @@ jobs:
         with: { name: ui-bin, path: out, retention-days: 1 }
   crawl:
     needs: build
+    name: crawl (${{ matrix.j.mode }} ${{ matrix.j.view }} ${{ matrix.j.as }} ${{ matrix.j.pages }})
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
       fail-fast: false
-      matrix:
-        mode: [click, save]
-        pages: ${{ fromJSON(inputs.only != '' && format('["{0}"]', inputs.only) || '["/admin/dashboard,/admin/autodiscovery", "/admin/servers", "/admin/servers#active-probes,/admin/servers/add", "/admin/servers/@sid", "/admin/servers/@sid#connection", "/admin/servers/@sid#billing", "/admin/servers/@sid#advanced", "/admin/groups,/admin/merchants", "/admin/monitor#monitor-targets", "/admin/monitor#monitor-nodes", "/admin/monitor#monitor-settings", "/admin/monitor#monitor-observability", "/admin/monitor#monitor-route-detection", "/admin/notification#tasks", "/admin/notification#inbound,/admin/notification#events", "/admin/settings#basic,/admin/settings#tab-storage", "/admin/settings#tab-database,/admin/settings#tab-maintenance", "/admin/security-settings", "/admin/access-control,/admin/stats-share-tokens,/admin/change-password", "/admin/personalization", "/admin/plugins,/admin/scheduled-tasks,/admin/file-management", "/admin/log-management,/admin/audit,/admin/analytics,/admin/billing-report,/admin/ssh_scripts"]') }}
+      matrix: { j: "${{ fromJSON(needs.build.outputs.jobs) }}" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -34,7 +38,9 @@ jobs:
           chmod +x bin/*; npm i -s --no-save playwright-core@1.49 >/dev/null
           bash scripts/ui-crawl/seed.sh "$PWD/bin"
       - name: 点一遍
+        env: { MODE: "${{ matrix.j.mode }}", VIEW: "${{ matrix.j.view }}", AS: "${{ matrix.j.as }}", PAGES: "${{ matrix.j.pages }}", LIMIT_MS: "1680000", DEBUG: "${{ inputs.only }}" }
         run: |
-          export NODE_PATH="$PWD/node_modules" MODE=${{ matrix.mode }} LIMIT_MS=1680000 DEBUG=${{ inputs.only }}
-          timeout 1900 node scripts/ui-crawl/crawl.js http://127.0.0.1:18140 Test-Pass-123 "${{ matrix.pages }}" || echo "FOUND [脚本] 退出码 $?"
+          export NODE_PATH="$PWD/node_modules"
+          if [ "$MODE" = data ]; then timeout 600 node scripts/ui-crawl/front-data.js http://127.0.0.1:18140 Test-Pass-123 || echo "FOUND [脚本] 退出码 $?"
+          else timeout 1900 node scripts/ui-crawl/crawl.js http://127.0.0.1:18140 Test-Pass-123 "$PAGES" || echo "FOUND [脚本] 退出码 $?"; fi
           echo "== 面板日志里的错误"; grep -E "panic|level=ERROR" /tmp/nlx-ui/panel.log | sort | uniq -c | head -20 || true
