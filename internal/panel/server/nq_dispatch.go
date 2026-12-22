@@ -6,6 +6,8 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"slices"
+	"sort"
 	"sync"
 	"time"
 
@@ -193,14 +195,60 @@ func (s *Server) serviceJSON(t *nq.Target, withHistory bool) map[string]any {
 	return m
 }
 
+// serviceIncidents 一个服务最近 90 天的故障，新的在前。5 分钟内恢复的标成短暂波动；刚开始失败、还不满 5 分钟的先不列。
+func (s *Server) serviceIncidents(t *nq.Target, state string, now int64) []map[string]any {
+	out := []map[string]any{}
+	downs := s.nq.HTTPDowns(t.ID, now)
+	slices.Reverse(downs)
+	for _, d := range downs[:min(len(downs), 1000)] {
+		end, status := d.End, "resolved"
+		if end == 0 && state == "operational" { // 刚恢复，恢复的那一轮还没算进记录
+			end = min(now, d.Last+max(60, s.nq.Interval()))
+		}
+		var resolved any = end
+		if end == 0 {
+			end, status, resolved = now, "ongoing", nil
+			if end-d.Start < 300 {
+				continue
+			}
+		}
+		out = append(out, map[string]any{"public_key": t.PublicStatusKey, "service_name": t.Name, "status": status, "started_at": d.Start,
+			"resolved_at": resolved, "duration_seconds": end - d.Start, "brief": status == "resolved" && end-d.Start < 300, "data_lost": d.Lost})
+	}
+	return out
+}
+
+// pickIncidents 总览页用：还没恢复的里故障最久的单独放最上面，其余的（30 天内、满 5 分钟的）按时间倒着排。
+func pickIncidents(all []map[string]any, now int64) (current map[string]any, recent []map[string]any, active int) {
+	recent = []map[string]any{}
+	at := func(m map[string]any) int64 { return m["started_at"].(int64) }
+	for _, x := range all {
+		if x["status"] == "ongoing" {
+			active++
+			if current == nil || at(x) < at(current) {
+				x, current = current, x
+			}
+		} else if x["brief"] == true || x["resolved_at"].(int64) < now-30*86400 {
+			continue
+		}
+		if x != nil {
+			recent = append(recent, x)
+		}
+	}
+	sort.SliceStable(recent, func(i, j int) bool { return at(recent[i]) > at(recent[j]) })
+	return
+}
+
 func (s *Server) apiServiceStatus(w http.ResponseWriter, r *http.Request) {
 	svcs := s.publicServices()
-	list := []map[string]any{}
+	now := time.Now().Unix()
+	list, incidents := []map[string]any{}, []map[string]any{}
 	counts := map[string]int{}
 	var avail, cov []float64
 	for _, t := range svcs {
 		j := s.serviceJSON(t, true)
 		counts[j["state"].(string)]++
+		incidents = append(incidents, s.serviceIncidents(t, j["state"].(string), now)...)
 		if a, okA := j["availability_90d"].(float64); okA {
 			avail = append(avail, a)
 		}
@@ -219,13 +267,16 @@ func (s *Server) apiServiceStatus(w http.ResponseWriter, r *http.Request) {
 		overall = map[string]any{"state": "degraded", "title": "部分服务异常", "message": "有服务在最近一轮观测中部分节点访问失败"}
 	case counts["unknown"] == len(svcs):
 		overall = map[string]any{"state": "unknown", "title": "暂无数据", "message": "等待首轮观测结果"}
+	case counts["unknown"] > 0:
+		overall["title"], overall["message"] = "已检测的服务运行正常", "有服务还没有观测结果"
 	}
-	ok(w, map[string]any{"site": map[string]any{"name": s.site().Name}, "generated_at": time.Now().Unix(), "interval_sec": s.nq.Schedule().IntervalSec,
+	current, recent, active := pickIncidents(incidents, now)
+	ok(w, map[string]any{"site": map[string]any{"name": s.site().Name}, "generated_at": now, "interval_sec": s.nq.Schedule().IntervalSec,
 		"overall": overall,
 		"summary": map[string]any{"total_services": len(svcs), "operational_services": counts["operational"], "degraded_services": counts["degraded"],
-			"outage_services": counts["outage"], "unknown_services": counts["unknown"], "active_incidents": 0,
+			"outage_services": counts["outage"], "unknown_services": counts["unknown"], "active_incidents": active,
 			"availability_90d": numOrNil(avgOf(avail), r2), "coverage_90d": numOrNil(avgOf(cov), r2)},
-		"services": list, "current_incident": nil, "recent_incidents": []any{}, "recent_incident_total": 0})
+		"services": list, "current_incident": current, "recent_incidents": recent[:min(len(recent), 5)], "recent_incident_total": len(recent)})
 }
 
 func (s *Server) apiServiceDetail(w http.ResponseWriter, r *http.Request) {
@@ -247,17 +298,19 @@ func (s *Server) apiServiceDetail(w http.ResponseWriter, r *http.Request) {
 	switch rng {
 	case "24h":
 		step, gran, from = 3600, "hour", now/3600*3600-23*3600
-	case "7d":
-		step, from = 86400, dayStart(now)-6*86400
 	case "30d":
 		step, from = 86400, dayStart(now)-29*86400
+	case "90d":
+		step, from = 86400, dayStart(now)-89*86400
 	default:
-		rng, step, from = "90d", 86400, dayStart(now)-89*86400
+		rng, step, gran, from = "7d", 3600, "hour", now/3600*3600-167*3600
 	}
 	buckets, sum := s.httpBuckets(t, from, now+1, step)
 	svc := s.serviceJSON(t, false)
+	hasData := svc["availability_90d"] != nil
 	delete(svc, "availability_90d")
 	delete(svc, "coverage_90d")
 	delete(svc, "avg_latency_90d")
-	ok(w, map[string]any{"generated_at": now, "range": rng, "granularity": gran, "service": svc, "summary": sum, "history": buckets, "incidents": []any{}})
+	ok(w, map[string]any{"generated_at": now, "range": rng, "granularity": gran, "service": svc, "summary": sum, "history": buckets,
+		"incidents": s.serviceIncidents(t, svc["state"].(string), now), "has_data": hasData})
 }

@@ -82,8 +82,9 @@ function splitIncidents(n) {
 export { splitIncidents };
 function countNotableIncidents(n, e, t) {
   const r = (n.generated_at ?? t) - RANGE_SECONDS[e];
-  return (n.incidents ?? []).filter((i) => !i.brief && (i.started_at ?? 0) >= r)
-    .length;
+  return (n.incidents ?? []).filter(
+    (i) => !i.brief && (i.resolved_at ?? Infinity) >= r,
+  ).length;
 }
 export { countNotableIncidents };
 export { toNumber };

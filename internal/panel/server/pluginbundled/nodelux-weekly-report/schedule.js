@@ -31,6 +31,11 @@ function dateKey(ms) {
   return new Date(ms + TZ_MS).toISOString().slice(0, 10);
 }
 
+// 北京时间的第几天：两个相减就是差几个日历日
+function dayNo(ms) {
+  return Math.floor((ms + TZ_MS) / DAY_MS);
+}
+
 // 最近一个已到的发送时刻（≤ now）
 function latestSlot(now, settings) {
   const s = normalizeSettings(settings);
@@ -50,4 +55,4 @@ function nextSlotAt(now, settings) {
   return latestSlot(now, s).at + spanOf(s);
 }
 
-module.exports = { normalizeSettings, latestSlot, nextSlotAt, spanOf, dateKey, DAY_MS, WEEKDAYS };
+module.exports = { normalizeSettings, latestSlot, nextSlotAt, spanOf, dateKey, dayNo, DAY_MS, WEEKDAYS };

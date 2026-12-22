@@ -2,15 +2,35 @@ package server
 
 // 后台仪表盘趋势图：所有启用节点按天汇总（记账时区）。
 //   metric=load     每天平均 CPU / 内存（cpuPct、memPct）
-//   metric=uptime   每天在线率（有数据的小时数 ÷ 应有小时数）
+//   metric=uptime   每天在线率（在线时长 ÷ 有记录的时长，算法和「在线状态」时间轴一样）
 //   metric=traffic_usage  每天入站 / 出站 / 合计流量和区间累计
 //   metric=traffic  每天平均带宽（当天流量 ÷ 当天秒数，所有节点相加）
 //   range=7d / 30d / 90d（负载数据保留 91 天）
 
 import (
+	"math"
 	"net/http"
 	"time"
+
+	"nodelux/internal/panel/metrics"
 )
+
+// uptimeByDay 从 start 起 days 天，每天在线、掉线的秒数（所有节点相加）。接入之前、没有数据的时段不算。
+func (s *Server) uptimeByDay(sids []string, start, now time.Time, days int) (up, down []int64) {
+	up, down = make([]int64, days), make([]int64, days)
+	live := s.hub.Snapshot()
+	for _, sid := range sids {
+		l := live[sid]
+		off, unk, _ := s.metrics.Spans(sid, start.UnixMilli(), now.UnixMilli(), 0, (&l).Online(now))
+		for i := range days {
+			a, b := start.AddDate(0, 0, i).UnixMilli(), min(start.AddDate(0, 0, i+1).UnixMilli(), now.UnixMilli())
+			o := overlapSec(off, a, b)
+			down[i] += o
+			up[i] += max(0, (b-a)/1000-o-overlapSec(unk, a, b))
+		}
+	}
+	return
+}
 
 func (s *Server) apiDashboardTrends(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
@@ -35,7 +55,13 @@ func (s *Server) apiDashboardTrends(w http.ResponseWriter, r *http.Request) {
 	loc := s.metrics.Loc()
 	now := time.Now().In(loc)
 	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc).AddDate(0, 0, -(days - 1))
-	agg := s.metrics.DailyAgg(sids, start.UnixMilli())
+	var agg map[string]*metrics.DayAgg
+	var up, down []int64
+	if metric == "uptime" {
+		up, down = s.uptimeByDay(sids, start, now, days)
+	} else {
+		agg = s.metrics.DailyAgg(sids, start.UnixMilli())
+	}
 	points := []map[string]any{}
 	var cum int64
 	hasData := false
@@ -56,9 +82,8 @@ func (s *Server) apiDashboardTrends(w http.ResponseWriter, r *http.Request) {
 				p["cpuPct"], p["memPct"] = nil, nil
 			}
 		case "uptime":
-			if a != nil && a.LoadN > 0 && len(sids) > 0 {
-				rate := float64(a.LoadN) / (float64(len(sids)) * max(secs/3600, 1))
-				p["rate"] = min(1.0, float64(int(rate*1000+0.5))/1000)
+			if i := len(points); up[i]+down[i] > 0 {
+				p["rate"] = math.Round(float64(up[i])/float64(up[i]+down[i])*1e5) / 1e5
 				hasData = true
 			} else {
 				p["rate"] = nil

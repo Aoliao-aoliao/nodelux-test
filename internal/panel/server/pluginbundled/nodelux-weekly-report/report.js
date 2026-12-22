@@ -1,7 +1,7 @@
 "use strict";
 
 // 取数与成文：流量超过提醒线的机器、窗口内掉线的机器与整体在线率、即将到期 / 已过期的机器。
-const { DAY_MS, dateKey } = require("./schedule");
+const { DAY_MS, dateKey, dayNo } = require("./schedule");
 
 const PAGE = 100;
 const MAX_PAGES = 50; // 最多 5000 台
@@ -26,12 +26,14 @@ async function collect(ctx, window) {
   return { nodes: nodes.items, traffic: traffic.items, uptime: uptime.items, uptimeTotals: uptime.first.totals || {}, uptimeState: uptime.first.state || "complete" };
 }
 
-function fmtBytes(n) {
+// base：这台机器的流量单位进制（1000 或 1024）
+function fmtBytes(n, base) {
   if (n == null) return "-";
+  base = base === 1000 ? 1000 : 1024;
   const u = ["B", "KB", "MB", "GB", "TB", "PB"];
   let i = 0;
   let v = Number(n);
-  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  while (v >= base && i < u.length - 1) { v /= base; i++; }
   return (i === 0 ? v : v.toFixed(v >= 100 ? 0 : 1)) + " " + u[i];
 }
 
@@ -53,16 +55,15 @@ function buildReport(data, settings, window, now) {
   const nameOf = (sid) => names.get(sid) || sid;
   const over = data.traffic
     .filter((t) => !t.unlimited && t.ratioPercent != null && t.ratioPercent >= settings.trafficAlertPercent)
-    .map((t) => ({ sid: t.sid, name: nameOf(t.sid), usedBytes: t.usedBytes, limitBytes: t.limitBytes, percent: t.ratioPercent, periodLabel: t.periodLabel || null }))
+    .map((t) => ({ sid: t.sid, name: nameOf(t.sid), usedBytes: t.usedBytes, limitBytes: t.limitBytes, unitBase: t.unitBase, percent: t.ratioPercent, periodLabel: t.periodLabel || null }))
     .sort((a, b) => b.percent - a.percent);
   const outages = data.uptime
     .filter((u) => names.has(u.sid) && (u.outageCount > 0 || u.offlineSeconds > 0))
     .map((u) => ({ sid: u.sid, name: nameOf(u.sid), outages: u.outageCount, offlineSeconds: u.offlineSeconds, availability: pct(u.availability), ongoing: !!u.ongoing }))
     .sort((a, b) => b.offlineSeconds - a.offlineSeconds);
-  const limit = now + settings.expiryDays * DAY_MS;
   const expiring = data.nodes
-    .filter((n) => n.expireAt != null && n.expireAt <= limit)
-    .map((n) => ({ sid: n.sid, name: n.name, expireAt: n.expireAt, days: Math.ceil((n.expireAt - now) / DAY_MS), expired: n.expireAt <= now }))
+    .filter((n) => n.expireAt != null && dayNo(n.expireAt) - dayNo(now) <= settings.expiryDays)
+    .map((n) => ({ sid: n.sid, name: n.name, expireAt: n.expireAt, days: dayNo(n.expireAt) - dayNo(now), expired: n.expireAt <= now }))
     .sort((a, b) => a.expireAt - b.expireAt);
   return {
     window: { from: window.from, to: window.to },
@@ -82,7 +83,7 @@ function summaryText(r) {
   lines.push(`统计范围：${dateKey(r.window.from)} ~ ${dateKey(r.window.to)}（北京时间），共 ${r.nodeCount} 台机器`);
   lines.push("");
   lines.push(`【流量】${r.traffic.overTotal ? `${r.traffic.overTotal} 台用量达到套餐的 ${r.traffic.threshold}%` : `没有机器用量达到套餐的 ${r.traffic.threshold}%`}`);
-  for (const t of r.traffic.items.slice(0, TOP)) lines.push(`· ${t.name}：${fmtBytes(t.usedBytes)} / ${fmtBytes(t.limitBytes)}（${t.percent}%）`);
+  for (const t of r.traffic.items.slice(0, TOP)) lines.push(`· ${t.name}：${fmtBytes(t.usedBytes, t.unitBase)} / ${fmtBytes(t.limitBytes, t.unitBase)}（${t.percent}%）`);
   if (r.traffic.items.length > TOP) lines.push(`· 还有 ${r.traffic.items.length - TOP} 台`);
   lines.push("");
   const av = r.uptime.availability == null ? "" : `，整体在线率 ${r.uptime.availability}%`;
@@ -91,7 +92,7 @@ function summaryText(r) {
   if (r.uptime.items.length > TOP) lines.push(`· 还有 ${r.uptime.items.length - TOP} 台`);
   lines.push("");
   lines.push(`【到期】${r.expiry.total ? `${r.expiry.total} 台 ${r.expiry.days} 天内到期或已过期` : `${r.expiry.days} 天内没有到期的机器`}`);
-  for (const e of r.expiry.items.slice(0, TOP)) lines.push(`· ${e.name}：${e.expired ? "已过期 " + Math.max(0, -e.days) + " 天" : e.days <= 0 ? "今天到期" : e.days + " 天后到期"}（${dateKey(e.expireAt)}）`);
+  for (const e of r.expiry.items.slice(0, TOP)) lines.push(`· ${e.name}：${e.days < 0 ? "已过期 " + -e.days + " 天" : e.days === 0 ? "今天到期" : e.days + " 天后到期"}（${dateKey(e.expireAt)}）`);
   if (r.expiry.items.length > TOP) lines.push(`· 还有 ${r.expiry.items.length - TOP} 台`);
   return lines.join("\n");
 }

@@ -58,6 +58,7 @@ python3 - "$D/data/nodelux.db" "$S1" <<'PY'
 import sqlite3, sys, time
 c = sqlite3.connect(sys.argv[1]); sid = sys.argv[2]; now = int(time.time() * 1000) // 60000 * 60000 - 3600000
 c.executemany("INSERT OR REPLACE INTO metrics_m(sid,ts,cpu,mem) VALUES(?,?,?,?)", [(sid, now - i * 60000, i % 100, 50.5) for i in range(3000)])
+c.execute("INSERT OR REPLACE INTO settings(k,v) VALUES('e2e.gbk', CAST(X'22B1B8B7DD206F6B22' AS TEXT))")  # GBK 编码的文字，不是 UTF-8
 c.commit()
 PY
 check "准备：管理员、两台节点、站点名、脚本、3000 条监控数据" '[[ -n $CSRF && -n $S1 && -n $S2 && $(sq "SELECT COUNT(*) FROM metrics_m") == 3000 ]]' "$R"
@@ -85,6 +86,10 @@ R=$(status)
 check "状态：密码不回显、已配置" '[[ $R == *'"'"'"password":"********"'"'"'* && $R != *$PGPW* && $R == *'"'"'"configured":true'"'"'* ]]' "$R"
 R=$(post -d '{"targetMode":"sqlite"}' $B/admin/database-switch)
 check "切换到当前引擎被拒" '[[ $R == *当前已经在使用* ]]' "$R"
+pq "CREATE TABLE other_app(id INTEGER)" >/dev/null; pq "INSERT INTO other_app VALUES(7)" >/dev/null
+R=$(post -d '{"targetMode":"postgresql"}' $B/admin/database-switch)
+check "库里只有别的程序的表：不让切换" '[[ $R == *PG_NOT_EMPTY* && $R == *other_app* && $(pq "SELECT id FROM other_app") == 7 ]]' "$R"
+pq "DROP TABLE other_app" >/dev/null
 
 echo "== 2 SQLite → PostgreSQL"
 R=$(post -d '{"targetMode":"postgresql"}' $B/admin/database-switch)
@@ -95,6 +100,9 @@ csrf
 check "原来的登录状态还在（会话也复制过去了）" '[[ -n $CSRF ]]' ""
 R=$(curl -s -b $J $B/admin/servers/list 2>/dev/null; curl -s -b $J "$B/api/admin/servers?page=1&pageSize=50")
 check "PostgreSQL 里有原来的节点、监控数据和站点名" '[[ $(pq "SELECT COUNT(*) FROM servers") == 2 && $(pq "SELECT COUNT(*) FROM metrics_m") == 3000 && $(pq "SELECT v FROM settings WHERE k='"'"'site'"'"'") == *切换前站点* ]]' "$(pq 'SELECT COUNT(*) FROM servers')"
+GBK=$(pq "SELECT v FROM settings WHERE k='e2e.gbk'")
+check "不是 UTF-8 的文字不影响切换" '[[ $GBK == *ok* ]]' "$GBK"
+pq "CREATE TABLE other_app(id INTEGER)" >/dev/null; pq "INSERT INTO other_app VALUES(7)" >/dev/null   # 切换后别的程序也用了这个库
 R=$(status)
 check "最近一次切换：成功，sqlite → postgresql" '[[ $(echo "$R" | J1 "d[\"data\"][\"switch_guide\"][\"lastSwitchRecord\"][\"status\"]") == 成功 && $R == *'"'"'"sourceMode":"sqlite"'"'"'* && $R == *'"'"'"connected":true'"'"'* ]]' "$R"
 R=$(curl -s -b $J $B/api/admin/database-backups/protection)
@@ -139,6 +147,7 @@ for i in $(seq 1 60); do R=$(curl -s -m 2 "$B/api/db/restore-status?restoreId=$R
 check "重启后把备份导入 PostgreSQL" '[[ $R == *'"'"'"restarted":true'"'"'* ]]' "$R $(grep -a 恢复 $D/panel.log | tail -2)"
 check "数据回到备份时（节点 3 台、站点名 PG站点）" '[[ $(pq "SELECT COUNT(*) FROM servers") == 3 && $(pq "SELECT v FROM settings WHERE k='"'"'site'"'"'") == *PG站点* ]]' "$(pq 'SELECT COUNT(*) FROM servers')"
 rm -f $J; curl -s -c $J -b $J -H "Content-Type: application/json" -d '{"originalPassword":"Test-Pass-123"}' $B/login >/dev/null; csrf
+check "恢复时不碰别的程序的表" '[[ $(pq "SELECT id FROM other_app") == 7 ]]' "$(pq 'SELECT id FROM other_app')"
 check "备份后加的脚本没了" '[[ $(pq "SELECT COUNT(*) FROM ssh_scripts") == 2 ]]' "$(pq 'SELECT name FROM ssh_scripts')"
 R=$(post -d '{"name":"恢复后再加","category":"custom","content":"w"}' $B/admin/ssh_scripts/add)
 check "恢复后能正常写入（编号不冲突）" '[[ $(pq "SELECT COUNT(*) FROM ssh_scripts") == 3 && $(pq "SELECT MAX(id) FROM ssh_scripts") == 3 ]]' "$R $(pq 'SELECT id,name FROM ssh_scripts')"
@@ -155,6 +164,11 @@ check "在 PostgreSQL 上新增的数据都带回来了" '[[ $(sq "SELECT COUNT(
 R=$(post -d '{"name":"回到SQLite","category":"custom","content":"id"}' $B/admin/ssh_scripts/add)
 check "SQLite 下继续正常写入（编号接着来）" '[[ $(sq "SELECT MAX(id) FROM ssh_scripts") == 4 ]]' "$R"
 check "SQLite 的临时文件都清理了" '[[ -z $(ls -a $D/data | grep "^\.switch-") ]]' "$(ls -a $D/data)"
+R=$(post -d '{"targetMode":"postgresql"}' $B/admin/database-switch)
+check "Nodelux 用过的库可以再切换过去" '[[ $R == *数据库切换已开始* ]]' "$R"
+switchwait postgresql; RC=$?; csrf
+check "再次切到 PostgreSQL：换成现在的数据，别的程序的表还在" '[[ $RC == 0 && $(pq "SELECT COUNT(*) FROM ssh_scripts") == 4 && $(pq "SELECT id FROM other_app") == 7 ]]' "$(cat $D/progress.last) $(pq 'SELECT COUNT(*) FROM ssh_scripts')"
+post -d '{"targetMode":"sqlite"}' $B/admin/database-switch >/dev/null; switchwait sqlite; csrf
 
 echo "== 6 环境变量固定引擎"
 stoploop

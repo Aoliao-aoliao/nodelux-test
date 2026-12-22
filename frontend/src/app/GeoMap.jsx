@@ -5,6 +5,7 @@ import { tooltip } from "./ui-core";
 import { flagUrl } from "./flag-assets";
 import { isCountryCode, onlineState } from "./home-sdk";
 import { loadWorldOutline, useGeoFocus, geoFocusStore } from "./HomePage";
+import { COUNTRY_COORDINATES } from "../orbit/country-coordinates";
 import "./node-view";
 import "./shared-utils";
 import "./shared-libs";
@@ -1643,6 +1644,12 @@ function indexRings(n) {
     }
     span.set(a, c);
     anchor.set(a, ringCentroid(p));
+  }
+  // 轮廓文件里没有的小地区（澳门、马耳他等）用固定坐标，只标一个点
+  for (const [a, [h, p]] of Object.entries(COUNTRY_COORDINATES)) {
+    if (isCountryCode(a) && !anchor.has(a)) {
+      anchor.set(a, [p, h]);
+    }
   }
   const i = n.slice();
   for (const a of i) {

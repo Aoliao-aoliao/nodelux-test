@@ -68,7 +68,7 @@ func PGTargetProblem(p PGConfig) (string, error) {
 		return "", nil
 	}
 	var v string
-	if db.QueryRow(`SELECT value FROM settings WHERE key='schema_version'`).Scan(&v) == nil {
+	if db.QueryRow(`SELECT v FROM settings WHERE k='schema_version'`).Scan(&v) == nil {
 		return "", nil // 以前就是 Nodelux 在用
 	}
 	names := strings.Join(tables[:min(3, len(tables))], "、")
@@ -255,8 +255,8 @@ func copyTable(ctx context.Context, src *sql.DB, tx *sql.Tx, dstKind, table stri
 			case []byte:
 				v = append([]byte(nil), x...)
 			case string:
-				if dstKind == KindPG && strings.IndexByte(x, 0) >= 0 {
-					v = strings.ReplaceAll(x, "\x00", "") // PostgreSQL 文本不能含 NUL
+				if dstKind == KindPG {
+					v = pgText(x)
 				}
 			}
 			buf = append(buf, v)

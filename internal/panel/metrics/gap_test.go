@@ -150,3 +150,77 @@ func TestCompactTraffic(t *testing.T) {
 		}
 	}
 }
+
+func TestTrafficSkipsMissingNet(t *testing.T) {
+	r, db := testRecorder(t)
+	r.Add("a", netStat(time.Hour, 1000), gapBase)
+	r.Add("a", netStat(time.Hour+2*time.Second, 0), gapBase.Add(2*time.Second)) // 探针这次没读到网卡
+	r.Add("a", netStat(time.Hour+4*time.Second, 1500), gapBase.Add(4*time.Second))
+	r.Disconnect("a")
+	if _, sum := hourly(t, db, "a"); sum != 500 {
+		t.Errorf("没读到网卡的那次不能把开机以来的总量算进来：%d，应该是 500", sum)
+	}
+}
+
+func TestOfflineRecorded(t *testing.T) {
+	r, db := testRecorder(t)
+	add := func(after time.Duration) { r.Add("a", netStat(time.Hour+after, 1000), gapBase.Add(after)) }
+	events := func() (out []int64) {
+		rows, err := db.Query(`SELECT at FROM node_events WHERE sid='a' AND kind IN ('offline','online') ORDER BY at`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var at int64
+			if err := rows.Scan(&at); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, (at-gapBase.UnixMilli())/60000)
+		}
+		return out
+	}
+	add(0)
+	add(2 * time.Minute) // 中间只缺一分钟，不算掉线
+	if e := events(); len(e) != 0 {
+		t.Errorf("不该记掉线：%v", e)
+	}
+	add(12 * time.Minute)
+	if e := events(); len(e) != 2 || e[0] != 3 || e[1] != 12 {
+		t.Errorf("应该记下第 3～12 分钟掉线：%v", e)
+	}
+}
+
+func TestLoadLastOffline(t *testing.T) {
+	r, db := testRecorder(t)
+	now := time.Now().UnixMilli()
+	for sid, at := range map[string]int64{"在线": now - 3600000, "早就断开": now - 7200000} {
+		if _, err := db.Exec(`INSERT INTO traffic_last(sid,at,rx,tx) VALUES(?,?,1,1)`, sid, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.loadLast()
+	if n := r.nodes["在线"]; n.seen < now {
+		t.Errorf("面板停着的那段不算节点掉线：%d", n.seen)
+	}
+	if n := r.nodes["早就断开"]; n.seen != now-7200000 {
+		t.Errorf("面板停之前就断开的，从断开时算起：%d", n.seen)
+	}
+}
+
+func TestDiskPct(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		p    DiskPoint
+		want float64
+	}{
+		{"留给 root 的 5% 不算可用", DiskPoint{Used: 76, Total: 100, Avail: 19}, 80},
+		{"没记到可用空间的按总量算", DiskPoint{Used: 40, Total: 100}, 40},
+		{"写满了", DiskPoint{Used: 95, Total: 100}, 100},
+		{"没有数据", DiskPoint{}, 0},
+	} {
+		if got := c.p.Pct(); got != c.want {
+			t.Errorf("%s：%v，应该是 %v", c.name, got, c.want)
+		}
+	}
+}

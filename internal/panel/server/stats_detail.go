@@ -37,7 +37,7 @@ func (s *Server) statsLatest(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]any{"status": "error", "message": "节点不存在"})
 		return
 	}
-	writeJSON(w, 200, map[string]any{"status": "success", "timestamp": time.Now().Unix(), "pushIntervalMs": s.pushMs,
+	writeJSON(w, 200, map[string]any{"status": "success", "timestamp": time.Now().Unix(), "pushIntervalMs": s.pushMs.Load(),
 		"data": map[string]any{sid: n}})
 }
 
@@ -92,10 +92,10 @@ func (s *Server) statsTraffic(w http.ResponseWriter, r *http.Request) {
 	hs, hh := bucketsJSON(s.metrics.TrafficBuckets(sid, hb), nowMs)
 	ds, dh := bucketsJSON(s.metrics.TrafficBuckets(sid, db), nowMs)
 	ms, mh := bucketsJSON(s.metrics.TrafficBuckets(sid, mb), nowMs)
-	ts := n["traffic_stats"]
+	ts := mm(n["traffic_stats"])
 	ok2(w, map[string]any{"hs": hs, "ds": ds, "ms": ms,
 		"history": map[string]any{"hs": hh, "ds": dh, "ms": mh},
-		"monthly": ts, "period": ts})
+		"monthly": s.monthStats(v, ts, now), "period": ts})
 }
 
 func ok2(w http.ResponseWriter, data any) {
@@ -126,13 +126,9 @@ func (s *Server) statsDiskHistory(w http.ResponseWriter, r *http.Request) {
 		pts := hist[mnt]
 		list := make([]map[string]any, 0, len(pts))
 		for i, p := range pts {
-			pct := 0.0
-			if p.Total > 0 {
-				pct = float64(p.Used) / float64(p.Total) * 100
-			}
 			gap := i+1 < len(pts) && pts[i+1].T-p.T > 2*3600000
 			list = append(list, map[string]any{"t": p.T / 1000, "usedBytes": p.Used, "totalBytes": p.Total, "availableBytes": p.Avail,
-				"legacyCalculation": false, "usedPct": pct, "gapAfter": gap})
+				"legacyCalculation": false, "usedPct": p.Pct(), "gapAfter": gap})
 			if first == 0 || p.T < first {
 				first = p.T
 			}

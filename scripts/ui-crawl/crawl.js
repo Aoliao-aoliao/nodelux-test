@@ -73,7 +73,10 @@ const texts = async () => {
   }).catch(() => []);
   for (const t of w) note(ctx.page, ctx.path, '手机排版', t);
 };
-const settle = async (ms = 350) => { await p.waitForTimeout(ms); await p.waitForLoadState('networkidle', { timeout: 1500 }).catch(() => {}); };
+const settle = async (ms = 350) => { // 切换标签页有过渡动画，放完了新内容才在页面上
+  await p.waitForTimeout(ms); await p.waitForFunction(() => !document.documentElement.dataset.dsTabTransition, null, { timeout: 1500 }).catch(() => {});
+  await p.waitForLoadState('networkidle', { timeout: 1500 }).catch(() => {});
+};
 const EMPTY = { dialogs: 0, pops: 0, title: '', items: [] };
 const look = async () => (await p.evaluate(scan).catch(() => null)) || EMPTY;
 const open = async (u) => {

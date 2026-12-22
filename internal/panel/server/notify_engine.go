@@ -673,7 +673,7 @@ func (s *Server) evalTraffic(rules []map[string]any, servers []*store.Server, no
 			if len(ths) == 0 {
 				continue
 			}
-			used := int64(applyCalibration(v, dirUsed(v, period[v.SID]), ps))
+			used := int64(shownUsed(v, period[v.SID], ps))
 			ratio := float64(used) / float64(v.TrafficLimit) * 100
 			k := fmt.Sprint(r["id"]) + "|" + v.SID
 			mk := marks[k]
@@ -698,9 +698,10 @@ func (s *Server) evalTraffic(rules []map[string]any, servers []*store.Server, no
 			}
 			days, soon := forecastLeft(used, v.TrafficLimit, int64(dirUsed(v, recent[v.SID])), now, end)
 			soon = soon && !mk.Forecast && cond["forecast"] != false
+			usedText, limitText := humanBytes(used, unitBase(v)), humanBytes(v.TrafficLimit, unitBase(v))
 			ev := nEvent{TargetKey: "sid:" + v.SID, SID: v.SID, Phase: "triggered", Severity: "warning", Category: "alert", Node: v.Name, Type: "trafficAlert", Status: "流量告警",
-				Body: fmt.Sprintf("本周期已用 %s / %s（%s%%）", humanBytes(used), humanBytes(v.TrafficLimit), fmtNum(math.Round(ratio*10)/10))}
-			ev.Vars = map[string]string{"used": humanBytes(used), "limit": humanBytes(v.TrafficLimit), "ratio": fmtNum(math.Round(ratio*10)/10) + "%"}
+				Body: fmt.Sprintf("本周期已用 %s / %s（%s%%）", usedText, limitText, fmtNum(math.Round(ratio*10)/10))}
+			ev.Vars = map[string]string{"used": usedText, "limit": limitText, "ratio": fmtNum(math.Round(ratio*10)/10) + "%"}
 			ev.Vars["threshold"] = fmtNum(max(level, mk.Level)) + "%"
 			if level >= 100 || (len(ths) > 1 && level >= ths[len(ths)-1]) {
 				ev.Severity = "critical"
@@ -755,13 +756,14 @@ func (s *Server) trafficRemind(r map[string]any, ev *nEvent, level, ratio float6
 	}
 }
 
-func humanBytes(b int64) string {
+// humanBytes base 是节点的流量单位进制（1000 或 1024）。
+func humanBytes(b int64, base float64) string {
 	f := float64(b)
 	for _, u := range []string{"B", "KB", "MB", "GB", "TB"} {
-		if f < 1024 || u == "TB" {
+		if f < base || u == "TB" {
 			return fmtNum(math.Round(f*100)/100) + " " + u
 		}
-		f /= 1024
+		f /= base
 	}
 	return ""
 }

@@ -311,11 +311,11 @@ func (s *Server) routeChecked(sid, key string, p mtrTaskParams, hops []map[strin
 
 // ---------- 系统提醒 ----------
 
-// systemRule 内置「系统提醒」规则；没启用或没勾这个事件返回 nil。
+// systemRule 内置「系统提醒」规则；没启用或没勾这个事件返回 nil。旧规则里还没有的事件按勾上算，和编辑页显示的一致。
 func (s *Server) systemRule(event string) map[string]any {
 	for _, r := range s.rulesCached() {
 		if builtinKey(r) == "system-notice" {
-			if ruleEnabled(r) && mm(mm(r["condition_json"])["events"])[event] == true {
+			if v, has := mm(mm(r["condition_json"])["events"])[event]; ruleEnabled(r) && (!has || v == true) {
 				return r
 			}
 			return nil

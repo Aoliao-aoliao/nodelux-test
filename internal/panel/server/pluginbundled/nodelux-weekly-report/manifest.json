@@ -4,7 +4,7 @@
   "id": "nodelux-weekly-report",
   "name": "运行周报",
   "description": "按周或按天汇总流量用量、掉线与即将到期的机器，经通知规则发送",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "protocol": 2,
   "main": "index.js",
   "group": "报表与通知",

@@ -217,6 +217,9 @@ func (s *Server) applyBulkPatch(v *store.Server, p map[string]any) string {
 		}
 	}
 	if c, okC := p["currency"].(string); okC && len(c) >= 3 && len(c) <= 5 {
+		if _, okR := num(p["manualRateCNY"]); !okR && fmtCur(c) != fmtCur(b["currency"]) { // 手动汇率是原来那个币种的，不能接着用
+			delete(b, "manualRateCNY")
+		}
 		b["currency"], changed = strings.ToUpper(c), true
 	}
 	if c, okC := p["cycle"].(string); okC {
@@ -230,15 +233,35 @@ func (s *Server) applyBulkPatch(v *store.Server, p map[string]any) string {
 			b[k], changed = x, true
 		}
 	}
-	if changed {
-		v.SetData("billing", b)
-	}
 	if f, okU := num(p["trafficUnitBase"]); okU && (f == 1000 || f == 1024) {
+		if old := unitBase(v); old != f { // 填的数字不变，存的字节数跟着换算
+			v.TrafficLimit = rebaseQuota(v.TrafficLimit, old, f)
+			for _, x := range [][3]string{{"tiered", "tiers", "upToBytes"}, {"package", "packages", "sizeBytes"}} {
+				list, _ := mm(b[x[0]])[x[1]].([]any)
+				for _, it := range list {
+					if n := fnum(mm(it)[x[2]], 0); n > 0 { // 档位、流量包都是按 GB 填的
+						mm(it)[x[2]], changed = math.Round(n/math.Pow(old, 3)*math.Pow(f, 3)), true
+					}
+				}
+			}
+		}
 		t, _ := v.Data2("traffic")
 		t["unitBase"] = int(f)
 		v.SetData("traffic", t)
 	}
+	if changed {
+		v.SetData("billing", b)
+	}
 	return ""
+}
+
+// rebaseQuota 换流量单位进制时，让编辑页上填的配额数字不变：1 TB 还是 1 TB，500 GB 还是 500 GB。
+func rebaseQuota(n int64, from, to float64) int64 {
+	gb := float64(n) / math.Pow(from, 3)
+	if tb := math.Round(gb/from*100) / 100; tb >= 1 && math.Abs(tb*from-gb) < 0.005 {
+		return int64(math.Round(tb * math.Pow(to, 4)))
+	}
+	return int64(math.Round(gb * math.Pow(to, 3)))
 }
 
 // netInterfaces 后台"统计网卡"候选：来自探针最近一次上报。
@@ -370,6 +393,8 @@ func affFields(v *store.Server, mm map[int64]store.Merchant, admin bool) (aff, m
 	return aff, merchant
 }
 
+var calibKeys = []string{"traffic_calibration_value", "traffic_calibration_date", "traffic_calibration_base", "traffic_calibration_kind"}
+
 // trafficRoutes 编辑页"本期用量与对账"：流量预览、清除校准、重置当期基线。
 func (s *Server) trafficRoutes(m *http.ServeMux) {
 	a := func(pattern string, h http.HandlerFunc) { m.Handle(pattern, s.requireAdmin(h)) }
@@ -397,7 +422,7 @@ func (s *Server) trafficRoutes(m *http.ServeMux) {
 		if v == nil {
 			return
 		}
-		for _, k := range []string{"traffic_calibration_value", "traffic_calibration_date", "traffic_calibration_base", "traffic_calibration_kind"} {
+		for _, k := range calibKeys {
 			v.SetData(k, nil)
 		}
 		if err := s.store.SaveServer(v); err != nil {
@@ -412,11 +437,11 @@ func (s *Server) trafficRoutes(m *http.ServeMux) {
 			return
 		}
 		now := time.Now()
-		raw := s.trafficRaw(v, now) // 以当前累计为新起点：本期已用 = 0
-		v.SetData("traffic_calibration_value", 0)
-		v.SetData("traffic_calibration_kind", "reset")
-		v.SetData("traffic_calibration_date", now.Unix())
-		v.SetData("traffic_calibration_base", raw)
+		tr := s.trafficOne(v, now) // 以当前累计为新起点：本期上行、下行、已用都从 0 开始
+		v.SetData("traffic_reset", map[string]any{"at": now.Unix(), "in": tr.In, "out": tr.Out})
+		for _, k := range calibKeys {
+			v.SetData(k, nil)
+		}
 		if err := s.store.SaveServer(v); err != nil {
 			fail(w, 500, "INTERNAL", "保存失败")
 			return

@@ -321,7 +321,7 @@ async function fetchPulse(e, t = false) {
       }),
     ]);
     const total = Math.max(0, Number(i?.data?.total) || 0);
-    const o = Math.max(0, Number(i?.data?.active) || 0);
+    const o = Math.max(0, (Number(i?.data?.active) || 0) + (Number(i?.data?.private) || 0)); // 启用的：公开 + 私有
     const m = Object.values(r?.data && typeof r.data === "object" ? r.data : {});
     const statsPending = m.length === 0 && o > 0;
     const online = statsPending ? 0 : Math.min(o, m.filter((g) => !isOfflineStatus(g)).length);

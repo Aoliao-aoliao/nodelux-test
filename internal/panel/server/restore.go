@@ -247,6 +247,14 @@ func (s *Server) startPrep(src, kind, name string, created time.Time) *prepJob {
 		pv["probeCode"] = j.Probe
 		j.Preview = pv
 		j.Status = "ready"
+		if kind == "upload" { // 内容已经在准备文件里，上传的原件不用再占地方
+			for id, u := range rsUploads {
+				if u.Path == src {
+					delete(rsUploads, id)
+				}
+			}
+			_ = os.Remove(src)
+		}
 		rsMu.Unlock()
 	}()
 	return j
@@ -262,8 +270,8 @@ type pendingRestore struct {
 }
 
 // ApplyPendingRestore 启动时调用（打开数据库之前）。有待恢复的库就换上，
-// 返回 rollback：新库打不开时调用它换回旧库。
-func ApplyPendingRestore(dataDir string) (restoreID string, rollback func() error, err error) {
+// 返回 rollback：新库用不了时调用它换回旧库，why 是给用户看的原因。
+func ApplyPendingRestore(dataDir string) (restoreID string, rollback func(why string) error, err error) {
 	if store.Mode(dataDir) == store.KindPG {
 		return "", nil, nil // PostgreSQL 在连上库之后由 ApplyPendingRestorePG 导入
 	}
@@ -272,7 +280,7 @@ func ApplyPendingRestore(dataDir string) (restoreID string, rollback func() erro
 	if err != nil {
 		return "", nil, nil
 	}
-	_ = os.Remove(filepath.Join(dir, restorePend))
+	defer os.Remove(filepath.Join(dir, restorePend)) // 换完才删标记：换到一半断电，下次启动接着换
 	var p pendingRestore
 	if err := json.Unmarshal(b, &p); err != nil || !idRe.MatchString(p.RestoreID) {
 		return "", nil, errors.New("恢复标记无效")
@@ -284,11 +292,13 @@ func ApplyPendingRestore(dataDir string) (restoreID string, rollback func() erro
 	}
 	db := filepath.Join(dataDir, "nodelux.db")
 	prev := filepath.Join(dir, "previous.db")
-	_ = os.Remove(prev)
-	_ = os.Remove(prev + "-wal")
-	if err := os.Rename(db, prev); err != nil && !os.IsNotExist(err) {
-		writeRestoreStatus(dir, p, false, err.Error())
-		return p.RestoreID, nil, err
+	if fileExists(db) || !fileExists(prev) { // 上次换到一半：旧库已经挪到 previous.db，不能删
+		_ = os.Remove(prev)
+		_ = os.Remove(prev + "-wal")
+		if err := os.Rename(db, prev); err != nil && !os.IsNotExist(err) {
+			writeRestoreStatus(dir, p, false, err.Error())
+			return p.RestoreID, nil, err
+		}
 	}
 	// 旧库的 WAL 必须一起挪走，否则会被套到新库上
 	_ = os.Rename(db+"-wal", prev+"-wal")
@@ -301,12 +311,15 @@ func ApplyPendingRestore(dataDir string) (restoreID string, rollback func() erro
 	}
 	_ = os.Chmod(db, 0o600)
 	writeRestoreStatus(dir, p, true, "")
-	return p.RestoreID, func() error {
+	return p.RestoreID, func(why string) error {
 		_ = os.Remove(db + "-wal")
 		_ = os.Remove(db + "-shm")
+		if err := os.Rename(prev, db); err != nil {
+			return err
+		}
 		_ = os.Rename(prev+"-wal", db+"-wal")
-		writeRestoreStatus(dir, p, false, "新数据库无法打开，已换回原数据库")
-		return os.Rename(prev, db)
+		writeRestoreStatus(dir, p, false, why+"，已换回原数据库")
+		return nil
 	}, nil
 }
 
@@ -573,7 +586,7 @@ func (s *Server) restoreRoutes(a func(string, http.HandlerFunc), m *http.ServeMu
 			return
 		}
 		rsBusy = true
-		job.Probe = "" // 一次性
+		delete(rsJobs, job.ID) // 一次性；从这里开始准备文件不再按过期清理
 		t := &restoreTask{Status: "running", Message: "正在保存当前数据库"}
 		rsTasks[rid] = t
 		rsMu.Unlock()
@@ -584,6 +597,7 @@ func (s *Server) restoreRoutes(a func(string, http.HandlerFunc), m *http.ServeMu
 				t.Status, t.Message, t.Error = st, msg, e
 				if st != "running" && st != "done" {
 					rsBusy = false
+					_ = os.Remove(job.Path)
 				}
 				rsMu.Unlock()
 			}
@@ -592,16 +606,19 @@ func (s *Server) restoreRoutes(a func(string, http.HandlerFunc), m *http.ServeMu
 				set("failed", "", "保存当前数据库失败："+perr.Error())
 				return
 			}
+			if free, okF := diskFree(s.cfg.DataDir); okF {
+				if need := upgradeCopySize(job.Path); free < need {
+					set("failed", "", fmt.Sprintf("硬盘空间不够：至少还需要 %s，只剩 %s", mb(need), mb(free)))
+					return
+				}
+			}
 			p := pendingRestore{RestoreID: rid, File: filepath.Base(job.Path), PreOpBackup: true, At: time.Now().Unix()}
 			b, _ := json.Marshal(p)
 			if err := os.WriteFile(filepath.Join(s.restoreDir(), restorePend), b, 0o600); err != nil {
 				set("failed", "", "写入恢复标记失败")
 				return
 			}
-			rsMu.Lock()
-			delete(rsJobs, job.ID) // 文件留给启动时换库
-			rsMu.Unlock()
-			set("done", "数据库已准备好，服务正在重启", "")
+			set("done", "数据库已准备好，服务正在重启", "") // 准备文件留给启动时换库
 			s.log.Info("数据库恢复：即将重启", "restoreId", rid, "source", "system")
 			time.Sleep(1500 * time.Millisecond)
 			restartSelf()

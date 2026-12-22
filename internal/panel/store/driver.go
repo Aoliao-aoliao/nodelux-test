@@ -88,7 +88,7 @@ func (c *wrapConn) PrepareContext(ctx context.Context, q string) (driver.Stmt, e
 	if err != nil {
 		return nil, err
 	}
-	return &wrapStmt{inner: st, write: c.gate && isWrite(q)}, nil
+	return &wrapStmt{inner: st, pg: c.pg, write: c.gate && isWrite(q)}, nil
 }
 
 func (c *wrapConn) Close() error { return c.inner.Close() }
@@ -159,14 +159,26 @@ func (c *wrapConn) CheckNamedValue(nv *driver.NamedValue) error {
 		}
 		return nil
 	}
+	if t, ok := nv.Value.(string); ok && c.pg {
+		nv.Value = pgText(t)
+	}
 	if ch, ok := c.inner.(driver.NamedValueChecker); ok {
 		return ch.CheckNamedValue(nv)
 	}
 	return driver.ErrSkip
 }
 
+// pgText 去掉 PostgreSQL 文本存不了的内容：NUL、不是 UTF-8 的字节（GBK 编码的中文、被切断的半个字）。
+func pgText(s string) string {
+	if strings.IndexByte(s, 0) >= 0 {
+		s = strings.ReplaceAll(s, "\x00", "")
+	}
+	return strings.ToValidUTF8(s, "\uFFFD")
+}
+
 type wrapStmt struct {
 	inner driver.Stmt
+	pg    bool
 	write bool
 }
 
@@ -210,6 +222,9 @@ func (s *wrapStmt) CheckNamedValue(nv *driver.NamedValue) error {
 			nv.Value = int64(0)
 		}
 		return nil
+	}
+	if t, ok := nv.Value.(string); ok && s.pg {
+		nv.Value = pgText(t)
 	}
 	if ch, ok := s.inner.(driver.NamedValueChecker); ok {
 		return ch.CheckNamedValue(nv)

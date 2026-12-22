@@ -14,8 +14,7 @@ import (
 )
 
 // 账单参考摘要、账单调整、汇率。
-// 摘要按"固定价格 × 周期"计算本期费用并叠加手动调整；按流量计费（超额/按量/阶梯/流量包）的明细
-// 不在这里算，如实标为不可用，不编数字。
+// 摘要是「本期价格 + 流量费 + 手动调整」，流量费的算法在 billing_report.go 的 trafficFee。
 
 var cycleMonths = map[string]int{"monthly": 1, "quarterly": 3, "semiannual": 6, "yearly": 12, "two_yearly": 24, "three_yearly": 36}
 
@@ -30,31 +29,52 @@ func bnum(b map[string]any, k string) (float64, bool) {
 	return 0, false
 }
 
-// billingPeriod 以到期时间为本期结束，往前推一个周期。
-func billingPeriod(v *store.Server, b map[string]any) (start, end int64, ptype string) {
+// billingPeriod 现在所处的账期。填了到期时间就从它往前一期一期推：提前续了几期也不会跳到以后的账期，
+// 过期没续的停在最后一期。没填的从账单开始日往后推；都没填就取到本流量周期结束为止的一个付款周期。
+func billingPeriod(v *store.Server, b map[string]any, now time.Time) (start, end int64, ptype string) {
 	cycle, _ := b["cycle"].(string)
 	if cycle == "" {
 		cycle = "monthly"
 	}
+	st, _ := bnum(b, "startTime")
 	if cycle == "one_time" || cycle == "once" {
-		st, _ := bnum(b, "startTime")
 		return int64(st), 0, "one_time"
 	}
-	if v.ExpireTime <= 0 {
-		return 0, 0, cycle
+	days, _ := bnum(b, "periodDays")
+	if days < 1 {
+		days = 30
 	}
-	end = v.ExpireTime
-	e := time.Unix(end, 0)
-	if mo, okM := cycleMonths[cycle]; okM {
-		start = addMonths(e, -mo).Unix() + 1
-	} else {
-		days, _ := bnum(b, "periodDays")
-		if days <= 0 {
-			days = 30
+	var base time.Time
+	var day int
+	var gap int64
+	exp := expireSec(v)
+	switch {
+	case exp > 0: // 到期时间是一期的最后一秒，下一秒才是新一期
+		base, gap = time.Unix(exp, 0).In(tzCN), 1
+		day = expireDay(b, base)
+	case st > 0:
+		base = time.Unix(int64(st), 0).In(tzCN)
+		day = base.Day()
+	default:
+		_, base = trafficPeriod(now, v.TrafficReset, 0)
+		day = v.TrafficReset
+	}
+	at := func(k int) int64 { // 往后第 k 期的第一秒
+		if mo := cycleMonths[cycle]; mo > 0 {
+			return shiftMonths(base, k*mo, day).Unix() + gap
 		}
-		start = end - int64(days)*86400 + 1
+		return base.Unix() + int64(k)*int64(days)*86400 + gap
 	}
-	return start, end, cycle
+	k := 0
+	if exp <= 0 && st > 0 {
+		for k = 1; k < 40000 && at(k) <= now.Unix(); k++ {
+		}
+	} else {
+		for k > -40000 && at(k-1) > now.Unix() {
+			k--
+		}
+	}
+	return at(k - 1), at(k) - 1, cycle
 }
 
 type billAdj struct {
@@ -67,6 +87,18 @@ type billAdj struct {
 	PeriodStart int64  `json:"period_start"`
 	PeriodEnd   int64  `json:"period_end"`
 	CreatedAt   int64  `json:"created_at"`
+}
+
+// inPeriod 这笔调整算不算在账期 [ps, pe] 里：看它记的账期的中点，到期日改动几天也不会对不上。
+func (a billAdj) inPeriod(ps, pe int64) bool {
+	if pe == 0 { // 一次性付款只有一期
+		return a.PeriodEnd == 0
+	}
+	at := (a.PeriodStart + a.PeriodEnd) / 2
+	if a.PeriodEnd == 0 { // 没记账期的按添加时间算
+		at = a.CreatedAt
+	}
+	return at >= ps && at <= pe
 }
 
 func adjustments(v *store.Server) []billAdj {
@@ -87,20 +119,19 @@ func (s *Server) billingSummary(v *store.Server) map[string]any {
 		currency = "CNY"
 	}
 	mode, _ := b["billingMode"].(string)
-	ps, pe, ptype := billingPeriod(v, b)
+	now := time.Now()
+	ps, pe, ptype := billingPeriod(v, b, now)
 	sum := map[string]any{"period_start": ps, "period_end": pe, "period_type": ptype, "currency": currency}
-	if ps == 0 && pe == 0 && ptype != "one_time" { // 长期有效：按当前流量周期出参考账期
-		st, en := trafficPeriod(time.Now(), v.TrafficReset, 0)
-		ps, pe = st.Unix(), en.Unix()-1
-		sum["period_start"], sum["period_end"] = ps, pe
-	}
 	price, okP := bnum(b, "price")
 	traffic := mode == "overage" || mode == "paygo" || mode == "tiered" || mode == "package"
 	var tfee int64
 	if traffic {
-		used := s.periodUsed(v, ps)
+		used, over := s.periodUsed(v, ps, pe, now), int64(0)
+		if mode == "overage" {
+			over = s.overageBytes(v, ps, pe, now)
+		}
 		var det map[string]any
-		tfee, det = trafficFee(mode, b, used, v.TrafficLimit)
+		tfee, det = trafficFee(mode, b, used, over, unitBase(v))
 		sum["used_bytes"], sum["traffic_details"] = used, det
 		if !okP {
 			price, okP = 0, true
@@ -115,10 +146,13 @@ func (s *Server) billingSummary(v *store.Server) map[string]any {
 	var adj int64
 	applied, skipped := []billAdj{}, []billAdj{}
 	for _, a := range adjustments(v) {
-		if a.Currency == currency && a.PeriodStart == ps && a.PeriodEnd == pe {
+		if !a.inPeriod(ps, pe) {
+			continue
+		}
+		if a.Currency == currency {
 			adj += a.SignedCents
 			applied = append(applied, a)
-		} else if a.PeriodStart == ps && a.PeriodEnd == pe {
+		} else {
 			skipped = append(skipped, a)
 		}
 	}
@@ -148,13 +182,20 @@ func (s *Server) billingRoutes(m *http.ServeMux) {
 		}
 		ps, _ := strconv.ParseInt(r.URL.Query().Get("period_start"), 10, 64)
 		pe, _ := strconv.ParseInt(r.URL.Query().Get("period_end"), 10, 64)
-		items := []billAdj{}
+		cur, total := fmtCur(v.Billing()["currency"]), int64(0)
+		items, applied, skipped := []billAdj{}, []billAdj{}, []billAdj{}
 		for _, x := range adjustments(v) {
-			if x.PeriodStart == ps && x.PeriodEnd == pe {
-				items = append(items, x)
+			if x.PeriodStart != ps || x.PeriodEnd != pe {
+				continue
+			}
+			items = append(items, x)
+			if x.Currency == cur {
+				applied, total = append(applied, x), total+x.SignedCents
+			} else {
+				skipped = append(skipped, x)
 			}
 		}
-		legacyOK(w, map[string]any{"items": items, "period_start": ps, "period_end": pe})
+		legacyOK(w, map[string]any{"items": items, "applied": applied, "skipped": skipped, "adjustment_cents": total, "currency": cur, "period_start": ps, "period_end": pe})
 	})
 	a("POST /api/admin/servers/{sid}/billing-adjustments", func(w http.ResponseWriter, r *http.Request) {
 		v, err := s.store.Server(r.PathValue("sid"))
@@ -175,7 +216,7 @@ func (s *Server) billingRoutes(m *http.ServeMux) {
 			return
 		}
 		if body.PeriodStart == 0 && body.PeriodEnd == 0 { // 未指定账期时记到本期
-			body.PeriodStart, body.PeriodEnd, _ = billingPeriod(v, v.Billing())
+			body.PeriodStart, body.PeriodEnd, _ = billingPeriod(v, v.Billing(), time.Now())
 		}
 		if body.PeriodEnd != 0 && body.PeriodEnd < body.PeriodStart {
 			fail(w, 400, "BAD_REQUEST", "账期结束时间必须晚于开始时间")
@@ -216,8 +257,12 @@ func (s *Server) billingRoutes(m *http.ServeMux) {
 		if base == "CNY" {
 			rate, okR = 1, true
 		}
-		if err != nil || !okR {
-			fail(w, 404, "RATE_UNAVAILABLE", "暂无可用汇率")
+		if !okR {
+			if err != nil {
+				fail(w, 424, "RATE_UNAVAILABLE", "暂时取不到汇率")
+			} else {
+				fail(w, 404, "RATE_UNAVAILABLE", "没有这个币种的汇率")
+			}
 			return
 		}
 		ok(w, map[string]any{"base": base, "rate": rate, "source": "open.er-api.com", "ts": ts})
@@ -225,7 +270,7 @@ func (s *Server) billingRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/exchange/cny/table", func(w http.ResponseWriter, r *http.Request) {
 		rates, ts, err := s.cnyRates(r.Context())
 		if err != nil {
-			fail(w, 503, "RATE_UNAVAILABLE", "暂无可用汇率")
+			fail(w, 424, "RATE_UNAVAILABLE", "暂时取不到汇率")
 			return
 		}
 		out := map[string]float64{}
@@ -244,36 +289,73 @@ func (s *Server) billingRoutes(m *http.ServeMux) {
 	})
 }
 
+type fxTable struct {
+	Rates map[string]float64 `json:"rates"`
+	TS    int64              `json:"ts"`
+}
+
 var fx = struct {
 	sync.Mutex
-	rates map[string]float64
-	ts    int64
-	tried time.Time
+	cur    fxTable
+	loaded bool
+	tried  time.Time
+	busy   chan struct{} // 正在取新汇率时非空，取完关闭
 }{}
 
-// cnyRates 从免费公开接口取汇率，缓存 6 小时；失败时 10 分钟内不重试，沿用旧值。
+// cnyRates 返回手上的汇率（重启后用数据库里存的那份）。超过 6 小时就在后台取新的，不让页面等外网；
+// 失败时 10 分钟内不重试。一份都还没有时才等它取完，最多 3 秒。
 func (s *Server) cnyRates(ctx context.Context) (map[string]float64, int64, error) {
 	fx.Lock()
-	defer fx.Unlock()
-	if fx.rates != nil && time.Since(time.Unix(fx.ts, 0)) < 6*time.Hour {
-		return fx.rates, fx.ts, nil
-	}
-	if time.Since(fx.tried) < 10*time.Minute {
-		if fx.rates != nil {
-			return fx.rates, fx.ts, nil
+	if !fx.loaded {
+		fx.loaded = true
+		fx.Unlock()
+		var old fxTable
+		_, _ = s.store.GetSetting("fx.cny", &old)
+		fx.Lock()
+		if len(fx.cur.Rates) == 0 {
+			fx.cur = old
 		}
+	}
+	if fx.busy == nil && time.Since(time.Unix(fx.cur.TS, 0)) >= 6*time.Hour && time.Since(fx.tried) >= 10*time.Minute {
+		fx.tried, fx.busy = time.Now(), make(chan struct{})
+		go s.fetchRates(fx.busy)
+	}
+	cur, busy := fx.cur, fx.busy
+	fx.Unlock()
+	if len(cur.Rates) == 0 && busy != nil {
+		select {
+		case <-busy:
+		case <-ctx.Done():
+		case <-time.After(3 * time.Second):
+		}
+		fx.Lock()
+		cur = fx.cur
+		fx.Unlock()
+	}
+	if len(cur.Rates) == 0 {
 		return nil, 0, errString("rate unavailable")
 	}
-	fx.tried = time.Now()
+	return cur.Rates, cur.TS, nil
+}
+
+// fetchRates 从免费公开接口取汇率并存库；取不到就保留原来的。
+func (s *Server) fetchRates(done chan struct{}) {
+	var got fxTable
+	defer func() {
+		fx.Lock()
+		if len(got.Rates) > 0 {
+			fx.cur = got
+		}
+		fx.busy = nil
+		fx.Unlock()
+		close(done)
+	}()
 	c, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(c, "GET", "https://open.er-api.com/v6/latest/CNY", nil)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		if fx.rates != nil {
-			return fx.rates, fx.ts, nil
-		}
-		return nil, 0, err
+		return
 	}
 	defer resp.Body.Close()
 	var body struct {
@@ -281,10 +363,7 @@ func (s *Server) cnyRates(ctx context.Context) (map[string]float64, int64, error
 		Rates  map[string]float64 `json:"rates"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(nil, resp.Body, 1<<20)).Decode(&body) != nil || body.Result != "success" {
-		if fx.rates != nil {
-			return fx.rates, fx.ts, nil
-		}
-		return nil, 0, errString("rate unavailable")
+		return
 	}
 	out := map[string]float64{}
 	for k, per := range body.Rates { // 接口给的是 1 CNY = per 外币，换成 1 外币 = ? CNY
@@ -292,7 +371,6 @@ func (s *Server) cnyRates(ctx context.Context) (map[string]float64, int64, error
 			out[k] = math.Round(1/per*1e6) / 1e6
 		}
 	}
-	fx.rates, fx.ts = out, time.Now().Unix()
-	_ = ctx
-	return fx.rates, fx.ts, nil
+	got = fxTable{Rates: out, TS: time.Now().Unix()}
+	_ = s.store.SetSetting("fx.cny", got)
 }

@@ -139,6 +139,9 @@ R=$(curl -s -b $J "$B/api/admin/v1/logs/entries?hours=24&levels=ERROR,WARN,INFO&
 R=$(curl -s -b $J -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF" -d '{"filePath":"../../etc/passwd"}' $B/api/admin/v1/logs/file-content); check "日志文件读取不能越出日志目录" '[[ $R == *NOT_FOUND* ]]' "$R"
 R=$(curl -s -b $J "$B/api/admin/v1/logs/files/download?name=..%2Fnodelux.db" -o /dev/null -w %{http_code}); check "日志下载不能越出日志目录" '[[ $R == 404 ]]' "$R"
 R=$(curl -s -b $J -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF" -d '{"filePath":"system.log","limit":20}' $B/api/admin/v1/logs/file-content); check "读取日志文件内容" '[[ $R == *timestamp* ]]' "$(echo $R | head -c 200)"
+curl -s -b $J -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF" -d '{"filePath":"system.log"}' $B/api/admin/v1/logs/actions/rotate >/dev/null
+R=$(curl -s -b $J $B/api/admin/v1/logs/stats); check "手动归档的文件还在列表里，也有最近一次清理时间" '[[ $R == *'"'"'"name":"system-20'"'"'* && $R == *'"'"'"deletedCount":'"'"'* ]]' "$(echo $R | head -c 400)"
+R=$(curl -s -b $J "$B/api/admin/v1/logs/support-bundle?hours=24"); check "排障文件有运行环境和问题汇总，没有 IP" '[[ $R == *运行环境* && $R == *问题汇总* && $R != *127.0.0.1* ]]' "$(echo "$R" | head -5)"
 C=$(curl -s -o /dev/null -w %{http_code} $B/api/admin/v1/logs/stats); check "未登录不能看日志" '[[ $C == 401 ]]' "$C"
 
 pkill -f "nlx-nt/agent"; pkill -f "nlx-nt-hook"; pkill -f "listen :18084"

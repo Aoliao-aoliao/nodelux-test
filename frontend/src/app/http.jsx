@@ -709,11 +709,14 @@ async function fetchJSON(path, r) {
   if (!response.ok) {
     throwIfAborted(r?.signal, method);
     const payload = await raceAbort(readJsonSafe(response), r?.signal, method);
-    if (response.status === 403 && payload?.code === "NAV_ADMIN_ONLY") {
+    if (
+      response.status === 403 &&
+      (payload?.errorCode ?? payload?.code) === "NAV_ADMIN_ONLY"
+    ) {
       for (const E of navDeniedListeners) {
         E({
           path,
-          canLogin: payload.canLogin === true,
+          canLogin: payload.canLogin !== false,
         });
       }
     }

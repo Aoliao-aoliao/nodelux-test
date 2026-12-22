@@ -108,7 +108,7 @@ func TestTrafficDirectionChange(t *testing.T) {
 	if u := s.trafficUsed(v, now); u != 123*gb {
 		t.Errorf("改成只算上行后，应该从 120 GB 接着涨 3 GB：%d", u/gb)
 	}
-	if u := s.periodUsed(v, 0); u != 53*gb {
+	if u := s.periodUsed(v, 0, 0, now); u != 53*gb {
 		t.Errorf("计费按原始上行流量 53 GB：%d", u/gb)
 	}
 }

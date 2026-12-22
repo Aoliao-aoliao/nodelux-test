@@ -54,3 +54,41 @@ func TestSpans(t *testing.T) {
 		t.Errorf("没有数据的节点：%v %v", off, unk)
 	}
 }
+
+// 分钟数据清理之后，一小时左右的掉线还查得到。
+func TestSpansShortOutage(t *testing.T) {
+	r, db := testRecorder(t)
+	const min, hour = int64(60000), int64(3600000)
+	base := int64(1_760_000_400_000) / hour * hour
+	for i := int64(0); i < 48; i++ {
+		if _, err := db.Exec(`INSERT INTO metrics_h(sid,ts,cpu) VALUES('a',?,1)`, base+i*hour); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lost, back := base+5*hour+10*min, base+6*hour+20*min
+	if _, err := db.Exec(`INSERT INTO node_events(sid,kind,at) VALUES('a','online',?),('a','offline',?),('a','online',?)`, base-hour, lost, back); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name     string
+		from, to int64
+		want     []Span
+	}{
+		{"整段", base, base + 48*hour, []Span{{From: lost, To: back}}},
+		{"从掉线中间开始", base + 6*hour, base + 48*hour, []Span{{From: base + 6*hour, To: back}}},
+		{"在掉线中间结束", base, base + 6*hour, []Span{{From: lost, To: base + 6*hour}}},
+		{"没有掉线的一段", base + 7*hour, base + 48*hour, nil},
+	} {
+		off, _, _ := r.Spans("a", c.from, c.to, 0, true)
+		if len(off) != len(c.want) || len(off) > 0 && off[0] != c.want[0] {
+			t.Errorf("%s：%v，应该是 %v", c.name, off, c.want)
+		}
+	}
+}
+
+func TestMergeSpans(t *testing.T) {
+	got := mergeSpans([]Span{{From: 50, To: 60, Open: true}, {From: 10, To: 20}, {From: 12, To: 30}, {From: 55, To: 58}})
+	if len(got) != 2 || got[0] != (Span{From: 10, To: 30}) || got[1] != (Span{From: 50, To: 60, Open: true}) {
+		t.Errorf("%v", got)
+	}
+}

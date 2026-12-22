@@ -84,9 +84,12 @@ func (s *Server) apiDashboardTimeline(w http.ResponseWriter, r *http.Request) {
 		up := max(0, to-from-down-blank)
 		onS, offS, reN = onS+up, offS+down, reN+len(reboots)
 		if len(off) == 0 && len(reboots) == 0 {
-			continue
+			if q.Get("from") == "" || blank == 0 { // 放大看某一段时，这段没有数据的节点也要返回，不然会被当成一直在线
+				continue
+			}
+		} else {
+			abnormal++
 		}
-		abnormal++
 		segs, blanks, res, starts := []map[string]any{}, []map[string]any{}, []map[string]any{}, []int64{}
 		var since any
 		for _, x := range off {
@@ -117,7 +120,7 @@ func (s *Server) apiDashboardTimeline(w http.ResponseWriter, r *http.Request) {
 		lane := map[string]any{"sid": v.SID, "name": v.Name, "removed": false, "quality": "exact", "endState": end,
 			"startOnline":     len(off) == 0 || off[0].From > fms,
 			"offlineSegments": segs, "unknownSegments": blanks, "reboots": res, "events": []any{}, "incidents": []any{},
-			"coverage": map[string]any{"onlineSeconds": up, "offlineSeconds": down, "unknownSeconds": 0, "effectiveSeconds": up + down, "rate": rate},
+			"coverage": map[string]any{"onlineSeconds": up, "offlineSeconds": down, "unknownSeconds": blank, "effectiveSeconds": up + down, "rate": rate},
 			"stats":    map[string]any{"currentOfflineSince": since, "flapping": flap, "rebootStorm": clustered(reboots, 3600000, rebootStormPerHour)}}
 		if daily {
 			ds := []map[string]any{}

@@ -224,7 +224,7 @@ export interface AssetPreviewValue extends ReadValue {
     remaining: number | null;
     /** 已成功换算节点的已创造价值 CNY 元；全不可算为 null。 */
     created: number | null;
-    /** 按 30 天换算的资产月均成本 CNY 元；不是购买参考月价。 */
+    /** 资产月均成本 CNY 元：价格 ÷ 周期月数，自定义天数按 30 天折算，一次性付款不算；不是购买参考月价。 */
     monthlyCost30d: number | null;
     /** 当前可见节点的一次性收机溢价，未公开或没有记录时为 null。缺汇率的节点仅计数，全部缺失时合计为 null。 */
     purchasePremium: {

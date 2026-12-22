@@ -421,7 +421,13 @@ func (s *Server) apiBatchTraffic(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		ts, _ := n["traffic_stats"].(map[string]any)
-		out[id] = map[string]any{"monthly": ts, "period": ts, "today": map[string]any{"used": ts["today_used"]}}
+		month := ts
+		if ts["period_type"] != "monthly" {
+			if v, err := s.store.Server(id); err == nil {
+				month = s.monthStats(v, ts, time.Now())
+			}
+		}
+		out[id] = map[string]any{"monthly": month, "period": ts, "today": map[string]any{"used": ts["today_used"]}}
 	}
 	writeJSON(w, 200, map[string]any{"success": true, "data": out, "summary": map[string]any{"requestedServers": len(body.ServerIDs),
 		"serversWithData": len(out), "invalidServers": invalid, "timestamp": time.Now().UnixMilli()}})

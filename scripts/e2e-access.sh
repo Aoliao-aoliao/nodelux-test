@@ -101,7 +101,7 @@ check "前台页面带上新外观" '[[ $(curl -s $B/) == *123abc* && $(curl -s 
 post -d '{"personalization":{"branding":{}},"action":"reset"}' $B/api/admin/personalization >/dev/null
 check "恢复默认" '[[ $(curl -s $B/api/personalization-settings) != *123abc* ]]' ""
 post -d '{"personalization":{"nodeDetail":{"guestVisible":false}}}' $B/api/admin/personalization >/dev/null
-check "关闭访客看详情后访客被拦" '[[ $(gcode $B/stats/$SA) == 302* && $(gcode $B/api/stats/$SA/bandwidth/history) == 403* ]]' "$(gcode $B/stats/$SA)"
+check "关闭访客看详情后访客被拦" '[[ $(gcode $B/stats/$SA/) == 302* && $(gcode $B/api/stats/$SA/bandwidth/history) == 403* ]]' "$(gcode $B/stats/$SA/)"
 check "首页仍对访客开放" '[[ $(gcode $B/) == 200* ]]' ""
 R=$(curl -s -b $J $B/api/admin/v1/security/context); check "安全页显示访客开关" '[[ $R == *'"'"'"nodeDetail":false'"'"'* ]]' "$R"
 post -d '{"personalization":{"nodeDetail":{"guestVisible":true},"tagVisibility":{"guestVisible":false}}}' $B/api/admin/personalization >/dev/null

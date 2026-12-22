@@ -598,7 +598,7 @@ func (p *plugMgr) metricsTraffic(a map[string]any) (any, error) {
 			}
 			ratio = float64(int(r*10)) / 10
 		}
-		items = append(items, map[string]any{"sid": v.SID, "usedBytes": used, "limitBytes": lim, "unlimited": unlimited, "ratioPercent": ratio,
+		items = append(items, map[string]any{"sid": v.SID, "usedBytes": used, "limitBytes": lim, "unlimited": unlimited, "ratioPercent": ratio, "unitBase": int(unitBase(v)),
 			"direction": v.TrafficDirection(), "periodStartAt": win.Start.UnixMilli(), "periodEndAt": pe,
 			"periodLabel": label, "completeness": "complete", "mayOvercount": false, "note": nil})
 	}

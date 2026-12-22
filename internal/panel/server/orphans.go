@@ -26,9 +26,9 @@ var orphanTables = []struct{ table, key string }{
 	{"node_public_ip", "公网 IP 记录"},
 }
 
-// 只算写着节点编号、但这个节点已经不存在的记录；编号为空的是不属于任何节点的正常数据，不碰。
+// 只算写着节点编号、但这个节点已经不存在的记录；编号为空的、全站访问令牌都不属于某台节点，不碰。
 // 入站地址（inbound_endpoints）是用户自己的配置，不在清理范围内。
-const orphanWhere = ` WHERE sid <> '' AND sid NOT IN (SELECT sid FROM servers)`
+const orphanWhere = ` WHERE sid NOT IN ('', '` + siteSID + `') AND sid NOT IN (SELECT sid FROM servers)`
 
 func (s *Server) orphanCounts(includeBilling bool) map[string]any {
 	out := map[string]any{}
@@ -90,7 +90,10 @@ func (s *Server) orphanRoutes(a func(string, http.HandlerFunc)) {
 				}
 				keep = append(keep, it)
 			}
-			_ = s.store.SetSetting("billing.history", keep)
+			if err := s.store.SetSetting("billing.history", keep); err != nil {
+				fail(w, 500, "SAVE_FAILED", "账单记录没有清理成功")
+				return
+			}
 		}
 		s.audit(r, "orphans_cleaned", map[string]any{"total": total, "includeBilling": req.IncludeBilling})
 		okMsg(w, "已清理", map[string]any{"total": total})

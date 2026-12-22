@@ -7568,12 +7568,17 @@ const summarize = purchasePremiumModule.default.summarize;
 const CYCLE_MONTHS = {
   monthly: 1,
   quarterly: 3,
+  semiannual: 6,
   yearly: 12,
   two_yearly: 24,
   three_yearly: 36,
 };
 function cycleMonths(e, t) {
   let r = String(e.cycle || "monthly");
+  if (r === "one_time") {
+    let s = Number(e.startTime) || 0; // 一次性付款按开始日到到期日算，没填开始日的算不出来
+    return s > 0 && t > s ? t - s : 0;
+  }
   if (r === "custom") {
     let s = Number(e.periodDays) || 0;
     return Math.max(1, (s > 0 ? s : 30) * 86400);
@@ -7584,6 +7589,17 @@ function cycleMonths(e, t) {
     return Math.max(1, t - s);
   }
   return 30 * 86400;
+}
+// 一个月占一期的几分之几；一次性付款没有月费
+function monthShare(e) {
+  let r = String(e.cycle || "monthly");
+  if (r === "one_time") {
+    return 0;
+  }
+  if (r === "custom") {
+    return 30 / (Number(e.periodDays) > 0 ? Number(e.periodDays) : 30);
+  }
+  return 1 / (CYCLE_MONTHS[r] ?? 1);
 }
 function currencies(e) {
   let set = new Set();
@@ -7643,18 +7659,18 @@ function convertTotals(e, t, r) {
       if (f !== null) {
         let h = cycleMonths(c, g);
         let p = Number(c.price) * f;
-        if (Number.isFinite(p) && Number.isFinite(h)) {
+        if (h > 0 && Number.isFinite(p)) {
           convertedNodeCount++;
+          let d = p / h;
+          let y = d * Math.max(0, g - r);
+          stats.remain += y;
+          stats.created += Math.max(0, p - y); // 预付了好几期的，已用掉的最少是 0
+          stats.monthlyCost += p * monthShare(c);
+          if (g > r) {
+            stats.ratePerSecond += d;
+          }
         } else {
           invalidNodeCount++;
-        }
-        let d = p / Math.max(1, h);
-        let y = d * Math.max(0, g - r);
-        stats.remain += y;
-        stats.created += p - y;
-        stats.monthlyCost += p * ((30 * 86400) / Math.max(1, h));
-        if (g > r) {
-          stats.ratePerSecond += d;
         }
       } else {
         missingRateNodeCount++;
@@ -10587,7 +10603,7 @@ function billingCycle(e, t) {
     if (a === "one_time") {
       return true;
     }
-    return o > t;
+    return o > 0;
   }
   let i = typeof r.cycle === "string" ? r.cycle : "";
   if (!i || i === "monthly") {
@@ -10671,6 +10687,10 @@ function cycleSeconds(e, t) {
   if (r === "monthly") {
     return n(1);
   }
+  if (r === "one_time") {
+    let i = Number(e.startTime) || 0;
+    return i > 0 && t > i ? t - i : 0;
+  }
   return 30 * 86400;
 }
 function remaining(e, t) {
@@ -10700,7 +10720,7 @@ function buildBilling(e, expire_time, r, calculatedAt) {
     };
   }
   let i = costPerSecond(e, expire_time, r);
-  if (!Number.isFinite(i)) {
+  if (!Number.isFinite(i) || !cycleSeconds(e, expire_time)) {
     return {
       ...o,
       state: "invalid-period",

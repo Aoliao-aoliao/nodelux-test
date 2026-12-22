@@ -364,17 +364,6 @@ function formatFileSize(n) {
   }
   return `${Number((t / 1024 / 1024 / 1024).toFixed(2))} GB`;
 }
-function isActiveLogFile(name, t = Date.now()) {
-  if (/\.\d+\.log$/.test(name)) {
-    return false;
-  }
-  const a = (name.match(/(\d{4}-\d{2})/) || [])[1];
-  if (!a) {
-    return true;
-  }
-  const r = B.parts(t);
-  return a === `${r.year}-${String(r.month0 + 1).padStart(2, "0")}`;
-}
 function unescapeJsonString(n) {
   try {
     return JSON.parse(`"${n}"`);
@@ -452,10 +441,10 @@ function filterProblems(n, problemsStatus, problemsSearch) {
     return problemMatches(r, problemsSearch);
   });
 }
-function filterFiles(n, filesKind, filesSearch, r = Date.now()) {
+function filterFiles(n, filesKind, filesSearch) {
   const m = filesSearch.trim().toLowerCase();
   return n.filter((i) => {
-    const u = isActiveLogFile(i.name, r);
+    const u = i.active;
     if ((filesKind === "history" && u) || (filesKind === "active" && !u)) {
       return false;
     }
@@ -658,7 +647,7 @@ function LogDetailDrawer({ target, hours, searchQuery, onShowProblemEntries, onC
     description = `日志全文 · ${w.source}`;
   } else if (C) {
     title = C.name;
-    description = `${SOURCE_LABELS[C.type] || "其他"} · ${formatFileSize(C.size)}`;
+    description = `${SOURCE_LABELS[C.source] || "其他"} · ${formatFileSize(C.size)}`;
   }
   const O = T.data ?? [];
   const footer = target ? (
@@ -825,7 +814,7 @@ function LogDetailDrawer({ target, hours, searchQuery, onShowProblemEntries, onC
                 {w.source}
               </span>
               <span>·</span>
-              <span>{SOURCE_LABELS[w.type] || w.type}日志</span>
+              <span>{SOURCE_LABELS[w.source] || w.source}日志</span>
             </div>
             <div className="surface-tile lm-mono-box">
               <pre className="lm-mono">
@@ -837,8 +826,8 @@ function LogDetailDrawer({ target, hours, searchQuery, onShowProblemEntries, onC
         {C ? (
           <>
             <div className="lm-drawer-meta">
-              <Badge tone={isActiveLogFile(C.name) ? "success" : "neutral"}>
-                {isActiveLogFile(C.name) ? "正在写入" : "历史"}
+              <Badge tone={C.active ? "success" : "neutral"}>
+                {C.active ? "正在写入" : "历史"}
               </Badge>
               <span>
                 {"最后写入 "}
@@ -1510,7 +1499,7 @@ function SpaceView({
       title: "文件",
       mobilePrimary: true,
       render: (h) => {
-        const G = isActiveLogFile(h.name);
+        const G = h.active;
         return (
           <div className="flex items-center gap-2 min-w-0">
             <span className="lm-cell-title lm-file-name">{h.name}</span>
@@ -1523,7 +1512,7 @@ function SpaceView({
       key: "type",
       title: "类型",
       width: "76px",
-      render: (h) => SOURCE_LABELS[h.type] || "其他",
+      render: (h) => SOURCE_LABELS[h.source] || "其他",
     },
     {
       key: "size",
@@ -1546,7 +1535,7 @@ function SpaceView({
       align: "right",
       cellClassName: "text-right",
       render: (h) => {
-        const G = isActiveLogFile(h.name);
+        const G = h.active;
         return (
           <div className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">
             <Button
@@ -1566,7 +1555,7 @@ function SpaceView({
                 size="sm"
                 icon="archive"
                 disabled={actionBusy}
-                data-tooltip="当前内容存为 .1，之后写入新文件"
+                data-tooltip="当前内容存为按日期命名的历史文件，之后写入新文件"
                 onClick={() => onRequestRotate(h)}
               >
                 归档
@@ -1826,7 +1815,7 @@ function SpaceView({
       </Card>
       <Card
         title="清空全部日志"
-        subtitle="删除所有归档和往月日志，并清空本月日志。删除后无法恢复，正在排查的问题会丢失线索"
+        subtitle="删除所有历史日志，并清空正在写入的日志。删除后无法恢复，正在排查的问题会丢失线索"
         icon="clear"
         actions={
           <Button size="sm" tone="danger" icon="clear" disabled={actionBusy} onClick={onRequestClean}>
@@ -2330,7 +2319,7 @@ function LogManagementPage(n) {
             variant="primary"
             icon="package-export"
             disabled={Oe}
-            data-tooltip="含版本、运行环境、问题汇总和错误原文，已去掉密钥与 IP，可发给作者排查"
+            data-tooltip="含版本、运行环境、问题汇总和错误原文，密钥、IP、域名已打码，可发给作者排查；发之前最好再看一眼"
             onClick={() => void ot()}
           >
             {Oe ? "正在生成…" : "下载排障文件"}
@@ -2505,7 +2494,7 @@ function LogManagementPage(n) {
         title={I?.kind === "clean" ? "清空全部日志" : "立即归档"}
         message={
           I?.kind === "clean"
-            ? "会删除所有归档和往月日志，并清空本月日志。删除后无法恢复，正在排查的问题会丢失线索。"
+            ? "会删除所有历史日志，并清空正在写入的日志。删除后无法恢复，正在排查的问题会丢失线索。"
             : I?.kind === "rotate"
               ? `把「${I.file.name}」当前内容存为归档文件，之后的日志写入新文件`
               : ""

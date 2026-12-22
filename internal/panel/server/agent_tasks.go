@@ -152,9 +152,10 @@ func (s *Server) taskResult(sid string, raw json.RawMessage) {
 	}
 }
 
-// pruneTasks 清理 7 天前的任务记录。
+// pruneTasks 按保留策略清理任务记录。
 func (s *Server) pruneTasks() {
-	_, _ = s.store.DB.Exec(`DELETE FROM agent_tasks WHERE created_at < ?`, time.Now().AddDate(0, 0, -7).Unix())
+	days := s.retention().int("agentTasks", "agent_task_rollup_days")
+	_, _ = s.store.DB.Exec(`DELETE FROM agent_tasks WHERE created_at < ?`, time.Now().AddDate(0, 0, -days).Unix())
 }
 
 // manual-diagnosis 任务查询（前端轮询）

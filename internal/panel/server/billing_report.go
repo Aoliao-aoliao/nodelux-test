@@ -8,28 +8,24 @@ import (
 	"strings"
 	"time"
 
+	"nodelux/internal/panel/metrics"
 	"nodelux/internal/panel/store"
 )
 
-const gib = float64(1 << 30)
-
-// trafficFee 按流量计费的部分（分）。used 为本账期按方向统计的用量。
-func trafficFee(mode string, b map[string]any, used, limit int64) (int64, map[string]any) {
+// trafficFee 按流量计费的部分（分）。used 是本账期按方向统计的用量，over 是超出配额的部分，base 是流量单位进制（1000 或 1024）。
+func trafficFee(mode string, b map[string]any, used, over int64, base float64) (int64, map[string]any) {
+	gb := base * base * base // 单价按「每 GB」填，一 GB 多少字节跟着节点的进制走
 	cents := func(m map[string]any, k string) float64 { return fnum(m[k], 0) }
 	det := map[string]any{"used_bytes": used}
 	switch mode {
 	case "overage":
-		over := max(0, used-limit)
-		if limit <= 0 {
-			over = 0
-		}
 		p := cents(mm(b["overage"]), "pricePerGiBCents")
 		det["over_bytes"], det["price_per_gib_cents"] = over, p
-		return int64(math.Round(float64(over) / gib * p)), det
+		return int64(math.Round(float64(over) / gb * p)), det
 	case "paygo":
 		p := cents(mm(b["paygo"]), "pricePerGiBCents")
 		det["price_per_gib_cents"] = p
-		return int64(math.Round(float64(used) / gib * p)), det
+		return int64(math.Round(float64(used) / gb * p)), det
 	case "tiered":
 		tiers, _ := mm(b["tiered"])["tiers"].([]any)
 		var fee float64
@@ -44,7 +40,7 @@ func trafficFee(mode string, b map[string]any, used, limit int64) (int64, map[st
 				top = up
 			}
 			if top > prev {
-				f := float64(top-prev) / gib * p
+				f := float64(top-prev) / gb * p
 				fee += f
 				rows = append(rows, map[string]any{"from_bytes": prev, "to_bytes": top, "price_per_gib_cents": p, "fee_cents": math.Round(f)})
 			}
@@ -71,7 +67,7 @@ func trafficFee(mode string, b map[string]any, used, limit int64) (int64, map[st
 				if !auto {
 					break
 				}
-				idx = len(list) - 1
+				idx = 0 // 买完列出的规格还不够，按第一个规格续购
 			}
 			p := mm(list[idx])
 			size := int64(fnum(p["sizeBytes"], 0))
@@ -91,12 +87,61 @@ func trafficFee(mode string, b map[string]any, used, limit int64) (int64, map[st
 	return 0, det
 }
 
-// periodUsed 账期内按方向统计的流量。计费按原始流量，手动校准只影响页面显示和提醒。
-func (s *Server) periodUsed(v *store.Server, ps int64) int64 {
-	if ps <= 0 {
-		return s.trafficRaw(v, time.Now())
+// periodUsed 账期 [ps, pe] 内按方向统计的流量，过期没续的不算账期之后的。计费按原始流量，手动校准只影响页面显示和提醒。
+func (s *Server) periodUsed(v *store.Server, ps, pe int64, now time.Time) int64 {
+	if ps <= 0 { // 一次性付款没填开始日：按当前流量周期
+		return int64(dirUsed(v, s.trafficOne(v, now)))
 	}
-	return int64(dirUsed(v, s.metrics.Usage(v.SID, time.Unix(ps, 0))))
+	if pe <= 0 || pe >= now.Unix() {
+		return int64(dirUsed(v, s.metrics.Usage(v.SID, time.Unix(ps, 0))))
+	}
+	x := s.metrics.TrafficBuckets(v.SID, []int64{ps * 1000, (pe + 1) * 1000})[0]
+	return int64(dirUsed(v, metrics.Traffic{In: x.In, Out: x.Out}))
+}
+
+// overageBytes 账期 [ps, pe] 内超出配额的流量。配额每个流量周期给一份，所以逐个流量周期算超出再相加；
+// 一个流量周期跨两个账期时，超出的部分记到真正超出的那个账期。
+func (s *Server) overageBytes(v *store.Server, ps, pe int64, now time.Time) int64 {
+	if v.TrafficLimit <= 0 {
+		return 0
+	}
+	from, to := time.Unix(ps, 0), now.Add(time.Hour) // 往后留一小时，还没写库的流量也算进来
+	if ps <= 0 {
+		from = trafficStart(v, now)
+	}
+	if pe > 0 && pe < now.Unix() {
+		to = time.Unix(pe+1, 0)
+	}
+	if !from.Before(to) {
+		return 0
+	}
+	first := trafficWindow(v, from).Start
+	bounds := []int64{first.UnixMilli()}
+	if first.Before(from) { // 账期开始前，这个流量周期已经用掉的单独一段
+		bounds = append(bounds, from.UnixMilli())
+	}
+	for t := from; t.Before(to) && len(bounds) < 40000; {
+		end := trafficWindow(v, t).End
+		if end.IsZero() || end.After(to) {
+			end = to
+		}
+		bounds, t = append(bounds, end.UnixMilli()), end
+	}
+	over := func(in, out uint64) int64 {
+		return max(0, int64(dirUsed(v, metrics.Traffic{In: in, Out: out}))-v.TrafficLimit)
+	}
+	var sum int64
+	segs := s.metrics.TrafficBuckets(v.SID, bounds)
+	if first.Before(from) {
+		pre := segs[0]
+		segs = segs[1:]
+		segs[0].In, segs[0].Out = segs[0].In+pre.In, segs[0].Out+pre.Out
+		sum -= over(pre.In, pre.Out)
+	}
+	for _, x := range segs {
+		sum += over(x.In, x.Out)
+	}
+	return sum
 }
 
 // rateCNY 1 单位 currency 折合人民币；手动汇率优先。
@@ -109,6 +154,11 @@ func rateCNY(b map[string]any, currency string, rates map[string]float64) (float
 	}
 	r, ok := rates[currency]
 	return r, ok && r > 0
+}
+
+// recurringCents 每期都要付的钱（分）：基础费 + 流量费，一次性的手动调整不算。
+func recurringCents(sum map[string]any) float64 {
+	return fnum(sum["base_fee_cents"], 0) + fnum(sum["traffic_fee_cents"], 0)
 }
 
 type money struct {
@@ -269,16 +319,19 @@ func (s *Server) billingReportRoutes(m *http.ServeMux) {
 			_, hasPrice := bnum(b, "price")
 			hasPrice = hasPrice || sum["total_fee_cents"] != nil
 			oneTime := sum["period_type"] == "one_time"
-			_, hasStart := bnum(b, "startTime")
+			st, _ := bnum(b, "startTime")
+			hasStart := st > 0
 			sum["supported"], sum["has_price"], sum["is_one_time"] = true, hasPrice, oneTime
 			sum["has_expire_time"], sum["has_start_time"] = v.ExpireTime > 0, hasStart
 			sum["missing_expire_time"], sum["missing_start_time"] = v.ExpireTime <= 0 && !oneTime, !hasStart
-			sum["include_in_spent"], sum["include_in_forecast"], sum["include_in_history"] = hasPrice, hasPrice && !oneTime, hasPrice
+			sum["include_in_spent"], sum["include_in_forecast"], sum["include_in_history"] = hasPrice, hasPrice && !oneTime, hasPrice && hasStart
 			sum["billing_mode"] = firstNonEmpty(fmtStr(b["billingMode"]), "fixed")
 			sum["cycle"], sum["period_label"] = firstNonEmpty(fmtStr(b["cycle"]), "monthly"), sum["period_type"]
 			if hasPrice {
 				q["spent_nodes"]++
-				q["history_nodes"]++
+				if hasStart {
+					q["history_nodes"]++
+				}
 				if !oneTime {
 					q["forecast_nodes"]++
 				}
@@ -308,20 +361,26 @@ func (s *Server) billingReportRoutes(m *http.ServeMux) {
 				"expire_time": nullInt(v.ExpireTime), "group_id": gid, "groupName": gnames[gid], "regionCode": nilIfEmpty(v.LocationCode),
 				"tags": v.Tags, "data": map[string]any{"billing": b}, "merchant_id": nullInt(mid), "merchant_name": mname, "billingSummary": sum,
 				"network_quality": quality([]string{v.SID}, false)})
+			if mname == nil { // 没关联商家的合成一行
+				mid = 0
+			}
 			sidsOf[mid] = append(sidsOf[mid], v.SID)
-			if mid > 0 && hasPrice {
-				g := maggs[mid]
-				if g == nil {
-					g = &magg{}
-					maggs[mid] = g
-				}
-				g.nodes++
+			g := maggs[mid]
+			if g == nil {
+				g = &magg{}
+				maggs[mid] = g
+			}
+			g.nodes++
+			if hasPrice {
 				rate, okR := rateCNY(b, cur, rates)
 				if tf := sum["total_fee_cents"]; tf != nil {
 					g.cur.add(cur, fnum(tf, 0)/100, rate, okR)
 				}
-				price, _ := bnum(b, "price")
-				for i, t := range renewals(v, b, now.Unix(), 360) {
+				price, due := recurringCents(sum)/100, renewals(v, b, now.Unix(), 360)
+				if exp := expireSec(v); !oneTime && exp > 0 && exp < now.Unix() { // 过期没续的欠一期
+					due = append([]int64{exp}, due...)
+				}
+				for i, t := range due {
 					g.r360.add(cur, price, rate, okR)
 					if t <= now.Unix()+30*86400 {
 						g.r30.add(cur, price, rate, okR)
@@ -334,15 +393,10 @@ func (s *Server) billingReportRoutes(m *http.ServeMux) {
 						g.events = append(g.events, ev)
 					}
 				}
-			} else if mid > 0 {
-				if maggs[mid] == nil {
-					maggs[mid] = &magg{}
-				}
-				maggs[mid].nodes++
 			}
 		}
 		merchants := []any{}
-		for id, mi := range mmap {
+		addMerchant := func(id int64, key, name, adminURL string) {
 			g := maggs[id]
 			if g == nil {
 				g = &magg{}
@@ -350,10 +404,16 @@ func (s *Server) billingReportRoutes(m *http.ServeMux) {
 			if g.events == nil {
 				g.events = []any{}
 			}
-			merchants = append(merchants, map[string]any{"id": id, "key": fmtStr(id), "name": mi.Name, "admin_url": nilIfEmpty(mi.AdminURL), "node_count": g.nodes,
+			merchants = append(merchants, map[string]any{"id": id, "key": key, "name": name, "admin_url": nilIfEmpty(adminURL), "node_count": g.nodes,
 				"current_period": g.cur.view(), "renewal_30d": g.r30.view(), "renewal_360d": g.r360.view(), "events": g.events,
 				"aff_clicks": map[string]any{"total": s.merchantClicks(id), "last_clicked_at": nil},
 				"network_quality": quality(sidsOf[id], true)})
+		}
+		for id, mi := range mmap {
+			addMerchant(id, fmtStr(id), mi.Name, mi.AdminURL)
+		}
+		if len(mmap) > 0 && maggs[0] != nil {
+			addMerchant(0, "ungrouped", "未关联商家", "")
 		}
 		fxOut := map[string]any{}
 		for c := range usedCur {
@@ -407,11 +467,10 @@ func (s *Server) billingReportRoutes(m *http.ServeMux) {
 			fail(w, 400, "INVALID_PERIOD", "续费周期无效")
 			return
 		}
-		base := v.ExpireTime
-		if base < time.Now().Unix() {
-			base = time.Now().Unix()
+		if !renewBy(v, months) {
+			fail(w, 400, "NOT_RENEWABLE", "一次性付款或没填到期时间的节点不用续费")
+			return
 		}
-		v.ExpireTime = addMonths(time.Unix(base, 0), months).Unix()
 		if err := s.store.SaveServer(v); err != nil {
 			fail(w, 500, "INTERNAL", "保存失败")
 			return
@@ -419,6 +478,22 @@ func (s *Server) billingReportRoutes(m *http.ServeMux) {
 		s.audit(r, "server_renewed", map[string]any{"sid": v.SID, "period": req.Period})
 		legacyOK(w, map[string]any{"sid": v.SID, "expire_time": v.ExpireTime, "expire_date": time.Unix(v.ExpireTime, 0).In(cst).Format("2006-01-02")})
 	})
+}
+
+// renewBy 手动续费：从原到期日往后推，和编辑页、自动续期一致。一次性付款、没填到期时间的不能续。
+func renewBy(v *store.Server, months int) bool {
+	exp, b := expireSec(v), v.Billing()
+	if c := fmtStr(b["cycle"]); exp <= 0 || c == "one_time" || c == "once" {
+		return false
+	}
+	base := time.Unix(exp, 0).In(tzCN)
+	day := expireDay(b, base)
+	v.ExpireTime = shiftMonths(base, months, day).Unix()
+	if b != nil {
+		b["renewDay"] = day
+		v.SetData("billing", b)
+	}
+	return true
 }
 
 func (s *Server) merchantClicks(id int64) int64 {

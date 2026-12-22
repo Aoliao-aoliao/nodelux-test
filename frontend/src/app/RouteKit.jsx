@@ -2730,7 +2730,7 @@ function RouteMap({
           j === 0
             ? "本机起点"
             : j === m.length - 1
-              ? focus.displayName
+              ? maskHost(focus.displayName, masked)
               : `#${P.hop} 跳`,
         country: P.country ? String(P.country).toUpperCase() : null,
         ms: J,
@@ -2746,7 +2746,7 @@ function RouteMap({
           j === 0
             ? "本机起点"
             : j === m.length - 1
-              ? focus.displayName
+              ? maskHost(focus.displayName, masked)
               : `#${P.hop} 跳`,
         coLocatedIndex: 0,
         coLocatedTotal: 1,
@@ -2782,7 +2782,7 @@ function RouteMap({
         sy,
       };
     });
-  }, [mode, zeroGeo, focus, k.width, k.height, k.stackedHud, compact]);
+  }, [mode, zeroGeo, focus, masked, k.width, k.height, k.stackedHud, compact]);
   const Pt = pinnedStopId || It;
   const stop = useMemo(() => {
     if (mode !== "single" || !Pt) {

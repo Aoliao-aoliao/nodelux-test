@@ -119,7 +119,7 @@ function IncidentItem({ incident, serviceName, href }) {
         <strong
           data-incident-title
         >{`${serviceName ? `${serviceName} ` : "服务"}中断 ${formatDurationLong(incident.duration_seconds)}`}</strong>
-        <span>{`${formatTimeRange(incident.started_at, incident.resolved_at)}，${a ? "尚未恢复" : "已自动恢复"}`}</span>
+        <span>{`${formatTimeRange(incident.started_at, incident.resolved_at)}，${a ? "尚未恢复" : incident.data_lost ? "之后没有检测数据" : "已自动恢复"}`}</span>
       </span>
       {a ? (
         <span className="service-status-event__badge" data-incident-status>
@@ -151,7 +151,7 @@ function IncidentItem({ incident, serviceName, href }) {
   );
 }
 export { IncidentItem };
-function IncidentList({ incidents }) {
+function IncidentList({ incidents, noData }) {
   const [t, r] = useState(false);
   const { notable, brief } = splitIncidents(incidents);
   const i = t ? notable : notable.slice(0, INCIDENTS_PREVIEW);
@@ -162,7 +162,7 @@ function IncidentList({ incidents }) {
           i.map((incident, u) => <IncidentItem incident={incident} key={u} />)
         ) : (
           <p className="service-status-events__empty">
-            过去 90 天没有持续 5 分钟以上的故障
+            {noData ? "暂无检测数据" : "过去 90 天没有持续 5 分钟以上的故障"}
           </p>
         )}
         {brief > 0 && (

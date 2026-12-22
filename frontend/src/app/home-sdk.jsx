@@ -2851,12 +2851,17 @@ function filterChanged(e, t) {
 const CYCLE_MONTHS = {
   monthly: 1,
   quarterly: 3,
+  semiannual: 6,
   yearly: 12,
   two_yearly: 24,
   three_yearly: 36,
 };
 function cycleMonths(e, t) {
   const r = String(e.cycle || "monthly");
+  if (r === "one_time") {
+    const s = Number(e.startTime) || 0; // 一次性付款按开始日到到期日算，没填开始日的算不出来
+    return s > 0 && t > s ? t - s : 0;
+  }
   if (r === "custom") {
     const s = Number(e.periodDays) || 0;
     return Math.max(1, (s > 0 ? s : 30) * 86400);
@@ -2867,6 +2872,17 @@ function cycleMonths(e, t) {
     return Math.max(1, t - s);
   }
   return 30 * 86400;
+}
+// 一个月占一期的几分之几；一次性付款没有月费
+function monthShare(e) {
+  const r = String(e.cycle || "monthly");
+  if (r === "one_time") {
+    return 0;
+  }
+  if (r === "custom") {
+    return 30 / (Number(e.periodDays) > 0 ? Number(e.periodDays) : 30);
+  }
+  return 1 / (CYCLE_MONTHS[r] ?? 1);
 }
 function currencies(e) {
   const set = new Set();
@@ -2926,18 +2942,18 @@ function convertTotals(e, t, r) {
       if (c !== null) {
         const h = cycleMonths(f, g);
         const p = Number(f.price) * c;
-        if (Number.isFinite(p) && Number.isFinite(h)) {
+        if (h > 0 && Number.isFinite(p)) {
           convertedNodeCount++;
+          const d = p / h;
+          const y = d * Math.max(0, g - r);
+          stats.remain += y;
+          stats.created += Math.max(0, p - y); // 预付了好几期的，已用掉的最少是 0
+          stats.monthlyCost += p * monthShare(f);
+          if (g > r) {
+            stats.ratePerSecond += d;
+          }
         } else {
           invalidNodeCount++;
-        }
-        const d = p / Math.max(1, h);
-        const y = d * Math.max(0, g - r);
-        stats.remain += y;
-        stats.created += p - y;
-        stats.monthlyCost += p * ((30 * 86400) / Math.max(1, h));
-        if (g > r) {
-          stats.ratePerSecond += d;
         }
       } else {
         missingRateNodeCount++;

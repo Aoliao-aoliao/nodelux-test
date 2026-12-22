@@ -471,7 +471,9 @@ func (s *Server) saveMediaSettings(b map[string]any) string {
 		c.PerMinute, changed = int(f), true
 	}
 	if changed {
-		_ = s.store.SetSetting("media.config", c)
+		if err := s.store.SetSetting("media.config", c); err != nil {
+			return "保存失败，请重试"
+		}
 	}
 	return ""
 }

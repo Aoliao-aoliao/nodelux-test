@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -85,6 +86,7 @@ type node struct {
 	lastDevs  map[string]protocol.InOut // 每块网卡上次的累计值
 	hasNet    bool
 	lastAt    int64  // 上次上报的时间（毫秒）
+	seen      int64  // 上次收到任何数据的时间（毫秒），记掉线用；没读到网卡的那次也算
 	boot      int64  // 按上次上报推出的开机时间（毫秒，面板时钟）；0 = 不知道
 	pendIn    uint64 // 尚未写库的流量增量
 	pendOut   uint64
@@ -180,6 +182,7 @@ func (r *Recorder) loadLast() {
 		return
 	}
 	defer rows.Close()
+	var last int64 // 面板停下来之前，最后一次收到数据的时间
 	for rows.Next() {
 		var sid, devs string
 		var rx, tx int64
@@ -190,6 +193,13 @@ func (r *Recorder) loadLast() {
 		n.lastNet = protocol.InOut{In: uint64(rx), Out: uint64(tx)}
 		_ = json.Unmarshal([]byte(devs), &n.lastDevs)
 		r.nodes[sid] = n
+		last = max(last, n.lastAt)
+	}
+	for _, n := range r.nodes {
+		n.seen = time.Now().UnixMilli() // 面板自己停着的那段不算节点掉线
+		if last-n.lastAt > 120000 {     // 面板停之前就断开了的，从断开时算起
+			n.seen = n.lastAt
+		}
 	}
 }
 
@@ -262,6 +272,12 @@ func (r *Recorder) Add(sid string, st *protocol.Stat, at time.Time) {
 		n.aMin = &acc{start: bm}
 	}
 	n.aMin.add(v)
+	// 隔了两分钟以上才又有数据：记一次掉线。分钟数据只留几天，更早的短时间掉线靠这个查
+	var lost int64
+	if from := n.seen/60000*60000 + 60000; n.seen > 0 && bm-from > 120000 {
+		lost = from
+	}
+	n.seen = ms
 	// 重启检测：开机时长变短；断开期间重启过的，看开机时间是不是在上次见到它之后
 	var boot, reboot int64
 	if st.Uptime > 0 {
@@ -277,8 +293,9 @@ func (r *Recorder) Add(sid string, st *protocol.Stat, at time.Time) {
 		diskRec = st.Disks
 	}
 	// 流量记账：累计计数器的增量；计数器变小说明重启过，从 0 算起
+	noNet := len(st.Net.Devices) == 0 && st.Net.Total == protocol.InOut{} // 探针这次没读到网卡：上次的累计值留着，下次接着算
 	var gap *gapTraffic
-	if n.hasNet {
+	if n.hasNet && !noNet {
 		din, dout := n.traffic(&st.Net, boot)
 		away := ms - n.lastAt
 		// 增量超过每小时 1 TB 视为异常，丢弃
@@ -291,7 +308,9 @@ func (r *Recorder) Add(sid string, st *protocol.Stat, at time.Time) {
 			}
 		}
 	}
-	n.lastNet, n.hasNet, n.lastDevs, n.lastAt, n.boot = st.Net.Total, true, nil, ms, boot
+	if !noNet {
+		n.lastNet, n.hasNet, n.lastDevs, n.lastAt, n.boot = st.Net.Total, true, nil, ms, boot
+	}
 	if len(st.Net.Devices) > 0 {
 		n.lastDevs = make(map[string]protocol.InOut, len(st.Net.Devices))
 		for k, d := range st.Net.Devices {
@@ -313,6 +332,9 @@ func (r *Recorder) Add(sid string, st *protocol.Stat, at time.Time) {
 	}
 	if reboot > 0 {
 		_, _ = r.db.Exec(`INSERT OR IGNORE INTO node_events(sid,kind,at) VALUES(?,?,?)`, sid, "reboot", reboot/60000*60000)
+	}
+	if lost > 0 {
+		_, _ = r.db.Exec(`INSERT OR IGNORE INTO node_events(sid,kind,at) VALUES(?,?,?),(?,?,?)`, sid, "offline", lost, sid, "online", bm)
 	}
 	h := ms / 3600000 * 3600000
 	for _, d := range diskRec {
@@ -579,7 +601,7 @@ func (r *Recorder) cleanup() {
 	day := int64(24 * time.Hour / time.Millisecond)
 	_, _ = r.db.Exec(`DELETE FROM metrics_m WHERE ts < ?`, now.UnixMilli()-keepOr(&r.keepMinDays, 3)*day)
 	_, _ = r.db.Exec(`DELETE FROM metrics_h WHERE ts < ?`, now.UnixMilli()-keepOr(&r.keepHourDays, 91)*day)
-	if ev := keepOr(&r.keepEventDays, 91); ev > 0 {
+	if ev := keepOr(&r.keepEventDays, 365); ev > 0 {
 		_, _ = r.db.Exec(`DELETE FROM node_events WHERE at < ?`, now.UnixMilli()-ev*day)
 	}
 	r.compactTraffic(now.AddDate(-1, 0, 0))
@@ -626,6 +648,9 @@ func (r *Recorder) History(sid, rng string, fields []string) (map[string]any, er
 	var base []string
 	var wantMax []string
 	for _, f := range fields {
+		if slices.Contains(base, f) || slices.Contains(wantMax, f) { // 重复的只查一次
+			continue
+		}
 		if strings.HasSuffix(f, "_max") {
 			if _, ok := fieldIdx[strings.TrimSuffix(f, "_max")]; ok {
 				wantMax = append(wantMax, f)
@@ -751,7 +776,7 @@ func (r *Recorder) Events(sid, rng string, online bool) (offline []Offline, rebo
 	off, _, reboots := r.Spans(sid, now-dur.Milliseconds(), now, 0, online)
 	offline = []Offline{}
 	for _, x := range off {
-		offline = append(offline, Offline{From: x.From, To: x.To, Ongoing: x.Open, Brief: !x.Open && x.To-x.From < 10*60000})
+		offline = append(offline, Offline{From: x.From, To: x.To, Ongoing: x.Open, Brief: !x.Open && x.To-x.From < 5*60000})
 	}
 	if reboots == nil {
 		reboots = []int64{}
@@ -861,6 +886,18 @@ func (r *Recorder) TrafficBuckets(sid string, bounds []int64) []Bucket {
 type DiskPoint struct {
 	T                  int64 `json:"t"`
 	Used, Total, Avail int64
+}
+
+// Pct 使用率，和探针实时上报的算法一致：已用 ÷（已用 + 可用）。系统给 root 预留的空间不算可用。
+func (p DiskPoint) Pct() float64 {
+	all := p.Used + p.Avail
+	if p.Avail <= 0 && p.Used < p.Total/10*9 { // 没记到可用空间
+		all = p.Total
+	}
+	if all <= 0 {
+		return 0
+	}
+	return float64(p.Used) / float64(all) * 100
 }
 
 // DiskHistory 各分区每小时用量，since 为毫秒（0 表示全部）。

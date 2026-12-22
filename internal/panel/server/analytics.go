@@ -104,7 +104,7 @@ func (s *Server) analyticsSnapshot() map[string]any {
 		if ts, ok := v["traffic_stats"].(map[string]any); ok && ts["readState"] == "ok" {
 			lim, _ := ts["limit"].(int64)
 			tr = map[string]any{"readState": "ok", "today": ts["today_used"], "monthUsed": ts["used"], "monthLimit": nil, "monthRatio": nil,
-				"unlimited": lim <= 0, "periodLabel": ts["period_label"]}
+				"unlimited": lim <= 0, "periodLabel": ts["period_label"], "unitBase": ts["unit_base"]}
 			if lim > 0 {
 				tr["monthLimit"], tr["monthRatio"] = lim, ts["ratio"]
 				if r, ok := ts["ratio"].(float64); ok && r >= th["trafficRatio"] {

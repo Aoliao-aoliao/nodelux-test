@@ -1,5 +1,5 @@
-// Orbit 大屏的各块界面：左上概况、实时流量、右侧「正在发生 / 最近变化」、地球上的详情卡片。
-import { splitSpeed } from "../app/format";
+// Orbit 大屏的各块界面：顶部导航、左上概况、实时流量、右侧「正在发生 / 最近变化」、地球上的详情卡片。
+import { splitBytesAdaptive, splitSpeed } from "../app/format";
 import { icon } from "./icons";
 
 const INCIDENT_LABELS = Object.freeze({
@@ -55,12 +55,10 @@ function speedParts(bytesPerSec) {
   return { value: s.value, unit: s.unit };
 }
 
+/** 累计流量的写法和首页一致 */
 function bytesText(v) {
-  const n = Number(v);
-  if (!Number.isFinite(n)) return "--";
-  if (n >= 1e12) return (n / 1e12).toFixed(2) + " TB";
-  if (n >= 1e9) return (n / 1e9).toFixed(2) + " GB";
-  return (n / 1e6).toFixed(1) + " MB";
+  const s = splitBytesAdaptive(Number(v));
+  return s.value + " " + s.unit;
 }
 
 function durationText(ms) {
@@ -92,6 +90,49 @@ function incidentValue(incident, offlineForMs) {
     default:
       return "";
   }
+}
+
+// ---------- 顶部导航 ----------
+
+const NAV_ICONS = { "network-quality": "activity", "service-status": "heartbeat" };
+
+/** 按站点设置补上页面入口、登录或后台入口、自定义 Logo */
+export function renderNav(page, site) {
+  const links = (Array.isArray(site.nav) ? site.nav : [])
+    .filter((item) => NAV_ICONS[item.id])
+    .map((item) => {
+      const label = escapeHtml(item.label);
+      return (
+        '<li><a href="' +
+        escapeHtml(item.href) +
+        '" class="orbit-nav-link" aria-label="' +
+        label +
+        '">' +
+        icon(NAV_ICONS[item.id]) +
+        "<span>" +
+        label +
+        "</span></a></li>"
+      );
+    });
+  page.querySelector(".orbit-nav-list").insertAdjacentHTML("beforeend", links.join(""));
+  const entry = site.admin ? ["/admin", "settings", "后台"] : site.canLogin ? ["/login", "user-circle", "登录"] : null;
+  if (entry) {
+    page
+      .querySelector(".orbit-nav-actions")
+      .insertAdjacentHTML(
+        "beforeend",
+        '<a href="' +
+          entry[0] +
+          '" class="orbit-nav-icon orbit-nav-icon--text" aria-label="' +
+          entry[2] +
+          '">' +
+          icon(entry[1]) +
+          "<span>" +
+          entry[2] +
+          "</span></a>",
+      );
+  }
+  if (site.logoUrl) page.style.setProperty("--logo-url", 'url("' + String(site.logoUrl).replace(/["\\]/g, "\\$&") + '")');
 }
 
 const CLOSE_BUTTON =
@@ -345,12 +386,20 @@ export function createRailView(page, { onChange, onShowNode, onTogglePatrol } = 
       const focusedId = opts.focusedId || null;
       const liveCount = model.offlineRecent.length + model.live.length;
       part("live-count").textContent = String(liveCount);
+      const lost = opts.staleSince
+        ? '<p class="orbit-empty"><span class="orbit-tag" data-tone="danger">连接断开</span> 画面停在 ' +
+          clockText(new Date(opts.staleSince)) +
+          "，正在重连</p>"
+        : "";
       setHtml(
         part("live-list"),
-        liveCount
-          ? model.offlineRecent.map((n) => offlineRow(n, now, "danger", focusedId)).join("") +
+        lost +
+          (liveCount
+            ? model.offlineRecent.map((n) => offlineRow(n, now, "danger", focusedId)).join("") +
               model.live.map((n) => problemRow(n, focusedId)).join("")
-          : '<p class="orbit-empty"><b>一切正常</b>，没有正在发生的异常</p>',
+            : lost
+              ? ""
+              : '<p class="orbit-empty"><b>一切正常</b>，没有正在发生的异常</p>'),
       );
       const longOffline = model.offlineLong;
       setHtml(

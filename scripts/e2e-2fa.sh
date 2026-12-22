@@ -73,6 +73,8 @@ R=$(curl -s -b $J -c $J -H "Content-Type: application/json" -d "{\"tempToken\":\
 csrf
 
 echo "== 4 仅新设备 + 记住浏览器"
+R=$(post -d '{}' $B/api/admin/v1/auth/second-factor/backup-codes/actions/regenerate); check "重新生成备用码要先验证身份" '[[ $R == *REAUTH_REQUIRED* ]]' "$R"
+R=$(post -X PUT -d '{"loginPolicy":"new_device"}' $B/api/admin/v1/auth/second-factor); check "改登录策略要先验证身份" '[[ $R == *REAUTH_REQUIRED* ]]' "$R"
 post -d '{"secret":"Test-Pass-123"}' $B/api/admin/v1/auth/reauth >/dev/null
 R=$(post -X PUT -d '{"loginPolicy":"new_device"}' $B/api/admin/v1/auth/second-factor); check "改为仅新设备" '[[ $R == *new_device* ]]' "$R"
 cp $J $D/jar0; rm -f $J
@@ -91,7 +93,6 @@ R=$(post -X PUT -d '{"loginPolicy":"bad"}' $B/api/admin/v1/auth/second-factor); 
 echo "== 5 首选方式 / 备用码 / 关闭"
 R=$(post -X PUT -d '{"preferredMethod":"email"}' $B/api/admin/v1/auth/second-factor/preferred-method); check "未开启的方式不能设为首选" '[[ $R == *METHOD_NOT_ENABLED* ]]' "$R"
 R=$(post -X PUT -d '{"preferredMethod":"telegram"}' $B/api/admin/v1/auth/second-factor/preferred-method); check "设置首选方式" '[[ $R == *'"'"'"preferredMethod":"telegram"'"'"'* ]]' "$R"
-R=$(post -d '{}' $B/api/admin/v1/auth/second-factor/backup-codes/actions/regenerate); check "重新生成备用码要先验证身份" '[[ $R == *REAUTH_REQUIRED* ]]' "$R"
 post -d '{"secret":"Test-Pass-123"}' $B/api/admin/v1/auth/reauth >/dev/null
 R=$(post -d '{}' $B/api/admin/v1/auth/second-factor/backup-codes/actions/regenerate); check "验证后重新生成 8 个备用码" '[[ $(echo $R | J1 "len(d[\"backupCodes\"])") == 8 ]]' "$R"
 R=$(post -d '{}' $B/api/admin/v1/auth/second-factor/telegram/actions/disable); check "关闭 Telegram 验证码" '[[ $R == *'"'"'"anyEnabled":false'"'"'* && $R == *'"'"'"backupCodes":0'"'"'* ]]' "$R"

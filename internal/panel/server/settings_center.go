@@ -2,10 +2,13 @@ package server
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 
+	"nodelux/internal/panel/logs"
 	"nodelux/internal/panel/store"
 	"nodelux/internal/protocol"
 )
@@ -13,30 +16,51 @@ import (
 // 设置中心：概览、通用设置保存、性能档位、数据库能力等。
 
 type miscSettings struct {
-	Debug          bool   `json:"debug"`
-	LegacyFrontend bool   `json:"legacy_frontend"`
-	AgentDownload  string `json:"agent_download_mode"`
-	AgentURL       string `json:"neko_status_url"`
-	PerfMode       string `json:"perf_mode"`
-	WebSSHOff      bool   `json:"webssh_off"`
+	Debug     bool   `json:"debug"`
+	PerfMode  string `json:"perf_mode"`
+	WebSSHOff bool   `json:"webssh_off"`
 }
 
 func (s *Server) misc() miscSettings {
-	v := miscSettings{AgentDownload: "panel", PerfMode: "balanced"}
+	v := miscSettings{PerfMode: "balanced"}
 	_, _ = s.store.GetSetting("settings.misc", &v)
 	return v
 }
 
+var miscMu sync.Mutex // settings.misc「读-改-写」
+
+// setMisc 改其中几项并保存；原来的读不出来就不存，免得把别的项改回默认。
+func (s *Server) setMisc(f func(*miscSettings)) error {
+	miscMu.Lock()
+	defer miscMu.Unlock()
+	v := miscSettings{PerfMode: "balanced"}
+	if _, err := s.store.GetSetting("settings.misc", &v); err != nil {
+		return err
+	}
+	f(&v)
+	return s.store.SetSetting("settings.misc", v)
+}
+
+// 只管页面多久推送一次；探针多久上报在「节点管理」里设。
 var perfModes = map[string]map[string]any{
-	"eco":         {"name": "节能模式", "polling_interval": 10000, "websocket_interval": 5000},
-	"balanced":    {"name": "平衡模式", "polling_interval": 3000, "websocket_interval": 2000},
-	"performance": {"name": "高性能模式", "polling_interval": 1500, "websocket_interval": 1000},
+	"eco":         {"name": "节能模式", "websocket_interval": 5000},
+	"balanced":    {"name": "平衡模式", "websocket_interval": 2000},
+	"performance": {"name": "高性能模式", "websocket_interval": 1000},
 }
 
 func (s *Server) applyPerf() {
 	if m, okk := perfModes[s.misc().PerfMode]; okk {
-		s.pushMs = m["websocket_interval"].(int)
+		s.pushMs.Store(int64(m["websocket_interval"].(int)))
 	}
+}
+
+// applyDebug 「调试模式」打开时，运行日志连调试内容也记。
+func (s *Server) applyDebug() {
+	l := slog.LevelInfo
+	if s.misc().Debug {
+		l = slog.LevelDebug
+	}
+	logs.Level.Set(l)
 }
 
 func (s *Server) panelUpdateInfo() map[string]any {
@@ -54,8 +78,7 @@ func (s *Server) settingsOverview() map[string]any {
 	conn := len(s.agents)
 	s.agentsMu.Unlock()
 	return map[string]any{
-		"site": map[string]any{"url": siteURL, "name": name}, "debug": ms.Debug, "legacy_frontend": ms.LegacyFrontend,
-		"webssh_enabled": !ms.WebSSHOff, "neko_status_url": ms.AgentURL, "agent_download_mode": "panel",
+		"site": map[string]any{"url": siteURL, "name": name}, "debug": ms.Debug, "webssh_enabled": !ms.WebSSHOff,
 		"agentLinkStatus": map[string]any{"enabled": true, "connected": conn},
 		"webdav": map[string]any{"enabled": dav.Enabled, "baseUrl": dav.BaseURL, "username": dav.Username,
 			"hasPassword": dav.Password != "", "rootPath": dav.RootPath},
@@ -86,12 +109,24 @@ func cleanDavRoot(p string) (string, bool) {
 	return "/" + strings.Join(parts, "/"), true
 }
 
-// saveSettings 处理 POST /admin/setting：只认识的键才保存。
+var settingKeys = map[string]bool{"site": true, "debug": true, "webssh_enabled": true,
+	"public_files_url_prefix": true, "public_files_rate_limit.enabled": true, "public_files_rate_limit.per_minute": true,
+	davKey + "enabled": true, davKey + "base_url": true, davKey + "username": true, davKey + "password": true, davKey + "root_path": true}
+
+const davKey = "database_backups_storage.webdav."
+
+// saveSettings 处理 POST /admin/setting：不认识的键直接报错，不能提示「已保存」却没作用。
 func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	var body map[string]json.RawMessage
 	if err := readJSON(r, &body); err != nil {
 		legacyFail(w, 400, "INVALID_BODY", "参数不正确")
 		return
+	}
+	for k := range body {
+		if !settingKeys[k] {
+			legacyFail(w, 400, "UNKNOWN_SETTING", "没有这个设置项："+k)
+			return
+		}
 	}
 	str := func(k string) (string, bool) {
 		v, okk := body[k]
@@ -111,7 +146,16 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal(v, &x)
 		return x, true
 	}
+	saved := func(k string, err error) bool { // 没存进去就直接告诉用户
+		if err != nil {
+			s.log.Error("保存设置失败", "key", k, "err", err, "source", "system")
+			legacyFail(w, 500, "SAVE_FAILED", "保存失败："+err.Error())
+		}
+		return err == nil
+	}
+	save := func(k string, v any) bool { return saved(k, s.store.SetSetting(k, v)) }
 	changed := []string{}
+	davErr := ""
 	if raw, okk := body["site"]; okk {
 		var site map[string]string
 		_ = json.Unmarshal(raw, &site)
@@ -123,7 +167,9 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 			}
 			st := s.site()
 			st.Name = n
-			_ = s.store.SetSetting("site", st)
+			if !save("site", st) {
+				return
+			}
 			changed = append(changed, "site.name")
 		}
 		if u, has := site["url"]; has {
@@ -132,38 +178,27 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 				legacyFail(w, 400, "INVALID_URL", "站点网址需以 http:// 或 https:// 开头")
 				return
 			}
-			_ = s.store.SetSetting("site.url", u)
+			if !save("site.url", u) {
+				return
+			}
 			changed = append(changed, "site.url")
 		}
 	}
-	ms := s.misc()
-	msChanged := false
 	if v, okk := bln("debug"); okk {
-		ms.Debug, msChanged = v, true
-	}
-	if v, okk := bln("legacy_frontend"); okk {
-		ms.LegacyFrontend, msChanged = v, true
+		if !saved("settings.misc", s.setMisc(func(m *miscSettings) { m.Debug = v })) {
+			return
+		}
+		s.applyDebug()
+		changed = append(changed, "debug")
 	}
 	if v, okk := bln("webssh_enabled"); okk {
-		ms.WebSSHOff, msChanged = !v, true
+		if !saved("settings.misc", s.setMisc(func(m *miscSettings) { m.WebSSHOff = !v })) {
+			return
+		}
 		if !v {
 			s.dropSessionSecretsExcept("") // 文件管理的连接也断开
 		}
 		changed = append(changed, "webssh_enabled")
-	}
-	if v, okk := str("agent_download_mode"); okk {
-		if v != "smart" && v != "github" && v != "panel" {
-			legacyFail(w, 400, "INVALID_MODE", "下载来源不正确")
-			return
-		}
-		ms.AgentDownload, msChanged = v, true
-	}
-	if v, okk := str("neko_status_url"); okk {
-		if v != "" && !validHTTPURL(v) {
-			legacyFail(w, 400, "INVALID_URL", "下载地址需以 http:// 或 https:// 开头")
-			return
-		}
-		ms.AgentURL, msChanged = v, true
 	}
 	mb := map[string]any{}
 	for _, k := range []string{"public_files_url_prefix", "public_files_rate_limit.enabled", "public_files_rate_limit.per_minute"} {
@@ -180,12 +215,8 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		changed = append(changed, "public_files")
 	}
-	if msChanged {
-		_ = s.store.SetSetting("settings.misc", ms)
-		changed = append(changed, "misc")
-	}
 	// WebDAV
-	const dp = "database_backups_storage.webdav."
+	const dp = davKey
 	dav := s.webdavCfg()
 	davChanged := false
 	if v, okk := bln(dp + "enabled"); okk {
@@ -222,14 +253,21 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 			legacyFail(w, 400, "INVALID_URL", "启用 WebDAV 需要填写地址")
 			return
 		}
-		_ = s.store.SetSetting("backup.webdav", dav)
-		s.setDavError("")
+		if !save("backup.webdav", dav) {
+			return
+		}
+		if dav.Enabled {
+			if err := webdavCheck(dav); err != nil {
+				davErr = err.Error()
+			}
+		}
+		s.setDavError(davErr)
 		changed = append(changed, "webdav")
 	}
 	if len(changed) > 0 {
 		s.audit(r, "settings_updated", map[string]any{"keys": changed})
 	}
-	legacyOK(w, map[string]any{"message": "已保存", "changed": changed})
+	legacyOK(w, map[string]any{"message": "已保存", "changed": changed, "webdavError": davErr})
 }
 
 func (s *Server) settingsCenterRoutes(a func(string, http.HandlerFunc)) {
@@ -248,41 +286,16 @@ func (s *Server) settingsCenterRoutes(a func(string, http.HandlerFunc)) {
 			legacyFail(w, 400, "INVALID_MODE", "性能档位不正确")
 			return
 		}
-		ms := s.misc()
-		ms.PerfMode = body.Mode
-		_ = s.store.SetSetting("settings.misc", ms)
+		if err := s.setMisc(func(m *miscSettings) { m.PerfMode = body.Mode }); err != nil {
+			legacyFail(w, 500, "SAVE_FAILED", "保存失败："+err.Error())
+			return
+		}
 		s.applyPerf()
 		legacyOK(w, map[string]any{"message": "已切换性能档位", "mode": body.Mode, "config": perfModes[body.Mode], "modes": perfModes})
 	})
 	a("GET /admin/settings/agent-releases", func(w http.ResponseWriter, r *http.Request) {
 		legacyOK(w, map[string]any{"releases": []any{map[string]any{"version": protocol.Version, "tag": "v" + protocol.Version}},
 			"latestVersion": protocol.Version, "latestTag": "v" + protocol.Version, "latestUrl": "/nodelux/agent", "defaultUrl": "/nodelux/agent"})
-	})
-	a("GET /admin/advanced-settings/ip-location", func(w http.ResponseWriter, r *http.Request) {
-		v := map[string]any{"useCustomKey": false, "geoPolicy": "weighted-majority", "geoPrimaryProvider": "auto"}
-		_, _ = s.store.GetSetting("settings.ip_location", &v)
-		delete(v, "ipdataApiKey")
-		delete(v, "proxycheckApiKey")
-		legacyOK(w, v)
-	})
-	a("POST /admin/advanced-settings/ip-location", func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]any
-		_ = readJSON(r, &body)
-		v := map[string]any{"useCustomKey": false, "geoPolicy": "weighted-majority", "geoPrimaryProvider": "auto"}
-		_, _ = s.store.GetSetting("settings.ip_location", &v)
-		for _, k := range []string{"useCustomKey", "geoPolicy", "geoPrimaryProvider"} {
-			if x, okk := body[k]; okk {
-				v[k] = x
-			}
-		}
-		for _, k := range []string{"ipdataApiKey", "proxycheckApiKey"} {
-			if x, okk := body[k].(string); okk {
-				v[k] = strings.TrimSpace(x)
-				v["has"+strings.ToUpper(k[:1])+k[1:]] = strings.TrimSpace(x) != ""
-			}
-		}
-		_ = s.store.SetSetting("settings.ip_location", v)
-		legacyOK(w, map[string]any{"message": "已保存"})
 	})
 	a("GET /api/admin/panel-update", func(w http.ResponseWriter, r *http.Request) { legacyOK(w, s.panelUpdateInfo()) })
 	a("POST /api/admin/panel-update", func(w http.ResponseWriter, r *http.Request) {

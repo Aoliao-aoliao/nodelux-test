@@ -66,7 +66,7 @@ func messageCatalog() map[string]any {
 			{"forecast", "预计用完", "🚨", "流量告警", "{{server}}：流量预计 3 天内用完", "本周期已用 {{used}} / {{limit}}（{{ratio}}）\n按最近 3 天的用量，预计约 {{days}} 天后用完", append(append([]string{}, tr...), "days")},
 			{"period_reset", "新周期", "✅", "流量告警", "{{server}}：流量周期已重置", "新的流量周期已开始，用量重新计算", base}},
 		"server-renewal": []msgSlot{
-			{"reminder", "到期前提醒", "", "续费提醒", "{{server}} 将在 {{days}} 天内到期", "到期时间：{{expire}}", with("days", "expire")},
+			{"reminder", "到期前提醒", "", "续费提醒", "{{server}} 将在 {{days}} 天后到期", "到期时间：{{expire}}", with("days", "expire")},
 			{"success", "已顺延", "", "续费提醒", "{{server}}：已自动顺延一期", "新的到期时间：{{expire}}", with("expire")},
 			{"failed", "续期失败", "", "续费提醒", "{{server}}：自动续期失败", "{{detail}}", with("expire", "detail")},
 			{"grace", "宽限期", "", "续费提醒", "{{server}}：已到期且离线，宽限期中", "恢复在线会自动顺延一期；宽限期到 {{expire}} 结束", with("expire")}},

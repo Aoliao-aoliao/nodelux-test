@@ -32,6 +32,8 @@ post -d '{"enabled":false,"token":"987654:SECRET-BOT-TOKEN","chatIds":["10001"],
 check "准备：管理员登录、建节点和接入令牌" '[[ -n $CSRF && -n $SID && -n $TOK ]]' "$E"
 
 echo "== 1 进入演示后台"
+logins(){ curl -s -b $J "$B/api/admin/audit/logs?eventGroup=all&eventType=login_success" | grep -oE '"total":[0-9]+' | tail -1; }
+N0=$(logins)
 H=$(curl -s -D - -o /dev/null -c $V $B/demo)
 check "/demo 一键进入后台" '[[ $H == *"302"* && $H == *"Location: /admin"* ]]' "$H"
 L=$(curl -s $B/login)
@@ -41,6 +43,7 @@ check "后台页面能打开，显示演示横幅（demoMode）" '[[ $P == *"\"d
 check "能看节点列表" '[[ $(vcode $B/api/admin/v1/servers/overview) == 200 && $(vget $B/api/admin/v1/servers/overview) == *$SID* ]]' ""
 curl -s -c $D/v2 -b $D/v2 -H "Content-Type: application/json" -d '{"originalPassword":"demo-pass"}' $B/login >/dev/null
 check "登录页输演示密码也能进，且同样是演示会话" '[[ $(curl -s -b $D/v2 $B/admin/servers) == *"\"demoMode\":true"* ]]' ""
+check "进演示后台不记成管理员登录" '[[ -n $N0 && $(logins) == "$N0" ]]' "$N0 $(logins)"
 check "管理员会话不显示演示横幅" '[[ $(curl -s -b $J $B/admin/servers) == *"\"demoMode\":false"* ]]' ""
 check "演示会话后台菜单不显示「授权管理」" '[[ $(curl -s -b $D/v2 $B/admin/servers) != *"\"id\":\"license-management\""* ]]' ""
 
@@ -55,6 +58,7 @@ check "节点还在（没被改动）" '[[ $(curl -s -b $J $B/api/admin/v1/serve
 echo "== 3 危险入口关闭"
 check "数据库备份下载 / 备份列表" '[[ $(vcode $B/admin/db/backup) == 403 && $(vcode $B/api/admin/database-backups) == 403 ]]' ""
 check "终端票据、审计导出" '[[ $(vcode $B/api/admin/v1/auth/ws-ticket) == 403 && $(vcode $B/api/admin/audit/export) == 403 ]]' ""
+check "审计日志、运行日志、排障文件（里面有别人的 IP）" '[[ $(vcode $B/api/admin/audit/logs) == 403 && $(vcode $B/api/admin/v1/logs/stats) == 403 && $(vcode "$B/api/admin/v1/logs/support-bundle?hours=24") == 403 ]]' ""
 check "WebSocket（终端）连接" '[[ $(vcode -H "Upgrade: websocket" -H "Connection: Upgrade" $B/api/admin/v1/servers/$SID/webssh) == 403 ]]' ""
 check "登录入口设置" '[[ $(vcode $B/admin/login-path/config) == 403 ]]' ""
 

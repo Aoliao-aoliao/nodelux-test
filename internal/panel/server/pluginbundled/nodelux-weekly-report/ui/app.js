@@ -32,10 +32,11 @@
     return withTime ? s + " " + pad(d.getUTCHours()) + ":" + pad(d.getUTCMinutes()) : s;
   }
   function badge(st) { var s = STATUS[st] || [st, "info"]; return el("span", { class: "ds-badge ds-badge--" + s[1] }, s[0]); }
-  function bytes(n) {
+  function bytes(n, base) {
     if (n == null) return "-";
+    base = base === 1000 ? 1000 : 1024;
     var u = ["B", "KB", "MB", "GB", "TB", "PB"], i = 0, v = Number(n);
-    while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+    while (v >= base && i < u.length - 1) { v /= base; i++; }
     return (i === 0 ? v : v.toFixed(v >= 100 ? 0 : 1)) + " " + u[i];
   }
   function dur(sec) {
@@ -62,7 +63,7 @@
       r.report ? [
         el("div", { class: "ds-label" }, "流量达到 " + r.report.traffic.threshold + "%（" + r.report.traffic.overTotal + " 台）"),
         table([["机器", function (x) { return el("span", { class: "wr-name", title: x.name }, x.name); }],
-          ["已用 / 套餐", function (x) { return bytes(x.usedBytes) + " / " + bytes(x.limitBytes); }, "wr-num"],
+          ["已用 / 套餐", function (x) { return bytes(x.usedBytes, x.unitBase) + " / " + bytes(x.limitBytes, x.unitBase); }, "wr-num"],
           ["比例", function (x) { return x.percent + "%"; }, "wr-num"]], r.report.traffic.items, "没有"),
         el("div", { class: "ds-label" }, "掉线（" + r.report.uptime.outageNodes + " 台" + (r.report.uptime.availability == null ? "" : "，整体在线率 " + r.report.uptime.availability + "%") + "）"),
         table([["机器", function (x) { return el("span", { class: "wr-name", title: x.name }, x.name); }],

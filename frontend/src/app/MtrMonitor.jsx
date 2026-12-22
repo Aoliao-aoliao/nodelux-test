@@ -41,6 +41,7 @@ function MtrBoard({ sid, active, admin = true }) {
   const masked = admin && z;
   const [$, A] = useState(false);
   const [k, m] = useState(false);
+  const [snapView, setSnapView] = useState(0); // 点「查看快照」后直接打开刚测的目标
   const [L, h] = useState(false);
   const [S, p] = useState(null);
   const [s, b] = useState("");
@@ -264,6 +265,8 @@ function MtrBoard({ sid, active, admin = true }) {
             onSelectTarget={(t) => n.chooseTarget(t)}
             onDeleteSnapshot={admin ? (t) => p(t) : undefined}
             deletingSnapshot={s === "delete"}
+            initialMode={snapView ? "single" : undefined}
+            key={snapView}
           />
         </ErrorBoundary>
       ) : (
@@ -316,6 +319,7 @@ function MtrBoard({ sid, active, admin = true }) {
               onClose={() => m(false)}
               onSaved={(t) => {
                 n.chooseSource("manual", t);
+                setSnapView((a) => a + 1);
                 m(false);
               }}
             />

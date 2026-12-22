@@ -2,12 +2,13 @@
 import "./orbit.css";
 import { countryName } from "../app/country-names";
 import { flagUrl } from "../app/flag-assets";
+import { setSpeedUnitBytes } from "../app/format";
 import { COUNTRY_COORDINATES } from "./country-coordinates";
 import { buildModel, createChangeLog, groupByCountry } from "./model";
 import { createLiveData } from "./live-data";
 import { canShowGlobe, createGlobeScene } from "./globe-scene";
 import { createDirector } from "./director";
-import { createCardView, createRailView, createSummaryView } from "./views";
+import { createCardView, createRailView, createSummaryView, renderNav } from "./views";
 import { bindTooltips } from "./tooltip";
 
 const MAX_TRAFFIC_SAMPLES = 60;
@@ -42,6 +43,9 @@ function applyAccent(page, hex) {
 function startOrbit(page) {
   const settings = readJson("orbit-theme-settings", {});
   applyAccent(page, settings.appearance && settings.appearance.accentColor);
+  const site = settings.site || {};
+  setSpeedUnitBytes(site.speedUnit);
+  renderNav(page, site);
   let stats = readJson("orbit-initial-stats", {});
   let quality = {};
   let qualityReady = false;
@@ -51,7 +55,7 @@ function startOrbit(page) {
     flagUrl: (code) => flagUrl(code) || "",
   };
   const changeLog = createChangeLog();
-  const detailLinks = page.dataset.detailLinks === "1";
+  const detailLinks = site.nodeDetail === true;
   const wide = window.matchMedia("(min-width: 1024px)");
   let scene = null;
   let director = null;
@@ -97,6 +101,7 @@ function startOrbit(page) {
       focusedId: director ? director.focusedNodeId() : null,
       patrolling: director ? director.isPatrolling() : false,
       patrolCount: director ? model.offlineRecent.length + model.live.length : 0,
+      staleSince: live.staleSince(),
     });
   }
 

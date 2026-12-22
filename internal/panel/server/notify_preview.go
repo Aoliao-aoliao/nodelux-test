@@ -207,7 +207,7 @@ func (s *Server) previewTraffic(rule map[string]any, v *store.Server, now time.T
 		return
 	}
 	w := trafficWindow(v, now)
-	used := int64(applyCalibration(v, dirUsed(v, s.metrics.UsageAll(map[string]time.Time{v.SID: w.Start})[v.SID]), w.Start))
+	used := int64(shownUsed(v, s.metrics.Usage(v.SID, w.Start), w.Start))
 	ratio := float64(used) / float64(v.TrafficLimit) * 100
 	ths := nums(mm(rule["condition_json"])["thresholds"])
 	if mm(rule["signal_json"])["thresholdSource"] == "server" {
@@ -217,7 +217,7 @@ func (s *Server) previewTraffic(rule map[string]any, v *store.Server, now time.T
 	for _, t := range ths {
 		lines = append(lines, fmtNum(t)+"%")
 	}
-	row.Now = fmt.Sprintf("已用 %s / %s（%s%%）", humanBytes(used), humanBytes(v.TrafficLimit), fmtNum(math.Round(ratio*10)/10))
+	row.Now = fmt.Sprintf("已用 %s / %s（%s%%）", humanBytes(used, unitBase(v)), humanBytes(v.TrafficLimit, unitBase(v)), fmtNum(math.Round(ratio*10)/10))
 	row.Line = "达到 " + strings.Join(lines, "、") + "，用完再提醒一次"
 	switch level := trafficLevel(ratio, ths); {
 	case level >= 100:

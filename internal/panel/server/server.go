@@ -13,6 +13,7 @@ import (
 	"nodelux/internal/panel/logs"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"nodelux/internal/panel/geo"
@@ -68,7 +69,7 @@ type Server struct {
 	ticketMu sync.Mutex
 	tickets  map[string]time.Time
 
-	pushMs  int
+	pushMs  atomic.Int64
 	metrics *metrics.Recorder
 	nq      *nq.Engine
 
@@ -99,7 +100,7 @@ type adminPage struct {
 }
 
 func New(cfg Config, st *store.Store, h *hub.Hub, g *geo.Geo, m *metrics.Recorder, e *nq.Engine, log *slog.Logger) (*Server, error) {
-	s := &Server{cfg: cfg, store: st, hub: h, geo: g, metrics: m, nq: e, log: log, agents: map[string]*agentConn{}, runs: pendingRuns{m: map[string]chan protocol.ProbeResult{}}, tfPending: map[string]*pending2FA{}, tickets: map[string]time.Time{}, pushMs: 2000}
+	s := &Server{cfg: cfg, store: st, hub: h, geo: g, metrics: m, nq: e, log: log, agents: map[string]*agentConn{}, runs: pendingRuns{m: map[string]chan protocol.ProbeResult{}}, tfPending: map[string]*pending2FA{}, tickets: map[string]time.Time{}}
 	if m != nil {
 		m.Split = s.trafficSplit
 	}
@@ -148,7 +149,9 @@ func New(cfg Config, st *store.Store, h *hub.Hub, g *geo.Geo, m *metrics.Recorde
 		return nil, err
 	}
 	s.assets = sub
+	s.pushMs.Store(2000)
 	s.applyPerf()
+	s.applyDebug()
 	s.loadSecurity()
 	s.fixDualHosts()
 	s.applyRetention() // 必须在各后台任务启动前：它们一启动就会按保留天数清理
@@ -174,7 +177,7 @@ func (s *Server) Handler() http.Handler {
 		}
 	})
 	m.HandleFunc("GET /stats/{sid}", func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "/stats/"+url.PathEscape(r.PathValue("sid"))+"/", http.StatusMovedPermanently) // 转义：编号里的 ../ 和反斜杠不能拼出外站地址
+		http.Redirect(w, r, "/stats/"+url.PathEscape(r.PathValue("sid"))+"/"+qs(r), http.StatusFound) // 转义：编号里的 ../ 和反斜杠不能拼出外站地址
 	})
 	m.HandleFunc("GET /stats/{sid}/{$}", func(w http.ResponseWriter, r *http.Request) {
 		_, okV := s.statVisible(r, r.PathValue("sid"))

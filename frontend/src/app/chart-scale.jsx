@@ -144,7 +144,7 @@ function toMbps(t, n) {
   if (t === null) {
     return null;
   }
-  return Number(((t * (n === "bits" ? 8 : 1)) / 1048576).toFixed(2));
+  return Number((n === "bits" ? (t * 8) / 1000000 : t / 1048576).toFixed(2));
 }
 function speedMbps(t, n, i) {
   const e = Math.max(0, Number(t) || 0) + Math.max(0, Number(n) || 0);

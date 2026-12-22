@@ -100,7 +100,7 @@ function HistoryChart({ data, range, loading }) {
             role="listitem"
             tabIndex={0}
             aria-label={`${formatServiceTime(i.start_at, u)}，${QUALITY_STATUS[normalizeQuality(i.quality)].label}，可用率 ${formatAvailability(i.availability)}，平均响应 ${formatLatency(i.avg_latency_ms)}`}
-            {...(range === "7d" && l > 0 && l % 24 === 0
+            {...(range === "7d" && l > 0 && (i.start_at + 28800) % 86400 === 0
               ? {
                   "data-day-start": "true",
                 }
@@ -306,7 +306,9 @@ export function ServiceDetailPage({ route }) {
             </div>
             <div>
               <span>故障次数</span>
-              <strong data-detail-faults>{`${B} 次`}</strong>
+              <strong data-detail-faults>
+                {d.availability == null && !B ? "--" : `${B} 次`}
+              </strong>
             </div>
           </div>
           {i && (
@@ -349,7 +351,7 @@ export function ServiceDetailPage({ route }) {
             <h2 id="service-incidents-title">事件历史</h2>
             <p>持续 5 分钟以上的故障</p>
           </div>
-          <IncidentList incidents={incidents} />
+          <IncidentList incidents={incidents} noData={s.has_data === false} />
         </section>
       </div>
     );

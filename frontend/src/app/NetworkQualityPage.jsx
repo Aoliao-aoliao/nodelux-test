@@ -938,7 +938,7 @@ const OverviewCards = memo(function (t) {
               <b>{t.lines}</b>
               {" 条线路"}
             </span>
-            {t.issues ? (
+            {t.issues || t.onlyIssues ? (
               <>
                 <span className="sep">·</span>
                 <button
@@ -3004,7 +3004,7 @@ function NodeDetail(n) {
           {B ? (
             <a
               className="nqd-link"
-              href={`/stats/${encodeURIComponent(node.id)}?target=${encodeURIComponent(B)}&range=${board.range}#network-quality`}
+              href={`/stats/${encodeURIComponent(node.id)}/?target=${encodeURIComponent(B)}&range=${board.range}#network-quality`}
             >
               查看细节
             </a>
@@ -3770,7 +3770,9 @@ function IpInfoCard({ info, failed, node, isAdmin, now }) {
             ? GEO_CONFLICT_TEXT
             : k
               ? `与面板标注的${node.country?.name}不一致`
-              : "与面板标注一致"}
+              : node.country?.code && info.countryCode
+                ? "与面板标注一致"
+                : null}
         </span>
       </div>
     </>
@@ -4661,7 +4663,11 @@ function CompareDrawer(n) {
           const T = combineCells(L, $, n.mode, n.slots);
           return (
             <td key={L.id}>
-              {T && T.avg !== null ? `均 ${formatLatency(T.avg)}ms` : "—"}
+              {isTotalLossCell(T)
+                ? "无响应"
+                : T && T.avg !== null
+                  ? `均 ${formatLatency(T.avg)}ms`
+                  : "—"}
             </td>
           );
         })}
@@ -4693,6 +4699,8 @@ function CompareDrawer(n) {
                       <span className="nqb-sub"> {formatLoss(I.loss)}</span>
                     ) : null}
                   </span>
+                ) : isTotalLossCell(I) ? (
+                  <span className="nqb-ms">无响应</span>
                 ) : (
                   <span className="muted">未监测</span>
                 )}
@@ -5733,11 +5741,7 @@ export function NetworkQualityPage() {
         }
         return {
           key: h,
-          asc:
-            h === "name" ||
-            h === "default" ||
-            h === "score" ||
-            !h.startsWith("x:last"),
+          asc: true,
         };
       }),
     [],

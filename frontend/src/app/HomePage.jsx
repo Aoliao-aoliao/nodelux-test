@@ -2387,6 +2387,7 @@ function TagRow({ sid, tags, isAdmin, variant = "card" }) {
         <button
           type="button"
           className="nodelux-tag-add"
+          aria-label="添加标签"
           onClick={(w) => {
             w.preventDefault();
             w.stopPropagation();
@@ -7075,7 +7076,7 @@ function overviewFrom(data) {
   }
   return null;
 }
-function useOverview() {
+function AssetOverview() {
   const { home, viewer } = useBootstrap();
   const home_assetPreview = home.assetPreview;
   const [s, r] = useState(home_assetPreview.valueDisplayMode);
@@ -7092,7 +7093,7 @@ function useOverview() {
   });
   const i = useRef(null);
   useEffect(() => {
-    if (!o) {
+    if (!o || data.remaining === null) {
       return;
     }
     const { stats, at } = o;
@@ -7176,7 +7177,7 @@ function useOverview() {
     }
   };
   const hidden = s === "created";
-  const v = u ? d.format(0) : "—";
+  const v = u && data.remaining !== null ? d.format(0) : "—";
   const g = u ? u.expired + u.expiringSoon : 0;
   const x = data?.purchasePremium;
   return (
@@ -7209,7 +7210,9 @@ function useOverview() {
       </span>
       <span className="ov-amount">
         {"月均 "}
-        <b id="global-monthly-cost">{u ? d.format(u.monthlyCost) : "—"}</b>
+        <b id="global-monthly-cost">
+          {u && data.monthlyCost30d !== null ? d.format(u.monthlyCost) : "—"}
+        </b>
       </span>
       {x ? (
         <span className="ov-amount" id="global-purchase-premium">
@@ -7762,7 +7765,7 @@ function Overview({ overview }) {
   }
   const k = visible ? (
     <ErrorBoundary name="资产预览">
-      <useOverview />
+      <AssetOverview />
     </ErrorBoundary>
   ) : null;
   const footer =
@@ -8262,11 +8265,11 @@ function MenuBody({
 const MENUS = {
   sort: {
     id: "sort-dropdown-menu",
-    label: "",
+    label: "排序",
   },
   group: {
     id: "group-dropdown-menu",
-    label: "",
+    label: "分组",
   },
   tag: {
     id: "tag-filter-menu",

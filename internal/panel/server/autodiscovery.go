@@ -106,6 +106,7 @@ func (s *Server) dropServer(sid string) error {
 		return err
 	}
 	s.hub.Kick(sid, "deleted")
+	s.stopNodeTasks(sid)
 	s.dropExecInfo(sid)
 	s.pluginNodeRemoved(sid)
 	s.dropNodeIP(sid)

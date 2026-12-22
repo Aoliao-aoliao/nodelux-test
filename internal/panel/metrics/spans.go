@@ -1,5 +1,10 @@
 package metrics
 
+import (
+	"cmp"
+	"slices"
+)
+
 // Span 一段掉线或没有数据的时间（毫秒）。
 type Span struct {
 	From, To int64
@@ -7,7 +12,7 @@ type Span struct {
 }
 
 // Spans [from, to)（毫秒）内的掉线区间、没有数据的区间和重启时刻。
-// 近期按分钟数据算，更早的按小时数据算；接入前、或数据已被清理的时段算没有数据。
+// 近期按分钟数据算，更早的按小时数据加上当时记下来的掉线算；接入前、或数据已被清理的时段算没有数据。
 func (r *Recorder) Spans(sid string, from, to, createdAt int64, online bool) (off, unk []Span, reboots []int64) {
 	var minM, minH int64
 	_ = r.db.QueryRow(`SELECT COALESCE(MIN(ts),0) FROM metrics_m WHERE sid=?`, sid).Scan(&minM)
@@ -57,6 +62,17 @@ func (r *Recorder) Spans(sid string, from, to, createdAt int64, online bool) (of
 	if !online && to-end > 120000 {
 		off = append(off, Span{From: end, To: to, Open: true})
 	}
+	if rows, err := r.db.Query(`SELECT e.at, COALESCE((SELECT MAX(o.at) FROM node_events o WHERE o.sid=e.sid AND o.kind='offline' AND o.at<e.at),0)
+		FROM node_events e WHERE e.sid=? AND e.kind='online' AND e.at>?`, sid, start); err == nil {
+		for rows.Next() {
+			var back, lost int64
+			if rows.Scan(&back, &lost) == nil && lost > 0 && lost < to {
+				off = append(off, Span{From: max(lost, start), To: min(back, to)})
+			}
+		}
+		rows.Close()
+	}
+	off = mergeSpans(off)
 	if rows, err := r.db.Query(`SELECT at FROM node_events WHERE sid=? AND kind='reboot' AND at>=? AND at<? ORDER BY at`, sid, from, to); err == nil {
 		defer rows.Close()
 		for rows.Next() {
@@ -67,4 +83,18 @@ func (r *Recorder) Spans(sid string, from, to, createdAt int64, online bool) (of
 		}
 	}
 	return
+}
+
+// mergeSpans 按时间排好，重叠的并成一段。
+func mergeSpans(list []Span) []Span {
+	slices.SortFunc(list, func(a, b Span) int { return cmp.Compare(a.From, b.From) })
+	out := list[:0]
+	for _, x := range list {
+		if n := len(out); n > 0 && x.From <= out[n-1].To {
+			out[n-1].To, out[n-1].Open = max(out[n-1].To, x.To), out[n-1].Open || x.Open
+			continue
+		}
+		out = append(out, x)
+	}
+	return out
 }

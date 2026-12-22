@@ -65,12 +65,12 @@ func main() {
 	_ = fs.Parse(args)
 
 	logStore := logs.New(*dataDir)
-	log := slog.New(logs.NewHandler(slog.NewTextHandler(os.Stdout, nil), logStore))
+	log := slog.New(logs.NewHandler(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: &logs.Level}), logStore))
 	if os.Getenv("GOMEMLIMIT") == "" {
 		debug.SetMemoryLimit(96 << 20) // 软上限 96MB：小内存机器上更积极回收
 	}
 	// 后台"恢复数据库"后会重启进程，在打开数据库前换上新库
-	var rollback func() error
+	var rollback func(why string) error
 	if cmd == "serve" {
 		rid, rb, rerr := server.ApplyPendingRestore(*dataDir)
 		if rerr != nil {
@@ -79,7 +79,15 @@ func main() {
 			log.Info("已换上恢复的数据库", "restoreId", rid, "source", "system")
 		}
 		rollback = rb
-		if berr := server.BackupBeforeUpgrade(*dataDir, log); berr != nil {
+		berr := server.BackupBeforeUpgrade(*dataDir, log)
+		if berr != nil && rollback != nil {
+			log.Error("恢复来的数据库没能先留一份副本，换回原数据库", "err", berr, "source", "system")
+			if rerr := rollback("没能给恢复来的数据库留一份副本（常见原因是硬盘空间不够）"); rerr == nil {
+				rollback = nil
+				berr = server.BackupBeforeUpgrade(*dataDir, log)
+			}
+		}
+		if berr != nil {
 			fmt.Fprintln(os.Stderr, "升级前的数据库备份没有完成，面板没有启动，数据没有改动（常见原因是硬盘空间不够）:", berr)
 			os.Exit(1)
 		}
@@ -87,7 +95,7 @@ func main() {
 	st, err := store.Open(*dataDir)
 	if err != nil && rollback != nil {
 		log.Error("恢复的数据库无法打开，换回原数据库", "err", err, "source", "system")
-		if rerr := rollback(); rerr == nil {
+		if rerr := rollback("新数据库无法打开"); rerr == nil {
 			st, err = store.Open(*dataDir)
 		}
 	}
@@ -208,16 +216,25 @@ func main() {
 		os.Exit(2)
 	}
 
+	server.SweepLeftovers(*dataDir)
+	undoRestore := func() { // 刚恢复的库让面板起不来：换回原数据库，重新拉起后照常用
+		if rollback != nil {
+			st.DB.Close()
+			_ = rollback("面板用新数据库启动不了")
+		}
+	}
 	h := hub.New()
 	g := geo.New(*dataDir, log)
 	rec, err := metrics.New(st.DB, log)
 	if err != nil {
 		log.Error("metrics", "err", err)
+		undoRestore()
 		os.Exit(1)
 	}
 	eng, err := nq.New(st.DB, log)
 	if err != nil {
 		log.Error("nq", "err", err)
+		undoRestore()
 		os.Exit(1)
 	}
 	srv, err := server.New(server.Config{Listen: *listen, DataDir: *dataDir}, st, h, g, rec, eng, log)

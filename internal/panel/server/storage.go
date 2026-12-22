@@ -20,31 +20,42 @@ type retDomains map[string]map[string]any
 
 func defaultRetention() retDomains {
 	return retDomains{
-		"tcping":           {"minute_days": 3, "minute_5m_days": 8, "hour_days": 32, "day_days": 90, "month_days": 365},
-		"load":             {"load_archive_hours": 3, "load_minute_days": 3, "load_hour_days": 91},
+		"tcping":           {"minute_days": 3, "minute_5m_days": 8, "hour_days": 32, "day_days": 90},
+		"load":             {"load_minute_days": 3, "load_hour_days": 91},
 		"audit":            {"audit_log_days": 90},
-		"notificationLogs": {"notification_event_days": 60, "notification_delivery_days": 60, "email_log_days": 30, "webhook_log_days": 30},
-		"ipQuality":        {"ip_quality_days": 30},
-		"agentTasks":       {"agent_task_raw_hours": 1, "agent_task_rollup_days": 7},
-		"statusEvents":     {"status_event_days": 91},
+		"notificationLogs": {"notification_event_days": 60, "notification_delivery_days": 60},
+		"agentTasks":       {"agent_task_rollup_days": 7},
+		"statusEvents":     {"status_event_days": 365},
 		"disk":             {"hourly_days": 365, "daily_forever": true, "readOnly": true},
 	}
 }
 
 // 各字段允许的范围（和前端表单一致）
 var retRange = map[string][2]int{
-	"minute_days": {1, 30}, "minute_5m_days": {7, 60}, "hour_days": {7, 365}, "day_days": {30, 365}, "month_days": {365, 1095},
-	"agent_task_raw_hours": {1, 24}, "agent_task_rollup_days": {1, 30},
-	"load_archive_hours": {1, 168}, "load_minute_days": {1, 30}, "load_hour_days": {7, 365},
+	"minute_days": {1, 30}, "minute_5m_days": {7, 60}, "hour_days": {7, 365}, "day_days": {30, 365},
+	"agent_task_rollup_days": {1, 30}, "load_minute_days": {1, 30}, "load_hour_days": {7, 365},
 	"audit_log_days": {7, 365}, "notification_event_days": {7, 365}, "notification_delivery_days": {7, 365},
-	"email_log_days": {7, 365}, "webhook_log_days": {7, 365}, "ip_quality_days": {7, 365},
 	"status_event_days": {0, 3650},
 }
+
+var retMu sync.Mutex // 保留策略「读-改-写」
 
 func (s *Server) retention() retDomains {
 	d := defaultRetention()
 	var saved map[string]map[string]int
-	if found, _ := s.store.GetSetting("storage.retention", &saved); found {
+	found, err := s.store.GetSetting("storage.retention", &saved)
+	if err != nil { // 读不到用户设的天数：都按最长的算，宁可晚删
+		for _, kv := range d {
+			for k := range kv {
+				if rg, known := retRange[k]; known {
+					kv[k] = rg[1]
+				}
+			}
+		}
+		d["statusEvents"]["status_event_days"] = 0
+		return d
+	}
+	if found {
 		for dom, kv := range saved {
 			for k, v := range kv {
 				if _, okk := d[dom]; okk {
@@ -115,6 +126,7 @@ func (s *Server) cleanRules() []cleanRule {
 		{"告警事件", "notify_events", "notify_events", "created_at", false, d.int("notificationLogs", "notification_event_days")},
 		{"通知投递记录", "notify_deliveries", "notify_deliveries", "created_at", false, d.int("notificationLogs", "notification_delivery_days")},
 		{"磁盘小时记录", "disk_h", "disk_h", "ts", true, 365},
+		{"节点任务记录", "agent_tasks", "agent_tasks", "created_at", false, d.int("agentTasks", "agent_task_rollup_days")},
 	}
 }
 
@@ -289,6 +301,8 @@ var categoryTables = []struct {
 	{"load", []string{"load_m", "load_h"}},
 	{"logs", []string{"audit_logs", "notify_events", "notify_deliveries"}},
 	{"history", []string{"status_events", "disk_h", "traffic_hourly"}},
+	{"tasks", []string{"agent_tasks"}},
+	{"probes", []string{"mtr_snapshots", "mtr_changes", "unlock_reports"}},
 }
 
 var (
@@ -432,10 +446,10 @@ func (s *Server) growthPerDay() any {
 	return float64(m[keys[len(keys)-1]]-m[keys[0]]) / (1 << 20) / days
 }
 
-// RunStorage 后台：每 6 小时按策略清理（不压缩），每天记一次库大小。
+// RunStorage 后台：启动 10 分钟后、之后每 6 小时按策略清理（不压缩），每天记一次库大小。
 func (s *Server) RunStorage(ctx context.Context) {
 	s.applyRetention()
-	t := time.NewTicker(6 * time.Hour)
+	t := time.NewTimer(10 * time.Minute) // 经常重启的面板也要能清到
 	defer t.Stop()
 	s.recordDBSize()
 	for {
@@ -447,6 +461,14 @@ func (s *Server) RunStorage(ctx context.Context) {
 			_, _ = s.runCleanup(false, func(string) {})
 			stRun.Unlock()
 			s.recordDBSize()
+			rsMu.Lock()
+			gcRestore()
+			rsMu.Unlock()
+			dropPreviousDB(s.cfg.DataDir, time.Now())
+			if s.davError() == "" {
+				s.retryDavDeletes()
+			}
+			t.Reset(6 * time.Hour)
 		}
 	}
 }
@@ -481,8 +503,13 @@ func (s *Server) storageRoutes(a func(string, http.HandlerFunc)) {
 			legacyFail(w, 400, "INVALID_BODY", "参数不正确")
 			return
 		}
+		retMu.Lock()
+		defer retMu.Unlock()
 		var saved map[string]map[string]int
-		_, _ = s.store.GetSetting("storage.retention", &saved)
+		if _, err := s.store.GetSetting("storage.retention", &saved); err != nil {
+			legacyFail(w, 500, "SAVE_FAILED", "保存失败，请重试")
+			return
+		}
 		if saved == nil {
 			saved = map[string]map[string]int{}
 		}
@@ -567,13 +594,6 @@ func (s *Server) storageRoutes(a func(string, http.HandlerFunc)) {
 		}
 		legacyOK(w, map[string]any{"message": "已回收临时文件空间"})
 	})
-	a("POST /api/storage/tcping-fill", func(w http.ResponseWriter, r *http.Request) {
-		j := s.startStorageJob("tcping-fill", func(log func(string)) (map[string]any, error) {
-			log("网络质量汇总由后台每分钟自动补齐，无需手动处理\n")
-			return nil, nil
-		})
-		legacyOK(w, map[string]any{"jobId": j.ID})
-	})
 	a("GET /api/storage/jobs/{id}", func(w http.ResponseWriter, r *http.Request) {
 		stMu.Lock()
 		j := stJobs[r.PathValue("id")]
@@ -599,10 +619,13 @@ func (s *Server) storageRoutes(a func(string, http.HandlerFunc)) {
 			{`DELETE FROM enrollments WHERE expires_at > 0 AND expires_at < ?`, now},
 			{`DELETE FROM audit_logs WHERE created_at < ?`, time.Now().AddDate(0, 0, -s.retention().int("audit", "audit_log_days")).UnixMilli()},
 		} {
-			if res, err := s.store.DB.Exec(q.sql, q.arg); err == nil {
-				c, _ := res.RowsAffected()
-				n += c
+			res, err := s.store.DB.Exec(q.sql, q.arg)
+			if err != nil {
+				legacyFail(w, 500, "CLEANUP_FAILED", "清理失败："+err.Error())
+				return
 			}
+			c, _ := res.RowsAffected()
+			n += c
 		}
 		s.audit(r, "expired_records_cleaned", map[string]any{"deleted": n})
 		writeJSON(w, 200, map[string]any{"success": true, "status": 1, "message": fmt.Sprintf("已清理 %d 条过期记录", n), "deletedCount": n})

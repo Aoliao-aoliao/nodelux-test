@@ -171,10 +171,11 @@ const BUILTIN_RULES = {
     name: "系统提醒",
     group: "系统",
     icon: "database",
-    description: "数据库容量与增长、主机地址更新、插件故障",
+    description: "数据库容量与增长、定时备份失败、主机地址更新、插件故障",
     events: toEventList([
       ["storageCapacity", "数据库容量"],
       ["storageGrowth", "数据库增长"],
+      ["backupFailed", "定时备份失败"],
       ["hostAddressChange", "主机地址自动更新"],
       ["pluginStatus", "插件故障"],
     ]),

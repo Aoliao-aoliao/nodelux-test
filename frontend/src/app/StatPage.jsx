@@ -252,7 +252,7 @@ function billingCycle(t, n) {
     if (o === "one_time") {
       return true;
     }
-    return i > n;
+    return i > 0;
   }
   const r = typeof s.cycle === "string" ? s.cycle : "";
   if (!r || r === "monthly") {
@@ -344,6 +344,10 @@ function cycleSeconds(t, n) {
   }
   if (s === "monthly") {
     return a(1);
+  }
+  if (s === "one_time") {
+    const i = Number(t.startTime) || 0; // 一次性付款按开始日到到期日算，没填开始日的算不出来
+    return i > 0 && n > i ? n - i : 0;
   }
   return 30 * 86400;
 }
@@ -531,7 +535,8 @@ function createPoller(t, n) {
     stop: l,
   };
 }
-function useFetch(url, n, s) {
+// every 毫秒后自动再取一次；不传就只取一次
+function useFetch(url, n, s, every) {
   const [a, i] = useState({
     url,
     data: null,
@@ -550,20 +555,28 @@ function useFetch(url, n, s) {
         data: f.url === url ? f.data : null,
         status: d,
       }));
+    let u = false;
     const m = createPoller(url, {
       parse: (d) => l.current(d),
-      loading: () => c("loading"),
-      ready: (d) =>
+      loading: () => {
+        if (!u) {
+          c("loading");
+        }
+      },
+      ready: (d) => {
+        u = true;
         i({
           url,
           data: d,
           status: "ready",
-        }),
+        });
+      },
       failed: () => c("error"),
+      intervalMs: every,
     });
     m.refresh();
     return m.stop;
-  }, [url, n, r]);
+  }, [url, n, r, every]);
   return {
     data: a.url === url ? a.data : null,
     status: a.url === url ? a.status : "loading",
@@ -571,6 +584,14 @@ function useFetch(url, n, s) {
   };
 }
 const LONG_RANGES = ["7d", "30d", "60d"];
+// 10 分钟图有实时推送，其余的定时重取
+const HISTORY_REFRESH_MS = {
+  "1h": 60000,
+  "24h": 300000,
+  "7d": 600000,
+  "30d": 600000,
+  "60d": 600000,
+};
 const CHART_FIELDS = {
   load: ["cpu", "mem", "swap"],
   bandwidth: ["ibw", "obw"],
@@ -611,16 +632,21 @@ function useMetricHistory(t, n, s, a, i, windowMs) {
       ? CHART_FIELDS.load
       : null;
   const m = `/api/stats/${encodeURIComponent(t)}/bandwidth/history?range=${s}${c ? `&fields=${c.join(",")}` : ""}`;
-  const d = useFetch(m, a, (N) => {
-    const w = N;
-    if (w?.status !== "success" || !Array.isArray(w.data?.timestamps)) {
-      throw new Error("历史不可用");
-    }
-    return {
-      rows: statHistoryPoints(w.data),
-      peaks: l ? parseRows(w.data, CHART_FIELDS[n]) : null,
-    };
-  });
+  const d = useFetch(
+    m,
+    a,
+    (N) => {
+      const w = N;
+      if (w?.status !== "success" || !Array.isArray(w.data?.timestamps)) {
+        throw new Error("历史不可用");
+      }
+      return {
+        rows: statHistoryPoints(w.data),
+        peaks: l ? parseRows(w.data, CHART_FIELDS[n]) : null,
+      };
+    },
+    HISTORY_REFRESH_MS[s],
+  );
   const [f, u] = useState([]);
   const [expectedInterval, v] = useState(15000);
   const h = d.data?.rows ?? null;
@@ -780,6 +806,7 @@ function useExtraHistory(t, n, active, a, windowMs) {
         peaks: o ? parseExtraRows(h.data, "_max") : null,
       };
     },
+    HISTORY_REFRESH_MS[n],
   );
   const [m, d] = useState([]);
   const f = c.data?.rows ?? null;
@@ -867,6 +894,7 @@ function useChartEvents(t, n, active, a) {
     `/api/stats/${encodeURIComponent(t)}/chart-events?range=${n}`,
     active,
     parseChartEvents,
+    HISTORY_REFRESH_MS[n],
   );
   const r = useRef(a);
   const o = useRef(i.retry);
@@ -1325,6 +1353,7 @@ function useLiveRows(sid, stream, traffic, active, windowMs) {
       }
       return b.data;
     },
+    600000,
   );
   useEffect(() => {
     if (active) {
@@ -1630,11 +1659,11 @@ function formatRate(t, n) {
     }
     return `${Math.round(s / 1024)} KB/s`;
   }
-  const a = (s * 8) / 1048576;
+  const a = (s * 8) / 1000000;
   if (a >= 1) {
     return `${a.toFixed(a >= 10 ? 1 : 2)} Mbps`;
   }
-  return `${Math.round((s * 8) / 1024)} Kbps`;
+  return `${Math.round((s * 8) / 1000)} Kbps`;
 }
 function formatMetric(t, n, s = "bits") {
   if (n == null || !Number.isFinite(n)) {
@@ -1730,8 +1759,8 @@ function isCounterReset(t, n, s) {
       return n >= 1048576 && a >= 1048576 && n >= Math.max(s * 3, 1048576);
     case "ibw":
     case "obw": {
-      const i = (n * 8) / 1048576;
-      const r = (s * 8) / 1048576;
+      const i = (n * 8) / 1000000;
+      const r = (s * 8) / 1000000;
       return i >= 25 && i - r >= 25 && i >= Math.max(r * 2.5, 25);
     }
     case "tcp":
@@ -1749,7 +1778,7 @@ function scaleValue(t, n, s) {
       return n / 1048576;
     }
     if (t === "ibw" || t === "obw") {
-      return (n * 8) / 1048576 / 10;
+      return (n * 8) / 1000000 / 10;
     }
     return n;
   }
@@ -2706,7 +2735,7 @@ function buildSeries(t, n, s, a, i, r) {
 }
 function bucketLabel(t, n) {
   if (n.endsWith("d")) {
-    return `${formatFullTime(t - 3600000).slice(0, 16)}–${formatFullTime(t).slice(11, 16)}`;
+    return `${formatFullTime(t).slice(0, 16)}–${formatFullTime(t + 3600000).slice(11, 16)}`;
   }
   if (n === "24h") {
     return formatFullTime(t).slice(0, 16);
@@ -6607,7 +6636,7 @@ function AssetValue({ billing, expireTime, initialText, className, block }) {
     const v = JSON.parse(p);
     m(false);
     f(false);
-    if (!v || !v.price || !expireTime) {
+    if (!v || !v.price || !expireTime || !cycleSeconds(v, expireTime)) {
       return;
     }
     let h = false;
@@ -6742,6 +6771,8 @@ function billingCycleName(t) {
       return "月付";
     case "quarterly":
       return "季付";
+    case "semiannual":
+      return "半年付";
     case "yearly":
       return "年付";
     case "two_yearly":

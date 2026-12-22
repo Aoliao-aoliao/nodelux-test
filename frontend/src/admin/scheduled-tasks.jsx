@@ -47,7 +47,11 @@ function unwrapResponse(t, n) {
 function normalizeTasksResponse(t) {
   return {
     tasks: Array.isArray(t?.tasks) ? t.tasks : [],
-    runs: Array.isArray(t?.runs) ? t.runs : [],
+    runs: (Array.isArray(t?.runs) ? t.runs : []).map((r) => ({
+      ...r,
+      taskType: r.type,
+      backupFileName: r.result?.backup,
+    })),
     taskTypes:
       Array.isArray(t?.taskTypes) && t.taskTypes.length
         ? t.taskTypes
@@ -398,15 +402,15 @@ function parseCronField(t, n, a, s) {
       const c = o.split("-");
       if (
         c.length !== 2 ||
-        ((b = parseCronNumber(c[0] ?? "", n, a, s)),
-        (x = parseCronNumber(c[1] ?? "", n, a, s)),
+        ((b = parseCronNumber(c[0] ?? "", n, a, false)),
+        (x = parseCronNumber(c[1] ?? "", n, a, false)),
         b == null || x == null || b > x)
       ) {
         return null;
       }
     } else {
       b = parseCronNumber(o, n, a, s);
-      x = b;
+      x = d > 1 ? a : b;
       if (b == null || x == null) {
         return null;
       }
@@ -442,16 +446,21 @@ function parseCron(t) {
     day,
     month,
     weekday,
+    anyDay: n[2] === "*" || n[4] === "*",
   };
+}
+function dayMatches(t, a) {
+  const d = t.day.has(a.day);
+  const w = t.weekday.has(a.weekday);
+  return t.anyDay ? d && w : d || w; // 日期和星期都填了，满足一个就执行
 }
 function cronMatches(t, n) {
   const a = B.parts(n);
   return (
     t.minute.has(a.minute) &&
     t.hour.has(a.hour) &&
-    t.day.has(a.day) &&
     t.month.has(a.month0 + 1) &&
-    t.weekday.has(a.weekday)
+    dayMatches(t, a)
   );
 }
 function nextRunTimes(t, n = 5, nextRunAt, s = Math.floor(Date.now() / 1000)) {
@@ -468,7 +477,7 @@ function nextRunTimes(t, n = 5, nextRunAt, s = Math.floor(Date.now() / 1000)) {
   const p = o + 6 * 366 * DAY_SEC * 1000;
   while (o <= p && i.length < n) {
     const d = B.parts(o);
-    if (!r.month.has(d.month0 + 1) || !r.day.has(d.day) || !r.weekday.has(d.weekday)) {
+    if (!r.month.has(d.month0 + 1) || !dayMatches(r, d)) {
       const b = (23 - d.hour) * 60 + (60 - d.minute);
       o += b * 60000;
       continue;
@@ -551,6 +560,7 @@ function lastStatusLabel(lastStatus) {
     waiting: "等待节点",
     running: "执行中",
     timeout: "执行超时",
+    skipped: "已跳过",
     unavailable: "结果已清理",
   };
   const a = String(lastStatus || "").toLowerCase();
@@ -564,6 +574,7 @@ function runStatusLabel(t) {
     waiting: "等待节点",
     running: "执行中",
     timeout: "执行超时",
+    skipped: "已跳过",
     unavailable: "结果已清理",
   };
   const a = String(t || "").toLowerCase();
@@ -580,7 +591,7 @@ function statusTone(t) {
   if (n === "running") {
     return "info";
   }
-  if (n === "waiting" || n === "queued") {
+  if (n === "waiting" || n === "queued" || n === "skipped") {
     return "warning";
   }
   return "neutral";
@@ -2089,7 +2100,9 @@ function TaskDrawer({
                     }))
                   }
                 />
-                <p className="st-field-hint">使用 /bin/sh 非交互执行，UTF-8 编码大小上限 32 KiB</p>
+                <p className="st-field-hint">
+                  使用 bash 非交互执行，UTF-8 编码大小上限 32 KiB。到点时面板没在运行，超过 5 分钟就跳过这次，不补跑
+                </p>
               </div>
             </div>
           ) : null}

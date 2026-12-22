@@ -49,6 +49,15 @@ func trafficPeriod(now time.Time, resetDay, minute int) (start, end time.Time) {
 	return start, at(start.Year(), start.Month()+1)
 }
 
+// unitBase 节点的流量单位进制：1000（1 TB = 1000 GB）或 1024。
+func unitBase(v *store.Server) float64 {
+	t, _ := v.Data2("traffic")
+	if f, _ := bnum(t, "unitBase"); f == 1000 {
+		return 1000
+	}
+	return 1024
+}
+
 type trafficWin struct {
 	Start, End time.Time // 累计不清零时 End 为零值
 	Kind       string    // monthly / quarterly / … / custom / one_time

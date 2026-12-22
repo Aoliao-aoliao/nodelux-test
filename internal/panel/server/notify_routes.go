@@ -100,7 +100,7 @@ func (s *Server) ensureBuiltinRules() {
 		newRule("线路变更", "builtin", "route-policy:builtin", all, b("route-policy"),
 			map[string]any{"events": map[string]any{"routeChange": true}, "params": map[string]any{}}, map[string]any{}, defActions(), true),
 		newRule("系统提醒", "builtin", "system-notice:builtin", all, b("system-notice"),
-			map[string]any{"events": map[string]any{"storageCapacity": true, "storageGrowth": true, "hostAddressChange": true, "pluginStatus": true},
+			map[string]any{"events": map[string]any{"storageCapacity": true, "storageGrowth": true, "backupFailed": true, "hostAddressChange": true, "pluginStatus": true},
 				"params": map[string]any{"warningThresholdMb": 500, "growthWarningMbPerDay": 50}}, map[string]any{}, defActions(), true),
 		newRule("流量提醒", "traffic-threshold", "traffic:builtin", all, map[string]any{"metric": "traffic.ratio", "period": "billing", "thresholdSource": "server"},
 			map[string]any{"thresholds": []any{80}, "forecast": true, "notifyPeriodReset": true}, map[string]any{}, defActions(), true),
@@ -555,7 +555,10 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 				out = append(out, h)
 			}
 		}
-		_ = s.store.SetSetting(keyWebhooks, out)
+		if err := s.store.SetSetting(keyWebhooks, out); err != nil {
+			fail(w, 500, "INTERNAL", "删除失败")
+			return
+		}
 		s.audit(r, "notification_webhook_config_deleted", nil)
 		okMsg(w, "Webhook 已删除", nil)
 	})
@@ -625,7 +628,10 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 				until[ch] = time.Now().Unix() + req.TTL
 			}
 		}
-		_ = s.store.SetSetting(keyLogMode, until)
+		if err := s.store.SetSetting(keyLogMode, until); err != nil {
+			fail(w, 500, "INTERNAL", "保存失败")
+			return
+		}
 		s.audit(r, "notification_logs_mode_updated", map[string]any{"mode": req.Mode})
 		ok(w, s.logModes())
 	})
@@ -676,7 +682,10 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 			fail(w, 400, "INVALID_MINUTES", "静默分钟数需在 1–525600 之间")
 			return
 		}
-		_ = s.store.SetSetting(keyNodeMute, m)
+		if err := s.store.SetSetting(keyNodeMute, m); err != nil {
+			fail(w, 500, "INTERNAL", "保存失败")
+			return
+		}
 		okMsg(w, "已更新静默设置", map[string]any{"config": c})
 	})
 	a("POST "+base+"/nodes/settings/batch", func(w http.ResponseWriter, r *http.Request) {
@@ -690,7 +699,10 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 				n++
 			}
 		}
-		_ = s.store.SetSetting(keyNodeMute, m)
+		if err := s.store.SetSetting(keyNodeMute, m); err != nil {
+			fail(w, 500, "INTERNAL", "保存失败")
+			return
+		}
 		okMsg(w, fmt.Sprintf("已更新 %d 个节点的通知静默", n), map[string]any{"total": n, "message": fmt.Sprintf("已更新 %d 个节点的通知静默", n)})
 	})
 

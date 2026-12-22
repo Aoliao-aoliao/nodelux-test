@@ -809,6 +809,9 @@ function ServiceDetail({ model, row, range, detailed, displayIP }) {
               ],
             ]}
           />
+          {row_current.reason && (
+            <p className="ipp-raw">{row_current.reason}</p>
+          )}
           {row_current.info && <p className="ipp-raw">{row_current.info}</p>}
           {row_current.error && <p className="ipp-raw">{row_current.error}</p>}
         </DetailSection>

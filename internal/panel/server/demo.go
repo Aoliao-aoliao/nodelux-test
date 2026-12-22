@@ -26,6 +26,7 @@ func demoPassword() string {
 }
 
 const demoMsg = "演示环境为只读模式，修改不会保存。想完整体验请自行安装（免费，不限节点数）。"
+const demoHideMsg = "演示环境不开放这项内容。想完整体验请自行安装（免费，不限节点数）。"
 
 // 演示会话也能用的写请求：登录、退出、刷新登录状态、公开页面的偏好设置
 var demoAllowWrite = map[string]bool{
@@ -38,6 +39,7 @@ var demoDenyParts = []string{
 	"/download", "/backup", "/restore", "/export", "/ws-ticket", "/webssh", "/terminal", "/sftp", "/files",
 	"/agent-exec", "/exec", "/ssh-cred", "/ssh-key", "/ssh-script", "/scripts", "/db/", "/database-backups",
 	"/2fa", "/passkey", "/login-path", "/password", "/reauth", "/security", "/github/bind",
+	"/audit/", "/v1/logs", // 里面有其他访客和管理员的 IP
 }
 
 var demoPages = map[string]bool{}
@@ -78,8 +80,12 @@ func (s *Server) demoGate(h http.Handler) http.Handler {
 			return
 		}
 		if demoDenied(r) {
+			msg := demoMsg
+			if r.Method == http.MethodGet {
+				msg = demoHideMsg
+			}
 			writeJSON(w, 403, map[string]any{"success": false, "code": "DEMO_READONLY", "errorCode": "DEMO_READONLY",
-				"saveError": "DEMO_SAVE_DISABLED", "message": demoMsg, "error": demoMsg})
+				"saveError": "DEMO_SAVE_DISABLED", "message": msg, "error": msg})
 			return
 		}
 		p := r.URL.Path
@@ -92,6 +98,9 @@ func (s *Server) demoGate(h http.Handler) http.Handler {
 		body := rec.buf.Bytes()
 		if strings.Contains(w.Header().Get("Content-Type"), "json") {
 			body = demoRedactJSON(body)
+			if strings.Contains(p, "/notification") || strings.Contains(p, "/mcp") { // 登录提醒、调用记录里有别人的 IP
+				body = []byte(hideIPs(string(body)))
+			}
 		} else if strings.Contains(w.Header().Get("Content-Type"), "html") {
 			body = demoRedactText(body)
 		}

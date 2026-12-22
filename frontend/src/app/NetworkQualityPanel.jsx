@@ -1101,6 +1101,10 @@ function useNqChartInstance(input, onSelected) {
   const [error, g] = useState(false);
   const [S, x] = useState(0);
   const m = useThemeVersion();
+  const p = useRef({
+    input: null,
+    zoom: null,
+  });
   useEffect(() => {
     let u = false;
     let I = null;
@@ -1114,7 +1118,17 @@ function useNqChartInstance(input, onSelected) {
         const A = w.init(c_current, (_) => tooltipHtml(r.current, _));
         i.current = A;
         A.on("legendselectchanged", (_) => a.current(_.selected));
-        A.on("datazoom", () => {
+        A.on("datazoom", (_) => {
+          const { start, end, startValue, endValue } = _.batch?.[0] ?? _;
+          p.current.zoom =
+            start === 0 && end === 100
+              ? null
+              : {
+                  start,
+                  end,
+                  startValue,
+                  endValue,
+                };
           A.setOption({
             dataZoom: [
               {},
@@ -1144,7 +1158,26 @@ function useNqChartInstance(input, onSelected) {
   }, [S]);
   useEffect(() => {
     if (!(!f || !i.current)) {
+      const u = p.current.input;
+      // 线路和定位点没变（只是悬停高亮、开关参考线）就保留当前缩放
+      const zoom =
+        u &&
+        u.focus === input.focus &&
+        u.lines.length === input.lines.length &&
+        u.lines.every((I, w) => I === input.lines[w])
+          ? p.current.zoom
+          : null;
+      p.current = {
+        input,
+        zoom,
+      };
       i.current.setOption(buildChartOption(input), true);
+      if (zoom) {
+        i.current.dispatchAction({
+          type: "dataZoom",
+          ...zoom,
+        });
+      }
       if (input.focus) {
         i.current.dispatchAction({
           type: "highlight",

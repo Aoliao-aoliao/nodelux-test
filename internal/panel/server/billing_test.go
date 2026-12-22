@@ -1,0 +1,232 @@
+package server
+
+import (
+	"testing"
+	"time"
+
+	"nodelux/internal/panel/metrics"
+	"nodelux/internal/panel/store"
+)
+
+func TestBillingPeriod(t *testing.T) {
+	last := func(d string) float64 { return float64(cn(d+" 23:59").Unix() + 59) }
+	for _, c := range []struct {
+		name            string
+		expire          string
+		reset           int
+		b               map[string]any
+		now, start, end string
+	}{
+		{"没提前续", "2026-12-15", 1, map[string]any{"cycle": "monthly"}, "2026-12-10 12:00", "2026-11-16", "2026-12-15"},
+		{"提前续了一期，本期不变", "2027-01-15", 1, map[string]any{"cycle": "monthly"}, "2026-12-10 12:00", "2026-11-16", "2026-12-15"},
+		{"提前续了一年", "2027-12-15", 1, map[string]any{}, "2026-12-10 12:00", "2026-11-16", "2026-12-15"},
+		{"到期第二天进入新一期", "2027-01-15", 1, map[string]any{"cycle": "monthly"}, "2026-12-16 00:00", "2026-12-16", "2027-01-15"},
+		{"过期没续停在最后一期", "2026-11-15", 1, map[string]any{"cycle": "monthly"}, "2026-12-10 12:00", "2026-10-16", "2026-11-15"},
+		{"31 日到期遇到小月", "2026-02-28", 1, map[string]any{"cycle": "monthly", "renewDay": 31.0}, "2026-02-10 12:00", "2026-02-01", "2026-02-28"},
+		{"自定义 10 天", "2026-12-31", 1, map[string]any{"cycle": "custom", "periodDays": 10.0}, "2026-12-10 12:00", "2026-12-02", "2026-12-11"},
+		{"年付没填到期：从开始日推", "", 1, map[string]any{"cycle": "yearly", "startTime": float64(cn("2024-03-05 00:00").Unix())}, "2026-12-10 12:00", "2026-03-05", "2027-03-04"},
+		{"年付什么都没填：也是一整年", "", 1, map[string]any{"cycle": "yearly"}, "2026-12-10 12:00", "2026-01-01", "2026-12-31"},
+		{"月付什么都没填：同流量周期", "", 5, map[string]any{}, "2026-12-10 12:00", "2026-12-05", "2027-01-04"},
+	} {
+		v := &store.Server{SID: "a", TrafficReset: c.reset}
+		if c.expire != "" {
+			v.ExpireTime = int64(last(c.expire))
+		}
+		ps, pe, _ := billingPeriod(v, c.b, cn(c.now))
+		if want := cn(c.start + " 00:00").Unix(); ps != want || pe != int64(last(c.end)) {
+			f := func(x int64) string { return time.Unix(x, 0).In(tzCN).Format("2006-01-02 15:04:05") }
+			t.Errorf("%s：%s ~ %s，应该是 %s ~ %s", c.name, f(ps), f(pe), c.start, c.end)
+		}
+	}
+	if ps, pe, kind := billingPeriod(&store.Server{ExpireTime: int64(last("2026-12-15"))}, map[string]any{"cycle": "one_time", "startTime": 100.0}, time.Now()); ps != 100 || pe != 0 || kind != "one_time" {
+		t.Errorf("一次性付款只有一期：%d %d %s", ps, pe, kind)
+	}
+}
+
+func TestAdjustmentPeriod(t *testing.T) {
+	ps, pe := cn("2026-11-16 00:00").Unix(), cn("2026-12-15 23:59").Unix()+59
+	for _, c := range []struct {
+		name string
+		a    billAdj
+		want bool
+	}{
+		{"同一期", billAdj{PeriodStart: ps, PeriodEnd: pe}, true},
+		{"后来到期日改了 3 天", billAdj{PeriodStart: ps - 3*86400, PeriodEnd: pe - 3*86400}, true},
+		{"上一期", billAdj{PeriodStart: cn("2026-10-16 00:00").Unix(), PeriodEnd: ps - 1}, false},
+		{"没记账期的按添加时间", billAdj{CreatedAt: ps + 86400}, true},
+	} {
+		if got := c.a.inPeriod(ps, pe); got != c.want {
+			t.Errorf("%s：%v", c.name, got)
+		}
+	}
+	if (billAdj{PeriodStart: ps, PeriodEnd: pe}).inPeriod(ps, 0) || !(billAdj{PeriodStart: ps}).inPeriod(ps, 0) {
+		t.Error("一次性付款只认没有结束时间的调整")
+	}
+}
+
+func TestTrafficFee(t *testing.T) {
+	const gib = int64(1) << 30
+	price := func(p float64) map[string]any { return map[string]any{"pricePerGiBCents": p} }
+	pack := func(auto bool) map[string]any {
+		return map[string]any{"package": map[string]any{"autoRenewPackage": auto, "packages": []any{
+			map[string]any{"sizeBytes": float64(100 * gib), "priceCents": 500.0}, map[string]any{"sizeBytes": float64(1000 * gib), "priceCents": 3000.0}}}}
+	}
+	tiers := map[string]any{"tiered": map[string]any{"tiers": []any{
+		map[string]any{"upToBytes": float64(1000 * gib), "pricePerGiBCents": 0.0}, map[string]any{"upToBytes": 0.0, "pricePerGiBCents": 10.0}}}}
+	for _, c := range []struct {
+		name, mode string
+		b          map[string]any
+		used, over int64
+		base       float64
+		want       int64
+	}{
+		{"按量", "paygo", map[string]any{"paygo": price(10)}, 100 * gib, 0, 1024, 1000},
+		{"按量，1000 进制", "paygo", map[string]any{"paygo": price(10)}, 100e9, 0, 1000, 1000},
+		{"不到 1 分的单价不能抹掉", "paygo", map[string]any{"paygo": price(0.4)}, 1000 * gib, 0, 1024, 400},
+		{"超量只算超出的", "overage", map[string]any{"overage": price(20)}, 500 * gib, 50 * gib, 1024, 1000},
+		{"阶梯：免费档以内", "tiered", tiers, 900 * gib, 0, 1024, 0},
+		{"阶梯：超出免费档的才收", "tiered", tiers, 1200 * gib, 0, 1024, 2000},
+		{"流量包：买到够用为止", "package", pack(true), 600 * gib, 0, 1024, 3500},
+		{"流量包：用完按第一个规格续购", "package", pack(true), 1250 * gib, 0, 1024, 4500},
+		{"流量包：不自动续购", "package", pack(false), 5000 * gib, 0, 1024, 3500},
+	} {
+		if got, _ := trafficFee(c.mode, c.b, c.used, c.over, c.base); got != c.want {
+			t.Errorf("%s：%d 分，应该是 %d", c.name, got, c.want)
+		}
+	}
+}
+
+// 超量按流量周期逐期算：没用完的月份不能抵给别的月，跨两个账期的月份只算各自的部分。
+func TestOverageBytes(t *testing.T) {
+	s := fullServer(t)
+	const gb = int64(1) << 30
+	v := &store.Server{SID: "a", Status: 1, TrafficReset: 1, TrafficLimit: 100 * gb}
+	saveNode(t, s, v)
+	for d, n := range map[string]int64{"2026-01-10": 90, "2026-01-20": 30, "2026-02-05": 80, "2026-03-05": 150, "2026-04-10": 60, "2026-04-20": 100} {
+		if _, err := s.store.DB.Exec(`INSERT INTO traffic_hourly(sid,ts,rx,tx) VALUES('a',?,?,0)`, cn(d+" 12:00").UnixMilli(), n*gb); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := cn("2026-12-01 00:00")
+	a, b, c := cn("2026-01-16 00:00").Unix(), cn("2026-04-16 00:00").Unix(), cn("2026-07-16 00:00").Unix()
+	if got := s.overageBytes(v, a, b-1, now); got != 70*gb {
+		t.Errorf("1/16～4/15 应该超 20 + 50 GB：%d", got/gb)
+	}
+	if got := s.overageBytes(v, b, c-1, now); got != 60*gb {
+		t.Errorf("4/16～7/15 应该超 60 GB：%d", got/gb)
+	}
+	if got := s.periodUsed(v, a, b-1, now); got != 320*gb {
+		t.Errorf("账期结束以后的流量不算：%d", got/gb)
+	}
+	v.TrafficLimit = 0
+	if got := s.overageBytes(v, a, b-1, now); got != 0 {
+		t.Errorf("没有配额就没有超量：%d", got/gb)
+	}
+}
+
+func TestRenewBy(t *testing.T) {
+	for _, c := range []struct {
+		name, exp string
+		b         map[string]any
+		months    int
+		want      string
+	}{
+		{"过期了也从原到期日算", "2026-01-20", map[string]any{"cycle": "monthly"}, 1, "2026-02-20 23:59:59"},
+		{"31 日遇到小月", "2026-01-31", map[string]any{"cycle": "monthly"}, 1, "2026-02-28 23:59:59"},
+		{"小月之后回到 31 日", "2026-02-28", map[string]any{"cycle": "monthly", "renewDay": 31.0}, 1, "2026-03-31 23:59:59"},
+	} {
+		v := &store.Server{SID: "a", ExpireTime: cn(c.exp+" 23:59").Unix() + 59}
+		v.SetData("billing", c.b)
+		if !renewBy(v, c.months) {
+			t.Fatal(c.name)
+		}
+		if got := time.Unix(v.ExpireTime, 0).In(tzCN).Format("2006-01-02 15:04:05"); got != c.want {
+			t.Errorf("%s：%s，应该是 %s", c.name, got, c.want)
+		}
+	}
+	v := &store.Server{SID: "a", ExpireTime: 1800000000}
+	v.SetData("billing", map[string]any{"cycle": "one_time"})
+	if renewBy(v, 1) || renewBy(&store.Server{SID: "b"}, 1) {
+		t.Error("一次性付款、没填到期时间的不能续费")
+	}
+}
+
+// 重置当期基线：上行、下行、已用一起从 0 开始；「取较大」也按重置之后的比。
+func TestResetBaseline(t *testing.T) {
+	const gb = uint64(1) << 30
+	v := &store.Server{SID: "a", TrafficReset: 1}
+	v.SetData("traffic_direction", "max")
+	start := cn("2026-05-01 00:00")
+	v.SetData("traffic_reset", map[string]any{"at": cn("2026-05-10 00:00").Unix(), "in": 300 * gb, "out": 500 * gb})
+	tr := metrics.Traffic{In: 340 * gb, Out: 510 * gb}
+	if x := sinceReset(v, tr, start); x.In != 40*gb || x.Out != 10*gb {
+		t.Errorf("上下行都要扣掉重置前的：%d %d", x.In/gb, x.Out/gb)
+	}
+	if u := shownUsed(v, tr, start); u != 40*gb {
+		t.Errorf("取较大：%d", u/gb)
+	}
+	if u := shownUsed(v, tr, cn("2026-06-01 00:00")); u != 510*gb {
+		t.Errorf("下个周期不受影响：%d", u/gb)
+	}
+	v.SetData("traffic_reset", nil) // 旧数据：只记了重置时的总数
+	v.SetData("traffic_calibration_value", 0)
+	v.SetData("traffic_calibration_date", cn("2026-05-10 00:00").Unix())
+	v.SetData("traffic_calibration_base", 500*gb)
+	if u := shownUsed(v, tr, start); u != 10*gb {
+		t.Errorf("以前重置过的照旧：%d", u/gb)
+	}
+}
+
+// 批量改进制：编辑页上填的数字不变；批量改币种：原来币种的手动汇率不再沿用。
+func TestBulkUnitAndCurrency(t *testing.T) {
+	s := testServer(t)
+	v := &store.Server{SID: "a", TrafficLimit: 1 << 40}
+	v.SetData("billing", map[string]any{"currency": "USD", "manualRateCNY": 7.2,
+		"tiered":  map[string]any{"tiers": []any{map[string]any{"upToBytes": 1024 * float64(1<<30)}, map[string]any{"upToBytes": nil}}},
+		"package": map[string]any{"packages": []any{map[string]any{"sizeBytes": 500 * float64(1<<30)}}}})
+	if msg := s.applyBulkPatch(v, map[string]any{"trafficUnitBase": 1000.0, "currency": "jpy"}); msg != "" {
+		t.Fatal(msg)
+	}
+	b := v.Billing()
+	tier := mm(mm(b["tiered"])["tiers"].([]any)[0])["upToBytes"]
+	pack := mm(mm(b["package"])["packages"].([]any)[0])["sizeBytes"]
+	if v.TrafficLimit != 1e12 || tier != 1024e9 || pack != 500e9 || unitBase(v) != 1000 {
+		t.Errorf("1 TB / 1024 GB / 500 GB 换进制后数字要不变：%d %v %v", v.TrafficLimit, tier, pack)
+	}
+	if _, ok := b["manualRateCNY"]; ok || b["currency"] != "JPY" {
+		t.Errorf("换币种后不该留着美元的汇率：%v", b)
+	}
+	s.applyBulkPatch(v, map[string]any{"currency": "USD", "manualRateCNY": 7.1})
+	if s.applyBulkPatch(v, map[string]any{"currency": "USD"}); v.Billing()["manualRateCNY"] != 7.1 {
+		t.Error("币种没变，手动汇率要留着")
+	}
+	if n := rebaseQuota(1500e9, 1000, 1024); n != 1649267441664 { // 1.5 TB
+		t.Errorf("1.5 TB：%d", n)
+	}
+	if n := rebaseQuota(500<<30, 1024, 1000); n != 500e9 {
+		t.Errorf("500 GB：%d", n)
+	}
+}
+
+// 详情页「月度」：季付这类周期的节点单独算本月，按月的节点就是本周期。
+func TestMonthStats(t *testing.T) {
+	s := fullServer(t)
+	v := &store.Server{SID: "a", TrafficReset: 1, TrafficLimit: 1000}
+	for day, n := range map[string]int{"2026-05-10 00:00": 500, "2026-06-10 00:00": 30} {
+		if _, err := s.store.DB.Exec(`INSERT INTO traffic_hourly(sid,ts,rx,tx) VALUES('a',?,?,?)`, cn(day).UnixMilli(), n, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	quarter := map[string]any{"period_type": "quarterly", "used": uint64(1060)}
+	m := s.monthStats(v, quarter, cn("2026-06-20 12:00"))
+	if m["period_type"] != "monthly" || m["used"] != uint64(60) || m["remaining"] != int64(940) || m["period_start"] != cn("2026-06-01 00:00").Unix() {
+		t.Errorf("本月只有 60：%v", m)
+	}
+	if quarter["used"] != uint64(1060) {
+		t.Error("不能改到「当期」的数字")
+	}
+	month := map[string]any{"period_type": "monthly", "used": uint64(7)}
+	if s.monthStats(v, month, cn("2026-06-20 12:00"))["used"] != uint64(7) {
+		t.Error("按月的节点直接用本周期")
+	}
+}

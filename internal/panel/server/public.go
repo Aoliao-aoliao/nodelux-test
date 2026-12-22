@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -71,7 +72,7 @@ func nodeView(v *store.Server, live *hub.Live, groups map[string]string, tr metr
 	win := trafficWindow(v, now)
 	ps := win.Start
 	ts := map[string]any{
-		"limit": v.TrafficLimit, "direction": "both", "reset_day": v.TrafficReset, "reset_minute": win.Minute,
+		"limit": v.TrafficLimit, "unit_base": int(unitBase(v)), "direction": "both", "reset_day": v.TrafficReset, "reset_minute": win.Minute,
 		"reset_timezone": "Etc/GMT-8", "period_type": win.Kind, "period_days": win.Days,
 		"period_label": win.label(v.TrafficReset),
 		"period_start": ps.Unix(), "period_end": win.endUnix(), "next_reset": win.endUnix(),
@@ -80,25 +81,17 @@ func nodeView(v *store.Server, live *hub.Live, groups map[string]string, tr metr
 	}
 	{
 		// 本周期流量：按日记账累加（北京时间切日），方向由 traffic_direction 决定，再叠加手动校准
-		in, out := tr.In, tr.Out
-		used := applyCalibration(v, dirUsed(v, tr), ps)
+		shown := sinceReset(v, tr, ps)
+		in, out := shown.In, shown.Out
+		used := shownUsed(v, tr, ps)
 		ts["direction"] = v.TrafficDirection()
-		ts["used"], ts["used_in"], ts["used_out"], ts["monthlyUsed"] = used, in, out, used
+		fillUsage(ts, v.TrafficLimit, used, in, out)
 		ts["today_used"] = dirUsed(v, metrics.Traffic{In: tr.TodayIn, Out: tr.TodayOut})
-		ts["status"], ts["readState"] = "normal", "ok"
-		ts["precision"] = map[string]any{"basis": "accepted_ledger", "state": "ready", "time_zone": "Etc/GMT-8", "mode": win.Kind, "requested_reset_minute": win.Minute,
-			"requested_reset_day": v.TrafficReset, "boundary_quality": "bounded", "message": "按主控接收时刻对齐，边界采样存在误差"}
-		if v.TrafficLimit > 0 {
-			ts["remaining"] = max(v.TrafficLimit-int64(used), 0)
-			ts["ratio"] = math.Round(float64(used)/float64(v.TrafficLimit)*10000) / 100
-			if int64(used) >= v.TrafficLimit {
-				ts["status"] = "exceeded"
-			} else if float64(used) >= float64(v.TrafficLimit)*0.9 {
-				ts["status"] = "warning"
-			}
-		} else {
-			ts["remaining"], ts["ratio"] = -1, 0
+		p := ledgerPrecision(v, win)
+		if at := resetAt(v); at > 0 && at >= ps.Unix() {
+			p["reason"], p["message"] = "manual_reset", "本期流量从 "+time.Unix(at, 0).In(tzCN).Format("01-02 15:04")+" 手动重置后算起"
 		}
+		ts["precision"] = p
 	}
 	var days any
 	expire := ""
@@ -128,6 +121,44 @@ func nodeView(v *store.Server, live *hub.Live, groups map[string]string, tr metr
 		"protocolBadge": protocolBadge(v.Host, v.IPv6), "group_name": gname, "groups": gs,
 		"traffic_stats": ts, "days_until_expiry": days, "expire": expire,
 	}
+}
+
+// fillUsage 把用量写进 traffic_stats：上下行、已用、剩余、比例和状态。
+func fillUsage(ts map[string]any, limit int64, used, in, out uint64) {
+	ts["used"], ts["used_in"], ts["used_out"], ts["monthlyUsed"] = used, in, out, used
+	ts["status"], ts["readState"] = "normal", "ok"
+	if limit <= 0 {
+		ts["remaining"], ts["ratio"] = -1, 0
+		return
+	}
+	ts["remaining"] = max(limit-int64(used), 0)
+	ts["ratio"] = math.Round(float64(used)/float64(limit)*10000) / 100
+	if int64(used) >= limit {
+		ts["status"] = "exceeded"
+	} else if float64(used) >= float64(limit)*0.9 {
+		ts["status"] = "warning"
+	}
+}
+
+func ledgerPrecision(v *store.Server, w trafficWin) map[string]any {
+	return map[string]any{"basis": "accepted_ledger", "state": "ready", "time_zone": "Etc/GMT-8", "mode": w.Kind, "requested_reset_minute": w.Minute,
+		"requested_reset_day": v.TrafficReset, "boundary_quality": "bounded", "message": "按主控接收时刻对齐，边界采样存在误差"}
+}
+
+// monthStats 详情页「月度」：按季、年、自定义周期或累计统计的节点，单独算本月的用量；本来就按月的就是本周期。
+func (s *Server) monthStats(v *store.Server, ts map[string]any, now time.Time) map[string]any {
+	if ts["period_type"] == "monthly" {
+		return ts
+	}
+	w := trafficWin{Kind: "monthly"}
+	w.Start, w.End = trafficPeriod(now, v.TrafficReset, 0)
+	tr := s.metrics.Usage(v.SID, w.Start)
+	out := maps.Clone(ts)
+	out["period_type"], out["period_days"], out["period_label"] = w.Kind, 0, w.label(v.TrafficReset)
+	out["period_start"], out["period_end"], out["next_reset"] = w.Start.Unix(), w.endUnix(), w.endUnix()
+	out["precision"] = ledgerPrecision(v, w)
+	fillUsage(out, v.TrafficLimit, dirUsed(v, tr), tr.In, tr.Out)
+	return out
 }
 
 func (s *Server) groupNames() map[string]string {
@@ -164,7 +195,7 @@ func (s *Server) buildFrame(admin, ws bool) map[string]any {
 		order = append(order, v.SID)
 		data[v.SID] = decorate(redact(nodeView(v, lp, groups, traffic[v.SID], now), admin), v, mm, admin)
 	}
-	f := map[string]any{"success": true, "timestamp": now.Unix(), "order": order, "data": data, "pushIntervalMs": s.pushMs}
+	f := map[string]any{"success": true, "timestamp": now.Unix(), "order": order, "data": data, "pushIntervalMs": s.pushMs.Load()}
 	if ws {
 		f["type"] = "stats"
 	}
@@ -237,7 +268,7 @@ func billingView(v *store.Server, amount, premium bool) map[string]any {
 	b := v.Billing()
 	bill := map[string]any{"cycle": firstNonEmpty(fmtStr(b["cycle"]), "monthly"), "periodDays": b["periodDays"]}
 	if amount {
-		bill["price"], bill["currency"], bill["manualRateCNY"] = b["price"], fmtCur(b["currency"]), b["manualRateCNY"]
+		bill["price"], bill["currency"], bill["manualRateCNY"], bill["startTime"] = b["price"], fmtCur(b["currency"]), b["manualRateCNY"], b["startTime"]
 	}
 	if pp, okP := b["purchasePremium"].(map[string]any); okP && premium {
 		bill["purchasePremium"] = pp
@@ -251,7 +282,7 @@ func (s *Server) withMoney(n map[string]any, v *store.Server, admin bool) map[st
 		amount, premium := s.moneyVisible(admin)
 		d["billing"] = billingView(v, amount, premium)
 		if t, okT := v.Data2("traffic"); okT {
-			d["traffic"] = map[string]any{"cycle": t["cycle"], "cycleSource": t["cycleSource"]}
+			d["traffic"] = map[string]any{"cycle": t["cycle"], "cycleSource": t["cycleSource"], "anchorTime": t["anchorTime"], "unitBase": int(unitBase(v))}
 		}
 	}
 	return n
@@ -391,7 +422,7 @@ func (s *Server) wsStatsNode(w http.ResponseWriter, r *http.Request) {
 			return nil // 节点刚被隐藏：先不推，连接保留
 		}
 		node := s.liveNode(v, admin)
-		raw, _ := json.Marshal(map[string]any{"type": "stats", "timestamp": time.Now().Unix(), "pushIntervalMs": s.pushMs,
+		raw, _ := json.Marshal(map[string]any{"type": "stats", "timestamp": time.Now().Unix(), "pushIntervalMs": s.pushMs.Load(),
 			"data": map[string]any{sid: node}, "node_id": sid})
 		wctx, wc := context.WithTimeout(ctx, 10*time.Second)
 		defer wc()
@@ -420,13 +451,18 @@ func (s *Server) wsStatsNode(w http.ResponseWriter, r *http.Request) {
 
 // RunPusher 定时把最新汇总推给所有浏览器连接。
 func (s *Server) RunPusher(ctx context.Context) {
-	t := time.NewTicker(time.Duration(s.pushMs) * time.Millisecond)
+	ms := s.pushMs.Load()
+	t := time.NewTicker(time.Duration(ms) * time.Millisecond)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			if n := s.pushMs.Load(); n != ms { // 改了性能档位，马上按新的来
+				ms = n
+				t.Reset(time.Duration(ms) * time.Millisecond)
+			}
 			pub, adm := s.hub.HasSubscribers()
 			var pf, af []byte
 			if pub {
@@ -512,6 +548,31 @@ func dirUsed(v *store.Server, tr metrics.Traffic) uint64 {
 	return tr.In + tr.Out
 }
 
+// resetAt 最近一次「重置当期基线」的时间，没重置过是 0。
+func resetAt(v *store.Server) int64 {
+	m, _ := v.Data2("traffic_reset")
+	at, _ := bnum(m, "at")
+	return int64(at)
+}
+
+// sinceReset 本周期内重置过基线：上行、下行都只算重置之后的。
+func sinceReset(v *store.Server, tr metrics.Traffic, periodStart time.Time) metrics.Traffic {
+	if at := resetAt(v); at <= 0 || at < periodStart.Unix() {
+		return tr
+	}
+	m, _ := v.Data2("traffic_reset")
+	in, _ := bnum(m, "in")
+	out, _ := bnum(m, "out")
+	tr.In -= min(tr.In, uint64(max(in, 0)))
+	tr.Out -= min(tr.Out, uint64(max(out, 0)))
+	return tr
+}
+
+// shownUsed 页面和提醒用的本周期已用量：扣掉重置前的，再叠加手动校准。
+func shownUsed(v *store.Server, tr metrics.Traffic, periodStart time.Time) uint64 {
+	return applyCalibration(v, dirUsed(v, sinceReset(v, tr, periodStart)), periodStart)
+}
+
 // applyCalibration 本周期内校准过：已用 = 校准值 + 校准之后新增的量。
 func applyCalibration(v *store.Server, raw uint64, periodStart time.Time) uint64 {
 	val, date, base := v.Calibration()
@@ -525,14 +586,14 @@ func applyCalibration(v *store.Server, raw uint64, periodStart time.Time) uint64
 	return uint64(val + add)
 }
 
-// trafficRaw 未校准的本周期用量（按方向）。
+// trafficRaw 未校准的本周期用量（按方向，重置过基线的从重置算起）。
 func (s *Server) trafficRaw(v *store.Server, now time.Time) int64 {
-	return int64(dirUsed(v, s.trafficOne(v, now)))
+	return int64(dirUsed(v, sinceReset(v, s.trafficOne(v, now), trafficStart(v, now))))
 }
 
 // trafficUsed 页面上显示的本周期已用量。
 func (s *Server) trafficUsed(v *store.Server, now time.Time) int64 {
-	return int64(applyCalibration(v, dirUsed(v, s.trafficOne(v, now)), trafficStart(v, now)))
+	return int64(shownUsed(v, s.trafficOne(v, now), trafficStart(v, now)))
 }
 
 // redact 访客看不到进程列表（进程名可能暴露服务器上跑了什么）。

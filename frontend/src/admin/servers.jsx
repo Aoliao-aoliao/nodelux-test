@@ -1785,7 +1785,7 @@ function formatPrice(t, a) {
     .trim()
     .toUpperCase();
   const s = Number(t).toLocaleString("en-US", {
-    maximumFractionDigits: 3,
+    maximumFractionDigits: 6,
   });
   if (n === "CNY") {
     return `¥${s}`;
@@ -5122,7 +5122,7 @@ function BillingFields({
                           <NumberInput
                             id="srv-billing-paygo-price"
                             min={0}
-                            step="0.01"
+                            step="0.001"
                             className="srv-compound-input"
                             value={values.paygoPrice}
                             placeholder="0.00"
@@ -5148,7 +5148,7 @@ function BillingFields({
                         {mt ? (
                           <span className="srv-muted-note">
                             {kt !== null
-                              ? `≈ ¥${(kt * mt.rate).toFixed(2)}${values.billingMode === "paygo" ? ` / ${vt}` : ""} · `
+                              ? `≈ ¥${(kt * mt.rate).toFixed(values.billingMode === "paygo" ? 4 : 2)}${values.billingMode === "paygo" ? ` / ${vt}` : ""} · `
                               : ""}
                             {"1 "}
                             {Ke}
@@ -5461,7 +5461,7 @@ function BillingFields({
                       </span>
                       <NumberInput
                         min={0}
-                        step="0.01"
+                        step="0.001"
                         className="srv-mini-input-wide"
                         placeholder="0.00"
                         value={m.pricePerGb}
@@ -6090,7 +6090,7 @@ function BillingFields({
                         <NumberInput
                           id="srv-billing-overage-price"
                           min={0}
-                          step="0.01"
+                          step="0.001"
                           className="srv-mini-input-wide"
                           value={values.overagePrice}
                           placeholder="0.00"
@@ -10332,6 +10332,19 @@ function parseResetMinute(trafficResetTime) {
   }
   return null;
 }
+// 单价存的是「分」，保留小数：每 GB 不到 1 分的单价也能存
+function priceToCents(t) {
+  if (String(t).trim() === "") {
+    return null;
+  }
+  return Math.round(Number(t) * 1e6) / 1e4;
+}
+function centsToPrice(t) {
+  if (t == null || t === "" || !(Number(t) >= 0)) {
+    return "";
+  }
+  return String(Number((Number(t) / 100).toFixed(6)));
+}
 function tierRows(t, a) {
   const n = t.tiered?.tiers;
   if (!Array.isArray(n)) {
@@ -10341,7 +10354,6 @@ function tierRows(t, a) {
   return n.map((o) => {
     const f = Number(o.upToBytes);
     const c = Number(o.upToGiB ?? o.upToGB);
-    const b = Number(o.pricePerGiBCents);
     const h = Number(o.pricePerGiB ?? o.pricePerGB);
     return {
       upToGb:
@@ -10351,11 +10363,8 @@ function tierRows(t, a) {
             ? String(c)
             : "",
       pricePerGb:
-        Number.isFinite(b) && b > 0
-          ? String(b / 100)
-          : Number.isFinite(h) && h > 0
-            ? String(h)
-            : "",
+        centsToPrice(o.pricePerGiBCents) ||
+        (Number.isFinite(h) && h > 0 ? String(h) : ""),
     };
   });
 }
@@ -10366,7 +10375,6 @@ function packageRows({ package: _package }, a) {
       ? _package.packages.map((f) => {
           const c = Number(f.sizeBytes);
           const b = Number(f.sizeGiB ?? f.sizeGB);
-          const h = Number(f.priceCents ?? f.price_cents);
           const N = Number(f.price);
           return {
             sizeGb:
@@ -10376,11 +10384,8 @@ function packageRows({ package: _package }, a) {
                   ? String(b)
                   : "",
             price:
-              Number.isFinite(h) && h > 0
-                ? String(h / 100)
-                : Number.isFinite(N) && N > 0
-                  ? String(N)
-                  : "",
+              centsToPrice(f.priceCents ?? f.price_cents) ||
+              (Number.isFinite(N) && N > 0 ? String(N) : ""),
           };
         })
       : [],
@@ -10398,7 +10403,7 @@ function serverToForm(t) {
   const h = String(c.currency || "CNY").toUpperCase();
   const N = CURRENCIES.some((_e) => _e.code === h);
   const c_purchasePremium = c.purchasePremium;
-  const M = c_purchasePremium?.currency || "CNY";
+  const M = c_purchasePremium?.currency || c.premiumCurrency || "CNY";
   const B = CURRENCIES.some((_e) => _e.code === M);
   const trafficUnitBase = Number(b.unitBase) === 1000 ? 1000 : 1024;
   const D = Number(t_server.traffic_limit || 0);
@@ -10508,8 +10513,8 @@ function serverToForm(t) {
       graceDays: c.graceDays != null ? String(c.graceDays) : "3",
       offlineAsNoRenew:
         c.offlineAsNoRenew !== undefined ? !!c.offlineAsNoRenew : true,
-      overagePrice: Ae != null ? String(Number(Ae) / 100) : "",
-      paygoPrice: we != null ? String(Number(we) / 100) : "",
+      overagePrice: centsToPrice(Ae),
+      paygoPrice: centsToPrice(we),
       tieredRows: tierRows(c, trafficUnitBase),
       packageRows: ge.rows,
       packageAutoRenew: ge.autoRenew,
@@ -11365,12 +11370,11 @@ function ServerFormPage({ mode, sid = "" }) {
         Z("billing");
         return null;
       }
-      const en = p_3(
-        l.billing.premiumAmount,
+      const premiumCurrency =
         l.billing.premiumCurrency === "CUSTOM"
           ? l.billing.premiumCustomCurrency.trim().toUpperCase()
-          : l.billing.premiumCurrency,
-      );
+          : l.billing.premiumCurrency;
+      const en = p_3(l.billing.premiumAmount, premiumCurrency);
       if (en.error) {
         n_2(en.error, "warning");
         Z("billing");
@@ -11388,6 +11392,8 @@ function ServerFormPage({ mode, sid = "" }) {
               purchasePremium: en.value,
             }
           : {}),
+        // 金额留空时也记住选过的币种
+        premiumCurrency,
         cycle: l.billing.cycle,
         periodDays:
           l.billing.cycle === "custom"
@@ -11414,42 +11420,59 @@ function ServerFormPage({ mode, sid = "" }) {
         ),
         offlineAsNoRenew: l.billing.offlineAsNoRenew,
       };
-      if (
-        l.billing.billingMode === "overage" &&
-        l.billing.overagePrice.trim() !== ""
-      ) {
+      if (l.billing.billingMode === "overage") {
         billing.overage = {
-          pricePerGiBCents: Math.round(Number(l.billing.overagePrice) * 100),
+          pricePerGiBCents: priceToCents(l.billing.overagePrice),
         };
       }
-      if (
-        l.billing.billingMode === "paygo" &&
-        l.billing.paygoPrice.trim() !== ""
-      ) {
+      if (l.billing.billingMode === "paygo") {
         billing.paygo = {
-          pricePerGiBCents: Math.round(Number(l.billing.paygoPrice) * 100),
+          pricePerGiBCents: priceToCents(l.billing.paygoPrice),
         };
       }
       if (l.billing.billingMode === "tiered") {
+        const Mn = l.billing.tieredRows.findIndex(
+          (Zn) => Zn.upToGb.trim() !== "" && Zn.pricePerGb.trim() === "",
+        );
+        if (Mn >= 0) {
+          n_2(`填写第 ${Mn + 1} 档的单价，免费的填 0`, "warning");
+          Z("billing");
+          return null;
+        }
         billing.tiered = {
           currency: wt,
           tiers: l.billing.tieredRows
-            .filter((Mn) => Number(Mn.pricePerGb) > 0)
+            .filter(
+              (Mn) => Mn.pricePerGb.trim() !== "" && Number(Mn.pricePerGb) >= 0,
+            )
             .map((Mn) => ({
               upToBytes:
                 Number(Mn.upToGb) > 0
                   ? Math.round(Number(Mn.upToGb) * wa)
                   : null,
-              pricePerGiBCents: Math.round(Number(Mn.pricePerGb) * 100),
+              pricePerGiBCents: priceToCents(Mn.pricePerGb),
             })),
         };
       }
       if (l.billing.billingMode === "package") {
+        const Mn = l.billing.packageRows.findIndex(
+          (Zn) => Zn.sizeGb.trim() !== "" && Zn.price.trim() === "",
+        );
+        if (Mn >= 0) {
+          n_2(`填写规格 ${Mn + 1} 的价格，免费的填 0`, "warning");
+          Z("billing");
+          return null;
+        }
         billing.package = {
           currency: wt,
           autoRenewPackage: l.billing.packageAutoRenew,
           packages: l.billing.packageRows
-            .filter((Mn) => Number(Mn.sizeGb) > 0 && Number(Mn.price) > 0)
+            .filter(
+              (Mn) =>
+                Number(Mn.sizeGb) > 0 &&
+                Mn.price.trim() !== "" &&
+                Number(Mn.price) >= 0,
+            )
             .map((Mn) => ({
               sizeBytes: Math.round(Number(Mn.sizeGb) * wa),
               priceCents: Math.round(Number(Mn.price) * 100),
@@ -15284,8 +15307,8 @@ ${tt.message}`
                           </p>
                         ) : (
                           <p className="srv-runtime-hint" data-tone="warning">
-                            Agent 未保持长连接，被动模式下这两项暂不生效：升级
-                            Agent，并确认设置中心已开启「Agent 长连接」
+                            Agent 未保持长连接，被动模式下这两项暂不生效，请先升级
+                            Agent
                           </p>
                         )
                       ) : (
@@ -16438,7 +16461,8 @@ function ActiveProbesTab({ onMutated, onRowsLoaded }) {
   _e.current = onRowsLoaded;
   const { confirm, dialog } = useConfirm();
   const se = U.error ? "error" : U.data ? "ready" : "loading";
-  const y = se === "loading";
+  // 数据刚到、本地副本还没填上的那一下也算加载中，不能当成读取失败
+  const y = se === "loading" || (se === "ready" && !z);
   const P = useEmerge(y);
   const U_error = U.error;
   useEffect(() => {

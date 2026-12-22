@@ -27,8 +27,6 @@ import {
   readErrorMessage,
   SettingsSection,
   SettingsGrid,
-  Select,
-  ChoiceGroup,
   Checkbox,
   CopyButton,
   SettingsCell,
@@ -63,7 +61,7 @@ const fetchOverview = (t) =>
 const saveSetting = (t) =>
   apiPost("/admin/setting", t, {
     fallbackError: "保存设置失败",
-  }).then(() => {});
+  });
 const fetchPerformanceMode = (t) =>
   apiGet("/api/settings/performance-mode", {
     signal: t,
@@ -79,20 +77,6 @@ const setPerformanceMode = (mode) =>
       fallbackError: "切换性能档位失败",
     },
   );
-const fetchAgentReleases = (t) =>
-  apiGet("/admin/settings/agent-releases", {
-    signal: t,
-    fallbackError: "Agent 版本列表读取失败",
-  });
-const fetchIpLocation = (t) =>
-  apiGet("/admin/advanced-settings/ip-location", {
-    signal: t,
-    fallbackError: "IP 归属配置读取失败",
-  });
-const saveIpLocation = (t) =>
-  apiPost("/admin/advanced-settings/ip-location", t, {
-    fallbackError: "保存 IP 归属配置失败",
-  }).then(() => {});
 const fetchPanelUpdate = (t) =>
   apiGet("/api/admin/panel-update", {
     signal: t,
@@ -254,10 +238,6 @@ const checkpointDatabase = () =>
   apiPost("/api/storage/checkpoint", undefined, {
     fallbackError: "回收临时文件空间失败",
   }).then(() => {});
-const startTcpingFill = () =>
-  apiPost("/api/storage/tcping-fill", undefined, {
-    fallbackError: "启动补齐任务失败",
-  });
 const fetchStorageJob = (t) =>
   apiGet(`/api/storage/jobs/${encodeURIComponent(t)}`, {
     fallbackError: "任务状态查询失败",
@@ -343,7 +323,7 @@ async function syncBackupWebdav(t) {
 const deleteBackup = (t) =>
   apiDelete(`/api/admin/database-backups/${encodeURIComponent(t)}`, {
     fallbackError: "删除备份失败",
-  }).then(() => {});
+  });
 async function pruneBackups(keep) {
   const n = await apiPost(
     "/api/admin/database-backups/actions/prune",
@@ -531,18 +511,8 @@ async function fetchRestoreStatus(t) {
     return null;
   }
 }
-const AGENT_LATEST_URL = "https://github.com/Aoliao-aoliao/nodelux/releases/download/agent-latest";
 const DEFAULT_WEBDAV_ROOT = "/nodelux/database-backups";
 const DEFAULT_KEEP_BACKUPS = 3;
-const DOWNLOAD_MODE_LABELS = {
-  smart: "智能",
-  github: "只用 GitHub",
-  panel: "只用面板",
-};
-const BUILTIN_PROXIES = ["https://gh-proxy.com/", "https://ghfast.top/"];
-const LEGACY_PROXY_HOSTS = new Set(["hub.gitmirror.com"]);
-const PROXIED_RELEASE_RE =
-  /^https:\/\/([^/]+)\/(https:\/\/github\.com\/Aoliao-aoliao\/nodelux\/releases\/download\/[^/]+)$/i;
 const SETTINGS_PATHS = new Set(["/admin/settings", "/admin/setting", "/admin/advanced-settings"]);
 const SETTINGS_HASHES = new Set([
   "tab-database",
@@ -882,262 +852,6 @@ function parsePostgresUrl(connStr) {
     username: decodeURIComponent(a.username || "postgres"),
     password: decodeURIComponent(a.password || ""),
   };
-}
-function normalizeSiteUrl(t) {
-  let n = String(t || "").trim();
-  if (!n) {
-    return "";
-  }
-  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(n)) {
-    n = `https://${n.replace(/^\/+/, "")}`;
-  }
-  try {
-    const a = new URL(n);
-    if (
-      a.protocol !== "https:" ||
-      a.username ||
-      a.password ||
-      a.search ||
-      a.hash ||
-      !a.hostname ||
-      /^(https?)$/i.test(a.hostname) ||
-      a.pathname !== "/" ||
-      LEGACY_PROXY_HOSTS.has(a.hostname.toLowerCase())
-    ) {
-      return "";
-    }
-    return `${a.origin}/`;
-  } catch {
-    return "";
-  }
-}
-function normalizeGithubReleaseUrl(t) {
-  const n = String(t || "")
-    .trim()
-    .replace(/\/+$/g, "");
-  if (!n) {
-    return "";
-  }
-  try {
-    const a = new URL(n);
-    if (
-      a.protocol !== "https:" ||
-      a.hostname !== "github.com" ||
-      a.username ||
-      a.password ||
-      a.search ||
-      a.hash ||
-      !/^\/Aoliao-aoliao\/nodelux\/releases\/download\/[^/]+$/i.test(a.pathname)
-    ) {
-      return "";
-    }
-    return `https://github.com${a.pathname}`;
-  } catch {
-    return "";
-  }
-}
-function isBuiltinProxyUrl(t) {
-  const n = String(t || "")
-    .trim()
-    .replace(/\/+$/g, "");
-  return n.startsWith("https://gh-proxy.com/") || n.startsWith("https://ghfast.top/");
-}
-function splitProxyUrl(t) {
-  const n = String(t || "")
-    .trim()
-    .replace(/\/+$/g, "");
-  if (!n || isBuiltinProxyUrl(n)) {
-    return {
-      prefix: "",
-      github: "",
-    };
-  }
-  const a = PROXIED_RELEASE_RE.exec(n);
-  if (!a) {
-    return {
-      prefix: "",
-      github: "",
-    };
-  }
-  const github = normalizeGithubReleaseUrl(a[2] || "");
-  const prefix = normalizeSiteUrl(`https://${a[1]}/`);
-  if (!github || !prefix) {
-    return {
-      prefix: "",
-      github: "",
-    };
-  }
-  return {
-    prefix,
-    github,
-  };
-}
-function githubUrlOf(t) {
-  const n = normalizeGithubReleaseUrl(t);
-  if (n) {
-    return n;
-  }
-  let a = String(t || "")
-    .trim()
-    .replace(/\/+$/g, "");
-  if (!a) {
-    return "";
-  }
-  const s = splitProxyUrl(a);
-  if (s.github) {
-    return s.github;
-  }
-  a = a
-    .replace(/^https:\/\/gh-proxy\.com\//, "")
-    .replace(/^https:\/\/ghfast\.top\//, "")
-    .replace(/^https:\/\/ghps\.cc\//, "")
-    .replace(/^https?:\/\/runn\.i\.ng\//, "https://github.com/");
-  return normalizeGithubReleaseUrl(a) || a;
-}
-function proxyInfo(t) {
-  const n = String(t || "")
-    .trim()
-    .replace(/\/+$/g, "");
-  if (!n || n === normalizeGithubReleaseUrl(n)) {
-    return {
-      proxyUrl: "",
-      proxyType: "",
-      custom: false,
-    };
-  }
-  if (n.startsWith("https://gh-proxy.com/")) {
-    return {
-      proxyUrl: "https://gh-proxy.com/",
-      proxyType: "prefix",
-      custom: false,
-    };
-  }
-  if (n.startsWith("https://ghfast.top/")) {
-    return {
-      proxyUrl: "https://ghfast.top/",
-      proxyType: "prefix",
-      custom: false,
-    };
-  }
-  const a = splitProxyUrl(n);
-  if (a.prefix) {
-    return {
-      proxyUrl: a.prefix,
-      proxyType: "prefix",
-      custom: true,
-    };
-  }
-  return {
-    proxyUrl: "",
-    proxyType: "",
-    custom: false,
-  };
-}
-function proxiedUrl(t, n) {
-  const a = githubUrlOf(t);
-  if (a) {
-    if (n) {
-      return `${n}${a}`;
-    }
-    return a;
-  }
-  return "";
-}
-function isLatestUrl(t) {
-  return githubUrlOf(t) === AGENT_LATEST_URL;
-}
-function validateDownloadUrl(t, n = AGENT_LATEST_URL) {
-  const a = String(t || "")
-    .trim()
-    .replace(/\/+$/g, "");
-  if (!a) {
-    return {
-      ok: true,
-      value: n,
-    };
-  }
-  const s = githubUrlOf(a);
-  if (!normalizeGithubReleaseUrl(s)) {
-    return {
-      ok: false,
-      message: "下载链接仅支持 GitHub Release 官方地址或允许的代理地址",
-    };
-  }
-  const r = normalizeGithubReleaseUrl(a);
-  if (r) {
-    return {
-      ok: true,
-      value: r,
-    };
-  }
-  if (a.startsWith("https://runn.i.ng/")) {
-    const d = normalizeGithubReleaseUrl(s);
-    if (d) {
-      return {
-        ok: true,
-        value: d,
-      };
-    }
-  }
-  for (const d of BUILTIN_PROXIES) {
-    if (a.startsWith(d)) {
-      const c = normalizeGithubReleaseUrl(a.slice(d.length));
-      if (c) {
-        return {
-          ok: true,
-          value: d + c,
-        };
-      }
-    }
-  }
-  const l = splitProxyUrl(a);
-  if (l.prefix && l.github) {
-    return {
-      ok: true,
-      value: l.prefix + l.github,
-    };
-  }
-  return {
-    ok: false,
-    message: "下载链接仅支持 GitHub Release 官方地址或允许的代理地址",
-  };
-}
-function proxyLabel(t) {
-  if (t.custom) {
-    return "自定义加速";
-  }
-  if (t.proxyUrl) {
-    if (t.proxyUrl.includes("gh-proxy.com")) {
-      return "gh-proxy";
-    }
-    if (t.proxyUrl.includes("ghfast.top")) {
-      return "ghfast";
-    }
-    return "第三方加速";
-  }
-  return "";
-}
-function installSourceSummary(agent_download_mode, neko_status_url, agentReleases) {
-  const s = DOWNLOAD_MODE_LABELS[agent_download_mode] || DOWNLOAD_MODE_LABELS.smart;
-  const r = String(neko_status_url || "").trim();
-  if (!r) {
-    return `${s} · 未配置下载地址`;
-  }
-  const l = proxyLabel(proxyInfo(r));
-  const d = (b) => [s, b, l].filter(Boolean).join(" · ");
-  if (isLatestUrl(r)) {
-    return d("跟随最新");
-  }
-  const c = githubUrlOf(r);
-  const m = agentReleases.find((b) => b.url === c);
-  if (m?.tag) {
-    return d(m.tag);
-  }
-  const p = c.match(/\/download\/([^/]+)$/i);
-  if (p?.[1]) {
-    return d(p[1]);
-  }
-  return d("自定义下载地址");
 }
 const CHANNELS = ["stable", "dev"];
 const CHANNEL_RANK = {
@@ -2828,14 +2542,16 @@ function BackupDrawer({
     if (pass) {
       ne["database_backups_storage.webdav.password"] = pass;
     }
-    if (
-      (
-        await run(() => saveSetting(ne), {
-          action: "保存 WebDAV 设置",
-          successMessage: "已保存 WebDAV 设置",
-        })
-      ).ok
-    ) {
+    const res = await run(() => saveSetting(ne), {
+      action: "保存 WebDAV 设置",
+    });
+    if (res.ok) {
+      const davError = res.value?.webdavError;
+      if (davError) {
+        n_2(`已保存，但 WebDAV 用不了：${davError}`, "warning");
+      } else {
+        n_2(enabled ? "已保存，WebDAV 连接正常" : "已保存 WebDAV 设置", "success");
+      }
       G.reset({
         enabled,
         url: y,
@@ -2865,15 +2581,18 @@ function BackupDrawer({
       return;
     }
     J(name);
-    if (
-      (
-        await runWithToast(() => deleteBackup(name), {
-          action: "删除备份",
-          method: "DELETE",
-          successMessage: "已删除备份",
-        })
-      ).ok
-    ) {
+    const ge = await runWithToast(() => deleteBackup(name), {
+      action: "删除备份",
+      method: "DELETE",
+    });
+    if (ge.ok) {
+      const davError = ge.value?.webdavError;
+      n_2(
+        davError
+          ? `本机备份已删除；WebDAV 上的没删掉（${davError}），之后会自动再删`
+          : "已删除备份",
+        davError ? "warning" : "success",
+      );
       await onRefreshBackups();
     }
     J(null);
@@ -2973,7 +2692,7 @@ function BackupDrawer({
               onChange={(g, ge) => G.setField(g, ge)}
             />
             <div className="flex items-center justify-between flex-wrap gap-2">
-              <span className="text-xs text-theme-secondary">保存后立即检测连接并刷新远程备份列表</span>
+              <span className="text-xs text-theme-secondary">保存后会在远程目录里试写一个小文件</span>
               <Button variant="primary" size="sm" icon="save" loading={saving} onClick={() => void X()}>
                 {saving ? "保存中…" : "保存并检测"}
               </Button>
@@ -3212,16 +2931,6 @@ const RETENTION_CATEGORIES = {
       ),
       retentionField("tcping", "hour_days", "小时级", 7, 365, "天", ["tcping_h"], "近一个月走势 · 7–365 天"),
       retentionField("tcping", "day_days", "日级", 30, 365, "天", ["tcping_d"], "长期走势 · 30–365 天"),
-      retentionField(
-        "tcping",
-        "month_days",
-        "月级",
-        365,
-        1095,
-        "天",
-        ["tcping_month"],
-        "按月对比 · 365–1095 天",
-      ),
     ],
   },
   tasks: {
@@ -3229,39 +2938,19 @@ const RETENTION_CATEGORIES = {
     fields: [
       retentionField(
         "agentTasks",
-        "agent_task_raw_hours",
-        "原始结果",
-        1,
-        24,
-        "小时",
-        ["agent_task_results", "agent_tasks"],
-        "单次任务明细，用于排查 · 1–24 小时",
-      ),
-      retentionField(
-        "agentTasks",
         "agent_task_rollup_days",
-        "小时汇总",
+        "任务记录",
         1,
         30,
         "天",
-        ["agent_task_results_rollup_h", "agent_tasks_rollup_h", "agent_task_result_dedup"],
-        "成功率与趋势统计 · 1–30 天",
+        ["agent_tasks"],
+        "诊断、路由和解锁检测的每次执行结果 · 1–30 天",
       ),
     ],
   },
   load: {
     title: "负载监控数据",
     fields: [
-      retentionField(
-        "load",
-        "load_archive_hours",
-        "实时数据",
-        1,
-        168,
-        "小时",
-        ["load_archive"],
-        "节点详情实时曲线 · 1–168 小时",
-      ),
       retentionField("load", "load_minute_days", "分钟级", 1, 30, "天", ["load_m"], "近期负载曲线 · 1–30 天"),
       retentionField("load", "load_hour_days", "小时级", 7, 365, "天", ["load_h"], "长期负载趋势 · 7–365 天"),
     ],
@@ -3281,9 +2970,6 @@ const RETENTION_CATEGORIES = {
       ),
       retentionField("notificationLogs", "notification_event_days", "告警事件", 7, 365, "天"),
       retentionField("notificationLogs", "notification_delivery_days", "通知投递记录", 7, 365, "天"),
-      retentionField("notificationLogs", "email_log_days", "邮件发送记录", 7, 365, "天"),
-      retentionField("notificationLogs", "webhook_log_days", "Webhook 发送记录", 7, 365, "天"),
-      retentionField("ipQuality", "ip_quality_days", "IP 质量报告", 7, 365, "天"),
     ],
   },
   history: {
@@ -3302,7 +2988,7 @@ const RETENTION_CATEGORIES = {
     ],
   },
 };
-function RetentionDrawer({ category, status, onSaved, onStartTcpingFill, onClose }) {
+function RetentionDrawer({ category, status, onSaved, onClose }) {
   const [l, d] = useState({});
   const c = category ? RETENTION_CATEGORIES[category] : null;
   const m = !!status?.retentionDomains;
@@ -3449,9 +3135,7 @@ function RetentionDrawer({ category, status, onSaved, onStartTcpingFill, onClose
             {"d / 5分 "}
             {v.minute_5m_days}d / 小时 {v.hour_days}
             {"d / 日 "}
-            {v.day_days}
-            {"d / 月 "}
-            {v.month_days}d
+            {v.day_days}d
           </Banner>
         ) : null}
         <div className="surface-tile p-3.5 admin-form-stack">
@@ -3487,22 +3171,6 @@ function RetentionDrawer({ category, status, onSaved, onStartTcpingFill, onClose
                 永久保留
               </Button>
             </div>
-          </div>
-        ) : null}
-        {category === "network" ? (
-          <div className="flex items-center justify-between flex-wrap gap-2 pt-3 border-t border-theme-light">
-            <span className="text-xs text-theme-secondary">5 分钟或小时数据有缺口时，可用分钟级补齐</span>
-            <Button
-              variant="ghost"
-              size="sm"
-              icon="wand"
-              onClick={() => {
-                onClose();
-                onStartTcpingFill();
-              }}
-            >
-              补齐缺口
-            </Button>
           </div>
         ) : null}
         {E ? <p className="text-xs text-theme-secondary">{E}</p> : null}
@@ -3743,7 +3411,7 @@ function MaintenanceDrawer({ open, capabilities, status, history, onAskConfirm, 
     if (
       !(await onAskConfirm({
         title: "清理过期系统记录",
-        message: "将清理过期限速记录、过期审计日志及 90 天前已撤销的 API 令牌记录，清理后无法恢复。",
+        message: "将清理过期的登录会话、过期的节点安装凭据和超出保留时长的审计日志，清理后无法恢复。",
         confirmLabel: "立即清理",
         tone: "danger",
       }))
@@ -4043,20 +3711,20 @@ function StorageSection({
     const k = storageStatus?.retentionDomains || {};
     if (y === "network" && k.tcping) {
       const ne = k.tcping;
-      return `分钟 ${formatDays(ne.minute_days)} · 5分 ${formatDays(ne.minute_5m_days)} · 小时 ${formatDays(ne.hour_days)} · 日 ${formatDays(ne.day_days)} · 月 ${formatDays(ne.month_days)}`;
+      return `分钟 ${formatDays(ne.minute_days)} · 5分 ${formatDays(ne.minute_5m_days)} · 小时 ${formatDays(ne.hour_days)} · 日 ${formatDays(ne.day_days)}`;
     }
     if (y === "tasks" && k.agentTasks) {
-      return `原始结果 ${k.agentTasks.agent_task_raw_hours} 小时 · 小时汇总 ${formatDays(k.agentTasks.agent_task_rollup_days)}`;
+      return `任务记录 ${formatDays(k.agentTasks.agent_task_rollup_days)}`;
     }
     if (y === "load" && k.load) {
-      return `实时 ${k.load.load_archive_hours} 小时 · 分钟 ${formatDays(k.load.load_minute_days)} · 小时 ${formatDays(k.load.load_hour_days)}`;
+      return `分钟 ${formatDays(k.load.load_minute_days)} · 小时 ${formatDays(k.load.load_hour_days)}`;
     }
     if (y === "logs") {
-      return `审计 ${formatDays(k.audit?.audit_log_days)} · 告警 ${formatDays(k.notificationLogs?.notification_event_days)} · 发送记录 ${formatDays(k.notificationLogs?.webhook_log_days)}`;
+      return `审计 ${formatDays(k.audit?.audit_log_days)} · 告警 ${formatDays(k.notificationLogs?.notification_event_days)} · 投递记录 ${formatDays(k.notificationLogs?.notification_delivery_days)}`;
     }
     if (y === "history") {
       const ne = k.statusEvents?.status_event_days;
-      return `状态事件 ${ne === 0 ? "永久保留" : formatDays(ne)} · 磁盘小时级 30 天`;
+      return `状态事件 ${ne === 0 ? "永久保留" : formatDays(ne)} · 磁盘小时级 1 年`;
     }
     return STORAGE_CATEGORIES[y]?.readonlyNote || "";
   };
@@ -4337,624 +4005,6 @@ function StorageSection({
         </SettingsGrid>
       </SettingsSection>
     </div>
-  );
-}
-const options = [
-  {
-    value: "smart",
-    label: "智能（推荐）",
-    description: "国内先加速，海外先 GitHub，慢时自动切面板",
-  },
-  {
-    value: "github",
-    label: "只用 GitHub",
-    description: "直连 GitHub，不经面板（纯内网节点不可用）",
-  },
-  {
-    value: "panel",
-    label: "只用面板",
-    description: "面板缓存一次再分发，适合内网或统一出口",
-  },
-];
-const PROXY_OPTIONS = [
-  {
-    label: "不使用",
-    proxy: "",
-  },
-  {
-    label: "gh-proxy",
-    proxy: "https://gh-proxy.com/",
-  },
-  {
-    label: "ghfast",
-    proxy: "https://ghfast.top/",
-  },
-];
-function toInstallSourceForm(t, n) {
-  const a = t || AGENT_LATEST_URL;
-  const s = proxyInfo(a);
-  return {
-    url: a,
-    mode: n || "smart",
-    followLatest: isLatestUrl(a),
-    customProxySelected: s.custom,
-    customPrefix: s.custom ? s.proxyUrl : "",
-  };
-}
-function InstallSourceDrawer({
-  open,
-  initialUrl,
-  initialMode,
-  releases,
-  latestUrl,
-  latestTag,
-  onSaved,
-  onClose,
-}) {
-  const [m, p] = useState(null);
-  const b = useDrawerForm(
-    open,
-    true,
-    () => toInstallSourceForm(initialUrl, initialMode),
-    toInstallSourceForm(initialUrl, initialMode),
-    {
-      onSeed: () => p(null),
-    },
-  );
-  const { saving, run, foldSession } = b;
-  const { url, mode, followLatest, customProxySelected, customPrefix } = b.draft;
-  const T = useMemo(() => {
-    const A = githubUrlOf(latestUrl || AGENT_LATEST_URL);
-    if (!A || releases.some((q) => q.url === A)) {
-      return releases;
-    }
-    return [
-      {
-        tag: latestTag || "agent-latest",
-        url: A,
-        alias: true,
-      },
-      ...releases,
-    ];
-  }, [releases, latestUrl, latestTag]);
-  const u = useMemo(() => proxyInfo(url), [url]);
-  const P = useMemo(() => {
-    const A = githubUrlOf(url);
-    return T.find((q) => q.url === A)?.tag || "";
-  }, [url, T]);
-  const I = (A) => {
-    if (A) {
-      const q = githubUrlOf(latestUrl || AGENT_LATEST_URL) || AGENT_LATEST_URL;
-      b.patch({
-        followLatest: true,
-        url: proxiedUrl(q, u.proxyUrl),
-      });
-    } else {
-      b.setField("followLatest", false);
-    }
-  };
-  const te = (A) => {
-    if (followLatest || !A) {
-      return;
-    }
-    const q = T.find((J) => J.tag === A);
-    if (q?.url) {
-      b.setField("url", proxiedUrl(q.url, u.proxyUrl));
-    }
-  };
-  const G = (proxy) => {
-    p(null);
-    const q = followLatest
-      ? AGENT_LATEST_URL
-      : normalizeGithubReleaseUrl(githubUrlOf(url)) ||
-        githubUrlOf(latestUrl || AGENT_LATEST_URL) ||
-        AGENT_LATEST_URL;
-    b.patch({
-      url: proxiedUrl(q, proxy),
-      customProxySelected: false,
-    });
-  };
-  const Y = () => {
-    const customPrefix_1 = normalizeSiteUrl(customPrefix);
-    if (!customPrefix_1) {
-      let C = "输入有效的 HTTPS 代理根地址，例如 https://mirror.example.com:60000/";
-      if (/^http:\/\//i.test(customPrefix.trim())) {
-        C = "不支持 HTTP 代理，需使用 HTTPS 地址";
-      } else {
-        try {
-          if (new URL(customPrefix.trim()).pathname !== "/") {
-            C = "仅支持代理根地址，移除路径后重试";
-          }
-        } catch {}
-      }
-      p({
-        text: C,
-        tone: "danger",
-      });
-      return null;
-    }
-    const q = followLatest ? AGENT_LATEST_URL : normalizeGithubReleaseUrl(githubUrlOf(url));
-    if (!q) {
-      p({
-        text: "先选择版本或修正下载链接",
-        tone: "danger",
-      });
-      return null;
-    }
-    const J = proxiedUrl(q, customPrefix_1);
-    b.patch({
-      url: J,
-      customPrefix: customPrefix_1,
-    });
-    p({
-      text: "已应用到下载链接，保存后生效",
-      tone: "info",
-    });
-    return J;
-  };
-  const Z = async () => {
-    let A = url;
-    if (customProxySelected) {
-      const C = Y();
-      if (!C) {
-        return;
-      }
-      A = C;
-    }
-    if (followLatest) {
-      const C = proxyInfo(A);
-      const F = githubUrlOf(latestUrl || AGENT_LATEST_URL) || AGENT_LATEST_URL;
-      A = proxiedUrl(F, C.proxyUrl);
-    }
-    const q = validateDownloadUrl(A, latestUrl || AGENT_LATEST_URL);
-    if (!q.ok) {
-      n_2(q.message, "error");
-      return;
-    }
-    if (
-      (
-        await run(
-          () =>
-            saveSetting({
-              neko_status_url: q.value,
-              agent_download_mode: mode,
-            }),
-          {
-            action: "保存 Agent 安装源",
-            successMessage: "已保存 Agent 安装源",
-          },
-        )
-      ).ok
-    ) {
-      b.reset(toInstallSourceForm(q.value, mode));
-      onSaved(q.value, mode);
-      onClose();
-    }
-  };
-  return (
-    <Drawer
-      open={open}
-      title="Agent 安装源"
-      busy={saving}
-      dirty={b.isDirty}
-      onClose={onClose}
-      footer={
-        <FormDrawerFooter
-          onCancel={onClose}
-          onSubmit={() => void Z()}
-          submitLabel="保存"
-          submittingLabel="保存中…"
-          busy={saving}
-        />
-      }
-    >
-      <div className="admin-form-stack">
-        <div className="surface-tile flex items-center justify-between gap-3 px-3.5 py-2.5">
-          <span className="text-sm font-medium text-theme-main">跟随最新版本</span>
-          <Switch checked={followLatest} onChange={I} label="跟随最新版本" />
-        </div>
-        <FormField
-          label="下载链接"
-          htmlFor="st-agent-download-url"
-          hint={
-            followLatest
-              ? "始终指向最新正式版，安装脚本按架构自动匹配文件"
-              : "仅支持 GitHub Release 官方地址或 HTTPS 代理前缀"
-          }
-        >
-          <Input
-            id="st-agent-download-url"
-            mono
-            value={url}
-            readOnly={followLatest}
-            onChange={(A) => b.setField("url", A.target.value)}
-            placeholder={AGENT_LATEST_URL}
-          />
-        </FormField>
-        <FormField
-          label="固定版本"
-          htmlFor="st-agent-version-select"
-          hint={
-            followLatest
-              ? "关闭「跟随最新版本」后可指定版本"
-              : T.length > 1
-                ? `已获取 ${releases.length} 个公开版本`
-                : "可直接在上方输入完整 Release 地址"
-          }
-        >
-          <Select
-            id="st-agent-version-select"
-            disabled={followLatest}
-            value={P}
-            placeholder="指定版本填入下载地址"
-            options={[
-              {
-                value: "",
-                label: "指定版本填入下载地址",
-              },
-              ...T.map((A) => ({
-                value: A.tag,
-                label: `${A.prerelease ? `${A.tag}（预发布）` : A.tag}${A.alias ? " · 最新正式版" : A.publishedAt ? ` · ${String(A.publishedAt).slice(0, 10)}` : ""}`,
-              })),
-            ]}
-            onChange={te}
-          />
-        </FormField>
-        <FormField label="下载来源">
-          <ChoiceGroup
-            variant="cards"
-            ariaLabel="下载来源"
-            value={mode}
-            options={options}
-            onChange={(A) => b.setField("mode", A)}
-          />
-        </FormField>
-        <Collapsible
-          title="高级：第三方加速"
-          summaryRight={customProxySelected ? "自定义加速" : proxyLabel(u) || "不使用"}
-          defaultOpen={customProxySelected || !!u.proxyUrl}
-          resetKey={foldSession}
-        >
-          <p className="admin-setting-row-desc">开启后优先走加速站，慢或失败时自动回退上面的来源</p>
-          <div className="flex flex-wrap items-center gap-2">
-            {PROXY_OPTIONS.map((A) => (
-              <Button
-                size="sm"
-                aria-pressed={!customProxySelected && u.proxyUrl === A.proxy}
-                onClick={() => G(A.proxy)}
-                key={A.label}
-              >
-                {A.label}
-              </Button>
-            ))}
-            <Button
-              size="sm"
-              aria-pressed={customProxySelected}
-              onClick={() => {
-                b.setField("customProxySelected", true);
-                p(null);
-              }}
-            >
-              自定义
-            </Button>
-          </div>
-          {customProxySelected ? (
-            <div className="flex flex-col gap-1.5 min-w-0">
-              <div className="admin-inline-row">
-                <Input
-                  type="url"
-                  mono
-                  value={customPrefix}
-                  onChange={(A) => {
-                    b.setField("customPrefix", A.target.value);
-                    p(null);
-                  }}
-                  placeholder="https://mirror.example.com:60000/"
-                  aria-label="自定义代理地址"
-                />
-                <Button size="sm" onClick={() => void Y()}>
-                  应用
-                </Button>
-              </div>
-              <p className="admin-setting-row-desc">支持 HTTPS 地址和自定义端口；保存时会应用当前输入</p>
-              {m ? <Banner tone={m.tone}>{m.text}</Banner> : null}
-            </div>
-          ) : null}
-        </Collapsible>
-        <div className="surface-tile px-3.5 py-2.5 flex flex-col gap-1.5">
-          <div className="inline-flex items-center gap-1.5 text-xs font-medium text-theme-main">
-            <I_2 name="cpu" size="sm" tone="muted" />
-            <span>支持系统与架构</span>
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs text-theme-secondary">
-            <div>系统：darwin, linux, freebsd, openbsd, netbsd, dragonfly</div>
-            <div>架构：amd64, 386, arm64, arm5/6/7, mips系列, ppc64le, riscv64, s390x, universal</div>
-          </div>
-        </div>
-      </div>
-    </Drawer>
-  );
-}
-const DEFAULT_IP_LOCATION = {
-  useCustomKey: false,
-  geoPolicy: "weighted-majority",
-  geoPrimaryProvider: "auto",
-  ipdataKey: "",
-  proxycheckKey: "",
-};
-function IpLocationDrawer({ open, query, onAskConfirm, onClose }) {
-  const query_data = query.data;
-  const [l, d] = useState({
-    ipdata: false,
-    proxycheck: false,
-  });
-  const c = useDrawerForm(
-    open,
-    !!query_data,
-    () => ({
-      useCustomKey: !!query_data?.useCustomKey,
-      geoPolicy: query_data?.geoPolicy || "weighted-majority",
-      geoPrimaryProvider: query_data?.geoPrimaryProvider || "auto",
-      ipdataKey: "",
-      proxycheckKey: "",
-    }),
-    DEFAULT_IP_LOCATION,
-    {
-      onSeed: () =>
-        d({
-          ipdata: false,
-          proxycheck: false,
-        }),
-    },
-  );
-  const { saving, run } = c;
-  const { useCustomKey, geoPolicy, geoPrimaryProvider, ipdataKey, proxycheckKey } = c.draft;
-  const M = !!query_data?.providers?.ipdata?.hasApiKey;
-  const h = !!query_data?.providers?.proxycheck?.hasApiKey;
-  const f = async (key) => {
-    const P = key === "ipdata" ? "ipdata.co" : "proxycheck.io";
-    if (
-      !(await onAskConfirm({
-        title: "清空 API Key",
-        message: `将清空 ${P} 已保存的 API Key。`,
-        confirmLabel: "清空",
-        tone: "danger",
-      }))
-    ) {
-      return;
-    }
-    if (
-      (
-        await run(
-          () =>
-            saveIpLocation(
-              key === "ipdata"
-                ? {
-                    ipdataApiKey: "",
-                  }
-                : {
-                    proxycheckApiKey: "",
-                  },
-            ),
-          {
-            action: "清空 API Key",
-            successMessage: `已清空 ${P} Key`,
-          },
-        )
-      ).ok
-    ) {
-      await query.reload();
-    }
-  };
-  const L = async () => {
-    if (!query_data) {
-      return;
-    }
-    const u = {
-      useCustomKey,
-      geoPolicy,
-      geoPrimaryProvider,
-    };
-    if (useCustomKey) {
-      if (ipdataKey.trim()) {
-        u.ipdataApiKey = ipdataKey.trim();
-      }
-      if (proxycheckKey.trim()) {
-        u.proxycheckApiKey = proxycheckKey.trim();
-      }
-    }
-    if (
-      (
-        await run(() => saveIpLocation(u), {
-          action: "保存 IP 归属配置",
-          successMessage: "已保存 IP 归属配置",
-        })
-      ).ok
-    ) {
-      c.reset({
-        useCustomKey,
-        geoPolicy,
-        geoPrimaryProvider,
-        ipdataKey: "",
-        proxycheckKey: "",
-      });
-      await query.reload();
-      onClose();
-    }
-  };
-  const T = [
-    {
-      key: "ipdata",
-      label: "ipdata.co",
-      inputId: "st-ip-ipdata-key",
-      fieldKey: "ipdataKey",
-      hasKey: M,
-      emptyLabel: "未保存",
-    },
-    {
-      key: "proxycheck",
-      label: "proxycheck.io",
-      inputId: "st-ip-proxycheck-key",
-      fieldKey: "proxycheckKey",
-      hasKey: h,
-      emptyLabel: "未保存（匿名可用）",
-    },
-  ];
-  return (
-    <Drawer
-      open={open}
-      title="IP 归属"
-      size="normal"
-      busy={saving}
-      dirty={c.isDirty}
-      onClose={onClose}
-      footer={
-        <FormDrawerFooter
-          onCancel={onClose}
-          onSubmit={() => void L()}
-          submitLabel="保存配置"
-          submittingLabel="保存中…"
-          busy={saving}
-          submitDisabled={!query_data}
-        />
-      }
-    >
-      <QueryView query={query} errorTitle="IP 归属配置读取失败" size="compact">
-        {() => (
-          <div className="admin-form-stack">
-            <FormField label="服务模式">
-              <ChoiceGroup
-                variant="cards"
-                ariaLabel="服务模式"
-                value={useCustomKey ? "custom" : "free"}
-                options={[
-                  {
-                    value: "free",
-                    label: "使用免费额度",
-                  },
-                  {
-                    value: "custom",
-                    label: "使用自定义 Key",
-                  },
-                ]}
-                onChange={(u) => c.setField("useCustomKey", u === "custom")}
-              />
-            </FormField>
-            <div className="surface-tile px-3.5 py-2.5 flex flex-col gap-2">
-              {T.map((u) => (
-                <div className="flex items-center justify-between gap-2 text-xs" key={u.key}>
-                  <div>
-                    <span className="font-medium text-theme-main">{u.label}</span>
-                    <span className="text-theme-secondary">
-                      {" · "}
-                      {u.hasKey ? (useCustomKey ? "已保存（已启用）" : "已保存（未启用）") : u.emptyLabel}
-                    </span>
-                  </div>
-                  {u.hasKey ? (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      tone="danger"
-                      disabled={saving}
-                      onClick={() => void f(u.key)}
-                    >
-                      清空 Key
-                    </Button>
-                  ) : null}
-                </div>
-              ))}
-            </div>
-            {useCustomKey ? (
-              <div className="admin-form-stack">
-                {T.map((u) => {
-                  const P = l[u.key];
-                  return (
-                    <FormField
-                      label={`${u.label} API Key`}
-                      htmlFor={u.inputId}
-                      hint="不回显原值，留空保持不变"
-                      key={u.key}
-                    >
-                      <div className="admin-inline-row">
-                        <Input
-                          id={u.inputId}
-                          type={P ? "text" : "password"}
-                          mono
-                          value={c.draft[u.fieldKey]}
-                          autoComplete="new-password"
-                          placeholder="留空不修改"
-                          onChange={(I) => c.setField(u.fieldKey, I.target.value)}
-                        />
-                        <IconButton
-                          variant="default"
-                          size="md"
-                          icon={P ? "hide-password" : "show-password"}
-                          label={P ? "隐藏密钥" : "显示密钥"}
-                          onClick={() =>
-                            d((I) => ({
-                              ...I,
-                              [u.key]: !I[u.key],
-                            }))
-                          }
-                        />
-                      </div>
-                    </FormField>
-                  );
-                })}
-              </div>
-            ) : null}
-            <div className="admin-form-grid">
-              <FormField label="聚合策略" htmlFor="st-ip-geo-policy">
-                <Select
-                  id="st-ip-geo-policy"
-                  value={geoPolicy}
-                  options={[
-                    {
-                      value: "weighted-majority",
-                      label: "多数一致（默认）",
-                    },
-                    {
-                      value: "prefer-primary",
-                      label: "主源优先",
-                    },
-                    {
-                      value: "strict-primary",
-                      label: "严格主源",
-                    },
-                  ]}
-                  onChange={(u) => c.setField("geoPolicy", u)}
-                />
-              </FormField>
-              <FormField label="主源（平局兜底）" htmlFor="st-ip-geo-primary">
-                <Select
-                  id="st-ip-geo-primary"
-                  value={geoPrimaryProvider}
-                  options={[
-                    {
-                      value: "auto",
-                      label: "自动",
-                    },
-                    {
-                      value: "ipdata",
-                      label: "ipdata",
-                    },
-                    {
-                      value: "proxycheck",
-                      label: "proxycheck",
-                    },
-                    {
-                      value: "ipinfo",
-                      label: "ipinfo",
-                    },
-                  ]}
-                  onChange={(u) => c.setField("geoPrimaryProvider", u)}
-                />
-              </FormField>
-            </div>
-          </div>
-        )}
-      </QueryView>
-    </Drawer>
   );
 }
 const CHANNEL_DESCS = {
@@ -5281,16 +4331,6 @@ const PERF_MODE_OPTIONS = [
     tooltip: "提高刷新频率，适合实时性要求高的场景",
   },
 ];
-function geoPolicyLabel(geoPolicy) {
-  switch (geoPolicy) {
-    case "prefer-primary":
-      return "主源优先";
-    case "strict-primary":
-      return "严格主源";
-    default:
-      return "多数聚合";
-  }
-}
 const fieldSaveChains = {
   url: Promise.resolve(),
 };
@@ -5311,9 +4351,6 @@ function SettingsOverview({
   overview,
   perfData,
   perfError,
-  agentReleases,
-  ipLocation,
-  ipLocationError,
   panelUpdate,
   versionCheck,
   onboarding,
@@ -5322,8 +4359,6 @@ function SettingsOverview({
   onPerfDataChange,
   onRetryPerf,
   onRefreshPanelUpdate,
-  onOpenAgentDrawer,
-  onOpenIpLocationDrawer,
   onSwitchToDatabase,
   onAskConfirm,
   onAskReauth,
@@ -5637,23 +4672,13 @@ function SettingsOverview({
     if (!overview) {
       return;
     }
-    const de = o.debug ?? overview.debug;
-    const Q = de ? (o.legacy_frontend ?? overview.legacy_frontend) : false;
-    const be =
-      o.debug !== undefined
-        ? {
-            debug: de,
-            legacy_frontend: Q,
-          }
-        : {
-            legacy_frontend: Q,
-          };
+    const debug = o.debug ?? overview.debug;
     const ae = ++ge.current.debug;
     Z((ue) => ({
       ...ue,
       debug: "saving",
     }));
-    const Le = await runWithToast(() => saveSetting(be), {
+    const Le = await runWithToast(() => saveSetting({ debug }), {
       action: "保存调试选项",
     });
     if (!(ae !== ge.current.debug || !R.current)) {
@@ -5661,8 +4686,7 @@ function SettingsOverview({
         k.current = null;
         onOverviewChange((ue) => ({
           ...ue,
-          debug: de,
-          legacy_frontend: Q,
+          debug,
         }));
         Z((ue) => ({
           ...ue,
@@ -5704,46 +4728,6 @@ function SettingsOverview({
         config: Q.value?.config ?? perfData?.modes?.[o] ?? perfData?.config,
         modes: Q.value?.modes ?? perfData?.modes,
       });
-    }
-    if (R.current) {
-      C(null);
-    }
-  };
-  const bt = async (o) => {
-    if (
-      !o &&
-      !(await onAskConfirm({
-        title: "关闭 Agent 长连接",
-        message:
-          "关闭后，Agent 改用 HTTP 上报与领任务，已连上的会在 2 分钟内陆续切换；被动节点改由主控直连其端口取数，端口不通的会显示离线。重新开启后自动连回。",
-        confirmLabel: "关闭",
-        tone: "danger",
-      }))
-    ) {
-      return;
-    }
-    C("agentLink");
-    if (
-      (
-        await runWithToast(
-          () =>
-            saveSetting({
-              agent_link_enabled: o,
-            }),
-          {
-            action: o ? "开启 Agent 长连接" : "关闭 Agent 长连接",
-            successMessage: o ? "已开启 Agent 长连接" : "已关闭 Agent 长连接",
-          },
-        )
-      ).ok
-    ) {
-      onOverviewChange((Q) => ({
-        ...Q,
-        agentLinkStatus: {
-          ...Q.agentLinkStatus,
-          enabled: o,
-        },
-      }));
     }
     if (R.current) {
       C(null);
@@ -6016,27 +5000,11 @@ function SettingsOverview({
       C(null);
     }
   };
-  const De = overview
-    ? installSourceSummary(overview.agent_download_mode, overview.neko_status_url, agentReleases)
-    : "";
-  const Xt = ipLocation
-    ? `${ipLocation.useCustomKey ? "自定义 Key" : "免费额度"} · ${geoPolicyLabel(ipLocation.geoPolicy)}`
-    : ipLocationError
-      ? "配置读取失败，点击重试"
-      : "查询服务与多源策略";
   const Ce = (() => {
     const o = perfData?.config ?? (pe ? perfData?.modes?.[pe] : undefined);
-    const de = formatIntervalSec(o?.polling_interval);
     const Q = formatIntervalSec(o?.websocket_interval);
-    return [de ? `轮询 ${de}` : "", Q ? `推送 ${Q}` : ""].filter(Boolean).join(" · ");
+    return Q ? `打开的页面每 ${Q}更新一次` : "";
   })();
-  const vt = overview
-    ? overview.agentLinkStatus.enabled
-      ? `WebSocket · 已连接 ${overview.agentLinkStatus.connected} 台`
-      : overview.agentLinkStatus.connected > 0
-        ? `已关闭，${overview.agentLinkStatus.connected} 台正在切回 HTTP`
-        : "已关闭，Agent 使用 HTTP"
-    : "";
   const wt = onboardingToggleState(onboarding);
   const te_url = te.url;
   const ct = u && !_ && !versionCheck;
@@ -6126,7 +5094,7 @@ function SettingsOverview({
             }
           />
           <SettingsCell
-            title="采集与刷新频率"
+            title="页面刷新频率"
             loading={at}
             loadingSlot="segmented"
             descriptionLoading={at}
@@ -6144,7 +5112,7 @@ function SettingsOverview({
                 </Button>
               ) : (
                 <span className="tabular-nums" data-perf-intervals="true">
-                  {Ce || "按档位自动调节轮询与推送间隔"}
+                  {Ce || "打开的页面多久更新一次"}
                 </span>
               )
             }
@@ -6159,21 +5127,6 @@ function SettingsOverview({
                   disabled: J === "perf",
                 }))}
                 onChange={(o) => void pn(o)}
-              />
-            }
-          />
-          <SettingsCell
-            title="Agent 长连接"
-            description={vt}
-            loading={u}
-            loadingSlot="switch"
-            descriptionLoading={u}
-            control={
-              <Switch
-                checked={!!overview?.agentLinkStatus.enabled}
-                busy={J === "agentLink"}
-                label="Agent 长连接"
-                onChange={(o) => void bt(o)}
               />
             }
           />
@@ -6194,24 +5147,7 @@ function SettingsOverview({
       <SettingsSection title="接入与版本">
         <SettingsGrid columns={2}>
           <SettingsCell
-            title="Agent 安装源"
-            description={De}
-            loading={u}
-            loadingSlot="summary"
-            descriptionLoading={u}
-            summary="配置"
-            onClick={onOpenAgentDrawer}
-          />
-          <SettingsCell
-            title="IP 归属"
-            description={Xt}
-            loading={u}
-            loadingSlot="summary"
-            descriptionLoading={u && !ipLocation && !ipLocationError}
-            summary="配置"
-            onClick={onOpenIpLocationDrawer}
-          />
-          <SettingsCell
+            span="full"
             title="数据库与存储"
             description="容量占用、PostgreSQL 切换、备份热恢复与保留策略"
             loading={u}
@@ -6309,7 +5245,7 @@ function SettingsOverview({
         <SettingsGrid columns={2}>
           <SettingsCell
             title="调试模式"
-            description="输出更详细的运行日志"
+            description="运行日志里多记一些细节，包括插件的调试输出"
             loading={u}
             loadingSlot="switch"
             control={
@@ -6319,7 +5255,6 @@ function SettingsOverview({
                 onChange={(o) =>
                   void it({
                     debug: o,
-                    legacy_frontend: false,
                   })
                 }
               />
@@ -6637,8 +5572,7 @@ function RestoreConfirm({ state, onConfirmRestore, onCancel, onCloseResult }) {
       >
         <div className="admin-form-stack">
           <Banner tone="danger">
-            当前数据库将不可逆替换为所选备份，恢复前自动备份当前数据库，完成后服务自动重启。正在进行的 AI
-            对话会中断。
+            当前数据库将不可逆替换为所选备份，恢复前自动备份当前数据库，完成后服务自动重启。
             {d ? ` ${d}` : ""}
           </Banner>
           <KeyValueGrid items={items} columns={1} />
@@ -6668,44 +5602,9 @@ function RestoreConfirm({ state, onConfirmRestore, onCancel, onCloseResult }) {
     </D_2>
   );
 }
-function RestoreLogDialog({ open, title, status, logText, onClose }) {
-  if (open) {
-    return (
-      <D_2
-        title={title}
-        size="wide"
-        onClose={onClose}
-        footer={
-          <div className="admin-dialog-actions">
-            <Button onClick={onClose}>关闭</Button>
-          </div>
-        }
-      >
-        <div className="admin-form-stack">
-          <div className="flex items-center justify-between flex-wrap gap-2">
-            <Badge tone={status === "failed" ? "danger" : status === "completed" ? "success" : "accent"} dot>
-              {status === "queued"
-                ? "排队中…"
-                : status === "completed"
-                  ? "已完成"
-                  : status === "failed"
-                    ? "失败"
-                    : "运行中…"}
-            </Badge>
-            {status === "running" || status === "queued" ? (
-              <span className="text-xs text-theme-secondary">关闭窗口不影响任务后台执行</span>
-            ) : null}
-          </div>
-          <pre className="st-log-box admin-mono">{logText || "等待任务输出…"}</pre>
-        </div>
-      </D_2>
-    );
-  }
-  return null;
-}
 const RESTORE_POLL_MS = 2000;
 const MAX_RESTORE_POLLS = 60;
-const RESTORE_EXTENSIONS = [".db", ".db.db", ".db.gz", ".db.db.gz", ".zip", ".tar.gz", ".dsbak"];
+const RESTORE_EXTENSIONS = [".db", ".db.gz"];
 function triggerDownload(t, n) {
   const aElement = document.createElement("a");
   aElement.href = t;
@@ -6753,17 +5652,10 @@ function SettingsPage({ route }) {
   const [c, m] = useState(null);
   const perfData = c ?? d.data ?? null;
   const perfError = d.error && !perfData ? readErrorMessage(d.error, "性能档位") : "";
-  const $ = useQuery((i) => fetchAgentReleases(i), []);
-  const query = useQuery((i) => fetchIpLocation(i), []);
   const v = useQuery((i) => fetchPanelUpdate(i), []);
   const M = useQuery((i) => checkPanelUpdate(i), []);
   const h = useQuery((i) => fetchOnboarding(i), []);
-  const f = Array.isArray($.data?.releases) ? $.data.releases : [];
-  const latestUrl = $.data?.latestUrl || $.data?.defaultUrl || AGENT_LATEST_URL;
-  const latestTag = $.data?.latestTag || "agent-latest";
   const P = v.data ?? a_data?.panelUpdate ?? null;
-  const [I, te] = useState(false);
-  const [G, Y] = useState(false);
   const [enabled, A] = useState(() => r === "tab-database");
   useEffect(() => {
     if (r === "tab-database") {
@@ -6889,12 +5781,6 @@ function SettingsPage({ route }) {
   const lt = useRef(null);
   const ct = useRef(null);
   const at = useRef(null);
-  const [xt, o] = useState({
-    open: false,
-    title: "",
-    status: "queued",
-    log: "",
-  });
   const de = useTimers();
   const Q = useRef(false);
   const be = useCallback(
@@ -7092,7 +5978,11 @@ function SettingsPage({ route }) {
             if (N()) {
               he((re) => [V, ...re.filter((O) => O.id !== V.id)].slice(0, 3));
               if (V.status === "completed") {
-                n_2("备份已完成", "success");
+                const davError = V.backup?.webdavError;
+                n_2(
+                  davError ? `本机已备份，但没有传到 WebDAV：${davError}` : "备份已完成",
+                  davError ? "warning" : "success",
+                );
                 await onRefreshBackups();
                 return true;
               }
@@ -7117,9 +6007,6 @@ function SettingsPage({ route }) {
       if (i.value.jobId) {
         n_2("已开始备份", "success");
         onSyncJobStarted(i.value.jobId, i.value.job);
-      } else if (i.value.backup?.webdav?.enabled && !i.value.backup.webdav.synced) {
-        n_2(`已创建备份，WebDAV 同步失败：${i.value.backup.webdav.error || "未知错误"}`, "warning");
-        await onRefreshBackups();
       } else {
         n_2(i.value.message || "已创建备份", "success");
         await onRefreshBackups();
@@ -7516,7 +6403,7 @@ function SettingsPage({ route }) {
           De({
             open: true,
             phase: "restoring",
-            content: "数据库已恢复，服务正在重启",
+            content: "备份已准备好，服务正在重启",
             label: "等待服务重新启动",
           });
         } else if (O?.status === "running") {
@@ -7540,6 +6427,10 @@ function SettingsPage({ route }) {
       if (re !== null) {
         if ((await checkHealth()).ok) {
           const me = await fetchRestoreStatus(B);
+          if (me?.success && me.found && me.restoreId === B && me.restarted === false && me.error) {
+            se(`${me.error}。原来的数据没有改动。`);
+            return;
+          }
           if (me?.success && me.found && me.restoreId === B && me.restarted === true) {
             const Te = ct_current.source;
             const ft =
@@ -7576,7 +6467,7 @@ function SettingsPage({ route }) {
                 ? "未检测到守护进程（Docker 或 PM2），需手动启动服务"
                 : `检查容器状态（docker ps、docker logs <容器名>）${N?.hostname ? `，主机名 ${N.hostname}` : ""}`;
           se(
-            `${V ? "数据库已恢复" : "未收到结果，数据库可能已恢复"}，服务未在 2 分钟内重新启动。${me}`,
+            `${V ? "备份已准备好，重启后换上" : "未收到结果，数据库可能已恢复"}，但服务未在 2 分钟内重新启动。${me}`,
             V ? "服务未重新启动" : "恢复结果未确认",
           );
           return;
@@ -7585,61 +6476,6 @@ function SettingsPage({ route }) {
       await new Promise((resolve) => setTimeout(resolve, 1000));
     }
   }, [be, se]);
-  const onStartTcpingFill = async () => {
-    const i = await runWithToast(() => startTcpingFill(), {
-      action: "启动补齐任务",
-      successMessage: "补齐任务已加入队列",
-    });
-    if (!i.ok) {
-      return;
-    }
-    const x = i.value.jobId || i.value.id || "";
-    if (x) {
-      o({
-        open: true,
-        title: "TCPing 5m 补齐（自动范围）",
-        status: i.value.status || "queued",
-        log: "等待任务输出…",
-      });
-      de.start("tcping-fill", {
-        intervalMs: 2500,
-        maxConsecutiveErrors: 3,
-        tick: async (B) => {
-          const N = await fetchStorageJob(x);
-          if (B()) {
-            o((V) => ({
-              ...V,
-              status: N.status,
-              log: N.output || N.errorOutput || "（无输出）",
-            }));
-            if (N.status === "running" || N.status === "queued") {
-              return false;
-            }
-            if (N.status === "completed") {
-              n_2("TCPing 5m 补齐已完成", "success");
-              await le();
-            } else {
-              n_2("TCPing 5m 补齐失败", "error");
-            }
-            return true;
-          }
-          return true;
-        },
-        onErrorStop: (B) => {
-          const N = readErrorMessage(B, "任务状态");
-          o((V) => ({
-            ...V,
-            status: "failed",
-            log: V.log
-              ? `${V.log}
-${N}`
-              : N,
-          }));
-          n_2(N, "error");
-        },
-      });
-    }
-  };
   const onOpenSchedule = () => {
     navigate("/admin/scheduled-tasks?type=database_backup&open=1&from=maintenance");
   };
@@ -7669,12 +6505,7 @@ ${N}`
   const onLocalSearchNavigate = (i) => {
     if (i.domain === "general") {
       ae("basic");
-      if (i.id === "ip-location") {
-        Y(true);
-        if (!query.data && !query.loading) {
-          query.reload();
-        }
-      } else if (i.id === "panel-version") {
+      if (i.id === "panel-version") {
         it((x) => x + 1);
       }
       return true;
@@ -7741,13 +6572,10 @@ ${N}`
     {
       key: "agent-link",
       label: "Agent 长连接",
-      dot: a_data?.agentLinkStatus.enabled ? "success" : "neutral",
+      dot: a_data?.agentLinkStatus.connected > 0 ? "success" : "neutral",
       loading,
-      value: a_data?.agentLinkStatus.enabled ? `已连接 ${a_data.agentLinkStatus.connected} 台` : "已关闭",
-      meta: a_data?.agentLinkStatus.enabled ? "WebSocket 实时通道" : "被控使用 HTTP 上报",
-      actionLabel: r === "basic" ? undefined : "查看 →",
-      active: r === "basic",
-      onClick: r === "basic" ? undefined : () => ae("basic", "backward"),
+      value: `已连接 ${a_data?.agentLinkStatus.connected ?? 0} 台`,
+      meta: "WebSocket 实时通道",
     },
   ];
   return (
@@ -7775,9 +6603,6 @@ ${N}`
             overview={a_data}
             perfData={perfData}
             perfError={perfError}
-            agentReleases={f}
-            ipLocation={query.data ?? null}
-            ipLocationError={query.error && !query.data ? readErrorMessage(query.error, "IP 归属配置") : ""}
             panelUpdate={P}
             versionCheck={M.data ?? null}
             onboarding={h.data ?? null}
@@ -7789,13 +6614,6 @@ ${N}`
               d.reload();
             }}
             onRefreshPanelUpdate={() => void v.reload()}
-            onOpenAgentDrawer={() => te(true)}
-            onOpenIpLocationDrawer={() => {
-              Y(true);
-              if (!query.data && !query.loading) {
-                query.reload();
-              }
-            }}
             onSwitchToDatabase={() => ae("tab-database", "forward")}
             onAskConfirm={confirm}
             onAskReauth={reauth}
@@ -7852,26 +6670,6 @@ ${N}`
       />
       {a_data ? (
         <>
-          <InstallSourceDrawer
-            open={I}
-            initialUrl={a_data.neko_status_url}
-            initialMode={a_data.agent_download_mode}
-            releases={f}
-            latestUrl={latestUrl}
-            latestTag={latestTag}
-            onSaved={(neko_status_url, agent_download_mode) =>
-              a.setData(
-                (B) =>
-                  B && {
-                    ...B,
-                    neko_status_url,
-                    agent_download_mode,
-                  },
-              )
-            }
-            onClose={() => te(false)}
-          />
-          <IpLocationDrawer open={G} query={query} onAskConfirm={confirm} onClose={() => Y(false)} />
           <DatabaseDrawer
             open={ge}
             capabilities={capabilities}
@@ -7917,7 +6715,6 @@ ${N}`
             category={category}
             status={X.data ?? null}
             onSaved={le}
-            onStartTcpingFill={onStartTcpingFill}
             onClose={() => je(null)}
           />
           <MaintenanceDrawer
@@ -7957,18 +6754,6 @@ ${N}`
             window.location.reload();
           }
         }}
-      />
-      <RestoreLogDialog
-        open={xt.open}
-        title={xt.title}
-        status={xt.status}
-        logText={xt.log}
-        onClose={() =>
-          o((i) => ({
-            ...i,
-            open: false,
-          }))
-        }
       />
     </div>
   );

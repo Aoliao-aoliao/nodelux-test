@@ -294,7 +294,9 @@ function ServiceStatusContent({ boot, data, stale }) {
             ))
           ) : (
             <p className="service-status-events__empty">
-              过去 30 天没有持续 5 分钟以上的故障
+              {services.every((m) => m.availability_90d == null)
+                ? "暂无检测数据"
+                : `过去 30 天没有${current ? "其他" : ""}持续 5 分钟以上的故障`}
             </p>
           )}
         </div>

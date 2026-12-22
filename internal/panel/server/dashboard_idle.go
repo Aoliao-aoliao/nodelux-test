@@ -67,18 +67,22 @@ func (s *Server) dashboardRoutes(a func(string, http.HandlerFunc)) {
 				continue
 			}
 			it := map[string]any{"sid": v.SID, "name": v.Name, "avgCpu30d": r1(cpu), "avgMem30d": r1(mem), "avgTrafficBytesPerDay": perDay,
-				"unitBase": 1024, "coverageDays": min(days, 30), "expireTime": nullInt(v.ExpireTime)}
-			// 月费（参考）：本期费用 ÷ 周期月数
+				"unitBase": int(unitBase(v)), "coverageDays": min(days, 30), "expireTime": nullInt(v.ExpireTime)}
+			// 月费（参考）：每期费用 ÷ 周期月数
 			bs := s.billingSummary(v)
 			sum, b := mm(bs["summary"]), mm(bs["billing"])
 			cur := fmtCur(sum["currency"])
 			it["currency"] = cur
-			if tf := sum["total_fee_cents"]; tf != nil && sum["period_type"] != "one_time" {
-				cm := cycleMonths[firstNonEmpty(fmtStr(b["cycle"]), "monthly")]
-				if cm < 1 {
-					cm = 1
+			if sum["total_fee_cents"] != nil && sum["period_type"] != "one_time" {
+				cm := float64(cycleMonths[firstNonEmpty(fmtStr(b["cycle"]), "monthly")])
+				if cm == 0 { // 自定义天数
+					pd, _ := bnum(b, "periodDays")
+					if pd <= 0 {
+						pd = 30
+					}
+					cm = pd / 30
 				}
-				monthly := fnum(tf, 0) / float64(cm)
+				monthly := recurringCents(sum) / cm
 				it["monthlyCostCents"] = int64(math.Round(monthly))
 				if rate, okR := rateCNY(b, cur, rates); okR {
 					it["monthlyCostCnyCents"] = int64(math.Round(monthly * rate))
@@ -177,7 +181,7 @@ func diskForecast(sid, name, mount string, pts []metrics.DiskPoint, now int64) m
 	last := pts[len(pts)-1]
 	it["usedBytes"], it["totalBytes"], it["updatedAt"] = last.Used, last.Total, last.T/1000
 	if last.Total > 0 {
-		it["usedPct"] = r1(float64(last.Used) * 100 / float64(last.Total))
+		it["usedPct"] = r1(last.Pct())
 	}
 	span := last.T - pts[0].T
 	switch {
@@ -201,7 +205,10 @@ func diskForecast(sid, name, mount string, pts []metrics.DiskPoint, now int64) m
 	if den != 0 {
 		slope = (n*sxy - sx*sy) / den
 	}
-	free := float64(last.Total - last.Used)
+	free := float64(last.Avail)
+	if free <= 0 && last.Used < last.Total/10*9 { // 没记到可用空间
+		free = float64(last.Total - last.Used)
+	}
 	if slope <= 0 || last.Total <= 0 || free/slope > 3650 { // 不增长或 10 年都写不满：视为平稳
 		it["state"] = "healthy"
 		return it

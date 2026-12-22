@@ -158,7 +158,9 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request, remember b
 	if err := s.store.CreateSession(sess, clientIP(r), r.UserAgent()); err != nil {
 		return err
 	}
-	s.loginSucceeded(clientIP(r))
+	if !sess.Demo { // 演示访客不算管理员登录
+		s.loginSucceeded(clientIP(r))
+	}
 	c := &http.Cookie{Name: sessionCookie, Value: sess.ID, Path: "/", HttpOnly: true, Secure: cookieSecure(r), SameSite: http.SameSiteLaxMode}
 	if remember {
 		c.MaxAge = int(ttl.Seconds())

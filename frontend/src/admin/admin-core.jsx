@@ -3843,26 +3843,10 @@ const SETTINGS_INDEX = [
   {
     id: "performance-mode",
     domain: "general",
-    title: "采集与刷新频率",
-    description: "调节节能、平衡、高性能三档轮询与推送间隔",
+    title: "页面刷新频率",
+    description: "节能、平衡、高性能三档，决定打开的页面多久更新一次",
     href: "/admin/settings#basic",
-    keywords: "性能 档位 轮询 推送 频率 刷新 节能",
-  },
-  {
-    id: "agent-link",
-    domain: "general",
-    title: "Agent 长连接",
-    description: "WebSocket 实时上报与远程控制通道",
-    href: "/admin/settings#basic",
-    keywords: "websocket ws 长连接 探针 agent 通道",
-  },
-  {
-    id: "ip-location",
-    domain: "general",
-    title: "IP 归属查询",
-    description: "节点地区、ASN 与运营商解析数据源策略",
-    href: "/admin/settings#basic",
-    keywords: "geoip 地区 国家 归属地 运营商 ipdata proxycheck",
+    keywords: "性能 档位 推送 频率 刷新 节能",
   },
   {
     id: "panel-version",
@@ -4540,12 +4524,8 @@ const SETTINGS_STRIPS = {
             slot: "input",
           },
           {
-            title: "采集与刷新频率",
+            title: "页面刷新频率",
             slot: "segmented",
-          },
-          {
-            title: "Agent 长连接",
-            slot: "switch",
           },
           {
             title: "新手引导",
@@ -4558,17 +4538,10 @@ const SETTINGS_STRIPS = {
         columns: 2,
         cells: [
           {
-            title: "Agent 安装源",
-            slot: "summary",
-          },
-          {
-            title: "IP 归属",
-            slot: "summary",
-          },
-          {
             title: "数据库与存储",
             description: "容量占用、PostgreSQL 切换、备份热恢复与保留策略",
             slot: "summary",
+            span: "full",
           },
           {
             title: "面板版本",

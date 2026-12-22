@@ -12,7 +12,6 @@ import (
 )
 
 // 旧版（经典）网络质量页：/api/network-quality/nodes-overview（不带 view 参数）与 /api/network-quality/target/{id}。
-// 返回格式与 Nodelux 2.26 一致。
 
 var legacyRetention = map[string]int{"m": nq.GranM.Keep, "5m": nq.Gran5m.Keep, "h": nq.GranH.Keep, "d": nq.GranD.Keep, "month": 365}
 

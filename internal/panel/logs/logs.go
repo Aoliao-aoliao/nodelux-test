@@ -35,6 +35,9 @@ const (
 	hardCap     = 500 << 20
 )
 
+// Level 记到哪一级：平时到 INFO，「调试模式」打开时到 DEBUG。
+var Level slog.LevelVar
+
 // Retention 各来源日志保留天数。
 var Retention = map[string]int{"system": 14, "error": 14, "notification": 7, "access": 7, "performance": 3}
 
@@ -47,6 +50,14 @@ type Store struct {
 	files map[string]*os.File
 	day   string
 	mode  string // all / warn-error / off
+	clean *Cleanup
+}
+
+// Cleanup 最近一次自动清理的结果。
+type Cleanup struct {
+	At           string `json:"at"`
+	DeletedCount int    `json:"deletedCount"`
+	FreedSpace   int64  `json:"freedSpace"`
 }
 
 func New(dataDir string) *Store {
@@ -59,11 +70,16 @@ func New(dataDir string) *Store {
 
 func (s *Store) Dir() string { return s.dir }
 
-// loadRecent 启动时从今天的文件里读回最近的记录，重启后页面不至于一片空白。
+// loadRecent 启动时从文件（含归档）里读回最近的记录，重启后页面照样能查前几天的。从新文件往旧读，够数就停。
 func (s *Store) loadRecent() {
+	files, _ := s.Files()
+	sort.Slice(files, func(i, j int) bool { return files[i].Modified > files[j].Modified })
 	var all []Entry
-	for src := range Retention {
-		f, err := os.Open(filepath.Join(s.dir, src+".log"))
+	for _, fi := range files {
+		if t, err := time.Parse(time.RFC3339, fi.Modified); err == nil && len(all) == ringSize && t.UnixMilli() < all[0].Timestamp-1000 {
+			break // 更旧的文件里不会有更新的记录
+		}
+		f, err := os.Open(filepath.Join(s.dir, fi.Name))
 		if err != nil {
 			continue
 		}
@@ -71,15 +87,15 @@ func (s *Store) loadRecent() {
 		sc.Buffer(make([]byte, 64<<10), 1<<20)
 		for sc.Scan() {
 			var e Entry
-			if json.Unmarshal(sc.Bytes(), &e) == nil && e.Source == src {
+			if json.Unmarshal(sc.Bytes(), &e) == nil && e.Source == fi.Source { // error.log 里也有别的来源的副本
 				all = append(all, e)
 			}
 		}
 		f.Close()
-	}
-	sort.Slice(all, func(i, j int) bool { return all[i].Timestamp < all[j].Timestamp })
-	if len(all) > ringSize {
-		all = all[len(all)-ringSize:]
+		sort.SliceStable(all, func(i, j int) bool { return all[i].Timestamp < all[j].Timestamp })
+		if len(all) > ringSize {
+			all = append([]Entry(nil), all[len(all)-ringSize:]...)
+		}
 	}
 	for _, e := range all {
 		s.push(e)
@@ -165,7 +181,8 @@ type File struct {
 	Active   bool   `json:"active"`
 }
 
-var fileRe = regexp.MustCompile(`^([a-z]+)(?:-(\d{4}-\d{2}-\d{2})(?:\.\d+)?)?\.log$`)
+// 日期后面带 6 位时间的是旧版本手动归档留下的
+var fileRe = regexp.MustCompile(`^([a-z]+)(?:-(\d{4}-\d{2}-\d{2})(?:-\d{6})?(?:\.\d+)?)?\.log$`)
 
 func (s *Store) Files() ([]File, int64) {
 	ents, _ := os.ReadDir(s.dir)
@@ -207,7 +224,7 @@ func (s *Store) Rotate(name string) bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.rotateLocked(m[1], time.Now().Format("2006-01-02")+"-"+time.Now().Format("150405"))
+	s.rotateLocked(m[1], time.Now().Format("2006-01-02"))
 	return true
 }
 
@@ -237,6 +254,7 @@ func (s *Store) Clean() {
 func (s *Store) Prune() {
 	files, total := s.Files()
 	now := time.Now()
+	res := &Cleanup{At: now.UTC().Format(time.RFC3339)}
 	for _, f := range files {
 		if f.Active {
 			continue
@@ -246,11 +264,15 @@ func (s *Store) Prune() {
 			days = 7
 		}
 		if t, err := time.Parse(time.RFC3339, f.Modified); err == nil && now.Sub(t) > time.Duration(days)*24*time.Hour {
-			_ = os.Remove(filepath.Join(s.dir, f.Name))
-			total -= f.Size
+			if os.Remove(filepath.Join(s.dir, f.Name)) == nil {
+				total -= f.Size
+				res.DeletedCount++
+				res.FreedSpace += f.Size
+			}
 		}
 	}
 	s.mu.Lock()
+	s.clean = res
 	switch {
 	case total >= hardCap:
 		s.mode = "off"
@@ -266,6 +288,13 @@ func (s *Store) Mode() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.mode
+}
+
+// LastCleanup 最近一次自动清理；还没清过返回 nil。
+func (s *Store) LastCleanup() *Cleanup {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.clean
 }
 
 func Thresholds() map[string]int64 {

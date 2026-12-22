@@ -115,8 +115,8 @@ func (s *Server) pagePublic(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(path, "/stats/"):
 		sid := strings.TrimPrefix(path, "/stats/")
 		if v, okV := s.statVisible(r, sid); okV {
-			pd = jsonScript("ds-page-data", map[string]any{"path": r.URL.Path + qs(r), "data": map[string]any{"sid": sid, "node": s.liveNode(v, s.currentSession(r) != nil),
-				"realtime": map[string]any{"pushIntervalMs": s.pushMs, "realtimeRangeKey": "10min", "realtimeWindowMs": 600000, "arrivalDriven": true}}})
+			pd = jsonScript("ds-page-data", map[string]any{"path": r.URL.Path + qs(r), "data": map[string]any{"sid": sid, "node": s.statNode(v, s.currentSession(r) != nil),
+				"realtime": map[string]any{"pushIntervalMs": s.pushMs.Load(), "realtimeRangeKey": "10min", "realtimeWindowMs": 600000, "arrivalDriven": true}}})
 		}
 	}
 	s.render(w, s.publicTpl(w, r), s.site().Name, s.publicBootstrap(r), pd)
@@ -246,9 +246,10 @@ func (s *Server) pageOrbit(w http.ResponseWriter, r *http.Request) {
 	site := s.site()
 	frame := s.buildFrame(admin, false)
 	stats, _ := json.Marshal(frame["data"])
+	settings, _ := json.Marshal(s.orbitSettings(r))
 	rep := strings.NewReplacer(
 		"{{INITIAL_STATS}}", strings.ReplaceAll(string(stats), "</", `<\/`),
-		"{{THEME_SETTINGS}}", s.orbitSettingsJSON(),
+		"{{THEME_SETTINGS}}", string(settings),
 		"{{TITLE}}", html.EscapeString(site.Name+" - Orbit"),
 		"{{SITE_NAME}}", html.EscapeString(site.Name),
 	)
@@ -260,8 +261,8 @@ func (s *Server) pageOrbit(w http.ResponseWriter, r *http.Request) {
 
 var orbitColorRe = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 
-// orbitSettingsJSON Orbit 大屏设置（后台个性化「大屏主题 · 设置」里的球体材质、强调色）
-func (s *Server) orbitSettingsJSON() string {
+// orbitSettings Orbit 大屏设置：后台个性化「大屏主题 · 设置」里的球体材质、强调色，以及站点的导航、网速单位、Logo
+func (s *Server) orbitSettings(r *http.Request) map[string]any {
 	material, accent := "night", "#ff2a3d"
 	ts, _ := s.personalization()["themeSettings"].(map[string]any)
 	th, _ := ts["themes"].(map[string]any)
@@ -277,8 +278,11 @@ func (s *Server) orbitSettingsJSON() string {
 			accent = c
 		}
 	}
-	b, _ := json.Marshal(map[string]any{"globe": map[string]any{"material": material}, "appearance": map[string]any{"accentColor": accent}})
-	return string(b)
+	b := s.publicBootstrap(r)
+	site, viewer := sub(b, "site"), sub(b, "viewer")
+	return map[string]any{"globe": map[string]any{"material": material}, "appearance": map[string]any{"accentColor": accent},
+		"site": map[string]any{"nav": sub(site, "navigation")["items"], "logoUrl": site["logoUrl"], "speedUnit": sub(b, "home")["speedUnit"],
+			"admin": viewer["admin"], "canLogin": viewer["canLogin"], "nodeDetail": viewer["admin"] == true || s.guestVisible("nodeDetail")}}
 }
 
 // publicTpl 前台入口页（React 前端）。

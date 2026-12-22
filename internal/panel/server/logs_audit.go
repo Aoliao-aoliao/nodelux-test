@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -46,11 +47,12 @@ func (s *Server) audit(r *http.Request, eventType string, data map[string]any) {
 	}
 }
 
+// truncate 最多 n 个字节，不留半个汉字；非法字符去掉（PostgreSQL 存不了，会连整条记录一起丢）。
 func truncate(s string, n int) string {
 	if len(s) > n {
-		return s[:n]
+		s = s[:n]
 	}
-	return s
+	return strings.ToValidUTF8(s, "")
 }
 
 var auditGroups = map[string]func(string) bool{
@@ -175,7 +177,7 @@ func (s *Server) auditRoutes(a func(string, http.HandlerFunc)) {
 			_ = cw.Write([]string{"时间", "事件", "IP", "User-Agent", "详情"})
 			for _, x := range list {
 				d, _ := json.Marshal(x.EventData)
-				_ = cw.Write([]string{time.UnixMilli(x.Timestamp).In(cst).Format("2006-01-02 15:04:05"), x.EventType, x.IP, x.UA, csvSafe(string(d))})
+				_ = cw.Write([]string{time.UnixMilli(x.Timestamp).In(cst).Format("2006-01-02 15:04:05"), x.EventType, csvSafe(firstNonEmpty(x.IP, fmtStr(x.EventData["ip"]))), csvSafe(x.UA), csvSafe(string(d))})
 			}
 			cw.Flush()
 			w.Header().Set("Content-Type", "text/csv; charset=utf-8")
@@ -210,6 +212,15 @@ func nonNilAudit(a []auditRow) []auditRow {
 var nodeRe = regexp.MustCompile(`\bsid=([a-z0-9]{6,16})\b`)
 var numRe = regexp.MustCompile(`\d+(\.\d+)?`)
 
+// problemOf 警告和错误怎么归类：级别、来源、第一段文字相同，且错误原因除了数字都一样的算同一类。返回标题和这一类的编号。
+func problemOf(e logs.Entry) (title, key string) {
+	title = strings.SplitN(e.Message, " ", 2)[0]
+	if msg, ok := e.Attrs["err"]; ok {
+		title += "：" + numRe.ReplaceAllString(fmt.Sprint(msg), "N")
+	}
+	return title, fmt.Sprintf("%x", hashStr(e.Level+"|"+e.Source+"|"+title))
+}
+
 func (s *Server) logEntries(r *http.Request) ([]logs.Entry, int) {
 	hours, _ := strconv.Atoi(r.URL.Query().Get("hours"))
 	if hours <= 0 || hours > 720 {
@@ -232,8 +243,9 @@ func (s *Server) logRoutes(a func(string, http.HandlerFunc)) {
 		if files == nil {
 			files = []logs.File{}
 		}
-		ok(w, map[string]any{"files": files, "totalSize": total, "fileOutput": map[string]any{"mode": s.logStore.Mode()},
-			"lifecycle": map[string]any{"thresholds": logs.Thresholds(), "retentionDays": logs.Retention, "maxFileSize": logs.MaxFileSize()}})
+		ok(w, map[string]any{"files": files, "totalFiles": len(files), "totalSize": total, "fileOutput": map[string]any{"mode": s.logStore.Mode()},
+			"lifecycle": map[string]any{"thresholds": logs.Thresholds(), "retentionDays": logs.Retention, "maxFileSize": logs.MaxFileSize(),
+				"lastCleanup": s.logStore.LastCleanup()}})
 	})
 	a("GET "+base+"/problems", func(w http.ResponseWriter, r *http.Request) {
 		ents, hours := s.logEntries(r)
@@ -250,14 +262,10 @@ func (s *Server) logRoutes(a func(string, http.HandlerFunc)) {
 			if kw != "" && !strings.Contains(strings.ToLower(e.Message), kw) {
 				continue
 			}
-			title := strings.SplitN(e.Message, " ", 2)[0]
-			if msg, ok := e.Attrs["err"]; ok {
-				title += "：" + numRe.ReplaceAllString(fmt.Sprint(msg), "N")
-			}
-			key := e.Level + "|" + e.Source + "|" + title
+			title, key := problemOf(e)
 			g := groups[key]
 			if g == nil {
-				g = map[string]any{"key": fmt.Sprintf("%x", hashStr(key)), "title": title, "level": e.Level, "source": e.Source, "count": 0,
+				g = map[string]any{"key": key, "title": title, "level": e.Level, "source": e.Source, "count": 0,
 					"firstAt": e.Timestamp, "lastAt": e.Timestamp, "nodes": []map[string]any{}, "samples": []map[string]any{}, "buckets": make([]int, nb)}
 				groups[key] = g
 			}
@@ -300,13 +308,18 @@ func (s *Server) logRoutes(a func(string, http.HandlerFunc)) {
 		if limit <= 0 || limit > 5000 {
 			limit = 1000
 		}
-		kw, src := strings.ToLower(q.Get("q")), q.Get("source")
+		kw, src, problem := strings.ToLower(q.Get("q")), q.Get("source"), q.Get("problem")
 		items := []logs.Entry{}
 		matched := 0
 		for i := len(ents) - 1; i >= 0; i-- {
 			e := ents[i]
 			if !contains(levels, e.Level) || (src != "" && e.Source != src) || (kw != "" && !strings.Contains(strings.ToLower(e.Message), kw)) {
 				continue
+			}
+			if problem != "" {
+				if _, key := problemOf(e); key != problem {
+					continue
+				}
 			}
 			matched++
 			if len(items) < limit {
@@ -353,17 +366,10 @@ func (s *Server) logRoutes(a func(string, http.HandlerFunc)) {
 	})
 	a("GET "+base+"/support-bundle", func(w http.ResponseWriter, r *http.Request) {
 		ents, hours := s.logEntries(r)
-		var b strings.Builder
-		fmt.Fprintf(&b, "Nodelux 排障信息\n版本：%s\n生成时间：%s\n范围：最近 %d 小时（只含警告和错误）\n\n", AppVersion, time.Now().In(cst).Format("2006-01-02 15:04:05"), hours)
-		for _, e := range ents {
-			if e.Level == "ERROR" || e.Level == "WARN" {
-				fmt.Fprintf(&b, "%s [%s] %s %s\n", time.UnixMilli(e.Timestamp).In(cst).Format("01-02 15:04:05"), e.Level, e.Source, redactSecrets(e.Message))
-			}
-		}
 		s.audit(r, "admin_logs_exported", map[string]any{"file": "support-bundle"})
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("Content-Disposition", `attachment; filename="nodelux-support.txt"`)
-		_, _ = w.Write([]byte(b.String()))
+		_, _ = w.Write([]byte(s.supportBundle(ents, hours)))
 	})
 	a("POST "+base+"/actions/rotate", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -382,6 +388,45 @@ func (s *Server) logRoutes(a func(string, http.HandlerFunc)) {
 		s.audit(r, "admin_logs_changed", map[string]any{"action": "clean"})
 		okMsg(w, "日志已清空", nil)
 	})
+}
+
+// supportBundle 排障文件：运行环境、问题汇总、警告和错误原文。会发到群里，密钥、IP、域名都要打码。
+func (s *Server) supportBundle(ents []logs.Entry, hours int) string {
+	clean := func(m string) string { return hideHosts(maskCommandOutput(redactSecrets(m))) }
+	at := func(ms int64) string { return time.UnixMilli(ms).In(cst).Format("01-02 15:04:05") }
+	var nodes int
+	_ = s.store.DB.QueryRow(`SELECT count(*) FROM servers`).Scan(&nodes)
+	var b, raw strings.Builder
+	fmt.Fprintf(&b, "Nodelux 排障信息\n版本：%s\n运行环境：%s/%s，%s，数据库 %s（%s），%d 台节点\n生成时间：%s\n范围：最近 %d 小时（只含警告和错误）\n",
+		AppVersion, runtime.GOOS, runtime.GOARCH, runtime.Version(), s.store.Kind, mb(s.dbBytes()), nodes, time.Now().In(cst).Format("2006-01-02 15:04:05"), hours)
+	type group struct {
+		title, level string
+		n            int
+		last         int64
+	}
+	seen, list := map[string]*group{}, []*group{}
+	for _, e := range ents {
+		if e.Level != "ERROR" && e.Level != "WARN" {
+			continue
+		}
+		fmt.Fprintf(&raw, "%s [%s] %s %s\n", at(e.Timestamp), e.Level, e.Source, clean(e.Message))
+		title, key := problemOf(e)
+		if seen[key] == nil {
+			seen[key] = &group{title: title, level: e.Level}
+			list = append(list, seen[key])
+		}
+		seen[key].n++
+		seen[key].last = e.Timestamp
+	}
+	sort.SliceStable(list, func(i, j int) bool { return list[i].n > list[j].n })
+	b.WriteString("\n== 问题汇总 ==\n")
+	for _, g := range list {
+		fmt.Fprintf(&b, "%d 次 [%s] %s（最近 %s）\n", g.n, g.level, clean(g.title), at(g.last))
+	}
+	if len(list) == 0 {
+		b.WriteString("没有警告和错误\n")
+	}
+	return b.String() + "\n== 原文 ==\n" + raw.String()
 }
 
 var secretRe = regexp.MustCompile(`(?i)(token|key|secret|password|pass)=\S+`)

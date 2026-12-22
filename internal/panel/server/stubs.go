@@ -36,35 +36,39 @@ func uptimeDisplay(sec uint64) string {
 	return fmt.Sprintf("%d分钟", sec/60)
 }
 
-// apiStatDetail 节点详情页的基础信息。
-func (s *Server) apiStatDetail(w http.ResponseWriter, r *http.Request) {
-	sid := r.PathValue("sid")
-	admin := s.currentSession(r) != nil
-	v, okV := s.statVisible(r, sid)
-	if !okV {
-		fail(w, 404, "NOT_FOUND", "节点不存在")
-		return
-	}
+// statNode 节点详情页的基础信息：接口和页面里内嵌的首屏数据共用，刷新页面后看到的才一样。
+func (s *Server) statNode(v *store.Server, admin bool) map[string]any {
 	var lp *hub.Live
-	if l, okL := s.hub.Snapshot()[sid]; okL {
+	if l, okL := s.hub.Snapshot()[v.SID]; okL {
 		lp = &l
 	}
 	node := s.withMoney(decorate(redact(nodeView(v, lp, s.groupNames(), s.trafficOne(v, time.Now()), time.Now()), admin), v, s.merchantMap(), admin), v, admin)
 	var hi hostInfo
 	_ = json.Unmarshal(v.HostInfo, &hi)
-	node["platformInfo"] = hi.Platform + " " + hi.PlatformVersion
+	node["platformInfo"] = strings.TrimSpace(hi.Platform + " " + hi.PlatformVersion)
 	node["location"] = map[string]any{"code": v.LocationCode, "nameZh": countryZh[v.LocationCode]}
 	if _, okM := node["merchant"]; !okM {
 		node["merchant"] = nil
 	}
-	node["pushIntervalMs"] = s.pushMs
+	node["pushIntervalMs"] = s.pushMs.Load()
 	up := ""
 	if lp.Online(time.Now()) {
 		up = uptimeDisplay(lp.Stat.Host.Uptime)
 	}
 	node["uptimeDisplay"] = up
+	return node
+}
+
+func (s *Server) apiStatDetail(w http.ResponseWriter, r *http.Request) {
+	sid := r.PathValue("sid")
+	v, okV := s.statVisible(r, sid)
+	if !okV {
+		fail(w, 404, "NOT_FOUND", "节点不存在")
+		return
+	}
+	node := s.statNode(v, s.currentSession(r) != nil)
 	ok(w, map[string]any{"sid": sid, "node": node,
-		"realtime": map[string]any{"pushIntervalMs": s.pushMs, "realtimeRangeKey": "10min", "realtimeWindowMs": 600000, "arrivalDriven": true}})
+		"realtime": map[string]any{"pushIntervalMs": s.pushMs.Load(), "realtimeRangeKey": "10min", "realtimeWindowMs": 600000, "arrivalDriven": true}})
 }
 
 // statVisible 访客只能看公开节点；私有节点要管理员，或者拿着这台的分享链接。

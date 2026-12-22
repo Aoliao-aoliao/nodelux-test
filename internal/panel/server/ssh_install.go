@@ -418,7 +418,10 @@ func (s *Server) strategyRoutes(a func(string, http.HandlerFunc)) {
 		if v, okV := b["autoUpgradeEnabled"].(bool); okV {
 			st.AutoUpgradeEnabled = v
 		}
-		_ = s.store.SetSetting("agents.strategy", st)
+		if err := s.store.SetSetting("agents.strategy", st); err != nil {
+			fail(w, 500, "INTERNAL", "保存失败")
+			return
+		}
 		s.agentsMu.Lock()
 		sids := slices.Collect(maps.Keys(s.agents))
 		s.agentsMu.Unlock()

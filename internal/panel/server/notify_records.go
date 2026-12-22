@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -61,6 +63,18 @@ func (s *Server) deliveriesWhere(where string, args ...any) []dlRow {
 		}
 	}
 	return out
+}
+
+// deliveryFilter 投递记录按 since（秒，不传就用默认值）和 status 筛选。
+func deliveryFilter(q url.Values, since int64) (where string, args []any) {
+	if n, err := strconv.ParseInt(q.Get("since"), 10, 64); err == nil && n > 0 {
+		since = n
+	}
+	where, args = `created_at>=?`, []any{since}
+	if st := q.Get("status"); st != "" {
+		where, args = where+` AND status=?`, append(args, st)
+	}
+	return
 }
 
 func incRange(r string) (string, int64) {
@@ -244,7 +258,14 @@ func (s *Server) notifyRecordRoutes(a func(string, http.HandlerFunc)) {
 			evs[e.ID] = e
 		}
 		out := []any{}
-		for _, d := range s.deliveriesWhere(`1=1 ORDER BY created_at DESC LIMIT 200`) {
+		q := r.URL.Query()
+		where, args := deliveryFilter(q, 0)
+		limit, _ := strconv.Atoi(q.Get("limit"))
+		offset, _ := strconv.Atoi(q.Get("offset"))
+		if limit < 1 || limit > 200 {
+			limit = 200
+		}
+		for _, d := range s.deliveriesWhere(where+` ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`, append(args, limit, max(offset, 0))...) {
 			v := d.view()
 			if e, okE := evs[d.EventID]; okE {
 				v["event_source"], v["event_title"], v["event_summary"], v["event_created_at"] = "alert-rule", e.Title, e.Body, e.At
@@ -255,7 +276,8 @@ func (s *Server) notifyRecordRoutes(a func(string, http.HandlerFunc)) {
 		okMsg(w, "获取投递记录成功", out)
 	})
 	a("GET /api/admin/v1/notifications/stats", func(w http.ResponseWriter, r *http.Request) {
-		dls := s.deliveriesWhere(`created_at>=?`, time.Now().Unix()-30*86400)
+		where, args := deliveryFilter(r.URL.Query(), time.Now().Unix()-30*86400)
+		dls := s.deliveriesWhere(where, args...)
 		byStatus, byCh, reasons, daily := map[string]int{}, map[[2]string]int{}, map[[3]string]int{}, map[[3]string]int{}
 		for _, d := range dls {
 			byStatus[d.Status]++

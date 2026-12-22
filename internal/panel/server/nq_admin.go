@@ -1188,9 +1188,9 @@ func (s *Server) httpBuckets(t *nq.Target, from, to, step int64) ([]map[string]a
 			state, quality := "operational", "stable"
 			switch {
 			case avail < 95:
-				state, quality = "outage", "unstable"
+				state, quality = "outage", "critical"
 			case avail < 99.5:
-				state, quality = "degraded", "fluctuating"
+				state, quality = "degraded", "degraded"
 			}
 			var lat any
 			if a.LatN > 0 {

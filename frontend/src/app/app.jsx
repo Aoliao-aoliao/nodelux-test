@@ -1517,7 +1517,10 @@ function RouterProvider({ pages, denied, children }) {
     const h = () => {
       const l = currentRoute();
       if (!l) {
-        location.reload();
+        // 还在同一页、只是参数变了（如关掉网络质量页的抽屉），页面自己处理
+        if (location.pathname !== m.current) {
+          location.reload();
+        }
         return;
       }
       goto(l, savedScroll() ?? 0, l.pathname === m.current);

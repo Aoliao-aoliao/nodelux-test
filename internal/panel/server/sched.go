@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// 定时任务：目前支持数据库定时备份；节点脚本等 SSH/脚本功能接入后再开放。
+// 定时任务：数据库定时备份、节点脚本。
 // 时间按北京时间（UTC+8）解释 Cron。
 
 // ---------- Cron ----------
@@ -141,6 +141,7 @@ type schedTask struct {
 	NextRunAt *int64         `json:"nextRunAt"`
 	LastStat  *string        `json:"lastStatus"`
 	LastError *string        `json:"lastError"`
+	ToldAt    int64          `json:"toldAt,omitempty"` // 上次发失败通知的时间
 	CreatedAt int64          `json:"createdAt"`
 	UpdatedAt int64          `json:"updatedAt"`
 }
@@ -190,6 +191,27 @@ func (s *Server) loadRuns() []schedRun {
 	var v []schedRun
 	_, _ = s.store.GetSetting("sched.runs", &v)
 	return v
+}
+
+// setTask 改一个任务的记录并保存；任务已删除就不动。调用方持有 schedMu。
+func (s *Server) setTask(id string, f func(*schedTask)) {
+	tasks := s.loadTasks()
+	for _, x := range tasks {
+		if x.ID == id {
+			f(x)
+			_ = s.saveTasks(tasks)
+			return
+		}
+	}
+}
+
+// addRun 记一条执行记录，最多留 200 条。调用方持有 schedMu。
+func (s *Server) addRun(r schedRun) {
+	runs := append([]schedRun{r}, s.loadRuns()...)
+	if len(runs) > 200 {
+		runs = runs[:200]
+	}
+	_ = s.store.SetSetting("sched.runs", runs)
 }
 
 func i64p(v int64) *int64 { return &v }
@@ -261,13 +283,17 @@ func (s *Server) doTask(t schedTask, run *schedRun) (map[string]any, error) {
 	case "database_backup":
 		syncDav, _ := t.Params["syncWebDav"].(bool)
 		var name string
-		name, err = s.createBackup(syncDav, true, nil)
+		var davErr error
+		name, davErr, err = s.createBackup(syncDav, true, nil)
 		if err == nil {
 			res["backup"] = name
 			if rt, _ := t.Params["retention"].(map[string]any); rt != nil && rt["mode"] == "count" {
 				k, _ := rt["keepCount"].(float64)
 				del, _, _ := s.pruneBackups(int(k), rt["cleanupWebDav"] != false, true)
 				res["pruned"] = len(del)
+			}
+			if davErr != nil { // 本机那份是好的，但异地备份断了，要让人看到
+				err = fmt.Errorf("本机已备份，但没有传到 WebDAV：%w", davErr)
 			}
 		}
 	case "agent_script":
@@ -303,27 +329,109 @@ func (s *Server) runTask(t schedTask, trigger string, run *schedRun) {
 	}
 	run.Status = st
 	delete(schedInFl, t.ID)
-	tasks := s.loadTasks()
-	for _, x := range tasks {
-		if x.ID == t.ID {
-			x.LastRunAt = i64p(now)
-			x.LastStat = strp(st)
-			if err != nil {
-				x.LastError = strp(err.Error())
-			} else {
-				x.LastError = nil
-			}
+	tell := false
+	s.setTask(t.ID, func(x *schedTask) {
+		x.LastRunAt = i64p(now)
+		x.LastStat = strp(st)
+		if err == nil {
+			x.LastError, x.ToldAt = nil, 0
+			return
 		}
-	}
-	_ = s.saveTasks(tasks)
-	runs := append([]schedRun{*run}, s.loadRuns()...)
-	if len(runs) > 200 {
-		runs = runs[:200]
-	}
-	_ = s.store.SetSetting("sched.runs", runs)
+		x.LastError = strp(err.Error())
+		if tell = t.Type == "database_backup" && trigger == "schedule" && now-x.ToldAt > 20*3600; tell { // 一直失败时每天最多提醒一次
+			x.ToldAt = now
+		}
+	})
+	s.addRun(*run)
 	schedMu.Unlock()
 	if err != nil {
 		s.log.Warn("定时任务失败", "task", t.Name, "err", err, "source", "system")
+	}
+	if tell {
+		s.backupFailed(res["backup"] != nil, err.Error())
+	}
+}
+
+// backupFailed 定时备份出问题时，按「系统提醒」规则通知。
+func (s *Server) backupFailed(local bool, why string) {
+	defer guard(s.log, "备份通知")
+	r := s.systemRule("backupFailed")
+	if r == nil {
+		return
+	}
+	title := "定时备份失败"
+	if local {
+		title = "定时备份没有传到 WebDAV"
+	}
+	s.emit(r, nEvent{TargetKey: "system:backupFailed", Phase: "notice", Severity: "warning", Category: "other", Title: title,
+		Body: why + "\n处理好后，可以到「定时任务」里点「立即执行」再备份一次", Type: "backupFailed"})
+}
+
+// 到点后最多晚多久还补跑节点脚本（面板没在运行、上一次没跑完都会错过）。
+const scriptLate = 5 * 60
+
+// planDue 挑出到点该跑的任务，给它们排好下一次。错过太久的节点脚本不补跑：比如凌晨重启节点的脚本，不能等到白天面板启动时才跑。
+// 调用方持有 schedMu。
+func (s *Server) planDue(tasks []*schedTask, now time.Time) (due []schedTask, changed bool) {
+	for _, t := range tasks {
+		if !t.Enabled {
+			continue
+		}
+		if t.NextRunAt == nil {
+			t.plan(now)
+			changed = true
+			continue
+		}
+		at := *t.NextRunAt
+		if at > now.Unix() || schedInFl[t.ID] {
+			continue
+		}
+		if t.Type == "agent_script" && now.Unix()-at > scriptLate {
+			why := time.Unix(at, 0).In(cst).Format("01-02 15:04") + " 到点时面板没在运行或上一次还没跑完，已跳过，没有补跑"
+			t.LastStat, t.LastError = strp("skipped"), strp(why)
+			s.addRun(schedRun{ID: randHex(8), TaskID: t.ID, TaskName: t.Name, Type: t.Type, Status: "skipped", TriggerSource: "schedule",
+				Error: why, CreatedAt: now.Unix()})
+		} else {
+			due = append(due, *t)
+		}
+		t.plan(now)
+		changed = true
+	}
+	return
+}
+
+// closeLostRuns 面板在脚本执行中途重启过：把停在「执行中」的任务记成失败。
+func (s *Server) closeLostRuns() {
+	schedMu.Lock()
+	defer schedMu.Unlock()
+	for _, t := range s.loadTasks() {
+		if t.LastStat == nil || *t.LastStat != "running" || schedInFl[t.ID] {
+			continue
+		}
+		why, now := "执行中途面板重启了，不知道有没有跑完", time.Now().Unix()
+		s.setTask(t.ID, func(x *schedTask) { x.LastStat, x.LastError = strp("failed"), strp(why) })
+		run := schedRun{ID: randHex(8), TaskID: t.ID, TaskName: t.Name, Type: t.Type, Status: "failed", TriggerSource: "schedule", Error: why, CreatedAt: now}
+		if t.LastRunAt != nil {
+			run.StartedAt = *t.LastRunAt
+		}
+		s.addRun(run)
+	}
+}
+
+// stopNodeTasks 删除节点时，停用绑在它上面的脚本任务。
+func (s *Server) stopNodeTasks(sid string) {
+	schedMu.Lock()
+	defer schedMu.Unlock()
+	tasks, n := s.loadTasks(), 0
+	for _, t := range tasks {
+		if t.Type == "agent_script" && t.Enabled && t.Params["sid"] == sid {
+			t.Enabled, t.NextRunAt, t.LastError = false, nil, strp("节点已删除，任务已停用")
+			n++
+		}
+	}
+	if n > 0 {
+		_ = s.saveTasks(tasks)
+		s.log.Info("节点已删除，停用绑在它上面的定时脚本", "sid", sid, "count", n, "source", "system")
 	}
 }
 
@@ -343,6 +451,9 @@ func (s *Server) startRun(t schedTask, trigger string) (*schedRun, error) {
 		}
 	}
 	schedJobs[run.ID] = run
+	if t.Type == "agent_script" { // 先记下「执行中」，中途重启也能看出这次没跑完
+		s.setTask(t.ID, func(x *schedTask) { x.LastRunAt, x.LastStat, x.LastError = i64p(now), strp("running"), nil })
+	}
 	schedMu.Unlock()
 	go s.runTask(t, trigger, run)
 	return run, nil
@@ -350,6 +461,7 @@ func (s *Server) startRun(t schedTask, trigger string) (*schedRun, error) {
 
 // RunScheduler 每 30 秒检查一次到点的任务。
 func (s *Server) RunScheduler(ctx context.Context) {
+	s.closeLostRuns()
 	tk := time.NewTicker(30 * time.Second)
 	defer tk.Stop()
 	for {
@@ -359,26 +471,10 @@ func (s *Server) RunScheduler(ctx context.Context) {
 		case <-tk.C:
 		}
 		now := time.Now()
-		var due []schedTask
 		schedMu.Lock()
 		schedLastTik = now.Unix()
 		tasks := s.loadTasks()
-		changed := false
-		for _, t := range tasks {
-			if !t.Enabled {
-				continue
-			}
-			if t.NextRunAt == nil {
-				t.plan(now)
-				changed = true
-				continue
-			}
-			if *t.NextRunAt <= now.Unix() && !schedInFl[t.ID] {
-				due = append(due, *t)
-				t.plan(now)
-				changed = true
-			}
-		}
+		due, changed := s.planDue(tasks, now)
 		if changed {
 			_ = s.saveTasks(tasks)
 		}
@@ -566,7 +662,10 @@ func (s *Server) schedRoutes(a func(string, http.HandlerFunc)) {
 			legacyFail(w, 404, "NOT_FOUND", "任务不存在")
 			return
 		}
-		_ = s.saveTasks(out)
+		if err := s.saveTasks(out); err != nil {
+			legacyFail(w, 500, "SAVE_FAILED", "删除失败，请重试")
+			return
+		}
 		s.audit(r, "scheduled_task_deleted", map[string]any{"id": r.PathValue("id")})
 		legacyOK(w, map[string]any{"deleted": true})
 	})

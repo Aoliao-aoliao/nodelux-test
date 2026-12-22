@@ -67,6 +67,7 @@ echo "== 服务状态"
 get $B/api/service-status | pj 'x=d["data"]; print(x["overall"], x["summary"]["total_services"], [(s["name"],s["state"],s["latency_ms"]) for s in x["services"]])'
 KEY=$(get $B/api/service-status | pj 'print(d["data"]["services"][0]["public_key"])')
 get "$B/api/service-status/services/$KEY?range=24h" | pj 'x=d["data"]; print(x["summary"], [b for b in x["history"] if b["observed_rounds"]][:1])'
+R=$(get "$B/api/service-status/services/$KEY?range=7d"); check "7 天按小时给 168 格" '[[ $(echo "$R" | pj "x=d[\"data\"]; print(x[\"granularity\"], len(x[\"history\"]))") == "hour 168" ]]' "$(echo $R | head -c 300)"
 get "$B/api/admin/monitor/targets/$HID/http-history?range=24h" | pj 'x=d["data"]; print("http-history", x["bucket_summary"], x["http_health"]["status"])'
 echo "== 三网 / 调度 / 健康"
 get $B/api/admin/monitor/isp-display-targets | pj 'x=d["data"]; print(x["summary"], [n["effective"]["telecom"]["targetNames"] for n in x["nodes"]])'

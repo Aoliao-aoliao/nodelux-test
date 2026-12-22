@@ -50,7 +50,23 @@ async function fetchHistory(t) {
     signal: t,
     fallbackError: "读取已删除节点历史失败",
   });
-  return (Array.isArray(n?.items) ? n.items : []).filter((a) => !!(a && a.isDeleted === true));
+  return (Array.isArray(n?.items) ? n.items : [])
+    .filter((a) => !!(a && a.isDeleted === true))
+    .map((a) => {
+      const r = a.billingSummary || {};
+      return {
+        ...a,
+        serverName: a.name,
+        latestPeriodStart: r.period_start,
+        latestPeriodEnd: r.period_end,
+        totalsByCurrency:
+          r.total_fee_cents == null
+            ? {}
+            : {
+                [normalizeCurrency(r.currency)]: r.total_fee_cents,
+              },
+      };
+    });
 }
 function deleteHistory(sid) {
   return apiDelete(`/api/admin/billing-report/history/${encodeURIComponent(sid)}`, {
@@ -113,15 +129,6 @@ function dateToMs(t) {
   n.setUTCHours(0, 0, 0, 0);
   return n.getTime() - TZ_OFFSET_MS;
 }
-function daysInMonth(year, month0) {
-  return B.parts(
-    dateToMs({
-      year,
-      month0: month0 + 1,
-      day: 0,
-    }),
-  ).day;
-}
 function startOfDay(t) {
   return Math.floor((t + TZ_OFFSET_MS) / DAY_MS) * DAY_MS - TZ_OFFSET_MS;
 }
@@ -147,6 +154,8 @@ function cycleLabel(cycle, periodDays) {
       return "月付";
     case "quarterly":
       return "季付";
+    case "semiannual":
+      return "半年付";
     case "yearly":
       return "年付";
     case "two_yearly":
@@ -291,6 +300,11 @@ function cycleStep(cycle, periodDays) {
       return {
         type: "months",
         value: 3,
+      };
+    case "semiannual":
+      return {
+        type: "months",
+        value: 6,
       };
     case "yearly":
       return {
@@ -443,6 +457,7 @@ function computeNodes(t) {
     let U = null;
     let fxSource = null;
     let A = null;
+    let recurringCNY = null; // 每期都要付的：基础 + 流量，不含一次性的调整
     if (y && M) {
       i.billedNodes = (i.billedNodes || 0) + 1;
       if (!expireTime) {
@@ -462,26 +477,25 @@ function computeNodes(t) {
         U = g.fx;
         fxSource = g.fxSource;
         A = g.amountCny;
+        recurringCNY = c
+          ? (((Number(billingSummary.base_fee_cents) || 0) + (Number(billingSummary.traffic_fee_cents) || 0)) /
+              100) *
+            g.fx
+          : A;
       }
     }
     const $ = cycleStep(cycle, periodDays);
     let monthlyCNY = null;
     let dailyCNY = null;
     let excludedFromMonthly = false;
-    const ne = toPositiveSec(billingSummary?.period_start) || 0;
-    const Q = toPositiveSec(billingSummary?.period_end) || 0;
-    const K = Q > ne ? Q - ne : 0;
-    if (A != null && Number.isFinite(A) && A >= 0) {
+    if (recurringCNY != null && Number.isFinite(recurringCNY) && recurringCNY >= 0) {
       if (isOneTime) {
         excludedFromMonthly = true;
-      } else if (c && K > 0) {
-        dailyCNY = A / Math.max(1, K / DAY_SEC);
-        monthlyCNY = dailyCNY * 30;
       } else if ($.type === "months") {
-        monthlyCNY = A / ($.value || 1);
+        monthlyCNY = recurringCNY / ($.value || 1);
         dailyCNY = monthlyCNY / 30;
       } else if ($.type === "days" && $.value > 0) {
-        monthlyCNY = A * (30 / $.value);
+        monthlyCNY = recurringCNY * (30 / $.value);
         dailyCNY = monthlyCNY / 30;
       } else {
         excludedFromMonthly = true;
@@ -532,6 +546,7 @@ function computeNodes(t) {
         dailyCNY,
         excludedFromMonthly,
         currentPeriodCNY: A,
+        recurringCNY,
       },
       expireIn30Days: !!(expireTime && expireTime >= nowSec && expireTime <= a),
     });
@@ -566,7 +581,7 @@ function forecastForRange(t, nowSec, horizonEndSec) {
   if (!t_billing || !t.forecastEligible || t_billing.cycle === "one_time") {
     return 0;
   }
-  const i = Number(t.costs.currentPeriodCNY);
+  const i = Number(t.costs.recurringCNY);
   return dueDatesInRange({
     expireTime: t.expireTime,
     cycle: t_billing.cycle,
@@ -630,9 +645,6 @@ function buildOverview(t, forecastMode, nowSec) {
   const _ = [...spent].sort((f, S) => (S.costs.currentPeriodCNY || 0) - (f.costs.currentPeriodCNY || 0))[0];
   const overdue = forecast.filter((f) => !!(f.expireTime && f.expireTime < d));
   const upcoming = forecast.filter((f) => !!(f.expireTime && f.expireTime >= d && f.expireTime <= o));
-  const x = B.parts(d * 1000);
-  const E = String(x.month0 + 1).padStart(2, "0");
-  const b = String(daysInMonth(x.year, x.month0)).padStart(2, "0");
   const y = overdue.length ? overdue : upcoming;
   const k = Array.from(new Set(y.map((f) => f.name || f.sid))).slice(0, 2);
   const M = `${k.join("、")}${y.length > k.length ? ` 等 ${y.length} 个节点` : ""}`;
@@ -642,7 +654,6 @@ function buildOverview(t, forecastMode, nowSec) {
       : `${M}将在 30 天内到期`
     : "";
   return {
-    periodRange: `${x.year}-${E}-01 — ${x.year}-${E}-${b}`,
     updatedAtText: formatDateTime(d * 1000, true),
     currentPeriodTotal,
     spentCount: spent.length,
@@ -693,7 +704,7 @@ function dataQuality(t) {
     missingForecast,
     gapSummary: l.length ? `数据缺口：${l.join(" · ")}` : "数据缺口：无",
     hasGaps: l.length > 0,
-    expireSample: c(t.computedNodes.filter((m) => !m.expireTime)),
+    expireSample: c(t.computedNodes.filter((m) => !m.expireTime && !m.isOneTime)),
     startSample: c(t.computedNodes.filter((m) => !m.historyStartTime)),
   };
 }
@@ -966,7 +977,7 @@ function matchesStructureFilter(t, structureFilter) {
 }
 function statusCounts(spentNodes, n) {
   const r = spentNodes.filter((c) => matchesStructureFilter(c, n.structureFilter));
-  const a = (c) => !c.expireTime || c.expireTime <= n.nowSec + 30 * DAY_SEC;
+  const a = (c) => (c.expireTime ? c.expireTime <= n.nowSec + 30 * DAY_SEC : !c.isOneTime);
   const counts = {
     all: r.length,
     online: r.filter((c) => c.online).length,
@@ -1469,8 +1480,14 @@ const SORT_KEYS = [
     label: "到期时间",
   },
 ];
-function expiryBadge(expireTime, nowSec) {
+function expiryBadge(expireTime, nowSec, isOneTime) {
   if (!expireTime) {
+    if (isOneTime) {
+      return {
+        label: "长期有效",
+        tone: "success",
+      };
+    }
     return {
       label: "缺数据",
       tone: "neutral",
@@ -1801,7 +1818,7 @@ function NodeBillingTable({
         width: "136px",
         nowrap: true,
         render: (s) => {
-          const v = expiryBadge(s.expireTime, nowSec);
+          const v = expiryBadge(s.expireTime, nowSec, s.isOneTime);
           return (
             <div className="flex flex-col items-start gap-1">
               <span className="tabular-nums whitespace-nowrap">{formatSecDate(s.expireTime)}</span>
@@ -1820,17 +1837,19 @@ function NodeBillingTable({
           const v = p === s.sid;
           return (
             <div className="inline-flex items-center justify-end gap-2 whitespace-nowrap text-xs">
-              <MoreMenu
-                triggerLabel={v ? "续费中…" : "续费"}
-                ariaLabel={`续费 ${s.name || s.sid}`}
-                menuAriaLabel={`${s.name || s.sid} 续费选项`}
-                disabled={!!p}
-                items={RENEW_PERIODS.map((T) => ({
-                  key: T.period,
-                  label: T.label,
-                  onSelect: () => void V(s, T.period),
-                }))}
-              />
+              {s.isOneTime || !s.expireTime ? null : (
+                <MoreMenu
+                  triggerLabel={v ? "续费中…" : "续费"}
+                  ariaLabel={`续费 ${s.name || s.sid}`}
+                  menuAriaLabel={`${s.name || s.sid} 续费选项`}
+                  disabled={!!p}
+                  items={RENEW_PERIODS.map((T) => ({
+                    key: T.period,
+                    label: T.label,
+                    onSelect: () => void V(s, T.period),
+                  }))}
+                />
+              )}
               <a
                 href={`/admin/servers/${encodeURIComponent(s.sid)}?from=billing-report#billing`}
                 className="text-link"
@@ -1859,20 +1878,10 @@ function NodeBillingTable({
           return (
             <div className="flex flex-col gap-0.5 min-w-0">
               <TruncatedText text={v} />
-              <span className="text-11 font-normal text-theme-secondary admin-show-below-md">{`${s.recordCount} 条账单 · 已删除`}</span>
+              <span className="text-11 font-normal text-theme-secondary admin-show-below-md">已删除</span>
             </div>
           );
         },
-      },
-      {
-        key: "count",
-        title: "账单条数",
-        width: "84px",
-        align: "right",
-        nowrap: true,
-        hideBelow: "md",
-        cellClassName: "tabular-nums",
-        render: (s) => s.recordCount,
       },
       {
         key: "period",
@@ -1896,7 +1905,7 @@ function NodeBillingTable({
       },
       {
         key: "totals",
-        title: "累计费用",
+        title: "最近一期费用",
         width: "24%",
         cellClassName: "tabular-nums break-words",
         render: (s) => formatCurrencyTotals(s.totalsByCurrency),
@@ -2503,9 +2512,7 @@ function BillingReportPage(t) {
                 <span className="ds-skel-inline br-meta-skel" aria-hidden="true" />
               ) : p ? (
                 <span className={`text-xs text-theme-secondary tabular-nums${k ? " ds-value-emerge" : ""}`}>
-                  {"账单周期 "}
-                  {p.periodRange}
-                  {" · 统一折算 CNY · 更新于 "}
+                  {"按各节点当前账期合计 · 统一折算 CNY · 更新于 "}
                   {p.updatedAtText}
                   {" · 非正式参考"}
                 </span>

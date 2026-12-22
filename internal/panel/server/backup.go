@@ -122,18 +122,18 @@ func setJob(j *backupJob, f func()) {
 	bkMu.Unlock()
 }
 
-// createBackup 生成一份备份到列表；syncWebDav 时顺带上传。返回文件名。
-func (s *Server) createBackup(syncWebDav, auto bool, j *backupJob) (string, error) {
+// createBackup 生成一份备份到列表；syncWebDav 时顺带上传。返回文件名；本机备好了但没传上去时，原因在 davErr。
+func (s *Server) createBackup(syncWebDav, auto bool, j *backupJob) (name string, davErr, err error) {
 	bkRun.Lock()
 	defer bkRun.Unlock()
 	if err := os.MkdirAll(s.backupDir(), 0o700); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	pre := "nodelux-"
 	if auto {
 		pre = "nodelux-auto-" // 定时任务生成的，自动保留只清理这类
 	}
-	name := pre + stamp(time.Now()) + ".db.gz"
+	name = pre + stamp(time.Now()) + ".db.gz"
 	for i := 2; fileExists(filepath.Join(s.backupDir(), name)); i++ {
 		name = fmt.Sprintf("%s%s-%d.db.gz", pre, stamp(time.Now()), i)
 	}
@@ -143,25 +143,27 @@ func (s *Server) createBackup(syncWebDav, auto bool, j *backupJob) (string, erro
 		setJob(j, func() { j.Progress, j.Message = 20, "正在生成快照" })
 	}
 	if err := s.snapshotDB(tmp); err != nil {
-		return "", fmt.Errorf("生成快照失败：%w", err)
+		return "", nil, fmt.Errorf("生成快照失败：%w", err)
 	}
 	if j != nil {
 		setJob(j, func() { j.Progress, j.Message = 60, "正在压缩" })
 	}
 	if err := gzipFile(tmp, filepath.Join(s.backupDir(), name)); err != nil {
-		return "", fmt.Errorf("压缩失败：%w", err)
+		return "", nil, fmt.Errorf("压缩失败：%w", err)
 	}
 	if syncWebDav {
 		if cfg := s.webdavCfg(); cfg.Enabled {
 			if j != nil {
 				setJob(j, func() { j.Progress, j.Message = 85, "正在同步 WebDAV" })
 			}
-			if err := s.webdavPut(cfg, name); err != nil {
-				s.log.Warn("WebDAV 同步失败", "err", err, "source", "system")
+			if davErr = s.webdavPut(cfg, name); davErr != nil {
+				s.log.Warn("WebDAV 同步失败", "err", davErr, "source", "system")
+			} else {
+				s.retryDavDeletes()
 			}
 		}
 	}
-	return name, nil
+	return name, davErr, nil
 }
 
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
@@ -177,7 +179,7 @@ func (s *Server) startBackupJob(syncWebDav bool) *backupJob {
 	bkJobs[j.ID] = j
 	bkMu.Unlock()
 	go func() {
-		name, err := s.createBackup(syncWebDav, false, j)
+		name, davErr, err := s.createBackup(syncWebDav, false, j)
 		setJob(j, func() {
 			j.FinishedAt = time.Now().Unix()
 			if err != nil {
@@ -186,6 +188,10 @@ func (s *Server) startBackupJob(syncWebDav bool) *backupJob {
 			}
 			j.Status, j.Progress, j.Message = "completed", 100, "备份完成"
 			j.Backup = map[string]any{"name": name}
+			if davErr != nil {
+				j.Message = "本机已备份，但没有传到 WebDAV"
+				j.Backup["webdavError"] = davErr.Error()
+			}
 		})
 	}()
 	return j
@@ -236,7 +242,7 @@ func (s *Server) backupList() []map[string]any {
 	return out
 }
 
-// pruneBackups 只保留最近 keep 份本地备份。
+// pruneBackups 只保留最近 keep 份本地备份。cleanDav 时远程的一起删；最近没传上去的话先记下，等传成功了再删，免得远程一份不剩。
 func (s *Server) pruneBackups(keep int, cleanDav, autoOnly bool) (deleted []string, freed int64, failed []string) {
 	re := backupNameRe
 	if autoOnly {
@@ -246,6 +252,7 @@ func (s *Server) pruneBackups(keep int, cleanDav, autoOnly bool) (deleted []stri
 	if keep < 1 || len(files) <= keep {
 		return []string{}, 0, []string{}
 	}
+	davDown := s.davError() != ""
 	for _, f := range files[keep:] {
 		if err := os.Remove(filepath.Join(s.backupDir(), f.Name)); err != nil {
 			failed = append(failed, f.Name)
@@ -253,8 +260,14 @@ func (s *Server) pruneBackups(keep int, cleanDav, autoOnly bool) (deleted []stri
 		}
 		deleted = append(deleted, f.Name)
 		freed += f.Size
-		if cleanDav {
-			s.webdavDelete(f.Name)
+		if !cleanDav {
+			continue
+		}
+		if davDown {
+			s.queueDavDelete(f.Name)
+		} else if err := s.webdavDelete(f.Name); err != nil {
+			davDown = true
+			s.log.Warn("WebDAV 上的旧备份没删掉，之后再试", "err", err, "source", "system")
 		}
 	}
 	if deleted == nil {
@@ -348,10 +361,11 @@ func davURL(cfg webdavConfig, parts ...string) string {
 	return u
 }
 
-func davDo(cfg webdavConfig, method, u string, body io.Reader, size int64) (*http.Response, error) {
-	req, err := http.NewRequest(method, u, body)
+// davDo 发一个请求；连不上或返回失败状态都算错误。
+func davDo(ctx context.Context, cfg webdavConfig, method, u string, body io.Reader, size int64) error {
+	req, err := http.NewRequestWithContext(ctx, method, u, body)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if size >= 0 {
 		req.ContentLength = size
@@ -360,7 +374,62 @@ func davDo(cfg webdavConfig, method, u string, body io.Reader, size int64) (*htt
 		req.SetBasicAuth(cfg.Username, cfg.Password)
 	}
 	c := &http.Client{Timeout: 10 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return c.Do(req)
+	resp, err := c.Do(req)
+	if err != nil {
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			if ue.Timeout() {
+				return errors.New("连接超时")
+			}
+			err = ue.Err // 不带网址
+		}
+		return fmt.Errorf("连不上：%w", err)
+	}
+	resp.Body.Close()
+	switch c := resp.StatusCode; {
+	case c < 300:
+		return nil
+	case c < 400:
+		return fmt.Errorf("地址跳转到了别处，请填跳转后的地址（HTTP %d）", c)
+	case c == 401:
+		return errors.New("用户名或密码不对（HTTP 401）")
+	case c == 403:
+		return errors.New("没有写入权限（HTTP 403）")
+	case c == 404 && method == http.MethodDelete:
+		return nil // 本来就没有
+	case c == 404 || c == 409:
+		return fmt.Errorf("远程目录不存在，也建不了，请核对地址和根目录（HTTP %d）", c)
+	case c == 405:
+		return errors.New("这个地址不能上传文件，请核对是不是 WebDAV 地址（HTTP 405）")
+	case c == 507:
+		return errors.New("远程空间不够（HTTP 507）")
+	default:
+		return fmt.Errorf("WebDAV 返回 HTTP %d", c)
+	}
+}
+
+// davMkdirs 逐级创建远程目录；已经有的会返回失败状态，不用管。
+func davMkdirs(ctx context.Context, cfg webdavConfig) {
+	base := strings.TrimRight(cfg.BaseURL, "/")
+	for _, p := range strings.Split(strings.Trim(cfg.RootPath, "/"), "/") {
+		if p != "" {
+			base += "/" + url.PathEscape(p)
+			_ = davDo(ctx, cfg, "MKCOL", base+"/", nil, 0)
+		}
+	}
+}
+
+// webdavCheck 真的连一次：在远程目录里写一个小文件再删掉。
+func webdavCheck(cfg webdavConfig) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	davMkdirs(ctx, cfg)
+	u := davURL(cfg, "nodelux-check.txt")
+	if err := davDo(ctx, cfg, http.MethodPut, u, strings.NewReader("nodelux"), 7); err != nil {
+		return err
+	}
+	_ = davDo(ctx, cfg, http.MethodDelete, u, nil, 0)
+	return nil
 }
 
 // webdavPut 上传一份备份；远程目录不存在时逐级创建。
@@ -368,46 +437,79 @@ func (s *Server) webdavPut(cfg webdavConfig, name string) error {
 	if cfg.BaseURL == "" {
 		return errors.New("未配置 WebDAV 地址")
 	}
-	base := strings.TrimRight(cfg.BaseURL, "/")
-	for _, p := range strings.Split(strings.Trim(cfg.RootPath, "/"), "/") {
-		if p == "" {
-			continue
-		}
-		base += "/" + url.PathEscape(p)
-		if resp, err := davDo(cfg, "MKCOL", base+"/", nil, 0); err == nil {
-			resp.Body.Close()
-		}
-	}
 	f, err := os.Open(filepath.Join(s.backupDir(), name))
 	if err != nil {
 		return err
 	}
 	defer f.Close()
 	fi, _ := f.Stat()
-	resp, err := davDo(cfg, http.MethodPut, davURL(cfg, name), f, fi.Size())
-	if err != nil {
+	ctx := context.Background()
+	davMkdirs(ctx, cfg)
+	if err := davDo(ctx, cfg, http.MethodPut, davURL(cfg, name), f, fi.Size()); err != nil {
 		s.setDavError(err.Error())
 		return err
-	}
-	resp.Body.Close()
-	if resp.StatusCode >= 300 {
-		e := fmt.Sprintf("WebDAV 返回 HTTP %d", resp.StatusCode)
-		s.setDavError(e)
-		return errors.New(e)
 	}
 	s.setDavError("")
 	s.markSynced(name, true)
 	return nil
 }
 
-func (s *Server) webdavDelete(name string) {
+func davRemove(cfg webdavConfig, name string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	return davDo(ctx, cfg, http.MethodDelete, davURL(cfg, name), nil, 0)
+}
+
+// webdavDelete 删除远程的那一份；没删掉就记下来，之后自动再试。
+func (s *Server) webdavDelete(name string) error {
 	cfg := s.webdavCfg()
 	if _, ok := s.webdavSynced()[name]; ok && cfg.Enabled && cfg.BaseURL != "" {
-		if resp, err := davDo(cfg, http.MethodDelete, davURL(cfg, name), nil, 0); err == nil {
-			resp.Body.Close()
+		if err := davRemove(cfg, name); err != nil {
+			s.queueDavDelete(name)
+			return err
 		}
 	}
 	s.markSynced(name, false)
+	return nil
+}
+
+// davPending 远程还没删掉的备份：文件名 → 记下的时间。
+func (s *Server) davPending() map[string]int64 {
+	m := map[string]int64{}
+	_, _ = s.store.GetSetting("backup.webdav_delete", &m)
+	return m
+}
+
+func (s *Server) queueDavDelete(name string) {
+	davMu.Lock()
+	defer davMu.Unlock()
+	if _, ok := s.webdavSynced()[name]; !ok {
+		return
+	}
+	m := s.davPending()
+	if m[name] == 0 {
+		m[name] = time.Now().Unix()
+		_ = s.store.SetSetting("backup.webdav_delete", m)
+	}
+}
+
+// retryDavDeletes 再删一次上次没删掉的远程备份；一个月还删不掉就不管了。
+func (s *Server) retryDavDeletes() {
+	cfg := s.webdavCfg()
+	if !cfg.Enabled || cfg.BaseURL == "" {
+		return
+	}
+	for name, at := range s.davPending() {
+		if davRemove(cfg, name) != nil && time.Now().Unix()-at < 30*86400 {
+			return
+		}
+		s.markSynced(name, false)
+		davMu.Lock()
+		m := s.davPending()
+		delete(m, name)
+		_ = s.store.SetSetting("backup.webdav_delete", m)
+		davMu.Unlock()
+	}
 }
 
 // ---------- 下载 ----------
@@ -537,8 +639,12 @@ func (s *Server) backupRoutes(a func(string, http.HandlerFunc)) {
 			fail(w, 404, "NOT_FOUND", "备份不存在")
 			return
 		}
-		s.webdavDelete(name)
+		derr := s.webdavDelete(name)
 		s.audit(r, "database_backup_deleted", map[string]any{"name": name})
+		if derr != nil {
+			okMsg(w, "本机备份已删除，WebDAV 上的没删掉", map[string]any{"webdavError": derr.Error()})
+			return
+		}
 		okMsg(w, "已删除备份", nil)
 	})
 	a("POST /api/admin/database-backups/{name}/sync-webdav", func(w http.ResponseWriter, r *http.Request) {

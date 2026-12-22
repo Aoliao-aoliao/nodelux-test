@@ -13,6 +13,24 @@ import (
 
 var bootAt = time.Now()
 
+// expireDay 原来的到期日：31 号遇到小月会停在月底，按记下的 renewDay 还原。
+func expireDay(b map[string]any, base time.Time) int {
+	day := base.Day()
+	if d, ok := bnum(b, "renewDay"); ok && int(d) > day && base.AddDate(0, 0, 1).Day() == 1 {
+		day = int(d)
+	}
+	return day
+}
+
+// shiftMonths 把到期时间挪 n 个月（可以是负数），落在 day 号；当月没有这一天就取月底。
+func shiftMonths(base time.Time, n, day int) time.Time {
+	t := addMonths(base, n)
+	if last := time.Date(t.Year(), t.Month()+1, 0, 0, 0, 0, 0, tzCN).Day(); day > t.Day() {
+		t = t.AddDate(0, 0, min(day, last)-t.Day())
+	}
+	return t
+}
+
 // nextExpire 从 exp 起按账单周期顺延到 now 之后。day 是原来的到期日（31 号遇到小月后，下个大月还回到 31 号）。
 func nextExpire(b map[string]any, exp int64, now time.Time) (next int64, day int, ok bool) {
 	cycle, _ := b["cycle"].(string)
@@ -20,17 +38,10 @@ func nextExpire(b map[string]any, exp int64, now time.Time) (next int64, day int
 		cycle = "monthly"
 	}
 	base := time.Unix(exp, 0).In(tzCN)
-	day = base.Day()
-	if d, okD := bnum(b, "renewDay"); okD && int(d) > day && base.AddDate(0, 0, 1).Day() == 1 {
-		day = int(d)
-	}
+	day = expireDay(b, base)
 	if mo := cycleMonths[cycle]; mo > 0 {
 		for i := 1; i <= 1200; i++ {
-			t := addMonths(base, mo*i)
-			if last := time.Date(t.Year(), t.Month()+1, 0, 0, 0, 0, 0, tzCN).Day(); day > t.Day() {
-				t = t.AddDate(0, 0, min(day, last)-t.Day())
-			}
-			if t.After(now) {
+			if t := shiftMonths(base, mo*i, day); t.After(now) {
 				return t.Unix(), day, true
 			}
 		}
