@@ -156,7 +156,7 @@ function parseMtrResult(e) {
       worst: toNumberOrNull(firstOf(raw, "worst", "Worst", "worstMs")),
       last: toNumberOrNull(firstOf(raw, "last", "Last", "lastMs")),
       loss: toNumberOrNull(
-        firstOf(raw, "lossPercent", "LossPercent", "loss", "Loss"),
+        firstOf(raw, "lossPercent", "LossPercent", "lossPct", "loss", "Loss"),
       ),
       sent: toNumberOrNull(firstOf(raw, "sent", "Sent")),
       delta,

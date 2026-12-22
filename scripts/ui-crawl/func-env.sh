@@ -11,4 +11,10 @@ p(){ curl -s -b $J -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF" 
 KEY=$(python3 -c "import json;print(json.dumps(open('$D/id').read()))")
 R=$(p /admin/servers/$SID/edit "{\"data\":{\"ssh\":{\"host\":\"127.0.0.1\",\"port\":2222,\"username\":\"root\",\"privateKey\":$KEY}}}"); [[ $R == *'"success":true'* ]] || echo "SEED ssh -> ${R:0:300}"
 p /admin/servers/add '{"name":"公网机","status":1,"data":{"ssh":{"host":"1.1.1.1"}}}' | grep -oE '"sid":"[a-z0-9]+"' | head -1 | cut -d'"' -f4 > $D/ip-sid
-sleep 1; echo "SSH $(ss -ltn | grep -c :2222) iperf3 $(ss -ltn | grep -c :15202) 公网机 $(cat $D/ip-sid)"
+# 第二台真节点 + 一条必定丢包的线路：对比、筛选、排序才有数据可核对
+A=$D/data/agents/nodelux-agent-linux-amd64; TOK=$(p /api/admin/v1/node-enrollments '{"validityMinutes":60}' | grep -oE '"token":"[^"]+"' | cut -d'"' -f4)
+$A register --panel $B --key "$TOK" --config $D/agent2.json >/dev/null 2>&1; SID2=$(grep -oE '"sid": "[a-z0-9]+"' $D/agent2.json | cut -d'"' -f4)
+p /admin/servers/$SID2/edit '{"name":"二号机"}' >/dev/null
+(while :; do sudo $A run --config $D/agent2.json >> $D/agent2.log 2>&1; sleep 1; done) &
+p /api/admin/monitor/targets '{"name":"坏线路联通","host":"127.0.0.1","port":18149,"test_type":"tcping","address_family":"auto","mode":"all","node_ids":[],"isp":"unicom","description":""}' >/dev/null
+sleep 130; echo "二号机 ${SID2:-没装上}"; echo "SSH $(ss -ltn | grep -c :2222) iperf3 $(ss -ltn | grep -c :15202) 公网机 $(cat $D/ip-sid)"

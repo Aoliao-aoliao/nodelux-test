@@ -137,8 +137,9 @@ function useIpProfile(sid, admin, c = fetchJSON, d = true) {
               streamingDisabled: true,
             });
           } else {
+            const reason = error?.payload?.message;
             y({
-              [`${k}Error`]: `${k === "streaming" ? "平台结果" : "IP 信息"}读取失败，请稍后刷新。${t[k] ? "当前保留上次结果。" : ""}`,
+              [`${k}Error`]: reason ? `${reason}${t[k] ? "，当前保留上次结果。" : ""}` : `${k === "streaming" ? "平台结果" : "IP 信息"}读取失败，请稍后刷新。${t[k] ? "当前保留上次结果。" : ""}`,
             });
           }
         }

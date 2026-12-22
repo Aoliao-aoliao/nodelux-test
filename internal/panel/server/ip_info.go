@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
+
+	"nodelux/internal/panel/store"
 )
 
 // IP 信息：节点公网 IP 的归属地、ASN、机房判断。数据来自 ipwho.is（免费、无需密钥），
@@ -116,7 +119,7 @@ func (s *Server) ipLookup(ctx context.Context, ip string) (map[string]any, error
 		"asn": asn, "asnName": w.Conn.Org, "organization": org, "timezone": w.TZ.ID, "currency": nil, "callingCode": callingCode(w.Calling),
 		"languages": []any{}, "company": map[string]any{"name": org, "type": typ},
 		// 代理/VPN/机房来自 ip-api.com；风险分两家免费源都不提供，保持"未确定"，不编造。
-		"threat": threat,
+		"threat":           threat,
 		"aggregatedScores": nil, "divergence": map[string]any{"hasConflict": false, "fields": []any{}},
 		"evidence": evidence, "providerStats": providerStats(providers),
 		"provider": "ipwho.is", "limited": false, "historyWarning": nil, "queriedAt": now, "queriedIP": ip,
@@ -131,7 +134,31 @@ func nodeIP(hostField, ipv6 string) string {
 }
 
 // ipInfo 读缓存；没有缓存或过期（force 时总是）就重新查询。
-var errNoPublicIP = errors.New("节点还没有上报公网 IP")
+var errNoPublicIP = errors.New("这台节点没有公网 IP")
+
+// publicNodeIP 查归属用的公网 IP：主机地址是域名就先解析，内网地址不算；都没有返回空。
+func publicNodeIP(ctx context.Context, v *store.Server) string {
+	for _, h := range []string{v.Host, v.IPv6} {
+		h = strings.Trim(strings.TrimSpace(h), "[]")
+		switch {
+		case h == "":
+		case net.ParseIP(h) != nil:
+			if isPublicIP(h) || demoEnabled() && demoReservedIP(h) {
+				return h
+			}
+		case validHost(h):
+			c, cancel := context.WithTimeout(ctx, 3*time.Second)
+			ips, _ := net.DefaultResolver.LookupIPAddr(c, h)
+			cancel()
+			for _, ip := range ips {
+				if isPublicIP(ip.IP.String()) {
+					return ip.IP.String()
+				}
+			}
+		}
+	}
+	return ""
+}
 
 func (s *Server) ipInfo(ctx context.Context, sid, ip, name string, force bool) (map[string]any, error) {
 	ipInfoMu.Lock()
@@ -197,7 +224,7 @@ func (s *Server) apiIPInfo(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "NOT_FOUND", "节点不存在")
 		return
 	}
-	d, err := s.ipInfo(r.Context(), v.SID, nodeIP(v.Host, v.IPv6), v.Name, false)
+	d, err := s.ipInfo(r.Context(), v.SID, publicNodeIP(r.Context(), v), v.Name, false)
 	if errors.Is(err, errNoPublicIP) { // 不是出错，页面显示"暂无"
 		ok(w, nil)
 		return
@@ -218,7 +245,7 @@ func (s *Server) apiIPRefresh(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "NOT_FOUND", "节点不存在")
 		return
 	}
-	d, err := s.ipInfo(r.Context(), v.SID, nodeIP(v.Host, v.IPv6), v.Name, true)
+	d, err := s.ipInfo(r.Context(), v.SID, publicNodeIP(r.Context(), v), v.Name, true)
 	if err != nil {
 		fail(w, 424, "IP_INFO_FAILED", "IP 信息更新失败："+err.Error())
 		return

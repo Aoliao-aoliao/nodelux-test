@@ -1,5 +1,5 @@
 import { Fragment, useState, useRef, useEffect } from "react";
-import { Dialog, toast } from "./ui-core";
+import { Dialog } from "./ui-core";
 import { Icon } from "./Icon";
 import {
   parseMtrResult,
@@ -196,7 +196,6 @@ function QuickTest({
   const [R, Z] = useState(false);
   const [ee, Ce] = useState("");
   const [p, z] = useState(false);
-  const [N, O] = useState(false);
   const [te, T] = useState("");
   const [ae, C] = useState("");
   const [we, w] = useState("");
@@ -207,7 +206,6 @@ function QuickTest({
   useEffect(() => {
     if (!active) {
       z(false);
-      O(false);
       T("");
       return;
     }
@@ -334,45 +332,6 @@ function QuickTest({
       }
     }
   };
-  const Le = async () => {
-    const t = S.current?.signal;
-    if (!(!t || L.current || !s)) {
-      L.current = true;
-      O(true);
-      C("");
-      w("");
-      try {
-        const { enrichedHops, ...rest } = s.value;
-        await requestMtr(`${mtrApi(sid)}/snapshots`, t, "POST", {
-          targetHost: s.host,
-          host: s.host,
-          count: s.count,
-          trigger: "manual",
-          result: rest,
-        });
-        if (!t.aborted) {
-          toast("MTR 快照已保存", "success");
-          onSaved(s.host);
-        }
-      } catch (error) {
-        if (!t.aborted) {
-          w(errorCode(error));
-          C(
-            mtrErrorText(error, "保存快照", {
-              unknown: "未收到保存结果，快照可能已保存，可在快照列表中确认",
-            }),
-          );
-        }
-      } finally {
-        if (S.current?.signal === t) {
-          L.current = false;
-          if (!t.aborted) {
-            O(false);
-          }
-        }
-      }
-    }
-  };
   const onChange = (t) => {
     if (t !== I) {
       const a = stripPort(A).toLowerCase();
@@ -450,7 +409,7 @@ function QuickTest({
               data-dialog-autofocus
               aria-label="检测目标"
               value={A}
-              disabled={p || N}
+              disabled={p}
               onChange={(t) => c(t.target.value)}
               onKeyDown={(t) => {
                 if (
@@ -471,7 +430,7 @@ function QuickTest({
               data-variant="ghost"
               data-size="sm"
               aria-expanded={R}
-              disabled={p || N}
+              disabled={p}
               onClick={() => Z((t) => !t)}
             >
               选择目标
@@ -481,7 +440,7 @@ function QuickTest({
           <AddressFamilyToggle
             value={I}
             caps={caps}
-            disabled={p || N}
+            disabled={p}
             onChange={onChange}
           />
           <label className="mtrm-count-field" data-tooltip="探测包数（1–20）">
@@ -492,7 +451,7 @@ function QuickTest({
               min={1}
               max={20}
               value={y}
-              disabled={p || N}
+              disabled={p}
               onChange={(t) => r(Number(t.target.value))}
               onKeyDown={(t) => {
                 if (t.key === "Enter") {
@@ -507,7 +466,7 @@ function QuickTest({
             type="button"
             className="ds-button mtrm-run-btn"
             data-variant="primary"
-            disabled={p || N}
+            disabled={p}
             onClick={() => void j()}
           >
             <Icon name="start" />
@@ -563,7 +522,7 @@ function QuickTest({
                 <button
                   type="button"
                   className="ds-button mtrm-catalog-item"
-                  disabled={p || N}
+                  disabled={p}
                   onClick={() => {
                     c(toText(t.host));
                     Z(false);
@@ -594,7 +553,7 @@ function QuickTest({
                 type="button"
                 className="ds-button"
                 data-size="sm"
-                disabled={p || N}
+                disabled={p}
                 onClick={() => {
                   onChange("auto");
                   C("");
@@ -662,10 +621,11 @@ function QuickTest({
                 type="button"
                 className="ds-button"
                 data-size="sm"
-                disabled={p || N}
-                onClick={() => void Le()}
+                data-tooltip="检测结果已自动存为手动快照"
+                disabled={p}
+                onClick={() => onSaved(s.host)}
               >
-                {N ? "正在保存…" : "保存快照"}
+                查看快照
               </button>
             </div>
             <HopTable
