@@ -1,12 +1,15 @@
 # 手动运行：大量节点、大量历史数据、一起掉线重连、长时间运行和各种坏环境。
-# what 里一项写成「脚本名:参数1:参数2…」，空格分开，每项一台机器，例如
-#   scale:1G:200:20   内存 1G，200 台节点，每台 20 个监控目标（scripts/check/load/scale.sh 1G 200 20）
-#   big               90 天 × 100 台的历史数据；storm 一起掉线重连；bad:disk 硬盘写满；soak:75 连续跑 75 分钟
+# what 留空跑平时发版前该跑的几项（约 45 分钟）；还可以写：
+#   table   整理「多少节点配什么机器」用的一组，每项最后有一行「表格」
+#   all     平时的几项加上其余全部（最长的一项约 100 分钟）
+#   或者自己列，一项写成「脚本名:参数1:参数2…」，空格分开，每项一台机器，参数见各脚本开头，例如
+#     scale:1G:200:20      内存 1G，200 台节点，每台 20 个监控目标（scripts/check/load/scale.sh 1G 200 20）
+#     soak:75:200:10:1G:browser   连续跑 75 分钟，同时开着浏览器页面
 name: check-load
 on:
   workflow_dispatch:
     inputs:
-      what: { description: "只跑哪几项（留空跑发版前的一组）", required: false, default: "" }
+      what: { description: "只跑哪几项（留空跑平时的几项；table 机器配置表；all 全部）", required: false, default: "" }
 concurrency: { group: "check-load-${{ github.ref }}-${{ inputs.what }}", cancel-in-progress: true }
 jobs:
   build:
@@ -22,13 +25,23 @@ jobs:
           mkdir -p out; printf '{"Replace":{"%s/cmd/panel/zz_pprof.go":"%s/scripts/check/load/debug/pprof.go.txt"}}' "$PWD" "$PWD" > overlay.json
           export CGO_ENABLED=0
           go build -trimpath -overlay overlay.json -o out/nodelux-panel ./cmd/panel
-          go build -trimpath -o out/nodelux-agent ./cmd/agent & go build -trimpath -o out/load ./scripts/check/load/tool; wait; ls -la out
+          go build -trimpath -o out/nodelux-agent ./cmd/agent & go build -trimpath -o out/load ./scripts/check/load/tool; wait
+          # 只有版本号不同的两个面板和官网程序：测一键脚本升级用
+          for v in old:1.0.1 new:1.0.2; do
+            sed "s/^const AppVersion = .*/const AppVersion = \"${v#*:}\"/" internal/panel/server/server.go > "$RUNNER_TEMP/${v%%:*}.go"
+            printf '{"Replace":{"%s/internal/panel/server/server.go":"%s/%s.go"}}' "$PWD" "$RUNNER_TEMP" "${v%%:*}" > "${v%%:*}.json"
+            go build -trimpath -overlay "${v%%:*}.json" -o "out/nodelux-panel-${v%%:*}" ./cmd/panel
+          done
+          go build -trimpath -o out/website ./cmd/website; ls -la out
       - uses: actions/upload-artifact@v4
         with: { name: load-bin, path: out, retention-days: 3 }
       - id: plan # 放在最后：没编过就没有输出，下面的任务跳过
         env: { WHAT: "${{ inputs.what }}" }
         run: |
-          W="${WHAT:-scale:1G:50:20 scale:1G:200:20 scale:512M:200:10 big storm bad:disk bad:kill bad:env}"
+          USUAL="scale:512M:50:20 scale:1G:200:20 big storm:restart storm:alerts:100:10 bad:disk bad:kill upgrade:native"
+          TABLE="scale:512M:50:20 scale:512M:200:20 scale:512M:500:10 scale:1G:100:20:long scale:1G:200:20 scale:1G:200:20:default:40% scale:1G:500:20:short scale:2G:500:20"
+          REST="storm:flaky bad:power bad:env bad:clock agentside:offline agentside:cert agentside:targets agentside:dead upgrade:docker race pages:1G:200:10 leak soak:75:200:10:1G:browser"
+          case "$WHAT" in "") W="$USUAL" ;; table) W="$TABLE" ;; all) W="$USUAL $REST" ;; *) W="$WHAT" ;; esac
           echo "jobs=$(printf '%s\n' $W | python3 -c 'import sys,json; print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))')" >> "$GITHUB_OUTPUT"
   run:
     needs: build

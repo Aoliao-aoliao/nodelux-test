@@ -44,12 +44,12 @@ want "删掉的目标没留下历史" "[[ $(sqlite3 "$D/nodelux.db" "SELECT coun
 during "删节点" curl -s -m 300 -b "$J" -H "X-CSRF-Token: $CSRF" -H "Content-Type: application/json" -d '{}' -w " HTTP %{http_code}\n" "$B/admin/servers/load000007/del"
 
 say "备份、导出、恢复"
-login # 备份下载、恢复要求刚登录过
+login; reauth
 bk() { local id s; id=$(api /api/admin/database-backups '{}' | js "d.get('jobId') or d['data'].get('jobId') or d['data'].get('id')"); s=$(poll "/api/admin/database-backups/jobs/$id" '"(completed|failed)"'); echo "${s:0:300}"; }
 during "备份" bk; ls -la "$D/backups" | tail -3; echo "WAL $(du -m "$D/nodelux.db-wal" | cut -f1) MB"
 during "导出(gz)" curl -s -b "$J" -o "$W/export.db.gz" -w "HTTP %{http_code} %{size_download} 字节\n" "$B/admin/db/backup.gz"
 during "导出(轻量)" curl -s -b "$J" -o "$W/lite.db.gz" -w "HTTP %{http_code} %{size_download} 字节\n" "$B/admin/db/backup-lite"
-login; NAME=$(api /api/admin/database-backups | grep -oE 'nodelux-[0-9]+-[0-9]+\.db\.gz' | head -1)
+reauth; NAME=$(api /api/admin/database-backups | grep -oE 'nodelux-[0-9]+-[0-9]+\.db\.gz' | head -1)
 rst() {
   local id s pc rid; id=$(api /admin/db/restore/from-backup "{\"source\":\"backup\",\"name\":\"$NAME\"}" | js "d['jobId']")
   s=$(poll "/admin/db/restore/from-backup/$id" '"(ready|failed)"'); echo "准备好了：$((($(ms) - t0) / 1000)) 秒 ${s:0:200}"
@@ -58,6 +58,7 @@ rst() {
   s=$(poll "/admin/db/restore/task/$rid" '"(done|failed)"'); echo "保存好当前库：$((($(ms) - t0) / 1000)) 秒 ${s:0:200}"
   sleep 3; wait_up 300 > /dev/null; curl -s "$B/api/db/restore-status?restoreId=$rid"; echo
 }
+want "两种导出都下载到了" "[[ $(stat -c %s "$W/export.db.gz") -gt 1000000 && $(stat -c %s "$W/lite.db.gz") -gt 10000 ]]"
 during "恢复（到重新能访问）" rst; echo "恢复后全部连上又用了 $(wait_agents 120) 秒"
 want "恢复后节点数对" "[[ $(sqlite3 "$D/nodelux.db" 'SELECT count(*) FROM servers') == $N ]]"
 

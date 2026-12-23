@@ -37,6 +37,7 @@ login() { # 第一次：登录码 → 设密码；之后用密码登录
   [[ -n $CSRF ]] || { echo "登录没成功"; return 1; }
 }
 api() { curl -s -m "${T:-120}" -b "$J" -c "$J" -H "Content-Type: application/json" -H "X-CSRF-Token: ${CSRF:-}" ${2:+-d "$2"} ${3:+-X "$3"} "$B$1"; }
+reauth() { api /api/admin/v1/auth/reauth "{\"secret\":\"$PASS\"}" > /dev/null; }   # 下载、恢复备份前要再验证一次身份
 js() { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)" 2>/dev/null; }
 
 fresh() { stop_panel; pkill -x load 2>/dev/null; rm -rf "${W:?}"; mkdir -p "$D"; }
