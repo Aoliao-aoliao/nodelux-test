@@ -48,6 +48,7 @@ import { BusinessTime } from "./business-time";
 import { summarizePremium } from "./purchase-premium";
 import { HIDDEN_PAUSE_MS, createStatsSocket } from "./stats-socket";
 import { normalizeGranularity } from "./network-archive";
+import { leaveIfShut } from "./http";
 import "./traffic-libs";
 import "./network-target-isp";
 const STATUS_TEXT = {
@@ -4502,10 +4503,19 @@ function createHomeSdk(
         e.updatePlugins(w.data);
       }
     },
-    load: (w) =>
-      e_request("/api/allnode_status?view=home", {
-        signal: w,
-      }),
+    load: async (w) => {
+      try {
+        return await e_request("/api/allnode_status?view=home", {
+          signal: w,
+        });
+      } catch (error) {
+        // 首页开着时站点改成了口令或私有：转过去，不要一直停在旧数据上
+        if (location.pathname === "/") {
+          leaveIfShut(error.code);
+        }
+        throw error;
+      }
+    },
   });
   const p = createResource({
     freshFor: 30,

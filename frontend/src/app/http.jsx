@@ -436,6 +436,12 @@ function redirectTo(target) {
   }
   return true;
 }
+// 首页的实时数据不走 apiFetch，被拒绝时用它转去输口令或登录
+function leaveIfShut(errorCode) {
+  return redirectTo(
+    accessRedirectFor(errorCode === "PRIVATE_MODE" ? 403 : 401, { errorCode }),
+  );
+}
 function setCsrfToken(token) {
   csrfToken = token || "";
 }
@@ -815,6 +821,7 @@ export {
   readFailureText,
   isReadFailure,
   onNavDenied,
+  leaveIfShut,
   apiFetch,
   setCsrfToken,
   wsUrl,

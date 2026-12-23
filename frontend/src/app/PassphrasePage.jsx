@@ -54,7 +54,9 @@ function PassphrasePage() {
         return;
       }
       if (s.success) {
-        location.assign(s.data?.returnTo || "/");
+        const to = s.data?.returnTo || "/";
+        // # 后面的（看的是哪个标签）服务器收不到，跳来这一页时由浏览器带着，回去时接上
+        location.assign(to.includes("#") ? to : to + location.hash);
         u = true;
         return;
       }
