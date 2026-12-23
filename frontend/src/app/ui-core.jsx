@@ -185,6 +185,7 @@ let tipState = null;
 let tipHold = null;
 let tipDisabled = false;
 let tipPinned = false;
+let tipKeys = false; // 上一个动作是不是按 Tab 或方向键
 const TIP_DELAY = 10;
 const tipContents = new WeakMap();
 const tipListeners = new Set();
@@ -358,6 +359,7 @@ function bindTooltips() {
     document.addEventListener(
       "pointerdown",
       (t) => {
+        tipKeys = false;
         if (tipState?.interactive && t.target?.closest?.(".ds-tooltip")) {
           return;
         }
@@ -441,6 +443,7 @@ function bindTooltips() {
       (t) => {
         tipPinned = false;
         tipDisabled = false;
+        tipKeys = /^(Tab|Arrow)/.test(t.key);
         if (t.key === "Escape") {
           tooltip.close();
         }
@@ -448,7 +451,8 @@ function bindTooltips() {
       true,
     );
     document.addEventListener("focusin", (t) => {
-      if (tipPinned) {
+      // 只有按键挪过来的才提示。面板自己打开时焦点也会落到按钮上，那时面板还在滑，提示会停在滑动前的位置
+      if (tipPinned || !tipKeys) {
         return;
       }
       const e = tooltipAnchor(t);
