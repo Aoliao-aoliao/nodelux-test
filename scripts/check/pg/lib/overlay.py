@@ -30,13 +30,14 @@ def patch(path, subs, name):
 
 st = os.path.join(repo, "internal", "panel", "store")
 patch(os.path.join(st, "driver.go"), [
-    ("""	return e.ExecContext(ctx, q2, args)
+    ("""	res, err := e.ExecContext(ctx, q2, args)
+	return res, NoteErr(err)
 }
 
 func (c *wrapConn) QueryContext""", """	t0 := time.Now()
 	res, err := e.ExecContext(ctx, q2, args)
 	traceSQL(c.pg, q, q2, args, err, time.Since(t0))
-	return res, err
+	return res, NoteErr(err)
 }
 
 func (c *wrapConn) QueryContext""", 1),
