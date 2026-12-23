@@ -70,6 +70,13 @@ if [[ $D == freebsd* ]]; then # 网卡聚合：地址挪到 lagg0 上，同一�
   G "for i in 1 2 3 4 5 6; do curl -s -o /dev/null $BG/nodelux/agent/nodelux-agent-linux-amd64; done" >/dev/null; sleep 12
   stat_of "$SID" > "$W/stat.json"; S root@127.0.0.1 sh -s < "$HERE/snap.sh" > "$W/snap.txt"; python3 "$HERE/compare.py" "$W/stat.json" "$W/snap.txt" net=vtnet0 > "$W/cmp.txt"; grep 流量 "$W/cmp.txt"
   check "网卡聚合：同一份流量只算一次" '[[ -s $W/cmp.txt ]] && ! grep -q "FAIL.*流量" "$W/cmp.txt"' "$(G 'ifconfig lagg0; cat /tmp/l.log')"
+  # 网络盘和重复挂载（nullfs）：不算进这台机器的硬盘；网络盘断线时读容量会卡住，探针不能跟着停报
+  R=$(G 'mkdir -p /nx/share /nx/nfs /nx/null; echo "/nx/share -maproot=root localhost" > /etc/exports; for s in rpcbind mountd nfsd; do service $s onestart >/dev/null 2>&1; done; sleep 2; mount -t nfs -o nfsv3 localhost:/nx/share /nx/nfs; mount_nullfs /usr /nx/null; mount | grep /nx/')
+  check "挂上网络盘和重复挂载" '[[ $R == *"/nx/nfs (nfs"* && $R == *"/nx/null (nullfs"* ]]' "$R"; sleep 45
+  stat_of "$SID" > "$W/stat.json"; S root@127.0.0.1 sh -s < "$HERE/snap.sh" > "$W/snap.txt"; python3 "$HERE/compare.py" "$W/stat.json" "$W/snap.txt" net=vtnet0 > "$W/cmp.txt"; grep -E "硬盘总量|硬盘已用|各卷" "$W/cmp.txt"
+  check "网络盘、重复挂载不算进硬盘" '[[ -s $W/cmp.txt ]] && ! grep -q "FAIL.*硬盘" "$W/cmp.txt"' "$R"
+  G 'service nfsd onestop' >/dev/null; sleep 75; check "网络盘断线后探针照常上报" 'reporting "$SID"' "$(procs) $(G 'procstat -kk -a 2>/dev/null | grep nodelux | head -5')"
+  G 'service nfsd onestart; sleep 2; umount -f /nx/nfs; umount /nx/null; rm -rf /nx /etc/exports' >/dev/null; wait_online "$SID" 60
 fi
 
 echo "== 2 nlxa（照安装完成时的提示输入）"

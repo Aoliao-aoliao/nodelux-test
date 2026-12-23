@@ -26,6 +26,7 @@ func TestSkipPart(t *testing.T) {
 		{"windows", "UDF", "E:", "ro", true},
 		{"freebsd", "zfs", "/", "rw", false},
 		{"freebsd", "devfs", "/dev", "rw", true},
+		{"freebsd", "nullfs", "/jails/www/usr/ports", "rw", true},
 		{"darwin", "devfs", "/dev", "rw", true},
 		{"darwin", "apfs", "/", "ro", false},
 		{"darwin", "apfs", "/System/Volumes/Data", "rw", false},

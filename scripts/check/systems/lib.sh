@@ -37,6 +37,7 @@ runscript(){ # sid 脚本：面板下发到节点上运行，打印这次运行�
   j=$(post -X POST "$B/api/admin/scheduled-tasks/$t/run-now" | J1 "(d.get('data') or {}).get('jobId','')")
   for i in $(seq 1 50); do r=$(get "$B/api/admin/scheduled-tasks/jobs/$j" | python3 -c "import json,sys; print(json.dumps(json.load(sys.stdin).get('data'),ensure_ascii=False))"); [[ $r == *'"status": "completed"'* || $r == *'"status": "failed"'* ]] && break; sleep 1; done; echo "$r"; }
 wait_ver(){ local i; for i in $(seq 1 "${3:-60}"); do [[ $(agent_ver "$1") == "$2" ]] && return 0; sleep 1; done; return 1; }
+reporting(){ local a b; a=$(stat_of "$1" | J1 "d.get('uptime',0)"); sleep 10; b=$(stat_of "$1" | J1 "d.get('uptime',0)"); [[ $(online "$1") == 1 && ${b%.*} -gt ${a%.*} ]]; }   # 在线，而且数据一直在更新
 wait_http(){ local i; for i in $(seq 1 "${2:-60}"); do curl -fs -m 3 "$1" >/dev/null 2>&1 && return 0; sleep 1; done; return 1; }
 
 # ---------- 虚拟机（QEMU + KVM，用户态网络；宿主机在虚拟机里是 10.0.2.2） ----------

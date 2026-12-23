@@ -48,6 +48,14 @@ P=$(pids); sudo kill -9 $P; check "被强制结束后自动拉起" 'newpid "$P" 
 sudo launchctl bootout system/com.nodelux.agent; sleep 1; sudo launchctl bootstrap system "$LD"; check "重启电脑（重新加载配置）：自己起来" 'newpid "" && wait_online "$SID" 30' "$(pids)"
 check "配置文件归 root、不是谁都能改（不然 launchd 开机时不加载）" '[[ $(stat -f "%Su:%Sg %Lp" "$LD") == "root:wheel 644" ]]' "$(stat -f "%Su:%Sg %Lp" "$LD")"
 R=$(inst); check "已有系统级探针时普通用户再装：拦下并写明" '[[ $R == *已经装了系统级探针* && ! -e ~/.nodelux ]]' "$R"
+sudo mkdir -p /private/tmp/nx-share /private/tmp/nx-nfs; echo '/private/tmp/nx-share -maproot=root localhost' | sudo tee /etc/exports >/dev/null; sudo nfsd enable >/dev/null 2>&1; sudo nfsd start >/dev/null 2>&1; sleep 4
+R=$(perl -e 'alarm shift; exec @ARGV' 30 sudo mount -t nfs -o resvport,vers=3 localhost:/private/tmp/nx-share /private/tmp/nx-nfs 2>&1; mount | grep nx-nfs)
+if [[ $R == *"(nfs"* ]]; then # 网络盘不算进硬盘；断线时读容量会卡住，探针不能跟着停报
+  sleep 45; echo "  （挂着网络盘）"; cmp_ "$SID"
+  sudo nfsd stop >/dev/null 2>&1; sudo pkill -x nfsd; sleep 75; check "网络盘断线后探针照常上报" 'reporting "$SID"' "$(pgrep -lx nfsd) $(sudo tail -3 /var/log/nodelux-agent.log)"
+  sudo nfsd start >/dev/null 2>&1; sleep 3; perl -e 'alarm shift; exec @ARGV' 30 sudo umount -f /private/tmp/nx-nfs
+else skip "挂不上网络盘（$(tr '\n' ' ' <<<"$R" | cut -c1-300)）"; fi
+sudo nfsd disable >/dev/null 2>&1; sudo rm -rf /etc/exports /private/tmp/nx-share; wait_online "$SID" 60
 
 echo "== 3 nlxa"
 R=$(sudo nlxa status --json); check "status --json" '[[ $(J1 "d[\"service\"][\"manager\"]+str(d[\"service\"][\"running\"])+str(d[\"configured\"])+d[\"mode\"]" <<<"$R") == launchdTrueTrueactive ]]' "$R"

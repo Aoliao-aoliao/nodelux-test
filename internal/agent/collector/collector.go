@@ -416,9 +416,9 @@ func countNetstat(out, proto string) (total, established, listen int) {
 	return
 }
 
-// 虚拟文件系统、光盘和只读镜像不算硬盘（它们一直显示 100%）。
+// 虚拟文件系统、光盘和只读镜像不算硬盘（它们一直显示 100%）；nullfs 是 FreeBSD 上把已有目录再挂一次（jail 常用），算进来就重复了。
 var skipFS = map[string]bool{"tmpfs": true, "devtmpfs": true, "overlay": true, "squashfs": true, "iso9660": true, "nsfs": true, "autofs": true,
-	"devfs": true, "fdescfs": true, "procfs": true, "linprocfs": true, "linsysfs": true, "cdfs": true, "cd9660": true, "udf": true, "erofs": true}
+	"devfs": true, "fdescfs": true, "procfs": true, "linprocfs": true, "linsysfs": true, "cdfs": true, "cd9660": true, "udf": true, "erofs": true, "nullfs": true, "unionfs": true}
 
 // skipPart 不算硬盘的挂载点。macOS 上除系统盘外的只读卷是安装镜像之类的，也不算。
 func skipPart(goos string, p disk.PartitionStat) bool {
@@ -454,7 +454,7 @@ func (c *Collector) disks(now time.Time) (*protocol.DiskSummary, *protocol.Fulle
 		return c.disk, c.fullest
 	}
 	c.diskAt = now
-	parts, err := disk.Partitions(false)
+	parts, err := partitions()
 	if err != nil {
 		return c.disk, c.fullest
 	}
