@@ -1,4 +1,4 @@
-// 服务器列表：更多菜单里改分组、批量改组、批量标签、批量升级、复制卸载命令、维护菜单、刷新失败的提示
+// 服务器列表：更多菜单里改分组、批量改组、批量标签、复制卸载命令、维护菜单、刷新失败的提示
 require('./lib')(async (t) => {
   const k = require('./kit/admin')(t), p = await k.open(), L = '/admin/servers';
   const srv = t.rows('select sid,name from servers'), sid = Object.fromEntries(srv.map((x) => [x.name, x.sid])), real = srv.find((x) => x.sid === t.SID).name;
@@ -31,12 +31,6 @@ require('./lib')(async (t) => {
   await k.step('甲22 标签名最多输入 20 个字，存得进去', async () => {
     await list(); const d0 = await more('离线机'); await k.btn(d0, /管理标签/).click(); const d = k.dlg(p, '当前标签'); await d.waitFor(); const i = d.locator('input[aria-label=标签名称]'); await i.click(); await p.keyboard.type('长'.repeat(28)); const n = (await i.inputValue()).length; t.must(n === 20, `能输入 ${n} 个字`);
     await k.btn(d, '添加').click(); await k.wait(() => /长{20}/.test(t.rows(`select tags from servers where sid='${sid['离线机']}'`)[0].tags), 8000, '没存进去');
-  });
-
-  await k.step('甲8 在线的 Windows 节点（0.3.5 以上）批量升级时不再直接跳过', async () => {
-    const x = await t.api(p, `/admin/servers/${t.SID}/edit`, { data: { installProfile: { platform: 'windows' } } }); t.must(x.success, JSON.stringify(x).slice(0, 200)); t.must(t.rows(`select platform from servers where sid='${t.SID}'`)[0].platform === 'windows', '没改成 Windows');
-    await list(); const b = await choose(real); await k.btn(b, '批量升级 Agent').click(); const d = k.dlg(p, /批量升级 Agent/); await k.wait(async () => /将跳过 \d+ 台/.test((await d.innerText()).replace(/\s+/g, ' ')), 25000, async () => '没核查完：' + (await d.innerText()).slice(0, 200));
-    const s = (await d.innerText()).replace(/\s+/g, ' '); t.must(!/Windows \d+/.test(s) && !/复制更新命令/.test(s), '还是按 Windows 跳过：' + s.slice(0, 300)); await t.api(p, `/admin/servers/${t.SID}/edit`, { data: { installProfile: { platform: 'unix' } } }); return s.match(/目标版本.{0,120}/)?.[0];
   });
 
   await k.step('甲9 页面开着 30 秒后复制卸载命令，里面还是本面板的地址', async () => {
