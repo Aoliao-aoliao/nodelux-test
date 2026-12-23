@@ -288,7 +288,9 @@ func (s *Server) pageAdmin(w http.ResponseWriter, r *http.Request) {
 		data = s.serversPageData(r)
 	case "plugins":
 		if rest := r.PathValue("rest"); rest != "" {
-			data = s.pluginPageData(rest)
+			if data = s.pluginPageData(rest); data != nil {
+				page = "plugin-page" // 插件自己的页面。写成 plugins 的话，刷新或直接打开网址时会当成插件列表来显示，报错打不开
+			}
 		}
 	case "change-password":
 		a, _ := s.adminAuth()

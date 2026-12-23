@@ -345,78 +345,33 @@ function addMonthsSec(t, n) {
   }
   return 0;
 }
-function nextDueSec(dueSec, n) {
-  const r = toPositiveSec(dueSec);
-  if (!r) {
+// 第 k 次续费的日子：从现在的到期日直接挪 k 个周期。31 日到期的遇到 2 月停在 28 日，3 月还回到 31 日（renewDay 是原来的到期日），和自动续期一样
+function dueSecAt(expireTime, step, renewDay, k) {
+  if (step.type === "days") {
+    return expireTime + k * step.value * DAY_SEC;
+  }
+  const at = expireTime * 1000;
+  const { year, month0, day } = B.parts(at);
+  const dueDay = day < B.daysInMonth(year, month0) ? day : Math.max(day, renewDay);
+  return (B.monthBoundary(year, month0 + k * step.value, dueDay) + at - B.dayStart(at)) / 1000;
+}
+// 从现在到 horizonEndSec 要续几次；过期没续的算欠一次
+function renewalsInRange({ expireTime, cycle, periodDays, renewDay, nowSec, horizonEndSec }) {
+  const step = cycleStep(cycle, periodDays);
+  if (!expireTime || step.type === "one_time" || !(step.value > 0)) {
     return 0;
   }
-  if (n.type === "days") {
-    return r + Math.max(1, n.value) * DAY_SEC;
+  const due = (k) => dueSecAt(expireTime, step, renewDay, k);
+  let k = 0;
+  while (due(k) <= nowSec && k < 500) {
+    k += 1;
   }
-  const a = Math.max(1, n.value);
-  const i = addMonthsSec(r, a);
-  if (i > r) {
-    return i;
+  let count = k > 0 ? 1 : 0;
+  while (due(k) < horizonEndSec && k < 500) {
+    k += 1;
+    count += 1;
   }
-  return r + a * 30 * DAY_SEC;
-}
-function dueDatesInRange(t) {
-  const n = toPositiveSec(t.nowSec);
-  const r = toPositiveSec(t.horizonEndSec);
-  if (!n || !r || !(r > n)) {
-    return [];
-  }
-  const a = cycleStep(t.cycle, t.periodDays);
-  if (a.type === "one_time" || (a.type === "days" && a.value <= 0)) {
-    return [];
-  }
-  const i = {
-    type: a.type,
-    value: a.value,
-  };
-  const d = toPositiveSec(t.expireTime);
-  if (!d) {
-    return [];
-  }
-  if (!Number.isFinite(t.amount) || t.amount <= 0) {
-    return [];
-  }
-  const o = [];
-  let dueSec = d;
-  let c = 0;
-  if (dueSec <= n) {
-    for (
-      o.push({
-        dueSec,
-        amount: t.amount,
-        currency: t.currency,
-        amountCny: t.amountCny,
-      });
-      dueSec <= n && c < 500;
-    ) {
-      const m = nextDueSec(dueSec, i);
-      if (!(m > dueSec)) {
-        return o;
-      }
-      dueSec = m;
-      c += 1;
-    }
-  }
-  while (dueSec > n && dueSec < r && c < 500) {
-    o.push({
-      dueSec,
-      amount: t.amount,
-      currency: t.currency,
-      amountCny: t.amountCny,
-    });
-    const m = nextDueSec(dueSec, i);
-    if (!(m > dueSec)) {
-      break;
-    }
-    dueSec = m;
-    c += 1;
-  }
-  return o;
+  return count;
 }
 function computeNodes(t) {
   const groupsMap = new Map();
@@ -535,6 +490,7 @@ function computeNodes(t) {
             manualRateCNY,
             startTime: S,
             autoRenew: !!m?.autoRenew,
+            renewDay: Number(m?.renewDay) || 0,
             fx: U,
             fxSource,
             priceCNY: A,
@@ -581,17 +537,17 @@ function forecastForRange(t, nowSec, horizonEndSec) {
   if (!t_billing || !t.forecastEligible || t_billing.cycle === "one_time") {
     return 0;
   }
-  const i = Number(t.costs.recurringCNY);
-  return dueDatesInRange({
-    expireTime: t.expireTime,
-    cycle: t_billing.cycle,
-    periodDays: t_billing.periodDays,
-    amount: i,
-    currency: t_billing.currency,
-    amountCny: i,
-    nowSec,
-    horizonEndSec,
-  }).reduce((acc, item) => acc + (Number.isFinite(Number(item.amountCny)) ? Number(item.amountCny) : 0), 0);
+  return (
+    (Number(t.costs.recurringCNY) || 0) *
+    renewalsInRange({
+      expireTime: t.expireTime,
+      cycle: t_billing.cycle,
+      periodDays: t_billing.periodDays,
+      renewDay: t_billing.renewDay,
+      nowSec,
+      horizonEndSec,
+    })
+  );
 }
 function renewalCost(t, n) {
   const t_billing = t.billing;

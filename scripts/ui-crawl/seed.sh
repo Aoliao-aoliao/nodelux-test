@@ -4,12 +4,14 @@ set -u; BIN=$1; B=http://127.0.0.1:18140; D=/tmp/nlx-ui; J=$D/jar; mkdir -p $D/d
 cp $BIN/nodelux-agent-linux-amd64 $D/data/agents/
 NODELUX_DEBUG_FIELDS=1 $BIN/nodelux-panel serve --listen :18140 --data $D/data > $D/panel.log 2>&1 &
 python3 -c "
-import http.server
+import http.server, socketserver
 class H(http.server.BaseHTTPRequestHandler):
     def do_POST(s): s.rfile.read(int(s.headers.get('Content-Length',0))); s.send_response(200); s.end_headers()
     def do_GET(s): s.send_response(200); s.end_headers(); s.wfile.write(b'ok')
     def log_message(s,*a): pass
-http.server.ThreadingHTTPServer(('127.0.0.1',18141),H).serve_forever()" &
+class S(http.server.ThreadingHTTPServer):
+    def server_bind(s): socketserver.TCPServer.server_bind(s); s.server_name, s.server_port = s.server_address  # 不反查主机名：mac 会因此弹出「允许查找本地网络上的设备」
+S(('127.0.0.1',18141),H).serve_forever()" &
 for i in $(seq 1 30); do curl -s $B/health | grep -q ok && break; sleep 1; done
 CODE=$($BIN/nodelux-panel login --data $D/data | grep -oE "[A-Z0-9]{4}-[A-Z0-9]{4}")
 curl -s -o /dev/null -c $J -b $J -H "Content-Type: application/json" -d "{\"code\":\"$CODE\"}" $B/login/first-code

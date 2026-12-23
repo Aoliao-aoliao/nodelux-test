@@ -5029,34 +5029,48 @@ let sortSaver = null;
 let canSaveAccountSort = false;
 let savedSortJson = "";
 let pendingSort = null;
+let pendingQuiet = false; // 打开页面时自动补存的：没存成不打扰，下次打开再补
 let sortSaveTimer = null;
+let sortSaving = 0; // 发出去了、还没有结果的
 function flushSortSave(keepalive) {
   if (sortSaveTimer) {
     clearTimeout(sortSaveTimer);
   }
   sortSaveTimer = null;
   const n = pendingSort;
+  const quiet = pendingQuiet;
   pendingSort = null;
   if (!n || !sortSaver || !canSaveAccountSort) {
     return;
   }
   const a = JSON.stringify(n);
-  if (a === savedSortJson) {
+  // 和账号里的一样就不用存；前一个还在路上时要照发，不然账号里最后留下的是前一个
+  if (a === savedSortJson && !sortSaving) {
     return;
   }
   const s = sortSaver;
+  sortSaving += 1;
   s.saveAccount(n, {
     keepalive,
-  }).then(
-    () => {
-      savedSortJson = a;
-    },
-    () => s.onAccountSaveError(),
-  );
+  })
+    .then(
+      () => {
+        savedSortJson = a;
+      },
+      () => {
+        if (!quiet) {
+          s.onAccountSaveError(!!savedSortJson);
+        }
+      },
+    )
+    .finally(() => {
+      sortSaving -= 1;
+    });
 }
-function queueSortSave(e) {
+function queueSortSave(e, quiet = false) {
   if (canSaveAccountSort) {
     pendingSort = e;
+    pendingQuiet = quiet;
     if (sortSaveTimer) {
       clearTimeout(sortSaveTimer);
     }
@@ -5069,8 +5083,8 @@ function initSortState(e, n) {
     SORT_PREF,
     e.preferences?.site?.[SORT_PREF],
   );
-  const s = e.admin ? (e.preferences?.account ?? null) : null;
-  canSaveAccountSort = !!s;
+  const s = e.admin ? (e.preferences?.account ?? null) : null; // 管理员这里是空的：账号里的没读出来，不代表没存过
+  canSaveAccountSort = !!e.admin;
   const account = s?.[SORT_PREF] ?? null;
   const l = Preferences.resolve(
     SORT_PREF,
@@ -5093,11 +5107,17 @@ function initSortState(e, n) {
     },
     admin: e.admin,
   };
-  if (e.admin) {
+  // 账号里存过的才抄一份到本机。正在用的是默认排序时不抄，不然下次打开会当成自己选过的存进账号，以后改站点默认排序就不管用了
+  if (l.source === "account") {
     saveDeviceSort(l.value);
   }
-  if (l.source === "device") {
-    queueSortSave(l.value);
+  // 本机选过别的、账号里还没有：补存到账号
+  if (
+    s &&
+    l.source === "device" &&
+    JSON.stringify(l.value) !== JSON.stringify(sortState.visitorDefault)
+  ) {
+    queueSortSave(l.value, true);
   }
   if (canSaveAccountSort && typeof window !== "undefined") {
     window.addEventListener("pagehide", () => flushSortSave(true));
@@ -7087,6 +7107,7 @@ function AssetOverview() {
   const { home, viewer } = useBootstrap();
   const home_assetPreview = home.assetPreview;
   const [s, r] = useState(home_assetPreview.valueDisplayMode);
+  const [saving, setSaving] = useState(false);
   const data = useStore(homeSdk().assetPreview).data;
   const o = useMemo(() => overviewFrom(data), [data]);
   const u = o?.stats ?? null;
@@ -7175,6 +7196,7 @@ function AssetOverview() {
     const valueDisplayMode = s === "remaining" ? "created" : "remaining";
     r(valueDisplayMode);
     if (viewer.admin) {
+      setSaving(true);
       fetchJSON("/admin/personalization", {
         method: "POST",
         body: JSON.stringify({
@@ -7184,7 +7206,22 @@ function AssetOverview() {
             },
           },
         }),
-      }).catch(() => {});
+      })
+        .then((o) => {
+          if (o?.code !== 1) {
+            throw Object.assign(new Error(o?.msg || o?.message || ""), {
+              kind: "failed",
+            });
+          }
+        })
+        .catch((error) => {
+          r(s); // 没存上就退回原来的显示
+          const m = describeRequestError(error, "保存资产显示方式");
+          if (m.message) {
+            toast(m.message, m.kind === "unknown" ? "warning" : "error");
+          }
+        })
+        .finally(() => setSaving(false));
     }
   };
   const hidden = s === "created";
@@ -7258,6 +7295,8 @@ function AssetOverview() {
         type="button"
         className="ov-foot-chip"
         title={`切换显示${hidden ? "剩余价值" : "已创造价值"}（计费节点 ${u ? u.billingNodes : 0} 台）`}
+        disabled={saving}
+        aria-busy={saving || undefined}
         onClick={N}
       >
         {hidden ? "已创造" : "剩余"}
@@ -8866,11 +8905,14 @@ const SORT_SAVER = {
       });
     }
   },
-  onAccountSaveError() {
+  // hasOld：账号里有以前存的排序，刷新后会按那个显示
+  onAccountSaveError(hasOld) {
     if (!sortSaveWarned) {
       sortSaveWarned = true;
       toast(
-        "排序未保存到账号，换设备时不会带上；本设备仍按新排序显示",
+        hasOld
+          ? "排序未保存到账号，刷新后会变回原来的排序，请稍后再选一次"
+          : "排序未保存到账号，换设备时不会带上；本设备仍按新排序显示",
         "warning",
       );
     }

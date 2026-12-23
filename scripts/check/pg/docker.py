@@ -41,6 +41,41 @@ def image():
     o = sh(f"docker build -q -t nodelux/nodelux:{VER} {c}", 600); check("镜像打好", "sha256" in o, o[-500:])
 
 
+def lockout(q):
+    """IPv6 直连的访客一直输错密码：来源都记成网关地址，会连累谁、锁多久、从域名进来的站长还能不能登录。"""
+    print("== IPv6 直连的访客一直输错密码时，别人还能不能登录", flush=True)
+    sh("apt-get install -y -qq nginx >/dev/null 2>&1", 300)
+    open("/etc/nginx/conf.d/nlx.conf", "w").write("server {\n  listen 203.0.113.1:8088;\n  location / {\n    proxy_pass http://127.0.0.1:5601;\n    proxy_set_header Host $http_host;\n    proxy_set_header X-Real-IP $remote_addr;\n"
+                                                  "    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n    proxy_set_header X-Forwarded-Proto $scheme;\n  }\n}\n")
+    note("反向代理：", sh("nginx -t; systemctl restart nginx; ip netns exec v6c ip addr add 203.0.113.3/24 dev d1; ip netns exec v6c ip addr add 203.0.113.4/24 dev d1; ip netns exec v6c ip -6 addr add 2001:db8:9::3/64 dev d1 nodad"))
+    V6, V4, DOM = "http://[2001:db8:9::1]:5601", "http://203.0.113.1:5601", "http://203.0.113.1:8088"
+
+    def go(base, pw=PW, src="", fwd="", ns=True):
+        cmd = [*(["ip", "netns", "exec", "v6c"] if ns else []), "curl", "-s", "-m", "8", *(["--interface", src] if src else []), *(["-H", "X-Forwarded-For: " + fwd] if fwd else []),
+               "-H", "Content-Type: application/json", "-d", json.dumps({"originalPassword": pw}), base + "/login"]
+        o = sh(cmd)
+        try:
+            r = json.loads(o); return "能登录" if r.get("success") else str(r.get("errorCode") or r)
+        except ValueError:
+            return "不是正常的回答：" + o[:200]
+    LOCK = "TOO_MANY_ATTEMPTS"
+    sh("docker restart nodelux"); wait(lambda: "ok" in sh("curl -s http://127.0.0.1:5601/health"), 60, 1)  # 次数记在内存里，从零开始
+    check("平时从域名、IPv4、IPv6 都能登录", (go(DOM), go(V4), go(V6)) == ("能登录",) * 3, (go(DOM), go(V4), go(V6)))
+    t0 = time.time(); r = [go(V6, "nope") for _ in range(12)]; note("IPv6 连着输错 12 次：", r)
+    check("第 11 次起被锁住", r[:10] == ["INVALID_PASSWORD"] * 10 and r[10:] == [LOCK] * 2, r)
+    note("这时用对的密码：", {"另一个 IPv6 直连的人": go(V6, src="2001:db8:9::3"), "在服务器本机打开（SSH 隧道）": go("http://127.0.0.1:5601", ns=False)})
+    check("从域名进来的站长照常登录（用过的 IP、没用过的 IP）", (go(DOM), go(DOM, src="203.0.113.3")) == ("能登录",) * 2, (go(DOM), go(DOM, src="203.0.113.3")))
+    check("IPv4 直连的照常登录", go(V4) == "能登录"); check("已经登录的不受影响", q.raw("GET", "/api/admin/v1/servers/overview")[0] == 200)
+    # 再加上伪造来源：全站合计 100 次
+    r = [go(V6, "nope", fwd=f"9.8.{i // 250}.{i % 250 + 1}") for i in range(105)]; check("每次换一个假来源：100 次后被拦住", r[0] == "INVALID_PASSWORD" and r[-1] == LOCK, r[-8:]); t1 = time.time()
+    who = {"域名 + 最近登录过的 IP": go(DOM), "域名 + 从没登录过的 IP": go(DOM, src="203.0.113.4"), "IPv4 直连": go(V4)}; note("这时用对的密码：", who)
+    check("假来源刷满 100 次后，站长从登录过的 IP 走域名还能进", who["域名 + 最近登录过的 IP"] == "能登录", who); check("IPv4 直连的不受影响", who["IPv4 直连"] == "能登录", who)
+    a = wait(lambda: go(V6) == "能登录" and time.time() - t0, 700, 10); note("停手以后，IPv6 直连的过了", a and f"{a:.0f}", "秒能登录（从第一次输错算起）")
+    check("锁 10 分钟自动解开", a and 580 <= a <= 660, a)
+    b = wait(lambda: go(DOM, src="203.0.113.4") == "能登录" and time.time() - t1, 700, 10); note("没登录过的 IP 走域名，停手后过了", b and f"{b:.0f}", "秒能登录"); check("合计次数也是 10 分钟内解开", b and b <= 660, b)
+    sh("rm -f /etc/nginx/conf.d/nlx.conf; systemctl stop nginx")
+
+
 sh("systemctl start docker")
 if "iperf" in WHICH:
     print("== 不同系统自带的 iperf3 版本", flush=True)
@@ -81,15 +116,24 @@ if "install" in WHICH:
         a = q.get("/api/admin/audit/logs?eventType=login_failure"); m = [(x.get("event_data") or {}).get("ip") for x in ((a.get("data") or a).get("logs") or (a.get("data") or a).get("items") or []) if isinstance(x, dict)] or re.findall(r'"ip": "([^"]*)"', json.dumps(a)); return m[0] if m and m[0] else ""
     r = bad("http://203.0.113.1:5601"); check("IPv4 访客直连端口：记录的是真实 IP", last() == "203.0.113.2", (last(), r[:100]))
     r = bad("http://203.0.113.1:5601", "X-Forwarded-For: 9.9.9.9"); check("IPv4 访客伪造来源 IP 没用", last() == "203.0.113.2", last())
-    r = bad("http://[2001:db8:9::1]:5601"); note("IPv6 访客直连端口，记录的 IP：", last()); check("IPv6 访客直连端口：记录的是真实 IP", last() == "2001:db8:9::2", (last(), r[:100]))
-    r = bad("http://[2001:db8:9::1]:5601", "X-Forwarded-For: 9.9.9.9"); check("IPv6 访客伪造来源 IP 没用（登录限速、IP 记录靠它）", last() != "9.9.9.9", last())
+    r = bad("http://[2001:db8:9::1]:5601"); note("IPv6 访客直连端口（Docker 默认网络只有 IPv4，来源会变成网关），记录的 IP：", last())
+    # 来源是网关时，转发头能随便写：换着假地址猜密码，全站合计最多 100 次
+    codes = [json.loads(bad("http://[2001:db8:9::1]:5601", f"X-Forwarded-For: 9.9.{i // 250}.{i % 250 + 1}") or "{}").get("errorCode") for i in range(115)]
+    check("IPv6 访客每次换一个假来源猜密码：100 次以后被拦住", codes[5] == "INVALID_PASSWORD" and set(codes[-10:]) == {"TOO_MANY_ATTEMPTS"}, codes[-12:])
+    lockout(q)
+    # database.json 写错：容器里日志写的要是服务器上的位置，照着提示做就能好
+    f = I + "/data/database.json"; open(f, "w").write('{\n  "type": "postgresql"\n  "postgresql": {"host": "127.0.0.1"}\n}\n'); sh(f"chown 10001:10001 {f}; docker restart nodelux"); time.sleep(8); lg = q.tail(); note("database.json 写错时 docker logs：", lg[-600:])
+    check("database.json 写错：面板不启动，日志说清楚文件在哪、第几行、怎么改", "ok" not in sh("curl -s -m 3 http://127.0.0.1:5601/health") and all(x in lg for x in ("/opt/nodelux/data/database.json", "第 3 行", "nlx restart")), lg)
+    os.rename(f, f + ".bak"); o = sh("nlx restart", 200); check("照提示改名、再 nlx restart：能用，原来的数据都在", wait(lambda: "ok" in sh("curl -s http://127.0.0.1:5601/health"), 60, 1) and (q.token() or q.login()) and sid in json.dumps(q.get("/api/admin/v1/servers/overview")), o[-300:] + q.tail())
     # 从已发布的旧版本升级（旧数据是直装版攒的，拷过来属于 root）
     old = "0.1.1"; sh(f"mkdir -p {W}/old; curl -fsSL https://github.com/Aoliao-aoliao/nodelux/releases/download/v{old}/nodelux-{old}-linux-amd64.tar.gz | tar xz -C {W}/old", 300); ox = (glob.glob(W + "/old/**/nodelux-panel", recursive=True) + [""])[0]
     if check("下载已发布的旧版本", ox):
         c = W + "/oimg"; sh(f"mkdir -p {c}; cp -r {os.path.dirname(ox)}/. {c}/; cp {SRC}/Dockerfile.release {c}/Dockerfile; cp {SRC}/deploy/entrypoint.sh {c}/; mkdir -p {c}/data; touch {c}/data/.keep"); o = sh(f"docker build -q -t nodelux/nodelux:{old} {c}", 600)
+        note("旧版镜像放到更新源：", sh(f"mkdir -p {W}/rel/{old}; docker save nodelux/nodelux:{old} | gzip -1 > {W}/rel/{old}/nodelux-image-{old}-linux-amd64.tar.gz; cd {W}/rel/{old} && sha256sum nodelux-image-{old}-linux-amd64.tar.gz > nodelux-image-{old}-linux-amd64.tar.gz.sha256; ls -l", 600)[-200:])
         sh("nlx uninstall --purge-data --yes", 200); sh(f"docker load < {W}/rel/{VER}/nodelux-image-{VER}-linux-amd64.tar.gz", 300); o = inst(f"--port=5599 --install-dir={I} --image-tag={old}"); check("装已发布的旧版本", "安装完成" in o, o[-600:]); p = DP(5599); p.first(); sid = p.add("旧版的节点"); note("旧版数据目录：", sh(f"ls -ln {I}/data | head -8"))
-        o = sh("nlx update", 600); check("装的时候写了版本号的，nlx update 不会自己换版本", f"设置已生效，版本 {old}" in o, o[-400:])
-        o = sh("nlx update --image-tag=stable", 600); p.token(); check("nlx update 从旧版升级：数据、登录都在", f"已升级到 {VER}" in o and sid in json.dumps(p.get("/api/admin/v1/servers/overview")), o[-600:]); check("升级前自动备份了数据库", sh(f"ls {I}/data/backups/protection/"), sh(f"ls -R {I}/data/backups")); check("升级后数据目录都归容器用户", not sh(f"find {I}/data ! -uid 10001 | head -3"), sh(f"find {I}/data ! -uid 10001 | head -3"))
+        tag = lambda: sh("docker inspect -f '{{.Config.Image}}' nodelux").split(":")[-1]
+        o = inst(f"--update --auto --install-dir={I}"); check("装的时候写了版本号的，每天的自动更新不动它", tag() == old, (tag(), o[-300:]))
+        o = sh("nlx update", 600); p.token(); check("nlx update 从旧版升级：数据、登录都在", f"已升级到 {VER}" in o and sid in json.dumps(p.get("/api/admin/v1/servers/overview")), o[-600:]); check("升级前自动备份了数据库", sh(f"ls {I}/data/backups/protection/"), sh(f"ls -R {I}/data/backups")); check("升级后数据目录都归容器用户", not sh(f"find {I}/data ! -uid 10001 | head -3"), sh(f"find {I}/data ! -uid 10001 | head -3"))
         a = sh(["docker", "exec", "nodelux", "sh", "-c", "ls /data/agents | wc -l"]); note("数据目录里的探针安装包：", a, "个"); check("日志没有报错", not p.errors(), p.errors()[:3])
     sh("nlx uninstall --purge-data --yes; ip netns del v6c", 200)
 

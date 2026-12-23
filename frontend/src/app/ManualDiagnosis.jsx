@@ -640,7 +640,7 @@ function TargetPicker({
         aria-expanded={g}
         aria-controls={`${id}-choices`}
         disabled={disabled}
-        onMouseDown={keepFocus}
+        onMouseDown={takeFocus}
         onClick={() => f((c) => !c)}
       >
         <Icon name={g ? "collapse" : "expand"} />
@@ -693,6 +693,11 @@ function TargetPicker({
 }
 // Safari 里点按钮，焦点不会到按钮上，输入框先失去焦点，菜单没等点到就关了；让焦点留在输入框
 const keepFocus = (c) => c.preventDefault();
+// 列表靠失去焦点来收起，所以点箭头时让箭头拿到焦点；谁都没有焦点的话，点别处、按 ESC 都收不起来
+const takeFocus = (c) => {
+  c.preventDefault();
+  c.currentTarget.focus();
+};
 const IperfChart = lazy(() => import("./IperfChart"));
 function MetricRow({ values }) {
   return (

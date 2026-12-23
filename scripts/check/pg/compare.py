@@ -271,9 +271,14 @@ def flat(v, p="", out=None):
     return out
 
 
+LAST = set()  # 只差末位的
+
+
 def same(x, y):
     if x == y:
         return True
+    if isinstance(x, float) and isinstance(y, float) and abs(x - y) < 0.0011 and round(x, 3) == x and round(y, 3) == y:
+        LAST.add((x, y)); return True  # 平均值正好卡在四舍五入的界线上：两边相加的先后不同，第三位小数会差 1
     if isinstance(x, (int, float)) and isinstance(y, (int, float)) and not isinstance(x, bool) and not isinstance(y, bool):
         return abs(x - y) <= 1e-6 * max(1, abs(x), abs(y))
     return False
@@ -307,7 +312,7 @@ def canon(v, p=""):
     if isinstance(v, dict):
         return {k: canon(x, p + "." + k) for k, x in v.items() if not IGN.search(p + "." + k)}
     if isinstance(v, list):
-        new = lambda x: isinstance(x, dict) and any(isinstance(x.get(k), (int, float)) and T0 <= x[k] / (1000 if x[k] > 1e11 else 1) for k in ("created_at", "createdAt", "startedAt", "event_created_at"))
+        new = lambda x: isinstance(x, dict) and any(isinstance(x.get(k), (int, float)) and T0 <= x[k] / (1000 if x[k] > 1e11 else 1) for k in ("created_at", "createdAt", "startedAt", "event_created_at", "at"))
         xs = [canon(x, p) for x in v if not new(x)]
         return sorted(xs, key=lambda x: json.dumps(x, sort_keys=True, ensure_ascii=False, default=str)) if any(isinstance(x, (dict, list)) for x in xs) else xs
     return float("%.7g" % v) if isinstance(v, float) else v
@@ -360,6 +365,7 @@ for x in KNOWN:
 n4 = [f"{c} {x}" for x, c in codes.items() if c >= 400]
 T = [{b.get("dbType") for b in ((x.get("/api/admin/database-backups").get("data") or {}).get("backups") or [])} for x in (a, p)]
 check("备份列表里各写各的数据库类型", T == [{"sqlite"}, {"postgresql"}], T)
+note(f"只差第三位小数的 {len(LAST)} 处：", sorted(LAST)[:5])
 note(f"内容一样、只是先后不同的 {len(ORDER)} 个：", json.dumps({re.sub(r"[a-z0-9]{10,}", "…", k): str(v)[:120] for k, v in ORDER.items()}, ensure_ascii=False)[:3500])
 check(f"{len(dict.fromkeys(G)) + len(P)} 个请求两边返回一样", not bad, f"{len(bad)} 个不同")
 for k, d in bad.items():
@@ -435,7 +441,7 @@ def settings_diff(x, y):
 GROW = {"sessions", "audit_logs", "settings", "nq_kv", "nq_5m", "nq_h", "nq_d", "nq_m", "metrics_h", "metrics_m", "traffic_hourly", "notify_events", "notify_deliveries", "sched_runs", "inbound_incidents", "inbound_endpoints", "agent_tasks"}
 
 
-KEEP = {"metrics_m": (3, 1000), "nq_m": (3, 1), "nq_5m": (8, 1), "nq_h": (32, 1), "nq_d": (90, 1), "nq_http": (91, 1)}  # 保留天数、时间单位
+KEEP = {"metrics_m": (3, 1000), "metrics_h": (91, 1000), "nq_m": (3, 1), "nq_5m": (8, 1), "nq_h": (32, 1), "nq_d": (90, 1), "nq_http": (91, 1)}  # 保留天数、时间单位
 
 
 def kept(name, x, y):

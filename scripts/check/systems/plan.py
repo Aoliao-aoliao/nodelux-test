@@ -4,7 +4,7 @@ import json, sys
 VMS = [["debian11", "debian12", "debian13"], ["ubuntu20", "ubuntu22", "ubuntu24"], ["ubuntu26", "centos7", "arch"],
        ["rocky8", "rocky9", "rocky10"], ["alma8", "alma9", "alma10"], ["fedora", "leap15", "leap16"], ["amzn2023"]]  # 面板和探针都装
 AVMS = [["alpine", "openwrt24", "openwrt25"], ["freebsd14", "freebsd15", "openwrtmips"]]  # 只装探针
-JOBS = ["mac", "arm", "armsuite", "emu", "data"]
+JOBS = ["mac", "arm", "armsuite", "emu", "data", "shell"]
 want = sys.argv[1].split() if len(sys.argv) > 1 else []
 names, anames = [v for g in VMS for v in g], [v for g in AVMS for v in g]
 bad = [w for w in want if w not in JOBS + names + anames + ["vm", "avm"]]

@@ -1,9 +1,14 @@
 package server
 
 import (
+	"cmp"
+	"errors"
+	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -119,6 +124,271 @@ func TestDBDownAnswers(t *testing.T) {
 	}
 }
 
+// 演示站：数据库刚好读不到时，不知道是不是演示访客，不能当成站长放行。
+func TestDemoGateDBDown(t *testing.T) {
+	t.Setenv("NODELUX_DEMO", "1")
+	s := fullServer(t)
+	now := time.Now()
+	if err := s.store.CreateSession(store.Session{ID: "raw", CSRF: "x", CreatedAt: now.Unix(), ExpiresAt: now.Add(time.Hour).Unix(), Demo: true}, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	passed := 0
+	gate := s.demoGate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { passed++; ok(w, nil) }))
+	call := func(method, path string) int {
+		r := httptest.NewRequest(method, path, nil)
+		r.AddCookie(&http.Cookie{Name: sessionCookie, Value: "raw"})
+		w := httptest.NewRecorder()
+		gate.ServeHTTP(w, r)
+		return w.Code
+	}
+	if c := call("POST", "/api/admin/v1/servers"); c != 403 || passed != 0 {
+		t.Fatalf("演示访客不能改东西：%d，放行 %d 次", c, passed)
+	}
+	s.store.DB.Close()
+	for _, m := range []string{"POST", "GET"} {
+		if c := call(m, "/api/admin/v1/servers"); c != 503 || passed != 0 {
+			t.Errorf("数据库读不到时 %s：%d，放行 %d 次", m, c, passed)
+		}
+	}
+	if c := call("GET", "/_nlx/app.js"); c != 200 {
+		t.Errorf("网页自身的文件不受影响：%d", c)
+	}
+}
+
+// 写不进数据库时（硬盘满了、正在切换数据库），撤销、删除要说没成功，不能让人以为分享链接、通行密钥已经没用了。
+func TestWriteFailNotSuccess(t *testing.T) {
+	s := fullServer(t)
+	saveNode(t, s, &store.Server{SID: "a", Status: 1})
+	now := time.Now()
+	for _, id := range []string{"raw", "other"} {
+		if err := s.store.CreateSession(store.Session{ID: id, CSRF: "x", CreatedAt: now.Unix(), ExpiresAt: now.Add(time.Hour).Unix()}, "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := s.Handler()
+	call := func(method, path, body string) map[string]any {
+		return do(func(w http.ResponseWriter, r *http.Request) {
+			r.Header.Set("Origin", "http://"+r.Host)
+			r.Header.Set("X-CSRF-Token", "x")
+			r.AddCookie(&http.Cookie{Name: sessionCookie, Value: "raw"})
+			h.ServeHTTP(w, r)
+		}, method, path, body)
+	}
+	share, msg := s.createShare("a", 3600, "")
+	rule := newRule("x", "metric", "", map[string]any{}, map[string]any{}, map[string]any{}, map[string]any{}, defActions(), true)
+	if err := errors.Join(
+		s.savePasskeys(passkeyStore{UserID: "u", Creds: []passkeyCred{{ID: "pk1", Name: "x"}, {ID: "pk2", Name: "y"}}}),
+		s.inboundSave(&inboundEP{ID: "in1", Name: "x", Kind: "webhook", Source: "json", Enabled: true}),
+		s.saveRule(rule),
+		s.store.SetSetting("billing.history", []histItem{{SID: "x"}, {SID: "y"}}),
+	); err != nil || msg != "" {
+		t.Fatal(err, msg)
+	}
+	s.saveMTRSchedules("a", []*mtrSchedule{{ID: "s1", TargetHost: "1.1.1.1", AddressFamily: "auto", IntervalType: "daily", MtrCount: 10, Enabled: true}})
+	group, err1 := s.store.AddGroup("g")
+	merchant, err2 := s.store.AddMerchant(store.Merchant{Name: "m"})
+	target := &nq.Target{Name: "t", Host: "1.1.1.1", Port: 80, TestType: "tcping", Mode: "all"}
+	if err := errors.Join(err1, err2, s.nq.SaveTarget(target, nil)); err != nil {
+		t.Fatal(err)
+	}
+	s.setRollout("a", &rollout{Target: "https://x", Status: "failed"})
+	shop := fmt.Sprintf("/admin/merchants/%d", merchant)
+	other := ""
+	list, _ := mm(call("GET", "/api/admin/v1/security/sessions", "")["data"])["sessions"].([]any)
+	for _, x := range list {
+		if mm(x)["current"] != true {
+			other = fmt.Sprint(mm(x)["sessionId"])
+		}
+	}
+	defer store.PauseWrites(false)
+	for _, c := range [][3]string{
+		{"POST", "/api/admin/v1/stats-share-tokens/" + share.ID + "/actions/revoke", ""},
+		{"POST", "/api/admin/v1/security/sessions/" + other + "/revoke", ""},
+		{"DELETE", "/api/admin/v1/node-enrollments/x", ""},
+		{"PATCH", "/api/admin/v1/auth/passkeys/pk1", `{"name":"z"}`},
+		{"DELETE", "/api/admin/v1/auth/passkeys/pk1", ""},
+		{"DELETE", "/api/admin/v1/servers/a/ssh-credentials", ""},
+		{"DELETE", "/api/admin/v1/notification/inbound/endpoints/in1", ""},
+		{"DELETE", "/api/admin/v1/notification/alert-rules/" + fmt.Sprint(rule["id"]), ""},
+		{"DELETE", "/api/admin/billing-report/history/x", ""},
+		{"POST", "/api/admin/billing-report/history/clear-deleted", ""},
+		{"POST", "/api/admin/v1/servers/a/mtr/schedules", `{"targetHost":"8.8.8.8","addressFamily":"auto","intervalType":"daily","mtrCount":10}`},
+		{"PUT", "/api/admin/v1/servers/a/mtr/schedules/s1", `{"enabled":false}`},
+		{"PUT", "/api/admin/v1/servers/a/mtr/default-target", `{"targetHost":"1.1.1.1"}`},
+		{"POST", "/api/admin/v1/mtr/schedules/batch", `{"action":"enable","sids":["a"]}`},
+		{"DELETE", "/api/admin/v1/servers/a/mtr/schedules/s1", ""},
+		{"POST", "/api/admin/streaming-unlock/plans", `{"ids":["a"],"plan":{"groups":["ai"],"enabled":true,"cronExpr":"0 3 * * *"}}`},
+		{"PATCH", "/api/admin/streaming-unlock/enabled", `{"ids":["a"],"enabled":false}`},
+		{"PATCH", "/api/admin/streaming-unlock/blacklist", `{"changes":[{"sid":"a","excluded":true}]}`},
+		{"POST", "/admin/groups/" + group.ID + "/edit", `{"name":"g2"}`},
+		{"POST", "/admin/groups/" + group.ID + "/del", ""},
+		{"POST", shop + "/edit", `{"name":"m2"}`},
+		{"POST", shop + "/del", ""},
+		{"PUT", "/api/admin/packages/dev-mode", `{"enabled":false}`},
+		{"POST", "/api/admin/monitor/targets/batch-delete", `{"ids":["` + target.ID + `"]}`},
+		{"POST", "/api/admin/servers/a/report-server-rollout/cancel", ""},
+		{"POST", "/admin/servers/a/agent-exec/disable", ""},
+		{"POST", "/admin/servers/a/agent-exec/cancel", ""},
+	} {
+		store.PauseWrites(true)
+		r := call(c[0], c[1], c[2])
+		store.PauseWrites(false)
+		if r["_status"] != 500 || r["success"] == true {
+			t.Errorf("没写进去却说成功 %s %s：%v", c[0], c[1], r)
+		}
+		if r := call(c[0], c[1], c[2]); r["_status"] != 200 || r["success"] != true {
+			t.Errorf("能写时应该成功 %s %s：%v", c[0], c[1], r)
+		}
+	}
+}
+
+// 数据库读不到时，远程 MCP 客户端、节点、登录页看到的要是「暂时连不上」，不能是令牌失效、密钥无效、登录码不对：
+// 客户端看到令牌失效会丢掉授权，得有人去浏览器里重新点一遍。
+func TestDBDownCredentials(t *testing.T) {
+	s := fullServer(t)
+	saveNode(t, s, &store.Server{SID: "a", Status: 1})
+	h := s.Handler()
+	now := time.Now().UnixMilli()
+	const tok, oa = mcpTokenPrefix + "t", oauthAccessPre + "t"
+	if err := errors.Join(
+		s.saveAdminAuth(&AdminAuth{PasswordHash: hashPassword("pass-123")}),
+		s.store.SetSetting(settingMCP, mcpSettings{Enabled: true}),
+		s.store.SetSetting(settingMCPTokens, []mcpToken{{ID: "t1", Name: "x", Hash: mcpHash(tok), CreatedAt: now}}),
+		s.oauthSave(oauthData{Grants: []oauthGrant{{ID: "g1", ClientID: "c1", ClientName: "x", AccessHash: mcpHash(oa), AccessExp: now + 3600000, RefreshHash: mcpHash("r0"), CreatedAt: now}}}),
+	); err != nil {
+		t.Fatal(err)
+	}
+	call := func(path, bearer, typ, body string) map[string]any {
+		return do(func(w http.ResponseWriter, r *http.Request) {
+			r.Header.Set("Origin", "http://"+r.Host)
+			r.Header.Set("Content-Type", typ)
+			if bearer != "" {
+				r.Header.Set("Authorization", "Bearer "+bearer)
+			}
+			if path == "" {
+				s.agentWS(w, r)
+				return
+			}
+			h.ServeHTTP(w, r)
+		}, "POST", cmp.Or(path, "/ws"), body)
+	}
+	const js, form, ping = "application/json", "application/x-www-form-urlencoded", `{"jsonrpc":"2.0","id":1,"method":"ping"}`
+	for _, b := range []string{tok, oa} {
+		if r := call("/mcp", b, js, ping); r["_status"] != 200 {
+			t.Fatalf("令牌本来能用：%v", r)
+		}
+	}
+	s.accessConf()
+	s.store.DB.Close()
+	if m := s.loginView()["mode"]; m != "form" {
+		t.Errorf("设过密码，登录页却是 %v", m)
+	}
+	w := httptest.NewRecorder()
+	if h.ServeHTTP(w, httptest.NewRequest("GET", "/my-login", nil)); w.Code != 503 {
+		t.Errorf("自己设的登录入口：%d", w.Code)
+	}
+	for _, c := range []struct{ name, path, bearer, typ, body string }{
+		{"MCP 令牌", "/mcp", tok, js, ping},
+		{"MCP 浏览器授权", "/mcp", oa, js, ping},
+		{"MCP 换新令牌", "/oauth/token", "", form, "grant_type=refresh_token&client_id=c1&refresh_token=r0"},
+		{"节点连接", "", "key-a", js, ""},
+		{"密码登录", "/login", "", js, `{"originalPassword":"pass-123"}`},
+		{"登录码", "/login/first-code", "", js, `{"code":"AAAA-BBBB"}`},
+	} {
+		if r := call(c.path, c.bearer, c.typ, c.body); r["_status"] != 503 || r["error"] == "invalid_grant" {
+			t.Errorf("%s：%v", c.name, r)
+		}
+	}
+}
+
+// 一键收回：读不到登录列表时，那一项要说没成功。
+func TestRevokeAllReadFail(t *testing.T) {
+	s := fullServer(t)
+	m := http.NewServeMux()
+	s.accessRoutes(m, func(p string, h http.HandlerFunc) { m.HandleFunc(p, h) })
+	run := func() any {
+		list, _ := mm(do(m.ServeHTTP, "POST", "/api/admin/v1/security/revoke-all", `{"Items":["sessions"]}`)["data"])["items"].([]any)
+		if len(list) != 1 {
+			t.Fatalf("应有一项结果：%v", list)
+		}
+		return mm(list[0])["ok"]
+	}
+	if run() != true {
+		t.Fatal("平时应该成功")
+	}
+	if _, err := s.store.DB.Exec(`ALTER TABLE sessions RENAME TO sessions_x`); err != nil {
+		t.Fatal(err)
+	}
+	if run() != false {
+		t.Error("读不到登录列表，却说已收回")
+	}
+}
+
+// 硬盘满了存不进去时直接说是硬盘满了，腾出空间后马上恢复正常。PostgreSQL 的用真的小硬盘测。
+func TestDiskFullText(t *testing.T) {
+	s := fullServer(t)
+	if s.store.IsPG() {
+		t.Skip("只针对 SQLite")
+	}
+	saveNode(t, s, &store.Server{SID: "a", Status: 1})
+	m := mux4(s)
+	host := `{"targetHost":"` + strings.Repeat("a", 200) + `.example"}`
+	save := func() map[string]any {
+		return do(m.ServeHTTP, "PUT", "/api/admin/v1/servers/a/mtr/default-target", host)
+	}
+	limit := func(n int) {
+		if _, err := s.store.DB.Exec(fmt.Sprintf(`PRAGMA max_page_count=%d`, n)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var pages int
+	if err := s.store.DB.QueryRow(`PRAGMA page_count`).Scan(&pages); err != nil {
+		t.Fatal(err)
+	}
+	const why = "面板所在的硬盘满了"
+	// 写文件的地方不够，只说这一次，不当成数据库也存不进去
+	if got := saveText("保存失败", &fs.PathError{Op: "write", Path: "x", Err: syscall.ENOSPC}); !strings.Contains(got, why) || saveText("保存失败") != "保存失败" {
+		t.Errorf("写文件：%q，之后 %q", got, saveText("保存失败"))
+	}
+	limit(pages)
+	for n, i := 3000, 0; n > 0; n /= 2 { // 把剩下的零碎空间也占满
+		for ; s.store.SetSetting(fmt.Sprintf("zz%06d", i), strings.Repeat("a", n)) == nil; i++ {
+		}
+	}
+	if r := save(); r["_status"] != 500 || !strings.Contains(fmt.Sprint(r["message"]), why) {
+		t.Errorf("硬盘满了：%v", r)
+	}
+	msg := ""
+	for i := 0; i < 100 && msg == ""; i++ { // 不走 fail 的回复；表里原有的空位要先占满
+		_, msg = s.createShare("a", 3600, strings.Repeat("备", 100))
+	}
+	if !strings.Contains(msg, why) {
+		t.Errorf("建分享链接：%q", msg)
+	}
+	limit(1 << 20)
+	if r := save(); r["_status"] != 200 {
+		t.Errorf("腾出空间以后：%v", r)
+	}
+}
+
+// 大文件先写到临时目录，那里满了要说硬盘满了，不能说成文件太大。
+func TestUploadFail(t *testing.T) {
+	for _, c := range []struct {
+		err    error
+		status int
+		want   string
+	}{
+		{&fs.PathError{Op: "write", Path: "x", Err: syscall.ENOSPC}, 500, "面板所在的硬盘满了"},
+		{&http.MaxBytesError{Limit: 1}, 400, "文件不能超过"},
+	} {
+		w := httptest.NewRecorder()
+		uploadFail(w, c.err, "FILE_TOO_LARGE", "文件不能超过 100 MB")
+		if w.Code != c.status || !strings.Contains(w.Body.String(), c.want) {
+			t.Errorf("%v：%d %s", c.err, w.Code, w.Body)
+		}
+	}
+}
+
 // 同一秒里建的监控分组，改名以后先后不能变（PostgreSQL 里改过的行会挪到后面）。
 func TestRegionOrder(t *testing.T) {
 	s := fullServer(t)
@@ -176,5 +446,74 @@ func TestReadFailNotCached(t *testing.T) {
 	rename("settings2", "settings")
 	if s.guestVisible("nodeDetail") {
 		t.Error("能读到以后，「访客查看节点详情」应还是关着的")
+	}
+}
+
+// 数据库刚重启过，手里的连接是断的：流量要能接着查出来，不能变成 0。
+func TestTrafficAfterConnLoss(t *testing.T) {
+	s := fullServer(t)
+	lose := loseConn(t, s)
+	hour := time.Now().Truncate(time.Hour)
+	if _, err := s.store.DB.Exec(`INSERT INTO traffic_hourly(sid,ts,rx,tx) VALUES('a',?,?,0)`, hour.UnixMilli(), int64(5)<<30); err != nil {
+		t.Fatal(err)
+	}
+	lose()
+	if got := s.metrics.Usage("a", hour).In; got != 5<<30 {
+		t.Errorf("连接断开后流量读成了 %d", got)
+	}
+}
+
+// 流量读不出来时不能当成 0：首页先用上次的；流量告警不能退回没提醒过，恢复后又提醒一遍。
+func TestTrafficUnreadable(t *testing.T) {
+	s := fullServer(t)
+	turn, wait := hookSwitch(t, s)
+	turn(true)
+	v := &store.Server{SID: "a", Name: "hk", Status: 1, TrafficReset: 1, TrafficLimit: 100 << 30}
+	saveNode(t, s, v)
+	now, list := time.Now(), []*store.Server{v}
+	hour := now.Truncate(time.Hour).UnixMilli()
+	if trafficStart(v, now).UnixMilli() > hour {
+		t.Skip("正好跨月")
+	}
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := s.store.DB.Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO traffic_hourly(sid,ts,rx,tx) VALUES('a',?,?,0)`, hour, int64(85)<<30)
+	mustDo(t, s.saveRule(newRule("流量", "traffic-threshold", "", map[string]any{"mode": "all"}, map[string]any{"metric": "traffic.ratio"},
+		map[string]any{"thresholds": []any{80.0}, "forecast": false}, map[string]any{}, defActions(), true)))
+	run := func() { s.evalTraffic(s.rulesCached(), list, now) }
+	run()
+	wait(1)
+	if got := s.trafficAll(list, now)["a"].In; got != 85<<30 {
+		t.Fatalf("流量不对：%d", got)
+	}
+	exec(`ALTER TABLE traffic_hourly RENAME TO traffic_x`)
+	run()
+	if got := s.trafficAll(list, now.Add(10*time.Second))["a"].In; got != 85<<30 {
+		t.Errorf("读不出来时首页流量变成了 %d", got)
+	}
+	exec(`ALTER TABLE traffic_x RENAME TO traffic_hourly`)
+	run()
+	if n := count(t, s, `SELECT COUNT(*) FROM notify_events`); n != 1 {
+		t.Errorf("同一档流量告警提醒了 %d 次", n)
+	}
+}
+
+// 账号偏好没读出来时要说没读到（null），不能给一个空的：浏览器会以为没存过，把本机的旧排序存上来，盖掉账号里的。
+func TestAccountPrefsUnread(t *testing.T) {
+	s := fullServer(t)
+	s.persDefaultsRaw = []byte(`{"homeSortOptions":[{"type":"cpu"}]}`) // 认识哪些排序方式，平时从网页文件里读
+	if err := s.store.SetSetting(settingAccountPrefs, map[string]accountPref{"home.sort": {Value: map[string]any{"type": "cpu", "direction": "desc"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if acc, _ := s.bootstrapPrefs(true)["account"].(map[string]any); acc["home.sort"] == nil {
+		t.Fatal("账号里存的排序没带上")
+	}
+	_ = s.store.DB.Close()
+	if acc := s.bootstrapPrefs(true)["account"]; acc != nil {
+		t.Fatalf("没读出来时应该是 null，实际是 %v", acc)
 	}
 }

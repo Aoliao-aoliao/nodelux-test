@@ -118,6 +118,17 @@ func validRedirect(u string) bool {
 	return false
 }
 
+// sameLoopback 回到本机的地址只看主机和路径，不看端口：桌面客户端每次开的端口可能不一样（RFC 8252 第 7.3 节）
+func sameLoopback(reg, got string) bool {
+	a, err1 := url.Parse(reg)
+	b, err2 := url.Parse(got)
+	if err1 != nil || err2 != nil || a.Scheme != "http" || b.Scheme != "http" || !validRedirect(reg) || !validRedirect(got) || b.User != nil {
+		return false
+	}
+	path := func(u *url.URL) string { return "/" + strings.TrimPrefix(u.EscapedPath(), "/") }
+	return a.Hostname() == b.Hostname() && path(a) == path(b) && a.RawQuery == b.RawQuery
+}
+
 func oauthErr(w http.ResponseWriter, status int, code, desc string) {
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, status, map[string]any{"error": code, "error_description": desc})
@@ -212,13 +223,15 @@ func (s *Server) oauthRoutes(m *http.ServeMux, a func(string, http.HandlerFunc))
 	}
 	m.HandleFunc("GET /.well-known/oauth-protected-resource", prm)
 	m.HandleFunc("GET /.well-known/oauth-protected-resource/mcp", prm)
+	m.HandleFunc("GET /.well-known/oauth-protected-resource/mcp/{$}", prm)
 	m.HandleFunc("GET /.well-known/oauth-authorization-server", func(w http.ResponseWriter, r *http.Request) {
 		o := origin(r)
 		meta(w, map[string]any{"issuer": o, "authorization_endpoint": o + "/oauth/authorize", "token_endpoint": o + "/oauth/token",
 			"registration_endpoint": o + "/oauth/register", "revocation_endpoint": o + "/oauth/revoke",
 			"response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"},
 			"code_challenge_methods_supported": []string{"S256"}, "token_endpoint_auth_methods_supported": []string{"none"},
-			"revocation_endpoint_auth_methods_supported": []string{"none"}, "scopes_supported": []string{"mcp"}})
+			"revocation_endpoint_auth_methods_supported": []string{"none"}, "scopes_supported": []string{"mcp"},
+			"authorization_response_iss_parameter_supported": true}) // 跳回客户端时会带 iss（RFC 9207），要先声明
 	})
 	for _, p := range []string{"/oauth/register", "/oauth/token", "/oauth/revoke"} {
 		m.HandleFunc("OPTIONS "+p, func(w http.ResponseWriter, r *http.Request) { corsOpen(w); w.WriteHeader(204) })
@@ -299,7 +312,7 @@ func (s *Server) oauthRoutes(m *http.ServeMux, a func(string, http.HandlerFunc))
 		err := s.oauthSave(d)
 		oauthMu.Unlock()
 		if err != nil {
-			oauthErr(w, 500, "server_error", "保存失败")
+			oauthErr(w, 500, "server_error", saveText("保存失败"))
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
@@ -317,13 +330,14 @@ func (s *Server) oauthRoutes(m *http.ServeMux, a func(string, http.HandlerFunc))
 		var q authzReq
 		c, okC := s.oauthLoad().client(get("client_id"))
 		if !okC {
-			return q, "客户端不存在或已失效，请在客户端里重新连接"
+			return q, "面板里没有这个客户端的登记了（恢复过备份，或太久没用被清掉）。请在客户端里清掉旧的授权再连：" +
+				"Claude Code 先运行 claude mcp logout nodelux（换成你起的名字）再 login，Codex 重新运行 codex mcp login nodelux，别的客户端把这个 MCP 删掉再加一次。"
 		}
 		q.client = c
 		q.redirect = get("redirect_uri")
 		match := false
 		for _, u := range c.RedirectURIs {
-			if u == q.redirect {
+			if u == q.redirect || sameLoopback(u, q.redirect) {
 				match = true
 			}
 		}
@@ -377,7 +391,7 @@ label{display:block;font-size:14px;margin:16px 0 8px}input[type=password]{width:
 		}
 		page(w, status, `<h1>授权访问 `+html.EscapeString(s.site().Name)+`</h1>
 <p><span class="n">`+html.EscapeString(q.client.Name)+`</span> 请求通过远程 MCP 访问这个面板。</p>
-<p>授权后它可以（具体范围以「安全与访问 → 远程操作 → 工具权限」为准）：</p><ul><li>查看服务器状态、资源占用、流量、告警记录与分组</li><li>执行命令、读写服务器文件</li><li>修改节点、分组、告警、定时任务、账单与插件（删除节点默认关闭）</li></ul><p><b>授权凭据具备管理员能力，请只连接可信设备。</b>需要密码时 AI 会给你一个「安全输入」链接，密码不会经过 AI。</p>
+<p>授权后它可以（具体范围以「安全与访问 → 远程操作 → 默认工具权限」为准）：</p><ul><li>查看服务器状态、资源占用、流量、告警记录与分组</li><li>执行命令、读写服务器文件</li><li>修改节点、分组、告警、定时任务、账单与插件（删除节点默认关闭）</li></ul><p><b>授权凭据具备管理员能力，请只连接可信设备。</b>需要密码时 AI 会给你一个「安全输入」链接，密码不会经过 AI。</p>
 <p>授权结果会发回：<span class="h">`+html.EscapeString(ru.Scheme+"://"+ru.Host)+`</span></p>
 <p>可随时在后台「安全与访问 → 远程操作 → 已授权客户端」撤销。</p>
 <form method="post" action="/oauth/authorize">`+hidden+`<input type="hidden" name="csrf" value="`+sess.CSRF+`">
@@ -474,9 +488,16 @@ label{display:block;font-size:14px;margin:16px 0 8px}input[type=password]{width:
 			oauthErr(w, 400, "invalid_request", "请求格式错误")
 			return
 		}
+		refuse := func(code, desc string) {
+			if s.store.ReadFailed(settingMCP, settingMCPOAuth) { // 数据库暂时读不到：说成授权失效的话，客户端会把它丢掉
+				oauthErr(w, 503, "temporarily_unavailable", dbDownText)
+				return
+			}
+			oauthErr(w, 400, code, desc)
+		}
 		c := s.mcpSettings()
-		if !c.Enabled {
-			oauthErr(w, 400, "invalid_grant", "远程 MCP 未启用")
+		if !c.Enabled { // 只是停用，授权还在：说成授权失效的话客户端会把它丢掉，重新开启后还得再点一次允许
+			oauthErr(w, 503, "temporarily_unavailable", "远程 MCP 未启用")
 			return
 		}
 		f := r.PostForm.Get
@@ -514,7 +535,7 @@ label{display:block;font-size:14px;margin:16px 0 8px}input[type=password]{width:
 				}
 			}
 			if s.oauthSave(d) != nil {
-				oauthErr(w, 500, "server_error", "保存失败")
+				oauthErr(w, 500, "server_error", saveText("保存失败"))
 				return
 			}
 			if old != "" {
@@ -546,7 +567,7 @@ label{display:block;font-size:14px;margin:16px 0 8px}input[type=password]{width:
 			}
 			cl, okL := s.oauthLoad().client(clientID)
 			if !okL {
-				oauthErr(w, 400, "invalid_client", "客户端不存在")
+				refuse("invalid_client", "客户端不存在")
 				return
 			}
 			issue(oauthGrant{ID: randHex(10), ClientID: cl.ID, ClientName: cl.Name, CreatedAt: now.UnixMilli()})
@@ -586,7 +607,11 @@ label{display:block;font-size:14px;margin:16px 0 8px}input[type=password]{width:
 					}
 				}
 			}
-			oauthErr(w, 400, "invalid_grant", "刷新令牌无效或已失效，请重新授权")
+			if _, okL := d.client(clientID); !okL { // 注册记录也没了：客户端看到这个才会重新注册，不会一直拿旧编号来
+				refuse("invalid_client", "客户端不存在，请重新注册")
+				return
+			}
+			refuse("invalid_grant", "刷新令牌无效或已失效，请重新授权")
 		default:
 			oauthErr(w, 400, "unsupported_grant_type", "只支持 authorization_code 和 refresh_token")
 		}
@@ -613,7 +638,7 @@ label{display:block;font-size:14px;margin:16px 0 8px}input[type=password]{width:
 		}
 		oauthMu.Unlock()
 		if err != nil {
-			oauthErr(w, 503, "server_error", "保存失败，请重试")
+			oauthErr(w, 503, "server_error", saveText("保存失败，请重试"))
 			return
 		}
 		for _, g := range gone { // 和后台撤销一样，正在执行的命令一起取消

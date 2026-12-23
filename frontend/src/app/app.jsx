@@ -1017,7 +1017,9 @@ function InstallPrompt() {
             <p>
               {"点击 Safari 底部的 "}
               <Icon name="share" className="ds-install-share" />
-              {" 分享，选择「添加到主屏幕」，之后从桌面图标全屏打开"}
+              {" 分享（没看到就先点 "}
+              <Icon name="more" className="ds-install-share" />
+              {"），选择「添加到主屏幕」，之后从桌面图标全屏打开"}
             </p>
           ) : (
             <p>之后从桌面图标全屏打开，无需输入网址</p>

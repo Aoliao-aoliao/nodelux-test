@@ -2477,6 +2477,7 @@ function BackupDrawer({
   webdavRuntime,
   backupJobs,
   protection,
+  protectionError,
   keepCount,
   backupTask,
   backupTaskError,
@@ -2674,9 +2675,19 @@ function BackupDrawer({
       action: "清理备份",
     });
     if (W.ok) {
-      n_2(`已删除 ${W.value.deleted.length} 份备份，释放 ${formatSize(W.value.freedBytes)}`, "success");
-      if (W.value.failed.length) {
-        n_2(`${W.value.failed.length} 份备份删除失败`, "warning");
+      const deleted = W.value.deleted.length;
+      const failed = W.value.failed.length;
+      if (deleted) {
+        n_2(`已删除 ${deleted} 份备份，释放 ${formatSize(W.value.freedBytes)}`, "success");
+      }
+      if (failed) {
+        n_2(
+          deleted ? `${failed} 份备份删除失败` : `清理失败：${failed} 份备份都没有删掉`,
+          deleted ? "warning" : "error",
+        );
+      }
+      if (!deleted && !failed) {
+        n_2("没有需要删除的备份", "info");
       }
       await onRefreshBackups();
     }
@@ -2876,7 +2887,9 @@ function BackupDrawer({
             {" 份，仅存于本机"}
           </p>
           {fe ? <Banner tone="warning">{fe}</Banner> : null}
-          {he.length === 0 ? (
+          {protectionError ? (
+            <UnreadRow text={protectionError} onRetry={onRefreshBackups} />
+          ) : he.length === 0 ? (
             <EmptyState kind="empty" title="暂无保护副本" size="compact" />
           ) : (
             <div className="st-category-list">
@@ -3277,7 +3290,27 @@ function CleanupProgress({ state }) {
     </div>
   );
 }
-function MaintenanceDrawer({ open, capabilities, status, history, onAskConfirm, onRefresh, onClose }) {
+// 没读到时照实说，不写成「暂无」
+function UnreadRow({ text, onRetry }) {
+  return (
+    <div className="flex items-center justify-between gap-2 text-xs text-theme-secondary" role="alert">
+      <span>{text}</span>
+      <Button size="sm" onClick={() => void onRetry()}>
+        重试
+      </Button>
+    </div>
+  );
+}
+function MaintenanceDrawer({
+  open,
+  capabilities,
+  status,
+  history,
+  historyError,
+  onAskConfirm,
+  onRefresh,
+  onClose,
+}) {
   const [c, m] = useState({
     status: "idle",
     text: "",
@@ -3430,7 +3463,7 @@ function MaintenanceDrawer({ open, capabilities, status, history, onAskConfirm, 
         ? undefined
         : {
             title: "按保留策略清理",
-            message: "将删除超出保留时长的数据并压缩数据库，删除后无法恢复。",
+            message: `将删除超出保留时长的数据并压缩数据库，删除后无法恢复。${A ? "压缩时面板会停住、页面打不开，数据库每 1 GB 大约半分钟到两分钟；探针不受影响。" : ""}`,
             confirmLabel: "立即清理",
             tone: "danger",
           },
@@ -3438,7 +3471,7 @@ function MaintenanceDrawer({ open, capabilities, status, history, onAskConfirm, 
   const te = () =>
     P("optimize", "压缩数据库", () => optimizeDatabase(), b, {
       title: "压缩数据库",
-      message: "不删除数据，仅回收已删除数据占用的磁盘空间。数据量大时期间响应可能变慢，并需临时空闲磁盘。",
+      message: "不删除数据，仅回收已删除数据占用的磁盘空间。期间面板会停住、页面打不开，数据库每 1 GB 大约半分钟到两分钟；探针不受影响。需要和数据库差不多大的空闲磁盘。",
       confirmLabel: "开始压缩",
       tone: "primary",
     });
@@ -3563,11 +3596,13 @@ function MaintenanceDrawer({ open, capabilities, status, history, onAskConfirm, 
         </section>
         <Collapsible
           title="最近维护记录"
-          summaryRight={`${history.length} 条`}
-          defaultOpen={history.length > 0}
+          summaryRight={historyError ? "读取失败" : `${history.length} 条`}
+          defaultOpen={history.length > 0 || !!historyError}
           resetKey={resetKey}
         >
-          {history.length === 0 ? (
+          {historyError ? (
+            <UnreadRow text={historyError} onRetry={onRefresh} />
+          ) : history.length === 0 ? (
             <div className="text-xs text-theme-secondary">暂无维护记录</div>
           ) : (
             <div className="flex flex-col gap-1.5">
@@ -5769,6 +5804,21 @@ function friendlyError(t) {
   }
   return `${n}，当前数据库未改动。`;
 }
+// 恢复前上传、下载、检查备份时出错：面板说了原因就照说，没连上、登录过期分别说明
+function restoreFailText(error) {
+  if (error?.status === 413) {
+    return error.message;
+  }
+  return (
+    d_1(error, "准备恢复", {
+      method: "POST",
+      overrides: {
+        unknown: "没收到面板的回应，请检查网络后重试",
+        auth: "登录已失效，请重新登录后再恢复",
+      },
+    }).message || "准备恢复失败"
+  );
+}
 function normalize(t) {
   if (t && t.site) {
     return t;
@@ -6373,7 +6423,7 @@ function SettingsPage({ route }) {
         });
       } catch (error) {
         if (Ce.current === B) {
-          se(friendlyError(error.message || String(error)));
+          se(friendlyError(restoreFailText(error)));
         }
       }
     },
@@ -6486,7 +6536,7 @@ function SettingsPage({ route }) {
         if (error?.name === "AbortError" || Ce.current !== N) {
           return;
         }
-        se(friendlyError(error.message || String(error)));
+        se(friendlyError(restoreFailText(error)));
       }
     },
     [capabilities, st, se],
@@ -6520,7 +6570,7 @@ function SettingsPage({ route }) {
     } catch (error) {
       const me = Number(error?.status);
       if (me && ![502, 503, 504, 524].includes(me)) {
-        se(friendlyError(`恢复请求被拒绝（HTTP ${me}）`));
+        se(friendlyError(d_1(error, "恢复", { method: "POST" }).message || "恢复请求被拒绝"));
         return;
       }
     }
@@ -6688,15 +6738,16 @@ function SettingsPage({ route }) {
       : tn.hasUpdate === false
         ? `${CHANNEL_LABELS[At]} · 已是最新`
         : CHANNEL_LABELS[At];
-  const loading = !a_data;
+  const failed = !a_data && !!a.loadError; // 没读到就写「—」，不一直显示正在加载
+  const loading = !a_data && !failed;
   const strip = [
     {
       key: "version",
       label: "运行版本",
-      dot: loading ? "neutral" : Wa,
+      dot: loading || (failed && !en) ? "neutral" : Wa,
       loading: loading && !en,
-      value: en || CHANNEL_LABELS[At],
-      meta,
+      value: en || (failed ? "—" : CHANNEL_LABELS[At]),
+      meta: en || !failed ? meta : "",
       actionLabel: Wn ? "切换 →" : undefined,
       onClick: Wn
         ? () => {
@@ -6728,7 +6779,7 @@ function SettingsPage({ route }) {
       label: "Agent 长连接",
       dot: a_data?.agentLinkStatus.connected > 0 ? "success" : "neutral",
       loading,
-      value: `已连接 ${a_data?.agentLinkStatus.connected ?? 0} 台`,
+      value: failed ? "—" : `已连接 ${a_data?.agentLinkStatus.connected ?? 0} 台`,
       meta: "WebSocket 实时通道",
     },
   ];
@@ -6844,6 +6895,7 @@ function SettingsPage({ route }) {
             webdavRuntime={webdavRuntime}
             backupJobs={backupJobs}
             protection={ie.data ?? null}
+            protectionError={ie.error && !ie.data ? readErrorMessage(ie.error, "保护副本") : ""}
             keepCount={keepCount}
             backupTask={backupTask}
             backupTaskError={backupTaskError}
@@ -6878,6 +6930,7 @@ function SettingsPage({ route }) {
             capabilities={capabilities}
             status={X.data ?? null}
             history={F.data ?? []}
+            historyError={F.error && !F.data ? readErrorMessage(F.error, "维护记录") : ""}
             onAskConfirm={confirm}
             onRefresh={le}
             onClose={() => {

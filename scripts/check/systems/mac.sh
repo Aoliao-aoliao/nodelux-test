@@ -81,7 +81,7 @@ tgt '{"name":"web","test_type":"http","mode":"all","auto_assign":"all","node_ids
 task(){ local r i; for i in $(seq 1 "${2:-60}"); do r=$(get "$B/api/admin/v1/servers/$SID/manual-diagnosis/tasks/$1"); [[ $r =~ \"status\":\"(done|failed|canceled|expired)\" ]] && break; sleep 1; done; echo "$r"; }
 diag(){ task "$(post -d "$2" "$B/api/admin/v1/servers/$SID/$1/diagnose" | J1 "d['data']['taskId']")"; }
 R=$(diag tcping '{"host":"1.1.1.1","port":443,"count":3,"timeout":3}'); check "手动 TCPing" '[[ $(J1 "d[\"data\"][\"result\"][\"successful\"]" <<<"$R") == 3 ]]' "$R"
-R=$(diag mtr '{"host":"1.1.1.1","count":3}'); echo "$R" | J1 "'    路由：'+' → '.join(str(h.get('host'))+'('+str(h.get('avgMs'))+')' for h in d['data']['result']['hops'])"
+for i in 1 2 3; do R=$(diag mtr '{"host":"1.1.1.1","count":3}'); [[ $R != *'"reached":true'* ]] || break; echo "    第 $i 次没到终点（对方偶尔不回应）"; sleep 20; done; echo "$R" | J1 "'    路由：'+' → '.join(str(h.get('host'))+'('+str(h.get('avgMs'))+')' for h in d['data']['result']['hops'])"
 check "路由检测：到达目标，中间有跳点，延迟合理" '[[ $(J1 "d[\"data\"][\"result\"][\"reached\"], len(d[\"data\"][\"result\"][\"hops\"])>2, sum(1 for h in d[\"data\"][\"result\"][\"hops\"] if h[\"host\"]!=\"*\")>2, 0 < (d[\"data\"][\"result\"][\"hops\"][-1].get(\"avgMs\") or 0) < 500" <<<"$R") == "True True True True" ]]' "$R"
 R=$(diag iperf3 '{"host":"127.0.0.1","port":5201,"time":2,"parallel":1,"protocol":"tcp"}'); echo "    没装 iperf3 时：$(J1 "d['data'].get('error')" <<<"$R")"
 sleep 60; R=$(get "$B/api/admin/monitor/targets"); echo "$R" | python3 -c "import json,sys; [print('    ', t['test_type'], t['name'], t['display_status'], t.get('display_text'), t.get('latest_avg_time')) for t in json.load(sys.stdin)['data']]"

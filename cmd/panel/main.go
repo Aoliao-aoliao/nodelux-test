@@ -13,6 +13,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	stdlog "log"
 	"log/slog"
 	"net/http"
 	"nodelux/internal/panel/logs"
@@ -69,6 +70,9 @@ func main() {
 
 	logStore := logs.New(*dataDir)
 	log := slog.New(logs.NewHandler(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: &logs.Level}), logStore))
+	slog.SetDefault(log)        // 公用函数里记的（比如数据库的原始报错）也要能在「运行日志」里看到
+	stdlog.SetOutput(os.Stderr) // 网页服务自己的零碎提示照旧只写到容器日志，免得被乱请求刷屏
+	stdlog.SetFlags(stdlog.LstdFlags)
 	if os.Getenv("GOMEMLIMIT") == "" {
 		debug.SetMemoryLimit(softMemory(machineMemory("/")))
 	}
@@ -279,6 +283,7 @@ func main() {
 	go server.KeepRunning(ctx, log, "实时推送", srv.RunPusher)
 	go server.KeepRunning(ctx, log, "通知", srv.RunNotifier)
 	go server.KeepRunning(ctx, log, "被动节点", srv.RunPassive) // 被动模式节点：面板去连探针
+	go server.KeepRunning(ctx, log, "网络质量总览", srv.RunBoards)
 	go server.KeepRunning(ctx, log, "存储", srv.RunStorage)
 	go server.KeepRunning(ctx, log, "定时任务", srv.RunScheduler)
 	go server.KeepRunning(ctx, log, "流媒体检测", srv.RunUnlockScheduler)

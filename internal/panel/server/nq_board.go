@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"math"
 	"sync"
 	"time"
@@ -31,20 +32,65 @@ type boardEntry struct {
 	mu   sync.Mutex // 同一个窗口同时只算一次
 	used time.Time  // 由 boardCache.mu 保护
 	at   time.Time
-	full bool // 窗口结束已经超过 90 秒，晚到的上报也都进来了
+	full bool // 窗口结束已经超过 boardLate，晚到的上报也都进来了
 	data boardCells
 }
 
 type boardCache struct {
-	mu  sync.Mutex
-	gen int64 // 删过数据就换一批
-	m   map[boardKey]*boardEntry
+	mu   sync.Mutex
+	gen  int64 // 删过数据就换一批
+	m    map[boardKey]*boardEntry
+	seen map[string]time.Time // 24h 这些时间范围上次有人看是什么时候
 }
 
 const (
 	boardKeep = 10 * time.Minute // 这么久没人看就扔掉
 	boardMax  = 6
+	boardLate = 90        // 秒
+	boardWarm = time.Hour // 这段时间里有人看过的，窗口往前走以后先算好
 )
+
+func (c *boardCache) saw(rng string, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.seen == nil {
+		c.seen = map[string]time.Time{}
+	}
+	c.seen[rng] = now
+}
+
+// RunBoards 提前算好有人在看的总览：节点多时现算要一到几秒，不让打开页面的人等。
+func (s *Server) RunBoards(ctx context.Context) {
+	t := time.NewTicker(10 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-t.C:
+			s.warmBoards(now)
+		}
+	}
+}
+
+func (s *Server) warmBoards(now time.Time) {
+	c := &s.boards
+	var rngs []string
+	c.mu.Lock()
+	for rng, at := range c.seen {
+		if now.Sub(at) < boardWarm {
+			rngs = append(rngs, rng)
+		} else {
+			delete(c.seen, rng)
+		}
+	}
+	c.mu.Unlock()
+	for _, rng := range rngs { // 1、6 小时的算得快，窗口又走得勤，不用提前算
+		if spec, okR := specFor(rng, now.Unix()); okR && spec.slotSec >= 3600 {
+			s.board(spec)
+		}
+	}
+}
 
 func (c *boardCache) entry(k boardKey, gen int64) *boardEntry {
 	c.mu.Lock()
@@ -78,10 +124,11 @@ func (s *Server) board(spec boardSpec) boardCells {
 	e := s.boards.entry(boardKey{spec.gran.Name, spec.slotSec, spec.start, spec.end}, s.nq.DataGen())
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.data != nil && (e.full || time.Since(e.at) < respTTL) {
+	now := time.Now()
+	late := now.Unix() < spec.end+boardLate
+	if e.data != nil && (e.full || now.Sub(e.at) < respTTL || late && spec.slotSec >= 3600) { // 一格一小时的，最后一分钟晚几十秒补上看不出来
 		return e.data
 	}
-	now := time.Now()
 	data, failed := boardCells{}, false
 	servers, err := s.store.Servers()
 	if err != nil {
@@ -104,7 +151,7 @@ func (s *Server) board(spec boardSpec) boardCells {
 		data[v.SID] = m
 	}
 	if !failed {
-		e.data, e.at, e.full = data, now, now.Unix() >= spec.end+90
+		e.data, e.at, e.full = data, now, !late
 	}
 	return data
 }

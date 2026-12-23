@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 	"modernc.org/sqlite"
 )
@@ -126,6 +127,7 @@ func (c *wrapConn) BeginTx(ctx context.Context, o driver.TxOptions) (driver.Tx, 
 	return wrapTx{tx, c.gate}, nil
 }
 
+// wrapTx 硬盘满常常到提交时才报错。
 type wrapTx struct {
 	driver.Tx
 	gate bool
@@ -155,7 +157,34 @@ func (c *wrapConn) QueryContext(ctx context.Context, q string, args []driver.Nam
 	if err != nil {
 		return nil, err
 	}
-	return e.QueryContext(ctx, q2, args)
+	pc := c.pgConn()
+	again := pc != nil && pc.TxStatus() == 'I' && strings.EqualFold(firstWord(q), "SELECT")
+	rows, err := e.QueryContext(ctx, q2, args)
+	if err != nil && again && pc.IsClosed() {
+		return nil, driver.ErrBadConn // 连接断了（数据库重启等）：只是读，换个新连接自动再查一次；写入不行，可能会做两遍
+	}
+	write := c.gate && isWrite(q)
+	if err != nil {
+		return nil, noteWrite(err, write)
+	}
+	if write {
+		return wrapRows{rows}, nil
+	}
+	return rows, nil
+}
+
+// wrapRows 带 RETURNING 的写入，要到取完结果、关闭时才真正存盘，写不进去的错误可能那时才报。
+type wrapRows struct{ driver.Rows }
+
+func (r wrapRows) Next(dest []driver.Value) error { return noteWrite(r.Rows.Next(dest), true) }
+func (r wrapRows) Close() error                   { return noteWrite(r.Rows.Close(), true) }
+
+// pgConn 底下的 PostgreSQL 连接，不是 PostgreSQL 返回 nil。
+func (c *wrapConn) pgConn() *pgconn.PgConn {
+	if p, ok := c.inner.(*stdlib.Conn); ok {
+		return p.Conn().PgConn()
+	}
+	return nil
 }
 
 func (c *wrapConn) Ping(ctx context.Context) error {
@@ -218,7 +247,8 @@ func (s *wrapStmt) Exec(args []driver.Value) (driver.Result, error) {
 	if s.write && paused.Load() {
 		return nil, ErrPaused
 	}
-	return s.inner.Exec(args) //nolint:staticcheck
+	r, err := s.inner.Exec(args) //nolint:staticcheck
+	return r, noteWrite(err, s.write)
 }
 func (s *wrapStmt) Query(args []driver.Value) (driver.Rows, error) {
 	if s.write && paused.Load() {
@@ -230,11 +260,14 @@ func (s *wrapStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (d
 	if s.write && paused.Load() {
 		return nil, ErrPaused
 	}
+	var r driver.Result
+	var err error
 	if e, ok := s.inner.(driver.StmtExecContext); ok {
-		r, err := e.ExecContext(ctx, args)
-		return r, noteWrite(err, s.write)
+		r, err = e.ExecContext(ctx, args)
+	} else {
+		r, err = s.inner.Exec(namedToValues(args)) //nolint:staticcheck
 	}
-	return s.inner.Exec(namedToValues(args)) //nolint:staticcheck
+	return r, noteWrite(err, s.write)
 }
 func (s *wrapStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
 	if s.write && paused.Load() {

@@ -337,8 +337,9 @@ func FuzzMCPRequest(f *testing.F) {
 	f.Add([]byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`))
 	f.Add([]byte(`{"jsonrpc":"2.0","id":"a","method":"tools/list"}`))
 	f.Add([]byte(`{"jsonrpc":"2.0","method":"notifications/initialized"}`))
-	for name, g := range mcpToolGroup {
-		f.Add([]byte(fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":%q,"arguments":{"sid":%q,"id":"1","limit":5,"period":"1h","target":"x","g":%q}}}`, name, secPub, g)))
+	for name := range mcpToolGroup {
+		b, _ := json.Marshal(mcpKnownArgs(name, map[string]any{"sid": secPub, "id": "1", "limit": 5, "period": "1m", "type": "tcping", "target": "x", "command": "id", "path": "/etc/hostname", "content": "x", "enabled": true, "name": "x"}))
+		f.Add([]byte(fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, name, b)))
 	}
 	keep := func() string {
 		return fmt.Sprint(e.tableSums("servers", "groups", "notify_rules", "ssh_scripts", "sessions", "ssh_credentials"))

@@ -6,12 +6,14 @@ package server
 //   查看类工具在本文件；执行命令、读写文件、修改类工具、工具权限、调用记录、安全输入见 mcp_ops.go。
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"sort"
@@ -27,6 +29,7 @@ const (
 	settingMCPTokens = "mcp.tokens"
 	mcpTokenPrefix   = "nlx_mcp_"
 	mcpMaxTokens     = 20
+	mcpMaxBody       = 4 << 20 // 一次请求最多这么大：写文件最大 1MB，base64 后更大
 )
 
 type mcpSettings struct {
@@ -147,7 +150,7 @@ func (s *Server) mcpRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)) {
 
 	a("GET /api/admin/v1/mcp", func(w http.ResponseWriter, r *http.Request) {
 		v := s.mcpView(r)
-		if sess := s.currentSession(r); sess != nil && sess.Demo { // 演示站的访客看不到站长自己的凭据
+		if sess := s.currentSession(r); sess == nil || sess.Demo { // 演示站的访客看不到站长自己的凭据
 			v["tokens"], v["oauthGrants"] = []any{}, []any{}
 		}
 		ok(w, v)
@@ -300,20 +303,32 @@ func (s *Server) mcpRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)) {
 		w.Header().Set("Allow", "POST")
 		http.Error(w, "只支持 POST（Streamable HTTP，不提供 SSE 推送）", http.StatusMethodNotAllowed)
 	}
-	m.HandleFunc("GET /mcp", notPost)
-	m.HandleFunc("DELETE /mcp", notPost)
-	m.HandleFunc("POST /mcp", func(w http.ResponseWriter, r *http.Request) {
+	post := func(w http.ResponseWriter, r *http.Request) {
 		if o := r.Header.Get("Origin"); o != "" && o != origin(r) { // 防 DNS 重绑定：浏览器跨站调用一律拒绝
 			writeJSON(w, 403, rpcErr(nil, -32001, "Origin 不被允许"))
 			return
 		}
 		c := s.mcpSettings()
+		down := func() bool { // 数据库暂时读不到：说成令牌失效的话，客户端会丢掉授权
+			bad := s.store.ReadFailed(settingMCP, settingMCPTokens, settingMCPOAuth)
+			if bad {
+				writeJSON(w, 503, rpcErr(nil, -32003, dbDownText))
+			}
+			return bad
+		}
 		if !c.Enabled {
-			writeJSON(w, 403, rpcErr(nil, -32001, "远程 MCP 未启用：在面板后台「安全与访问 → 远程操作」开启"))
+			if down() {
+				return
+			}
+			body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20)) // 还没核对令牌，不多读
+			mcpRefuse(w, body, -32001, "远程 MCP 未启用：在面板后台「安全与访问 → 远程操作」开启")
 			return
 		}
 		tok, okT := s.mcpAuth(r, c)
 		if !okT {
+			if down() {
+				return
+			}
 			// 告诉客户端去哪里做浏览器授权（MCP 授权规范 / RFC 9728）
 			w.Header().Set("WWW-Authenticate", `Bearer realm="nodelux-mcp", resource_metadata="`+origin(r)+`/.well-known/oauth-protected-resource"`)
 			writeJSON(w, 401, rpcErr(nil, -32001, "MCP Token 无效或已失效"))
@@ -321,18 +336,26 @@ func (s *Server) mcpRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)) {
 		}
 		mc := &mcpCaller{CredKey: credKeyOf(tok), Name: tok.Name, IP: clientIP(r), Origin: origin(r), Groups: s.mcpEffectiveGroups(tok, c)}
 		s.mcpSeenNetwork(mc.CredKey, tok.Name, mc.IP)
-		if !st.allow(tok.ID, c.ReadRatePerMinute) {
-			w.Header().Set("Retry-After", "60")
-			writeJSON(w, 429, rpcErr(nil, -32002, "请求太频繁，请稍后再试"))
-			return
-		}
-		body, err := io.ReadAll(io.LimitReader(r.Body, 4<<20)) // 写文件最大 1MB（base64 后更大）
+		busy := !st.allow(tok.ID, c.ReadRatePerMinute)
+		body, err := io.ReadAll(io.LimitReader(r.Body, mcpMaxBody+1))
 		if err != nil {
 			writeJSON(w, 400, rpcErr(nil, -32700, "读取请求失败"))
 			return
 		}
-		body = []byte(strings.TrimSpace(string(body)))
-		if len(body) > 0 && body[0] == '[' { // 批量
+		if busy {
+			mcpRefuse(w, body, -32002, fmt.Sprintf("请求太频繁：每分钟最多 %d 次，请 1 分钟后再试（上限在面板后台「远程 MCP → 限额与失效」里改）", c.ReadRatePerMinute))
+			return
+		}
+		if len(body) > mcpMaxBody {
+			writeJSON(w, 413, rpcErr(nil, -32600, "内容太大：一次最多发 4 MB，写文件最大 1 MB"))
+			return
+		}
+		if !json.Valid(body) {
+			writeJSON(w, 400, rpcErr(nil, -32700, "请求不是合法的 JSON"))
+			return
+		}
+		body = bytes.TrimSpace(body)
+		if body[0] == '[' { // 批量
 			var reqs []json.RawMessage
 			if json.Unmarshal(body, &reqs) != nil || len(reqs) == 0 || len(reqs) > 20 {
 				writeJSON(w, 400, rpcErr(nil, -32600, "批量请求格式错误"))
@@ -357,7 +380,12 @@ func (s *Server) mcpRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)) {
 			return
 		}
 		writeJSON(w, 200, o)
-	})
+	}
+	for _, p := range []string{"/mcp", "/mcp/{$}"} { // 填地址时末尾多写一个斜杠也认
+		m.HandleFunc("GET "+p, notPost)
+		m.HandleFunc("DELETE "+p, notPost)
+		m.HandleFunc("POST "+p, post)
+	}
 }
 
 func (st *mcpState) allow(id string, perMin int) bool {
@@ -378,10 +406,9 @@ func (st *mcpState) allow(id string, perMin int) bool {
 
 // mcpAuth 校验 Bearer Token；顺带记录最近使用时间（每分钟最多写一次库）
 func (s *Server) mcpAuth(r *http.Request, c mcpSettings) (mcpToken, bool) {
-	h := r.Header.Get("Authorization")
-	plain, okP := strings.CutPrefix(h, "Bearer ")
+	scheme, plain, _ := strings.Cut(r.Header.Get("Authorization"), " ")
 	plain = strings.TrimSpace(plain)
-	if !okP || !strings.HasPrefix(plain, mcpTokenPrefix) || len(plain) > 100 {
+	if !strings.EqualFold(scheme, "Bearer") || !strings.HasPrefix(plain, mcpTokenPrefix) || len(plain) > 100 {
 		return mcpToken{}, false
 	}
 	if strings.HasPrefix(plain, oauthAccessPre) { // 浏览器授权（OAuth）发的令牌
@@ -419,7 +446,66 @@ func rpcOK(id any, res any) map[string]any {
 	return map[string]any{"jsonrpc": "2.0", "id": id, "result": res}
 }
 
-var mcpVersions = []string{"2025-06-18", "2025-03-26", "2024-11-05"}
+// mcpRefuse 现在不让用（没启用、太频繁）：每条请求都带上编号和原因，按 200 发回去。
+// 只回 403 / 429 的话，有的客户端一直等到超时，有的说成令牌不对，都看不到原因。
+func mcpRefuse(w http.ResponseWriter, body []byte, code int, msg string) {
+	var reqs []json.RawMessage
+	batch := json.Unmarshal(body, &reqs) == nil
+	if !batch {
+		if !json.Valid(body) {
+			writeJSON(w, 400, rpcErr(nil, code, msg))
+			return
+		}
+		reqs = []json.RawMessage{body}
+	}
+	var outs []any
+	for _, raw := range reqs[:min(len(reqs), 20)] {
+		var q struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		if json.Unmarshal(raw, &q) != nil || q.Method == "" || len(q.ID) == 0 || string(q.ID) == "null" {
+			continue // 通知，不用回
+		}
+		if q.Method == "tools/call" { // 写成工具的结果，模型才看得到
+			outs = append(outs, rpcOK(q.ID, mcpFail(msg)))
+		} else {
+			outs = append(outs, rpcErr(q.ID, code, msg))
+		}
+	}
+	switch {
+	case len(outs) == 0:
+		w.WriteHeader(http.StatusAccepted)
+	case batch:
+		writeJSON(w, 200, outs)
+	default:
+		writeJSON(w, 200, outs[0])
+	}
+}
+
+// mcpFail 工具没做成：原因写在文字里
+func mcpFail(msg string) map[string]any {
+	return map[string]any{"content": []any{map[string]any{"type": "text", "text": msg}}, "isError": true}
+}
+
+// mcpResult 工具结果：文字部分给模型看；结构化部分按协议只能是对象，插件返回列表、一句话或空值时不带，不然客户端会整条拒收。
+func mcpResult(res any) map[string]any {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false) // 命令和文件里的 < > & 原样给模型看，不写成 \u003c
+	if err := enc.Encode(res); err != nil {
+		return mcpFail("结果没法转成 JSON：" + err.Error())
+	}
+	b := bytes.TrimSpace(buf.Bytes())
+	out := map[string]any{"content": []any{map[string]any{"type": "text", "text": string(b)}}, "isError": false}
+	if b[0] == '{' {
+		out["structuredContent"] = json.RawMessage(b)
+	}
+	return out
+}
+
+// 支持的协议版本，新的在前；客户端要的不在里面时回最新的
+var mcpVersions = []string{"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"}
 
 // mcpHandle 处理一条消息；通知（没有 id）返回 nil
 func (s *Server) mcpHandle(ctx context.Context, raw json.RawMessage, mc *mcpCaller) any {
@@ -435,8 +521,7 @@ func (s *Server) mcpHandle(ctx context.Context, raw json.RawMessage, mc *mcpCall
 	if len(q.ID) == 0 || string(q.ID) == "null" {
 		return nil // 通知（notifications/initialized 等）或客户端回复，不需要应答
 	}
-	var id any
-	_ = json.Unmarshal(q.ID, &id)
+	id := q.ID // 原样还回去：转成数字再写回来，很大的编号会变样，客户端就对不上了
 	switch q.Method {
 	case "initialize":
 		var p struct {
@@ -474,11 +559,9 @@ func (s *Server) mcpHandle(ctx context.Context, raw json.RawMessage, mc *mcpCall
 			return rpcErr(id, -32602, "没有这个工具："+p.Name)
 		}
 		if err != nil {
-			return rpcOK(id, map[string]any{"content": []any{map[string]any{"type": "text", "text": err.Error()}}, "isError": true})
+			return rpcOK(id, mcpFail(err.Error()))
 		}
-		b, _ := json.Marshal(res)
-		return rpcOK(id, map[string]any{"content": []any{map[string]any{"type": "text", "text": string(b)}},
-			"structuredContent": res, "isError": false})
+		return rpcOK(id, mcpResult(res))
 	case "resources/list":
 		return rpcOK(id, map[string]any{"resources": []any{}})
 	case "prompts/list":

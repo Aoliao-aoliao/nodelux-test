@@ -607,7 +607,9 @@ func (s *Server) trafficAll(servers []*store.Server, now time.Time) map[string]m
 	for _, v := range servers {
 		starts[v.SID] = trafficStart(v, now)
 	}
-	s.trafCache, s.trafAt = s.metrics.UsageAll(starts), now
+	if m := s.metrics.UsageAll(starts); m != nil { // 没读出来就先用上次的，不能显示成 0
+		s.trafCache, s.trafAt = m, now
+	}
 	return s.trafCache
 }
 

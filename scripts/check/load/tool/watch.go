@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -22,8 +21,10 @@ type sample struct {
 	pid                         int
 	cpu                         float64 // 秒，累计
 	rss, anon, heap, sys, total float64 // MB
+	peak                        float64 // 开始记录以来的最高 RSS（MB，系统记的，两次取样之间的高峰也在里面）
 	fds, goros, socks           int
 	db, wal                     float64 // MB
+	wrote                       float64 // 写到硬盘的 MB，累计
 	gcs                         float64
 	restarts                    int
 }
@@ -42,8 +43,6 @@ func sizeMB(p string) float64 {
 	return float64(fi.Size()) / (1 << 20)
 }
 
-var goroRe = regexp.MustCompile(`goroutine profile: total (\d+)`)
-
 func httpText(url string) string {
 	cl := &http.Client{Timeout: 5 * time.Second}
 	resp, err := cl.Get(url)
@@ -55,7 +54,7 @@ func httpText(url string) string {
 	return string(b)
 }
 
-// memStat 从堆信息末尾的 "# HeapAlloc = 123" 里取数。
+// memStat 从 "# HeapAlloc = 123" 这样的一行里取数。
 func memStat(txt, k string) float64 {
 	_, rest, ok := strings.Cut(txt, "# "+k+" = ")
 	if !ok {
@@ -87,6 +86,16 @@ func take(unit, data, pprof string, gc bool) (s sample) {
 			if v, ok := strings.CutPrefix(l, "VmRSS:"); ok {
 				f, _ := strconv.ParseFloat(strings.Fields(v)[0], 64)
 				s.rss = f / 1024
+			} else if v, ok := strings.CutPrefix(l, "VmHWM:"); ok {
+				f, _ := strconv.ParseFloat(strings.Fields(v)[0], 64)
+				s.peak = f / 1024
+			}
+		}
+		disk, _ := os.ReadFile(fmt.Sprintf("/proc/%d/io", s.pid))
+		for _, l := range strings.Split(string(disk), "\n") {
+			if v, ok := strings.CutPrefix(l, "write_bytes: "); ok {
+				f, _ := strconv.ParseFloat(v, 64)
+				s.wrote = f / (1 << 20)
 			}
 		}
 		ents, _ := os.ReadDir(fmt.Sprintf("/proc/%d/fd", s.pid))
@@ -118,15 +127,13 @@ func take(unit, data, pprof string, gc bool) (s sample) {
 		}
 	}
 	if pprof != "" {
-		if m := goroRe.FindStringSubmatch(httpText(pprof + "/debug/pprof/goroutine?debug=1")); m != nil {
-			s.goros, _ = strconv.Atoi(m[1])
-		}
-		u := pprof + "/debug/pprof/heap?debug=1"
+		u := pprof + "/debug/mem"
 		if gc {
-			u += "&gc=1"
+			u += "?gc=1"
 		}
 		t := httpText(u)
 		s.heap, s.sys, s.gcs = memStat(t, "HeapAlloc")/(1<<20), memStat(t, "Sys")/(1<<20), memStat(t, "NumGC")
+		s.goros = int(memStat(t, "Goroutines"))
 	}
 	s.db, s.wal = sizeMB(filepath.Join(data, "nodelux.db")), sizeMB(filepath.Join(data, "nodelux.db-wal"))
 	return s
@@ -156,12 +163,16 @@ func watch(args []string) {
 	if *csv != "" {
 		f, _ = os.Create(*csv)
 		defer f.Close()
-		fmt.Fprintln(f, "time,cpu_pct,rss_mb,anon_mb,cgroup_mb,heap_mb,sys_mb,goroutines,fds,sockets,db_mb,wal_mb,gc,restarts")
+		fmt.Fprintln(f, "time,cpu_pct,rss_mb,anon_mb,cgroup_mb,heap_mb,sys_mb,goroutines,fds,sockets,db_mb,wal_mb,gc,restarts,wrote_mb,peak_mb")
 	}
 	first := take(*unit, *data, *pprof, *gc)
+	if first.pid > 0 { // 让系统从现在起重新记最高点
+		_ = os.WriteFile(fmt.Sprintf("/proc/%d/clear_refs", first.pid), []byte("5"), 0)
+	}
 	prev, last := first, first
-	var cpuMax, cpuSum, rssMax, anonMax, walMax, heapMax float64
-	goMax, fdMax := 0, 0
+	var cpuMax, cpuSum, wrote float64
+	rssMax, anonMax, walMax, heapMax := first.rss, first.anon, first.wal, first.heap
+	goMax, fdMax := first.goros, first.fds
 	t := time.NewTicker(*every)
 	defer t.Stop()
 	for ctx.Err() == nil {
@@ -175,10 +186,11 @@ func watch(args []string) {
 			used = s.cpu
 		}
 		cpuSum += used
+		wrote += max(s.wrote-prev.wrote, 0)
 		cpu := used / s.at.Sub(prev.at).Seconds() * 100
-		cpuMax, rssMax, anonMax, walMax, heapMax = max(cpuMax, cpu), max(rssMax, s.rss), max(anonMax, s.anon), max(walMax, s.wal), max(heapMax, s.heap)
+		cpuMax, rssMax, anonMax, walMax, heapMax = max(cpuMax, cpu), max(rssMax, s.rss, s.peak), max(anonMax, s.anon), max(walMax, s.wal), max(heapMax, s.heap)
 		goMax, fdMax = max(goMax, s.goros), max(fdMax, s.fds)
-		line := fmt.Sprintf("%s,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%d,%d,%d,%.1f,%.1f,%.0f,%d", s.at.Format("15:04:05"), cpu, s.rss, s.anon, s.total, s.heap, s.sys, s.goros, s.fds, s.socks, s.db, s.wal, s.gcs, s.restarts)
+		line := fmt.Sprintf("%s,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%d,%d,%d,%.1f,%.1f,%.0f,%d,%.1f,%.1f", s.at.Format("15:04:05"), cpu, s.rss, s.anon, s.total, s.heap, s.sys, s.goros, s.fds, s.socks, s.db, s.wal, s.gcs, s.restarts, wrote, s.peak)
 		if f != nil {
 			fmt.Fprintln(f, line)
 		}
@@ -188,7 +200,7 @@ func watch(args []string) {
 		prev, last = s, s
 	}
 	sec := last.at.Sub(first.at).Seconds()
-	fmt.Printf("%s（%.0f 秒）：CPU 平均 %.1f%% 最高 %.1f%%；内存 RSS %.0f→%.0f MB 最高 %.0f（匿名最高 %.0f，堆最高 %.0f）；协程 %d→%d 最多 %d；句柄 %d→%d 最多 %d；数据库 %.1f→%.1f MB（每小时 %.1f MB），WAL 最大 %.1f MB；GC %.0f 次；重启 %d 次\n",
+	fmt.Printf("%s（%.0f 秒）：CPU 平均 %.1f%% 最高 %.1f%%；内存 RSS %.0f→%.0f MB 最高 %.0f（匿名最高 %.0f，堆最高 %.0f）；协程 %d→%d 最多 %d；句柄 %d→%d 最多 %d；数据库 %.1f→%.1f MB（每小时 %.1f MB），WAL 最大 %.1f MB，写盘每分钟 %.1f MB；GC %.0f 次；重启 %d 次\n",
 		*label, sec, cpuSum/sec*100, cpuMax, first.rss, last.rss, rssMax, anonMax, heapMax, first.goros, last.goros, goMax, first.fds, last.fds, fdMax,
-		first.db, last.db, (last.db-first.db)/sec*3600, walMax, last.gcs-first.gcs, last.restarts-first.restarts)
+		first.db, last.db, (last.db-first.db)/sec*3600, walMax, wrote/sec*60, last.gcs-first.gcs, last.restarts-first.restarts)
 }

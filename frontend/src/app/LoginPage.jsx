@@ -450,7 +450,7 @@ function useOAuthLogin(e, a) {
           return;
         }
         if (I) {
-          await U();
+          await U("/admin/dashboard"); // 比弹窗的消息先查到已登录，去处和那边一样
           return;
         }
         let H = false;

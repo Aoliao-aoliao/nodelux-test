@@ -24,7 +24,7 @@ module.exports = async (main) => {
   t.until = async (p, re, ms = 15000) => { const t0 = Date.now(); let s = ''; while (Date.now() - t0 < ms) { s = await t.text(p).catch(() => ''); const m = s.match(re); if (m) return m; await p.waitForTimeout(300); } throw new Error(`等不到 ${re}；页面：${s.slice(0, 700)}`); };
   t.btn = (root, re) => root.locator('button:visible,a:visible,[role=menuitem]:visible,[role=menuitemradio]:visible,[role=tab]:visible').filter({ hasText: new RegExp(re.source.replace(/^\^/, '^\\s*').replace(/\$$/, '\\s*$'), re.flags) }).first();
   // 弹出「重新验证身份」时把密码填进去；没弹就什么都不做
-  t.reauth = async (p, ms = 4000) => { const i = p.locator('[role=dialog]:visible input[type=password]').first(); try { await i.waitFor({ timeout: ms }); } catch { return false; } await i.fill(PASS); await i.press('Enter'); await i.waitFor({ state: 'hidden' }).catch(() => {}); return true; };
+  t.reauth = async (p, ms = 4000) => { const i = p.locator('#admin-reauth-password:visible').first(); try { await i.waitFor({ timeout: ms }); } catch { return false; } await i.fill(PASS); await i.press('Enter'); await i.waitFor({ state: 'hidden' }).catch(() => {}); return true; };
   // 用这个窗口的登录直接调后台接口；要求重新验证身份时自动验证再试一次
   t.api = async (p, path, body, method = body === undefined ? 'GET' : 'POST') => {
     const q = p.context().request, csrf = ((await (await q.get(BASE + '/admin/servers')).text()).match(/"csrfToken":"([0-9a-f]{64})"/) || [])[1];

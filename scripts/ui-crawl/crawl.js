@@ -69,21 +69,26 @@ const findAndClick = ({ it, real }) => {
 };
 // 新弹出来的菜单、面板、弹窗：不能超出屏幕；菜单和下拉要挨着刚才点的按钮
 const place = async () => {
-  for (const t of await p.evaluate((btn) => {
+  const measure = () => p.evaluate((btn) => {
     const W = innerWidth, H = innerHeight, S = '[role=menu],[role=listbox],.ds-popover,[role=dialog]', out = [];
+    const from = [...document.querySelectorAll('[aria-expanded="true"]')].filter((e) => e.checkVisibility()).map((e) => { const b = e.getBoundingClientRect(); return { l: b.left, t: b.top, r: b.right, b: b.bottom }; }); if (!from.length && btn) from.push(btn); // 点完页面可能又滚了，按展开着的按钮现在的位置算
     for (const e of document.querySelectorAll(S)) {
       const b = e.getBoundingClientRect(), c = getComputedStyle(e);
       if (!e.checkVisibility() || b.width < 3 || b.height < 3 || c.visibility === 'hidden' || Number(c.opacity) === 0 || e.parentElement.closest(S)) continue;
       const n = (e.getAttribute('role') || '') + '.' + String(e.className).split(' ').slice(0, 2).join('.') + ' ' + (e.getAttribute('aria-label') || e.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 24);
       let sc = false; for (let x = e.parentElement; x && x !== document.body; x = x.parentElement) if (/auto|scroll/.test(getComputedStyle(x).overflowY) && x.scrollHeight > x.clientHeight + 1) sc = true;
       if (b.left < -2 || b.right > W + 2 || (!sc && (b.top < -2 || b.bottom > H + 2))) out.push(`超出屏幕：${n} 左${Math.round(b.left)} 上${Math.round(b.top)} 右${Math.round(b.right)} 下${Math.round(b.bottom)}（屏幕 ${W}×${H}）`);
-      if (btn && /menu|listbox/.test(e.getAttribute('role')) && c.position !== 'static') {
-        const dx = Math.max(0, b.left - btn.r, btn.l - b.right), dy = Math.max(0, b.top - btn.b, btn.t - b.bottom);
-        if ((dx > 40 || dy > 40) && b.width < W * 0.9) out.push(`离按钮太远：${n} 横 ${Math.round(dx)} 竖 ${Math.round(dy)}`);
+      if (from.length && /menu|listbox/.test(e.getAttribute('role')) && c.position !== 'static') {
+        const far = from.map((x) => [Math.max(0, b.left - x.r, x.l - b.right), Math.max(0, b.top - x.b, x.t - b.bottom)]).sort((x, y) => Math.max(...x) - Math.max(...y))[0];
+        if (Math.max(...far) > 40 && b.width < W * 0.9) out.push(`离按钮太远：${n} 横 ${Math.round(far[0])} 竖 ${Math.round(far[1])}`);
       }
+      const h = e.querySelector('.ds-dialog-header h2'), x = e.querySelector('.ds-dialog-header > button[aria-label="关闭"]'); if (h && x && x.getBoundingClientRect().top > h.getBoundingClientRect().bottom) out.push(`关闭按钮掉到标题下面：${n}`);
     }
     return out.slice(0, 3);
-  }, lastBox).catch(() => [])) note(ctx.page, ctx.path, '弹层位置', t);
+  }, lastBox).catch(() => []);
+  let r = await measure();
+  for (let i = 0; i < (REAL ? 20 : 3) && r.some((t) => t.startsWith('超出屏幕')); i++) { await p.waitForTimeout(1000); r = await measure(); } // 还在滑动的，等它到位；盒子里的 WebKit 有时一两秒才画一帧
+  for (const t of r) note(ctx.page, ctx.path, '弹层位置', t);
 };
 
 const BADTEXT = /undefined|\bNaN\b|\[object Object\]|Invalid Date|加载失败|读取失败|页面出错|出错了|未实现|Cannot read|is not a function/;
@@ -97,7 +102,7 @@ const texts = async () => {
   }, BADTEXT.source).catch(() => []);
   for (const t of r) note(ctx.page, ctx.path, '界面文字', t);
   if (!MOBILE && !REAL) return;
-  const w = await p.evaluate(() => {
+  const w = await p.evaluate((real) => {
     const W = document.documentElement.clientWidth, out = [];
     if (document.scrollingElement.scrollWidth > W + 2) out.push('整页能左右滑，宽 ' + document.scrollingElement.scrollWidth + '：' + [...document.querySelectorAll('body *')].filter((e) => e.checkVisibility() && e.getBoundingClientRect().right > W + 2).slice(0, 4).map((e) => e.tagName.toLowerCase() + '.' + String(e.className?.baseVal ?? e.className).split(' ').slice(0, 3).join('.') + ' ' + Math.round(e.getBoundingClientRect().right)).join(' > '));
     const clip = (e) => { for (let x = e.parentElement; x && x !== document.body; x = x.parentElement) { const c = getComputedStyle(x); if (/auto|scroll|hidden|clip/.test(c.overflowX)) return true; } return false; };
@@ -105,14 +110,15 @@ const texts = async () => {
       const b = e.getBoundingClientRect(); if (!e.checkVisibility() || b.width < 3 || b.height < 3) continue;
       if ((b.right > W + 3 || b.left < -3) && !clip(e)) out.push('超出屏幕：' + (e.getAttribute('aria-label') || e.innerText || e.id || e.tagName).trim().slice(0, 30) + ` ${Math.round(b.left)}~${Math.round(b.right)}`);
     }
+    if (real) for (const e of document.querySelectorAll('body *')) { if (e.children.length || out.length > 3) continue; const t = (e.textContent || '').trim(); if (t.length < 4 || t.length > 60 || !e.checkVisibility() || getComputedStyle(e).writingMode !== 'horizontal-tb') continue; const g = document.createRange(); g.selectNodeContents(e); const l = new Set([...g.getClientRects()].map((x) => Math.round(x.top))).size; if (l > 2 && t.length / l < 2) out.push(`挤成一字一行：${t.slice(0, 20)} ${l} 行`); }
     return out.slice(0, 4);
-  }).catch(() => []);
+  }, REAL).catch(() => []);
   for (const t of w) note(ctx.page, ctx.path, MOBILE ? '手机排版' : '排版', t);
 };
 const settle = async (ms = 350) => { // 切换标签页有过渡动画，放完了新内容才在页面上
   await p.waitForTimeout(ms); await p.waitForFunction(() => !document.documentElement.dataset.dsTabTransition, null, { timeout: REAL ? 5000 : 1500 }).catch(() => {}); // 盒子里的 WebKit 画得慢，多等一会
   await p.waitForLoadState('networkidle', { timeout: 1500 }).catch(() => {});
-  if (REAL) await p.waitForFunction(() => !document.getAnimations().some((a) => a.playState === 'running' && a.effect && a.effect.getComputedTiming().endTime !== Infinity), null, { timeout: 2500 }).catch(() => {}); // 抽屉滑到位了再量位置
+  if (REAL) await p.waitForFunction(() => !document.getAnimations().some((a) => a.playState === 'running' && a.effect && a.effect.getComputedTiming().endTime !== Infinity), null, { timeout: 6000 }).catch(() => {}); // 抽屉滑到位了再量位置
 };
 const EMPTY = { dialogs: 0, pops: 0, title: '', items: [] };
 const look = async () => (await p.evaluate(scan).catch(() => null)) || EMPTY;
@@ -284,7 +290,7 @@ async function danger(u) {
 }
 
 (async () => {
-  const b = await launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
+  const b = await launch({ args: ['--disable-gpu-compositing', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
   const c = await context(b, { ...(MOBILE ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 } : { viewport: { width: 1440, height: 1000 } }), locale: 'zh-CN', timezoneId: 'Asia/Shanghai', permissions: ['clipboard-read', 'clipboard-write'] });
   p = await c.newPage(); p.setDefaultTimeout(8000); await jscov.attach(p);
   p.on('dialog', (d) => d.accept().catch(() => {}));
@@ -298,7 +304,8 @@ async function danger(u) {
   if (!GUEST) {
   await p.goto(BASE + '/login'); await p.fill('input[type=password]', PASS); await p.click('button[type=submit]', { timeout: 60000 }); // 几个盒子同时开时，WebKit 第一页要等很久
   await p.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 60000 });
-  await p.goto(BASE + '/admin/servers'); await p.waitForTimeout(4000); // 登录后第一次进后台才弹的提示，先让它弹掉
+  await p.waitForLoadState('load'); for (let i = 0; i < 4; i++) try { await p.goto(BASE + '/admin/servers'); break; } catch (e) { if (i === 3) throw e; await p.waitForTimeout(2000); } // 上一页还在加载时，火狐会报 ABORTED
+  await p.waitForTimeout(4000); // 登录后第一次进后台才弹的提示，先让它弹掉
   }
   const svc = /@svc/.test(PAGES) ? (JSON.stringify(await (await c.request.get(BASE + '/api/service-status')).json()).match(/"public_key":"([^"]+)"/) || [])[1] || 'none' : '';
   const list = PAGES.replace(/@sid/g, () => JSON.parse(fs.readFileSync('/tmp/nlx-ui/agent.json', 'utf8')).sid).replace(/@svc/g, svc).split(',');

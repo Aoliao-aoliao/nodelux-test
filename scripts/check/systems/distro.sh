@@ -61,6 +61,8 @@ echo "== 1 出错提示"
 R=$(U "curl -fsSL $SITE/install-native.sh | bash"); check "普通账号运行：写明要用 root" '[[ $R == *请用\ root\ 运行* && -z $(left) ]]' "$R"
 G 'T=$(command -v tar); mv "$T" "$T.off"; echo "$T" > /root/.t'; R=$(nat); G 'T=$(cat /root/.t); mv "$T.off" "$T"; rm -f /root/.t'
 check "没有 tar：写明需要 tar，什么都没装" '[[ $R == *需要\ tar* && -z $(left) ]]' "$R"
+mv "$W/rel/manifest.json" "$W/rel/m.off"; R=$(nat); mv "$W/rel/m.off" "$W/rel/manifest.json"
+check "拿不到最新版本号：写明稍后再试，什么都没装" '[[ $R == *获取最新版本号失败* && -z $(left) ]]' "$R"
 G 'mkdir -p /mnt/small && mount -t tmpfs -o size=30m tmpfs /mnt/small'; R=$(nat --install-dir=/mnt/small/nodelux)
 check "硬盘不够：说清楚，什么都没装" '[[ $R == *磁盘空间不足* && $R != *安装完成* && -z $(left) ]]' "$R"; G 'umount /mnt/small'
 G '$(command -v sshd || echo /usr/sbin/sshd) -p 5555 -o PidFile=/tmp/x.pid'; R=$(nat --ip)
@@ -68,7 +70,8 @@ check "端口被占：写明端口被占、换一个，不说安装完成" '[[ $
 G 'kill $(cat /tmp/x.pid) 2>/dev/null || pkill -f "sshd.*-p 5555"'
 
 echo "== 2 面板直装版"
-R=$(nat --ip); check "按提示处理后重新运行：装好，给出访问地址和登录码" '[[ ( $R == *安装完成* || $R == *已升级* ) && $R == *首次登录码* && $R == *访问地址* ]]' "$R"
+G 'echo "127.0.0.1 api.ipify.org" >> /etc/hosts' >/dev/null   # 查不到公网 IP 的机器：也要装完，给出登录码
+R=$(nat --ip); G 'sed "/api.ipify.org/d" /etc/hosts > /tmp/h && cat /tmp/h > /etc/hosts' >/dev/null; check "按提示处理后重新运行：装好，给出访问地址和登录码" '[[ ( $R == *安装完成* || $R == *已升级* ) && $R == *首次登录码* && $R == *访问地址* ]]' "$R"
 [[ $R == *首次登录码* ]] || { echo "---- 面板没装好，看服务状态"; G 'systemctl status nodelux --no-pager -l | head -20; journalctl -u nodelux -n 20 --no-pager'; }
 check "服务在跑，开机自启" '[[ $(G "systemctl is-active nodelux; systemctl is-enabled nodelux" | tr "\n" " ") == "active enabled " ]]' "$(G systemctl status nodelux --no-pager)"
 wait_http "$B/health" 15 || { echo "    从外面连不上，系统防火墙：$(G 'firewall-cmd --state; firewall-cmd --list-all' | tr '\n' ' ')"; G 'firewall-cmd --add-port=5555/tcp --permanent && firewall-cmd --reload' >/dev/null; wait_http "$B/health" 10; }
@@ -132,7 +135,7 @@ echo "== 9 Docker 版"
 site_stable "$V1"; dk(){ G "curl -fsSL $SITE/install.sh | bash -s -- $*"; }
 t0=$SECONDS; R=$(dk --ip); echo "    用时 $((SECONDS-t0)) 秒"
 if [[ $R == *Docker*安装失败* ]]; then
-  ok "装不上 Docker：写明要自己装或用直装版"; echo "    $(tail -c 700 <<<"$R")"
+  case "$D" in arch|leap*|amzn2023) ok "Docker 官方脚本不支持这个系统：写明要自己装或用直装版" ;; *) bad "没有 Docker 时自动装好" ;; esac; echo "    $(tail -c 700 <<<"$R")"
   echo "    用系统软件源装 Docker：$(pm docker-ce docker-compose-plugin docker 2>/dev/null; G 'command -v apt-get >/dev/null && ! command -v docker >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends docker-ce docker-ce-cli containerd.io docker-compose-plugin >/dev/null 2>&1; command -v dnf >/dev/null && ! command -v docker >/dev/null && { dnf install -y -q dnf-plugins-core; dnf config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo; dnf install -y -q docker-ce docker-ce-cli containerd.io docker-compose-plugin; } >/dev/null 2>&1; command -v dnf >/dev/null && ! command -v docker >/dev/null && { dnf install -y -q docker; mkdir -p /usr/local/lib/docker/cli-plugins; curl -fsSL -o /usr/local/lib/docker/cli-plugins/docker-compose https://github.com/docker/compose/releases/latest/download/docker-compose-linux-x86_64; chmod 755 /usr/local/lib/docker/cli-plugins/docker-compose; } >/dev/null 2>&1; command -v zypper >/dev/null && for p in docker docker-compose docker-compose-switch; do zypper -n -q in $p 2>&1 | tail -1; done; command -v pacman >/dev/null && pacman -Sy --noconfirm docker docker-compose >/dev/null 2>&1; docker --version; docker compose version')"
   R=$(dk --ip)
 fi
@@ -151,11 +154,22 @@ if [[ $R == *安装完成* ]]; then
   site_stable "$V2"; R=$(G nlx update); check "nlx update 升到 $V2" '[[ $R == *已升级到\ $V2* && $(curl -s "$B/health") == *$V2* ]]' "$R"
   R=$(G nlx uninstall --purge-data --yes); check "卸载并删除数据：容器、镜像、目录、命令都没了" '[[ $R == *删除全部数据* && -z $(G "docker ps -aq; docker images -q nodelux/nodelux; ls -d /opt/nodelux /usr/local/bin/nlx /usr/bin/nlx /etc/systemd/system/nodelux* 2>/dev/null") ]]' "$R $(G 'docker ps -a; docker images; ls -d /opt/nodelux /usr/local/bin/nlx')"
   G 'mkdir -p /mnt/small; mount -t tmpfs -o size=3m tmpfs /mnt/small'; R=$(G "export TMPDIR=/mnt/small; curl -fsSL $SITE/install.sh | bash"); G 'umount /mnt/small'
+  mv "$W/rel/manifest.json" "$W/rel/m.off"; R2=$(dk); mv "$W/rel/m.off" "$W/rel/manifest.json"; check "Docker 版拿不到最新版本号：写明稍后再试" '[[ $R2 == *获取最新版本号失败* && $R2 != *安装完成* ]]' "$R2"
   check "Docker 版硬盘不够：说清楚，什么都没装" '[[ $R == *磁盘空间不足* && $R != *安装完成* && -z $(G "docker ps -aq; ls -d /opt/nodelux /usr/local/bin/nlx 2>/dev/null") ]]' "$R"
   if [[ $(G getenforce 2>/dev/null) == Enforcing ]]; then # openSUSE 的 Docker 默认就开着 SELinux 支持，别的系统也有人会打开
     G 'docker info 2>/dev/null | grep -qi selinux || { mkdir -p /etc/docker; echo "{\"selinux-enabled\":true}" > /etc/docker/daemon.json; systemctl restart docker; }'
     R=$(dk --ip); check "Docker 开着 SELinux 支持：容器照样能读写数据目录" '[[ $(G "docker info 2>/dev/null") == *selinux* && $R == *安装完成* ]] && wait_http "$B/health" 20' "$R $(G 'docker info 2>&1 | grep -A8 -i security; docker logs --tail 5 nodelux; ls -dZ /opt/nodelux/data')"
     echo "    数据目录的标签：$(G 'ls -dZ /opt/nodelux/data')"; G nlx uninstall --purge-data --yes >/dev/null
+  fi
+  if [[ $D == ubuntu* || $D == debian* || $D == fedora ]]; then # 系统软件源里的 Docker 不带 Compose：脚本能补上就补上，补不上要说清楚怎么办
+    G 'docker ps -aq | xargs -r docker rm -f; systemctl stop docker docker.socket containerd; rm -rf /etc/apt/sources.list.d/docker* /etc/yum.repos.d/docker*
+      if command -v apt-get; then export DEBIAN_FRONTEND=noninteractive; apt-get purge -y -qq $(dpkg -l | awk "/^ii +(docker-|containerd)/{print \$2}"); rm -rf /var/lib/docker; apt-get update -qq; apt-get install -y -qq docker.io
+      else dnf remove -y -q $(rpm -qa | grep -E "^(docker-|containerd)"); rm -rf /var/lib/docker /etc/docker; dnf install -y -q docker; systemctl start docker; fi' >/dev/null
+    echo "    系统自带的 Docker：$(G 'docker --version; docker compose version; apt-cache policy docker-compose-v2 docker-compose 2>/dev/null | grep -E "^docker|Candidate"; rpm -q moby-engine 2>/dev/null' | tr '\n' ' ')"
+    if ! G 'command -v docker' >/dev/null; then skip "系统自带的 Docker（软件源里装不上了：$(G 'apt-get install -y -qq docker.io 2>&1 | grep -m1 404' | cut -c1-160)）"; R=""; else R=$(dk --ip); fi
+    if [[ -z $R ]]; then :
+    elif [[ $D == debian11 || $D == debian12 ]]; then check "系统自带的 Docker 没有新版 Compose：写明换官方版或用直装版，照着用直装版能装好" '[[ $R == *换成官方版\ Docker* && $R == *--native* && $R != *安装完成* && $(dk --native --ip) == *安装完成* ]]' "$R"; G 'nlx uninstall; rm -rf /opt/nodelux' >/dev/null
+    else check "系统自带的 Docker 没有 Compose：自动补上，装好" '[[ $R == *安装完成* && $R == *首次登录码* ]] && wait_http "$B/health" 20' "$R"; echo "    补上的：$(G 'docker compose version')"; G nlx uninstall --purge-data --yes >/dev/null; fi
   fi
 fi; fi
 echo "######## $D 内存：$(G 'free -m | sed -n 2p; dmesg | grep -ci "out of memory"' | tr '\n' ' ')"
