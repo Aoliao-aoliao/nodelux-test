@@ -32,6 +32,9 @@ echo "探针：$(agents_status 1)"
 go tool pprof -top -nodecount=25 "$BIN/nodelux-panel" "$W/cpu-visit.pb" 2>/dev/null | head -32
 go tool pprof -top -nodecount=12 -sample_index=inuse_space "$BIN/nodelux-panel" "$W/heap-visit.pb" 2>/dev/null | head -18
 
+say "时间窗口往前走了一格，第一个打开 24 小时总览的人要等多久"
+sleep $((325 - $(date +%s) % 300)); curl -s -o /dev/null -w "  %{time_total} 秒，HTTP %{http_code}\n" "$B/api/network-quality/nodes-overview?view=board&timeRange=24h"
+
 say "日志里的问题"; problems; systemctl show "$UNIT" -p NRestarts
 want "面板没有重启过" '[[ $(systemctl show '"$UNIT"' -p NRestarts --value) == 0 ]]' "$(tail -5 "$W/panel.log")"
 stop_panel; want "数据库完好" '[[ $(sqlite3 "$D/nodelux.db" "PRAGMA quick_check") == ok ]]'
