@@ -271,7 +271,7 @@ func (s *Server) unlockDue(now time.Time) []string {
 			continue
 		}
 		from := max(last[sid], p.SavedAt)
-		if from == 0 || from > now.Unix()+60 { // 记在将来的，是系统时间跳过以后又改回来了：照它算要等到那一天才会再测
+		if from == 0 {
 			from = now.Add(-time.Minute).Unix()
 		}
 		if n := c.next(time.Unix(from, 0)); !n.IsZero() && !n.After(now) {
