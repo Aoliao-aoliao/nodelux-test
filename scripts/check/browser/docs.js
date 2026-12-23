@@ -7,7 +7,8 @@ const DIR = path.join(__dirname, '../../../web/docs/files');
 const PAGES = fs.readdirSync(DIR).filter((f) => f.endsWith('.html') && f !== '404.html').map((f) => f.slice(0, -5)).filter((p) => !ONLY || p === ONLY);
 const found = new Map(), note = (at, kind, d) => { const k = `[${kind}] ${at} | ${String(d).replace(/\s+/g, ' ').slice(0, 400)}`; found.set(k, (found.get(k) || 0) + 1); };
 const url = (p) => DOCS + '/' + (p === 'index' ? '' : p);
-let seen = 0, tabs = 0, copies = 0;
+let seen = 0, tabs = 0, copies = 0; const searched = [];
+const TEXT = Object.fromEntries(PAGES.map((p) => [p, (fs.readFileSync(`${DIR}/${p}.html`, 'utf8').match(/<main[\s\S]*<\/main>/) || [''])[0].replace(/<(style|script)[\s\S]*?<\/\1>|<[^>]+>/g, ' ').toLowerCase()]));
 // 内容区的文字，去掉空白和看不见的字符
 const words = () => { const m = document.querySelector('main') || document.body, c = m.cloneNode(true); c.querySelectorAll('style,script,.lang').forEach((e) => e.remove()); return c.textContent.replace(/[\s\u200b]+/g, ''); };
 const raw = (html) => { const m = new DOMParser().parseFromString(html, 'text/html').querySelector('main'); m.querySelectorAll('style,script,.lang').forEach((e) => e.remove()); return m.textContent.replace(/[\s\u200b]+/g, ''); };
@@ -64,9 +65,16 @@ async function run(b, n, v) {
         if (got !== want) note(`${n} ${u}`, '网页和脚本的文字不同', diff(want, got));
       } catch (e) { note(`${n} ${u}`, '脚本没走完', '站内点过去：' + e.message.split('\n')[0]); }
     }
-    for (const [q, page] of [['Postfix', 'notification-settings'], ['浏览器', 'quick-start'], ['mynetworks', 'notification-settings'], ['面板内存', 'quick-start']]) { // 搜索
-      if (ONLY) break; cur = `搜索 ${q}`;
-      try { await p.goto(url('changelog')); await ready(p); await p.locator('.VPNavBarSearch button, #local-search button').first().click(); await p.locator('.VPLocalSearchBox input').fill(q); const r = p.locator('.VPLocalSearchBox .result'); await r.first().waitFor({ timeout: 8000 }); const hrefs = await r.evaluateAll((x) => x.map((e) => e.getAttribute('href') || '')); if (!hrefs.some((h) => h.includes(page))) note(n, '搜索', `搜「${q}」没有 ${page}：${hrefs.slice(0, 5).join(' ')}`); await r.first().click(); await p.waitForTimeout(600); if (/changelog$/.test(p.url())) note(n, '搜索', `搜「${q}」点第一条没跳过去`); } catch (e) { note(n, '搜索', `搜「${q}」：${e.message.split('\n')[0]}`); }
+    // 搜索：哪几页写了这个词，就要搜得到哪几页（最多列 16 条，所以挑只有几页写到的词）；不相干的页不能混进来
+    if (!ONLY) for (const q of ['Postfix', 'mynetworks', '面板内存', '封面', '时区', '升级探针', '忘记密码', '静默', '磁盘空间', 'docker 端口']) {
+      const want = PAGES.filter((x) => !['index', 'changelog', 'agent-changelog'].includes(x) && q.split(' ').every((w) => TEXT[x].includes(w.toLowerCase()))); cur = `搜索 ${q}`;
+      try {
+        await p.goto(url('changelog')); await ready(p); await p.locator('.VPNavBarSearch button, #local-search button').first().click(); await p.locator('.VPLocalSearchBox input').fill(q);
+        const r = p.locator('.VPLocalSearchBox .result'); await r.first().waitFor({ timeout: 8000 }); await p.waitForTimeout(300);
+        const all = (await r.evaluateAll((x) => x.map((e) => e.getAttribute('href') || ''))).map((h) => h.replace(/^\//, '').split('#')[0]), got = [...new Set(all)], miss = q.includes(' ') ? [] : want.filter((x) => !got.includes(x)), more = got.filter((x) => !want.includes(x));
+        if ((miss.length && all.length < 16) || more.length) note(n, '搜索', `搜「${q}」列出 ${all.length} 条，漏了 ${miss.join(' ') || '没有'}，不相干的 ${more.join(' ') || '没有'}`);
+        searched.push(`${q} ${all.length} 条 / ${want.length} 页`); await r.first().click(); await p.waitForTimeout(600); if (/changelog$/.test(p.url())) note(n, '搜索', `搜「${q}」点第一条没跳过去`);
+      } catch (e) { note(n, '搜索', `搜「${q}」（${want.length} 页写到）：${e.message.split('\n')[0]}`); }
     }
   } else {
     cur = '手机菜单';
@@ -83,5 +91,6 @@ async function run(b, n, v) {
 (async () => {
   await Promise.all(['chromium', 'webkit', 'firefox'].map(async (n) => { const b = await pw[n].launch(); await Promise.all(['desktop', 'mobile'].map((v) => run(b, n, v).catch((e) => note(`${n} ${v}`, '脚本没走完', e.message.split('\n')[0])))); await b.close(); }));
   for (const [k, c] of [...found].sort()) console.log('FOUND ' + k + (c > 1 ? ` ×${c}` : ''));
+  console.log('搜索：' + [...new Set(searched)].join('；'));
   console.log(`结果：${PAGES.length} 页文档和 2 页官网，打开 ${seen} 次，点了 ${tabs} 个标签页、${copies} 个复制按钮，不对的 ${found.size} 处`);
 })();
