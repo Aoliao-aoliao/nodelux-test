@@ -6,7 +6,7 @@ const SID = JSON.parse(fs.readFileSync(D + '/agent.json', 'utf8')).sid, sleep = 
 const cookies = fs.readFileSync(D + '/jar', 'utf8').split('\n').map((l) => l.replace(/^#HttpOnly_/, '').split('\t')).filter((x) => x.length === 7).map((x) => ({ name: x[5], value: x[6], domain: '127.0.0.1', path: '/' }));
 const until = async (f, ms, m) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { const v = await f().catch(() => 0); if (v) return v; await sleep(200); } throw new Error(m); };
 const text = (p) => p.evaluate(() => document.body.innerText.replace(/\s+/g, ' ')), bj = (ms) => new Date(ms + 8 * 3600e3).toISOString().slice(0, 19).replace('T', ' ');
-let b, ok = 0, bad = 0;
+let b, ok = 0, bad = 0, up; const proxy = () => up ||= require('./hook-proxy').open(BASE, 18150, { slow: (u) => /\/GeoMap-[^/]*\.js/.test(u) ? 25000 : /^\/admin\/?$/.test(u) ? 5000 : 0 });
 const open = async (u, { phone = false, init, wait = 2500 } = {}) => {
   const c = await b.newContext({ locale: 'zh-CN', timezoneId: 'America/Chicago', acceptDownloads: true, ...(phone ? { viewport: { width: 393, height: 760 }, hasTouch: true, ...(NAME === 'firefox' ? {} : { isMobile: true, userAgent: PHONE.userAgent }) } : { viewport: { width: 1440, height: 1000 } }) });
   await c.addCookies(cookies); if (init) await c.addInitScript(init); const p = await c.newPage(); p.setDefaultTimeout(20000); if (u) { await p.goto(BASE + u, { waitUntil: 'load' }); await sleep(wait); } return p;
@@ -27,8 +27,8 @@ const step = async (name, fn) => {
   const github = async (keep, init) => {
     const p = keep(await open('', { init })); await p.context().route(/^https:\/\/github\.com\//, (r) => r.fulfill({ contentType: 'text/html', body: '<title>GitHub</title>ok' }));
     await p.route(/\/github\/login(\?|$)/, async (r) => { await sleep(7000); await r.continue().catch(() => {}); }); // 网络慢的时候，点完很久才拿到地址
-    await p.goto(BASE + '/admin/security-settings#github', { waitUntil: 'load' }); const t = p.locator('button:visible').filter({ hasText: /^\s*测试登录\s*$/ }); await until(() => t.isEnabled(), 20000, '「测试登录」按钮一直是灰的'); await sleep(800);
-    const w = p.waitForEvent('popup', { timeout: 15000 }).catch(() => null); await t.click(); return [p, await w];
+    await p.goto(BASE + '/admin/security-settings#github', { waitUntil: 'load' }); const t = p.locator('button:visible').filter({ hasText: /^\s*测试登录\s*$/ }); await until(() => t.isEnabled(), 20000, '「测试登录」按钮一直是灰的'); await t.hover({ timeout: 90000 }); await sleep(800); // 盒子忙的时候设置窗口滑得很慢，等它停稳
+    const w = p.waitForEvent('popup', { timeout: 15000 }).catch(() => null); await t.click(); return [p, init ? null : await w]; // 弹窗被拦的那项不等窗口，提示几秒就没了
   };
   await step('测试 GitHub 登录：网络慢时窗口也能弹出来', async (keep) => { const [p, w] = await github(keep); const t = await text(p); must(w, `窗口没弹出来，页面却${/已打开 GitHub 授权窗口/.test(t) ? '提示「已打开 GitHub 授权窗口」' : '没有提示'}`); await until(async () => /^https:\/\/github\.com\/login\/oauth/.test(w.url()), 15000, '窗口停在 ' + w.url()); return '窗口打开了 github.com'; });
   await step('测试 GitHub 登录：弹窗被拦时有提示', async (keep) => { const [p] = await github(keep, () => { window.open = () => null; }); await until(async () => /弹窗被拦截/.test(await text(p)), 15000, '弹窗被拦了，页面提示的是「' + ((await text(p)).match(/已打开 GitHub 授权窗口/) || ['什么都没有'])[0] + '」'); return '提示「授权弹窗被拦截」'; });
@@ -67,7 +67,18 @@ const step = async (name, fn) => {
   await step('下载前先问「允许下载吗」，慢 3 秒再点允许也能下到', async (keep) => {
     // Safari 会先问一句，点了允许才去读文件；自动化里不弹这个框，所以直接看 3 秒后那个地址还读不读得到
     const p = keep(await open('/admin/audit', { init: () => { const f = URL.createObjectURL.bind(URL); URL.createObjectURL = (b) => (window.__blob = f(b)); } })), w = p.waitForEvent('download', { timeout: 20000 }); w.catch(() => {});
-    await p.locator('button:visible').filter({ hasText: /导出 CSV/ }).first().click(); await w; await sleep(3000); const r = await p.evaluate(() => fetch(window.__blob).then((x) => x.text()).then((t) => t.length, (e) => '读不到：' + e.message)); must(typeof r === 'number' && r > 100, '3 秒后文件' + r); return `3 秒后还读得到，${r} 个字`;
+    await p.locator('button:visible').filter({ hasText: /导出 CSV/ }).first().click(); await w; await sleep(3000); const w2 = p.waitForEvent('download', { timeout: 8000 }).catch(() => null); await p.evaluate(() => { const a = document.createElement('a'); a.href = window.__blob; a.download = 'again.csv'; document.body.append(a); a.click(); a.remove(); }); const d = await w2, f = d ? await d.failure() : '没有下载'; must(!f, '3 秒后再读，文件已经没了：' + f); return `3 秒后还读得到，${fs.statSync(await d.path()).size} 字节`;
+  });
+  await step('首页还没加载完就点「后台」，不会又被拉回首页', async (keep) => { // 走一层转发：地图的脚本一直下不完，后台也要 5 秒才打开
+    await proxy(); const p = keep(await open('')); await p.goto('http://127.0.0.1:18150/', { waitUntil: 'commit' }); const a = p.locator('a[href="/admin"]:visible').first(); await a.waitFor(); await sleep(2000); const seen = []; p.on('framenavigated', (f) => f === p.mainFrame() && seen.push(new URL(f.url()).pathname)); await a.click(); await sleep(14000);
+    const at = new URL(p.url()).pathname; must(at.startsWith('/admin'), `点了「后台」，14 秒后却停在 ${at}（中间到过 ${seen.join('、') || '哪也没去'}）`); return `到了 ${at}`;
+  });
+  await step('插件自己的页面，直接打开网址、刷新都能用', async (keep) => {
+    const p = keep(await open('/admin/servers')), id = 'nodelux-weekly-report'; await p.evaluate(async (id) => {
+      const k = (await (await fetch('/admin/servers')).text()).match(/"csrfToken":"([0-9a-f]{64})"/)[1], send = (method, u, d) => fetch(u, { method, headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': k }, body: JSON.stringify(d) }), m = (await (await fetch('/api/admin/packages/market')).json()).data.packages.find((x) => x.id === id);
+      await send('PUT', `/api/admin/plugins/${id}/approve`, { grants: m.grants, pending: true }); await send('POST', '/api/admin/packages/install', { bundled: id });
+    }, id); await sleep(4000);
+    for (const how of ['直接打开网址', '刷新']) { if (how === '刷新') await p.reload({ waitUntil: 'load' }); else await p.goto(`${BASE}/admin/plugins/${id}/pages/main`, { waitUntil: 'load' }); const t = await until(async () => ((await text(p)).match(/后台页面暂时无法显示|返回插件/) || [])[0], 25000, how + '后一直是空的'); must(t === '返回插件', `${how}后页面写着「后台页面暂时无法显示，刷新页面重试」`); } return '两种都正常';
   });
   // 下面几项不是修过的毛病，是弄清楚「看着像毛病」的情形是怎么来的
   if (!OLD) await step('商家的推广地址连改 20 次都存得下来', async (keep) => {

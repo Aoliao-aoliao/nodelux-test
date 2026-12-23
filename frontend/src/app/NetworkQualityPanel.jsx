@@ -10,7 +10,7 @@ import {
 import { Icon } from "./Icon";
 import { tooltip, toast, NodeTooltip } from "./ui-core";
 import { QUALITY_LABELS, hourTooltip } from "./network-quality";
-import { fetchJSON } from "./http";
+import { describeRequestError, fetchJSON } from "./http";
 import {
   normalizeGranularity,
   GRANULARITY_KEY,
@@ -211,7 +211,10 @@ function useNqData(
             ...loadFailed(
               c,
               x,
-              errorCause instanceof Error ? errorCause.message : "获取数据失败",
+              describeRequestError(errorCause, "读取网络质量数据", {
+                read: true,
+                object: "网络质量数据",
+              }).message || "获取数据失败",
             ),
             query,
             errorCause,

@@ -6202,6 +6202,23 @@ function TargetNodesDrawer({
   const Me = useRef(pe);
   Me.current = pe;
   const $e = !!!target || pe === "ready";
+  // 目标现在存着的节点勾选
+  const savedSelection = (B) => {
+    const mode = bindingModeOf(B);
+    if (mode === "all") {
+      return new Set(nodes.map((xe) => String(xe.id)));
+    }
+    if (mode === "online") {
+      return new Set(
+        Array.isArray(B.runtime_node_ids)
+          ? B.runtime_node_ids.map(String)
+          : nodes.filter((xe) => isNodeOnline(String(xe.id), nodeStatus)).map((xe) => String(xe.id)),
+      );
+    }
+    return new Set(bindingNodeIds(B));
+  };
+  const savedSelectionRef = useRef(savedSelection);
+  savedSelectionRef.current = savedSelection;
   const Ie = () => {
     if (Ge.current !== null) {
       window.clearTimeout(Ge.current);
@@ -6240,17 +6257,7 @@ function TargetNodesDrawer({
         we(B.node_probe_states && typeof B.node_probe_states === "object" ? B.node_probe_states : {});
         const de = B.dual_companion?.node_probe_states;
         rt(de && typeof de === "object" ? de : null);
-        const Fe = bindingModeOf(B);
-        if (Fe === "all") {
-          F(new Set(nodes.map((xe) => String(xe.id))));
-        } else if (Fe === "online") {
-          const xe = Array.isArray(B.runtime_node_ids)
-            ? B.runtime_node_ids.map(String)
-            : nodes.filter((Le) => isNodeOnline(String(Le.id), nodeStatus)).map((Le) => String(Le.id));
-          F(new Set(xe));
-        } else {
-          F(new Set(bindingNodeIds(B)));
-        }
+        F(savedSelection(B));
         te("ready");
       })
       .catch((B) => {
@@ -6313,6 +6320,15 @@ function TargetNodesDrawer({
           };
           qe(xe);
           onSaved?.(xe, c);
+        } else if (!Fe.ok && B === Te.current && !W.current) {
+          // 没存上：勾选退回存着的样子；能读到就以面板上的为准
+          const saved = await getMonitorTarget(ke_current.id).catch(() => null);
+          if (B === Te.current && !W.current && ke.current?.id === ke_current.id) {
+            if (saved) {
+              qe(saved);
+            }
+            F(savedSelectionRef.current(saved || ke.current));
+          }
         }
       } finally {
         if (B === Te.current) {
@@ -7327,7 +7343,7 @@ function TargetsTab({
       return;
     }
     const x = withDualCompanions(Array.from(ke), _e);
-    const result = await runWithToast(() => batchDeleteTargets(x), {
+    const result = await runWithToast(() => batchDeleteTargets(x, { partial: true }), {
       action: "批量删除监控目标",
     });
     if (result.ok) {
@@ -11981,6 +11997,7 @@ function StreamingTab({ active, persistedState, onPersistState, onConfirm }) {
   const [ue, X] = useState(() => persistedState?.filter ?? "all");
   const [I, A] = useState(() => new Set(persistedState?.selectedIds ?? []));
   const [oe, J] = useState(null);
+  const [submitting, setSubmitting] = useState(false); // 正在提交全量、批量检测
   const ne = useRef(null);
   const [U, D] = useState(false);
   const [ve, H] = useState([]);
@@ -12417,9 +12434,11 @@ function StreamingTab({ active, persistedState, onPersistState, onConfirm }) {
       n_2(`没有可立即检测的已配置节点${skipped ? `：${skipped}` : ""}`, "info");
       return;
     }
+    setSubmitting(true);
     const G = await runWithToast(() => batchSubmitStreamingChecks(b.map((O) => O.id)), {
       action: "批量触发流媒体检测",
     });
+    setSubmitting(false);
     if (G.ok) {
       const O = G.value.filter((Se) => !Se.success);
       const le = G.value.length > 0 ? G.value.length - O.length : b.length;
@@ -12924,6 +12943,7 @@ function StreamingTab({ active, persistedState, onPersistState, onConfirm }) {
               size="sm"
               icon="start"
               disabled={bt.length === 0}
+              loading={submitting}
               onClick={() => void Tt(bt.map((t) => t.id))}
             >
               全量检测
@@ -13033,7 +13053,7 @@ function StreamingTab({ active, persistedState, onPersistState, onConfirm }) {
                     {Pt > 0 ? `（${Pt} 台不在当前筛选中）` : ""}
                   </span>
                   <div className="inline-flex items-center flex-wrap gap-1.5">
-                    <Button size="sm" onClick={() => void Tt(Array.from(I))}>
+                    <Button size="sm" loading={submitting} onClick={() => void Tt(Array.from(I))}>
                       批量检测
                     </Button>
                     <Button size="sm" variant="primary" onClick={() => vt(Array.from(I))}>
@@ -13775,9 +13795,9 @@ function NodeView({
               <IconButton icon="refresh" label="刷新节点覆盖" spin={Ge} onClick={() => void p()} />
             </div>
           </ListToolbar>
-          {nodesError && Ie.length === 0 ? (
+          {(nodesError || error) && Ie.length === 0 ? (
             <div className="p-6">
-              <R_3 error={nodesError} fallbackTitle="探测节点列表读取失败" onRetry={() => void p()} />
+              <R_3 error={nodesError || error} fallbackTitle="探测节点列表读取失败" onRetry={() => void p()} />
             </div>
           ) : loading && Ie.length === 0 ? (
             <div className="p-6">

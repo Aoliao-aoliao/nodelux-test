@@ -35,6 +35,9 @@ func TestTrafficWindow(t *testing.T) {
 		{"重置时刻还没到", 5, 0, map[string]any{"resetMinute": 570.0}, nil, "2026-05-05 09:29", "2026-04-05 09:30", "2026-05-05 09:30"},
 		{"重置时刻刚到", 5, 0, map[string]any{"resetMinute": 570.0}, nil, "2026-05-05 09:30", "2026-05-05 09:30", "2026-06-05 09:30"},
 		{"跟随季付账单", 1, exp, map[string]any{"cycleSource": "billing"}, map[string]any{"cycle": "quarterly"}, "2026-02-10 00:00", "2026-01-01 00:00", "2026-04-01 00:00"},
+		{"跟随季付，30 日到期：续完当天就是新一期", 1, cn("2027-04-30 23:59").Unix() + 59, map[string]any{"cycleSource": "billing"}, map[string]any{"cycle": "quarterly"}, "2027-01-31 00:01", "2027-01-31 00:00", "2027-05-01 00:00"},
+		{"跟随季付，11 月 30 日遇到 2 月", 1, cn("2027-05-30 23:59").Unix() + 59, map[string]any{"cycleSource": "billing"}, map[string]any{"cycle": "quarterly", "renewDay": 30.0}, "2027-03-01 00:01", "2027-03-01 00:00", "2027-05-31 00:00"},
+		{"跟随年付，2 月 28 日到期、下一年是闰年", 1, cn("2028-02-28 23:59").Unix() + 59, map[string]any{"cycleSource": "billing"}, map[string]any{"cycle": "yearly"}, "2027-03-01 00:01", "2027-03-01 00:00", "2028-02-29 00:00"},
 		{"跟随账单但没填到期：按月", 3, 0, map[string]any{"cycleSource": "billing"}, map[string]any{"cycle": "yearly"}, "2026-02-10 00:00", "2026-02-03 00:00", "2026-03-03 00:00"},
 		{"按年", 1, 0, map[string]any{"cycle": "yearly", "anchorTime": float64(cn("2024-02-29 00:00").Unix())}, nil, "2026-12-01 00:00", "2026-02-28 00:00", "2027-02-28 00:00"},
 		{"自定义 30 天", 1, 0, map[string]any{"cycle": "custom", "periodDays": 30.0, "anchorTime": float64(cn("2026-01-01 00:00").Unix())}, nil, "2026-01-31 00:00", "2026-01-31 00:00", "2026-03-02 00:00"},
@@ -51,6 +54,25 @@ func TestTrafficWindow(t *testing.T) {
 		f := func(t time.Time) string { return t.In(tzCN).Format("2006-01-02 15:04") }
 		if f(w.Start) != c.start || f(w.End) != c.end {
 			t.Errorf("%s：%s ~ %s，应该是 %s ~ %s", c.name, f(w.Start), f(w.End), c.start, c.end)
+		}
+	}
+	// 跟随账单：不管哪天到期，清零的日子都是账期的第一天
+	for cycle, months := range cycleMonths {
+		if months == 1 {
+			continue // 月付按每月的重置日
+		}
+		for d := cn("2026-12-01 23:59"); d.Before(cn("2028-04-01 00:00")); d = d.AddDate(0, 0, 1) {
+			for _, day := range []float64{0, 29, 30, 31} { // 0：没有记下原来的日子
+				v := &store.Server{SID: "a", TrafficReset: 1, ExpireTime: d.Unix() + 59}
+				v.SetData("traffic", map[string]any{"cycleSource": "billing"})
+				v.SetData("billing", map[string]any{"cycle": cycle, "renewDay": day})
+				for _, now := range []time.Time{d, d.AddDate(0, -months, 1), d.AddDate(0, -months, 5)} {
+					w := trafficWindow(v, now)
+					if ps, pe, _ := billingPeriod(v, v.Billing(), now); w.Start.Unix() != ps || w.End.Unix() != pe+1 {
+						t.Fatalf("%s，%s 到期（原来 %v 日），%s：流量 %s ~ %s，账期从 %s 开始", cycle, d.Format("2006-01-02"), day, now.Format("2006-01-02 15:04"), w.Start.In(tzCN), w.End.In(tzCN), time.Unix(ps, 0).In(tzCN))
+					}
+				}
+			}
 		}
 	}
 	v := &store.Server{SID: "a"}

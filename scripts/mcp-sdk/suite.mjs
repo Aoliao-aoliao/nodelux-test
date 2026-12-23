@@ -32,7 +32,7 @@ export async function verify(client, out, T) {
   await chk('servers', (d) => same(ids(d.servers, 'sid'), [E.sb]));
   await chk('server', (d) => d.sid === E.sa && d.memory.total === T.all[E.sa].stat.mem.virtual.total && d.name === on[0].name && d.host.hostname.length > 0 && d.disks.length > 0);
   await chk('alerts', (d) => d.total === d.events.length && d.total >= 2 && d.events.every((e, i) => !i || e.at <= d.events[i - 1].at));
-  await chk('groups', (d) => same(d.groups.map((g) => [g.id, g.name, g.nodes]).sort(), T.groups.map((g) => [g.id, g.name, g.server_count]).sort()));
+  await chk('groups', (d) => same(d.groups.map((g) => [g.id, g.name, g.nodes]).sort(), T.groups.map((g) => [g.id, g.name, g.server_count - (g.id === 'default' ? T.pending.length : 0)]).sort())); // 待审核的节点不算在内
   await chk('load_ranking', (d) => d.by === 'memory' && same(ids(d.servers, 'sid'), ids(on, 'sid')));
   await chk('disk_forecast', (d) => same(ids(d.data.items, 'mount'), ids(T.disk.items, 'mount')) && d.data.total === T.disk.total);
   await chk('idle_servers', (d) => d.data.total === T.idle.total && same(d.data.criteria, T.idle.criteria));
@@ -112,6 +112,11 @@ export async function suite(d0) {
   await judge(d, out, tools);
   if (c.ping) { let e; try { await c.ping(); } catch (x) { e = x; } ok(`${K} ping`, !e, e && errText(e)); }
 
+  if (d.parallel) {
+    const rs = await Promise.all(Array.from({ length: 12 }, (_, i) => c.call(i % 2 ? 'server' : 'load_ranking', i % 2 ? { sid: i % 4 === 1 ? E.sa : E.sb } : { by: 'cpu', limit: 1 + i }).catch((e) => ({ thrown: errText(e) }))));
+    ok(`${K} 同时调 12 次：各自拿到自己的结果`, rs.every((x, i) => (i % 2 ? x.structured?.sid === (i % 4 === 1 ? E.sa : E.sb) : x.structured?.by === 'cpu')), rs.map((x) => x.thrown ?? x.text?.slice(0, 60)));
+  }
+
   // ---------- 面板那边关掉、限流、令牌失效 ----------
   const alive = async () => { if ((await tryCall(c)).ok) return true; await quiet(c.close()); c = await open(); return false; };
   const fresh = async () => { let x; try { x = await open(); return await tryCall(x); } catch (e) { return { bad: errText(e) }; } finally { if (x) await quiet(x.close()); } };
@@ -127,6 +132,7 @@ export async function suite(d0) {
   let a = await once(), b = await fresh();
   ok(`${K} 用着的时候关掉远程 MCP：看得到中文原因`, readable(a.bad, '未启用'), a.bad ?? '居然还能用');
   ok(`${K} 关掉以后再连：看得到中文原因`, readable(b.bad, '未启用'), b.bad ?? '居然还能用');
+  note('关掉以后再连，客户端说', b.bad);
   await reauth(); await mcpSettings({ enabled: true });
   ok(`${K} 重新开启后，原来的连接接着能用`, await alive(), '要重新连接');
 
@@ -178,28 +184,29 @@ export async function signIn(d) {
   note('面板里显示的客户端名字', g[0]?.clientName);
   dump(from);
 
-  expireAccess(); from = mark();
+  const expire = async () => { expireAccess(); if (o.expire) await o.expire(); };
+  await expire(); from = mark();
   r = await tryCall(o);
   ok(`${K} 访问令牌过期：自己刷新，不用再点授权`, r.ok && st.asked === 1 && requests(from).some((q) => q.path === '/oauth/token' && q.st === 200), [r.bad, st.asked, requests(from).map((q) => q.path + q.st)]);
 
   // 停用期间客户端正好要刷新令牌：重新开启后授权还在，不用再点
-  await reauth(); await mcpSettings({ enabled: false }); expireAccess();
+  await reauth(); await mcpSettings({ enabled: false }); await expire();
   const off = await tryCall(o);
   await mcpSettings({ enabled: true });
   r = await tryCall(o);
   if (!r.ok) { note('停用期间说', off.bad, '重新开启后说', r.bad); await quiet(o.close()); try { o = await d.open({ store: st }); r = await tryCall(o); } catch (e) { r = { bad: errText(e) }; } }
-  ok(`${K} 停用期间令牌过期，重新开启后不用再授权`, r.ok && st.asked === 1 && !!off.bad, [off, r, st.asked]);
+  ok(`${K} 停用期间令牌过期，重新开启后${d.forgets ? '再授权一次就好' : '不用再授权'}`, r.ok && st.asked === (d.forgets ? 2 : 1) && !!off.bad, [off, r, st.asked]);
 
   const again = async (what) => {
     from = mark();
-    const n = st.asked;
+    const n = st.asked, most = d.forgets ? 2 : 1;
     r = await tryCall(o);
     if (!r.ok) {
       note(what + '，客户端说', r.bad);
       await quiet(o.close());
       try { o = await d.open({ store: st, again: true }); r = await tryCall(o); } catch (e) { r = { bad: errText(e) }; }
     }
-    ok(`${K} ${what}：重新授权一次就好`, r.ok && st.asked === n + 1, [r.bad, `问了 ${st.asked - n} 次`]);
+    ok(`${K} ${what}：重新授权${most > 1 ? '（最多两次）' : '一次'}就好`, r.ok && st.asked > n && st.asked <= n + most, [r.bad, `问了 ${st.asked - n} 次`]);
     if (!r.ok) dump(from);
   };
   await dropGrants(); await again('授权被撤销');

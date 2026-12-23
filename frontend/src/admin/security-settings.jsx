@@ -2359,6 +2359,8 @@ function AccessControlPanel({
   policy,
   guestVisible,
   loading = false,
+  error = "",
+  onRetry,
   embeddedInDrawer = false,
   onPolicyUpdated,
   onGuestVisibleChange,
@@ -2546,6 +2548,9 @@ function AccessControlPanel({
   };
   if (loading && !policy) {
     return <CA_1 count={4} />;
+  }
+  if (!policy) {
+    return <EmptyState kind="error" title="访问设置读取失败" reason={error || undefined} onRetry={onRetry} />;
   }
   return (
     <div className="admin-form-stack" data-testid="access-control-panel">
@@ -7697,8 +7702,9 @@ function SecuritySettingsPage({ route }) {
     accessControl: f?.accessControl ?? null,
     sessions: f?.sessions ?? [],
     sessionsError: "",
+    readError: "", // 有哪样没读到：页面上不能拿默认值充数
     context: f?.context ?? null,
-    githubConfigured: false,
+    githubConfigured: null,
     loginPathStatus: null,
     loginPathConfig: null,
     captchaSummary: null,
@@ -7810,8 +7816,16 @@ function SecuritySettingsPage({ route }) {
           fetchCaptchaSettings(),
           fetchMcp(),
         ]);
+        const lost = [j, Ae, tt, gt, on, cn, dn, un].find((x) => x.status === "rejected");
         m((Pt) => ({
           ...Pt,
+          readError: lost
+            ? d_1(lost.reason, "读取安全设置", {
+                read: true,
+                method: "GET",
+                object: "安全设置",
+              }).message || "读取安全设置失败"
+            : "",
           ...(j.status === "fulfilled"
             ? {
                 stats: j.value,
@@ -7866,7 +7880,12 @@ function SecuritySettingsPage({ route }) {
                 mcpUnavailableReason: "",
               }
             : {
-                mcpUnavailableReason: wt.reason instanceof Error ? wt.reason.message : "",
+                mcpUnavailableReason:
+                  d_1(wt.reason, "读取远程 MCP 状态", {
+                    read: true,
+                    method: "GET",
+                    object: "远程 MCP 状态",
+                  }).message || "读取远程 MCP 状态失败",
               }),
         }));
         if (gt.status === "fulfilled") {
@@ -8072,6 +8091,7 @@ function SecuritySettingsPage({ route }) {
     accessControl,
     sessions,
     sessionsError,
+    readError,
     context,
     githubConfigured,
     loginPathStatus,
@@ -8309,12 +8329,14 @@ function SecuritySettingsPage({ route }) {
           {
             key: "2fa",
             label: "双重认证 2FA",
-            dot: secondFactor?.anyEnabled ? "success" : "warning",
+            dot: !secondFactor ? "neutral" : secondFactor.anyEnabled ? "success" : "warning",
             loading: L && !secondFactor,
-            value: secondFactor?.anyEnabled ? "已开启" : "未开启",
-            meta: secondFactor?.anyEnabled
-              ? `剩余备用码 ${secondFactor.backupCodes} 个`
-              : "开启后登录需二次确认",
+            value: !secondFactor ? "—" : secondFactor.anyEnabled ? "已开启" : "未开启",
+            meta: !secondFactor
+              ? "没有读取到"
+              : secondFactor.anyEnabled
+                ? `剩余备用码 ${secondFactor.backupCodes} 个`
+                : "开启后登录需二次确认",
             actionLabel: "配置 →",
             onClick: () =>
               document.getElementById("security-section-totp")?.scrollIntoView?.({
@@ -8324,10 +8346,15 @@ function SecuritySettingsPage({ route }) {
           {
             key: "sessions",
             label: "活跃会话",
-            dot: "success",
+            dot: sessionsError && !sessions.length ? "neutral" : "success",
             loading: L && sessions.length === 0 && !stats,
-            value: `${sessions.length}`,
-            meta: sessions.length > 1 ? `含其他设备 ${sessions.length - 1} 个` : "仅当前会话在线",
+            value: sessionsError && !sessions.length ? "—" : `${sessions.length}`,
+            meta:
+              sessionsError && !sessions.length
+                ? "没有读取到"
+                : sessions.length > 1
+                  ? `含其他设备 ${sessions.length - 1} 个`
+                  : "仅当前会话在线",
             actionLabel: "管理 →",
             onClick: () =>
               document.getElementById("security-section-sessions")?.scrollIntoView?.({
@@ -8339,8 +8366,8 @@ function SecuritySettingsPage({ route }) {
             label: "今日登录",
             dot: stats && stats.lockedAccounts > 0 ? "danger" : "neutral",
             loading: Fe,
-            value: stats ? `${stats.todayLogins}` : "0",
-            meta: `失败 ${stats?.failedAttempts ?? 0} · 锁定 ${stats?.lockedAccounts ?? 0}`,
+            value: stats ? `${stats.todayLogins}` : "—",
+            meta: stats ? `失败 ${stats.failedAttempts ?? 0} · 锁定 ${stats.lockedAccounts ?? 0}` : "没有读取到",
             actionLabel: "审计 →",
             onClick: () => navigate("/admin/audit"),
           },
@@ -8362,7 +8389,9 @@ function SecuritySettingsPage({ route }) {
         <AccessControlPanel
           policy={accessControl}
           guestVisible={context?.guestVisible ?? null}
-          loading={L && !accessControl}
+          loading={(L || disabled) && !accessControl}
+          error={readError}
+          onRetry={() => void U(true)}
           onPolicyUpdated={(v) =>
             m((A) => ({
               ...A,
@@ -8381,6 +8410,18 @@ function SecuritySettingsPage({ route }) {
         />
       ) : null}
       {p === "stats-share-tokens" ? <SiteTokensPanel mode={accessControl?.mode} allowQueryPrefill /> : null}
+      {readError && (p === "main" || (p === "access-control" && accessControl)) ? (
+        <Banner
+          tone="danger"
+          actions={
+            <Button size="sm" loading={disabled} onClick={() => void U(true)}>
+              重试
+            </Button>
+          }
+        >
+          {readError}。有的内容没有显示，或者不是最新的
+        </Banner>
+      ) : null}
       {p === "main" ? (
         <>
           <section className="flex flex-col gap-2 min-w-0" aria-label="安全概览">
@@ -8403,21 +8444,25 @@ function SecuritySettingsPage({ route }) {
                 ) : (
                   <>
                     <div className={`admin-inline-row${sn ? " ds-value-emerge" : ""}`}>
-                      <Badge tone={githubConfigured ? "success" : "neutral"} dot>
-                        {"GitHub OAuth "}
-                        {githubConfigured ? "已配置" : "未配置"}
-                      </Badge>
+                      {githubConfigured === null ? null : (
+                        <Badge tone={githubConfigured ? "success" : "neutral"} dot>
+                          {"GitHub OAuth "}
+                          {githubConfigured ? "已配置" : "未配置"}
+                        </Badge>
+                      )}
                       {noticeText ? (
                         <Badge tone={noticeTone} dot>
                           {noticeText}
                         </Badge>
                       ) : null}
-                      <Badge
-                        tone={et === "private" ? "danger" : et === "passphrase" ? "info" : "success"}
-                        dot
-                      >
-                        {ACCESS_MODE_LABELS[et]}
-                      </Badge>
+                      {accessControl ? (
+                        <Badge
+                          tone={et === "private" ? "danger" : et === "passphrase" ? "info" : "success"}
+                          dot
+                        >
+                          {ACCESS_MODE_LABELS[et]}
+                        </Badge>
+                      ) : null}
                     </div>
                     <div className={`admin-inline-row${sn ? " ds-value-emerge" : ""}`}>
                       {stats && stats.issues.length > 0 ? (
@@ -8608,7 +8653,7 @@ function SecuritySettingsPage({ route }) {
             <SettingsGrid columns={2}>
               <SettingsCell
                 title="站点访问"
-                description={ACCESS_MODE_DESCS[et]}
+                description={accessControl || L ? ACCESS_MODE_DESCS[et] : "没有读取到现在的访问方式"}
                 onClick={() => G("access-control")}
                 control={
                   <Button size="sm" onClick={() => G("access-control")}>
@@ -8746,7 +8791,9 @@ function SecuritySettingsPage({ route }) {
       <Drawer open={F === "access-control"} title="站点访问控制" size="wide" dirty={accessDirty} onClose={oe}>
         <AccessControlPanel
           policy={accessControl}
-          loading={!accessControl}
+          loading={(L || disabled) && !accessControl}
+          error={readError}
+          onRetry={() => void U(true)}
           embeddedInDrawer
           onDirtyChange={setAccessDirty}
           onPolicyUpdated={(v) =>

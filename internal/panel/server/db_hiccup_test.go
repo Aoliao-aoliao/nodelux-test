@@ -185,6 +185,14 @@ func TestWriteFailNotSuccess(t *testing.T) {
 		t.Fatal(err, msg)
 	}
 	s.saveMTRSchedules("a", []*mtrSchedule{{ID: "s1", TargetHost: "1.1.1.1", AddressFamily: "auto", IntervalType: "daily", MtrCount: 10, Enabled: true}})
+	group, err1 := s.store.AddGroup("g")
+	merchant, err2 := s.store.AddMerchant(store.Merchant{Name: "m"})
+	target := &nq.Target{Name: "t", Host: "1.1.1.1", Port: 80, TestType: "tcping", Mode: "all"}
+	if err := errors.Join(err1, err2, s.nq.SaveTarget(target, nil)); err != nil {
+		t.Fatal(err)
+	}
+	s.setRollout("a", &rollout{Target: "https://x", Status: "failed"})
+	shop := fmt.Sprintf("/admin/merchants/%d", merchant)
 	other := ""
 	list, _ := mm(call("GET", "/api/admin/v1/security/sessions", "")["data"])["sessions"].([]any)
 	for _, x := range list {
@@ -212,6 +220,15 @@ func TestWriteFailNotSuccess(t *testing.T) {
 		{"POST", "/api/admin/streaming-unlock/plans", `{"ids":["a"],"plan":{"groups":["ai"],"enabled":true,"cronExpr":"0 3 * * *"}}`},
 		{"PATCH", "/api/admin/streaming-unlock/enabled", `{"ids":["a"],"enabled":false}`},
 		{"PATCH", "/api/admin/streaming-unlock/blacklist", `{"changes":[{"sid":"a","excluded":true}]}`},
+		{"POST", "/admin/groups/" + group.ID + "/edit", `{"name":"g2"}`},
+		{"POST", "/admin/groups/" + group.ID + "/del", ""},
+		{"POST", shop + "/edit", `{"name":"m2"}`},
+		{"POST", shop + "/del", ""},
+		{"PUT", "/api/admin/packages/dev-mode", `{"enabled":false}`},
+		{"POST", "/api/admin/monitor/targets/batch-delete", `{"ids":["` + target.ID + `"]}`},
+		{"POST", "/api/admin/servers/a/report-server-rollout/cancel", ""},
+		{"POST", "/admin/servers/a/agent-exec/disable", ""},
+		{"POST", "/admin/servers/a/agent-exec/cancel", ""},
 	} {
 		store.PauseWrites(true)
 		r := call(c[0], c[1], c[2])

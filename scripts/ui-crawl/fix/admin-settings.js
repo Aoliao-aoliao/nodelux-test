@@ -25,7 +25,7 @@ require('./lib')(async (t) => {
   });
 
   // 这个面板没有系统服务看着，恢复时退出后不会自己起来，正好用来看提示。面板停了，所以放最后
-  await k.step('27 恢复后面板没再起来：两分钟后告诉用户用 nlx status 和 nlx logs 查', async () => {
+  await k.step('27 恢复后面板没再起来：两分钟后写明用 nlx status 和 nlx logs 查', async () => {
     k.expect(/./); await open(); await k.btn(p, /^备份管理/).click(); const d = k.dlg(p, '备份管理'); await d.locator('button[aria-label=恢复]').first().click(); const c = k.dlg(p, '不可逆替换为所选备份'); await c.waitFor({ timeout: 40000 }); await k.btn(c, '恢复').click(); await t.reauth(p, 5000);
     const s = await t.until(p, /(备份已准备好|未收到结果)[^。]{0,40}没?未?在 2 分钟内重新启动。.{0,120}/, 170000); t.must(/nlx status 和 nlx logs/.test(s[0]), '写的是 ' + s[0]); return s[0].slice(0, 120);
   });

@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -108,6 +109,15 @@ func saveFailed(w http.ResponseWriter, err error) bool {
 		fail(w, 500, "SAVE_FAILED", "保存失败")
 	}
 	return err != nil
+}
+
+// goneOrFailed 改、删一条记录没成：记录已经不在的说 gone，其余是没写进数据库。返回 true 表示已经回了页面。
+func goneOrFailed(w http.ResponseWriter, err error, gone string) bool {
+	if errors.Is(err, store.ErrNotFound) {
+		fail(w, 404, "NOT_FOUND", gone)
+		return true
+	}
+	return saveFailed(w, err)
 }
 
 // 登录相关接口沿用旧格式：{status:1,data} / {status:0,errorCode,message}。

@@ -2,7 +2,7 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import fs from 'node:fs';
-import { D, E, norm, note, ok } from './lib.mjs';
+import { E, dropGrants, grants, norm, note, ok, reauth } from './lib.mjs';
 import { BIN, run } from './cli.mjs';
 
 const U = E.url + '/mcp', codex = `${BIN}/codex`;
@@ -22,7 +22,7 @@ async function server(dir, env) {
 
 export const codexDriver = {
   key: 'codex', name: 'Codex 命令行 0.180.0', ip: '10.9.0.6',
-  on401: /Authentication required/,   // 只看状态码，用自己的英文说明
+  on401: /Authentication ?required/i,   // 只看状态码，用自己的英文说明
   async open(auth) {
     const dir = auth.store?.dir ?? home(), env = auth.token ? { NODELUX_TOKEN: auth.token } : {};
     if (auth.token) {
@@ -62,6 +62,7 @@ export const codexDriver = {
 /** 照文档的两条命令走一遍 */
 export async function docs(login) {
   const dir = home(), env = { CODEX_HOME: dir };
+  await reauth(); await dropGrants();
   const a = await run(codex, ['mcp', 'add', 'nodelux', '--url', U], { env, login: login ?? true });
   ok('codex 文档第一条命令 codex mcp add：自己打开浏览器授权并登录成功', a.code === 0 && a.url && /Successfully logged in/i.test(a.out), a);
   note('codex mcp add 说', a.out, '浏览器最后看到', a.back);
@@ -70,4 +71,5 @@ export async function docs(login) {
   const b = await run(codex, ['mcp', 'login', 'nodelux'], { env, login: true });
   ok('codex 文档第二条命令 codex mcp login', b.code === 0, b);
   note('codex mcp login 又要授权一次吗', !!b.url, b.out);
+  note('两条命令都跑完，面板里有几条授权', (await grants()).map((g) => g.clientName));
 }

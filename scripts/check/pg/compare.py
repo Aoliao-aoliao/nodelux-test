@@ -441,7 +441,7 @@ def settings_diff(x, y):
 GROW = {"sessions", "audit_logs", "settings", "nq_kv", "nq_5m", "nq_h", "nq_d", "nq_m", "metrics_h", "metrics_m", "traffic_hourly", "notify_events", "notify_deliveries", "sched_runs", "inbound_incidents", "inbound_endpoints", "agent_tasks"}
 
 
-KEEP = {"metrics_m": (3, 1000), "nq_m": (3, 1), "nq_5m": (8, 1), "nq_h": (32, 1), "nq_d": (90, 1), "nq_http": (91, 1)}  # 保留天数、时间单位
+KEEP = {"metrics_m": (3, 1000), "metrics_h": (91, 1000), "nq_m": (3, 1), "nq_5m": (8, 1), "nq_h": (32, 1), "nq_d": (90, 1), "nq_http": (91, 1)}  # 保留天数、时间单位
 
 
 def kept(name, x, y):

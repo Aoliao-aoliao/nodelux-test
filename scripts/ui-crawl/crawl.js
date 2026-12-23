@@ -87,7 +87,7 @@ const place = async () => {
     return out.slice(0, 3);
   }, lastBox).catch(() => []);
   let r = await measure();
-  for (let i = 0; i < 15 && r.some((t) => t.startsWith('超出屏幕')); i++) { await p.waitForTimeout(1000); const x = await measure(); if (String(x) === String(r)) break; r = x; } // 还在滑动的，等它停下来再算
+  for (let i = 0; i < (REAL ? 20 : 3) && r.some((t) => t.startsWith('超出屏幕')); i++) { await p.waitForTimeout(1000); r = await measure(); } // 还在滑动的，等它到位；盒子里的 WebKit 有时一两秒才画一帧
   for (const t of r) note(ctx.page, ctx.path, '弹层位置', t);
 };
 

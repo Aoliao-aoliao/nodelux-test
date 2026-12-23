@@ -39,7 +39,7 @@ jobs:
     timeout-minutes: 40
     strategy:
       fail-fast: false
-      max-parallel: ${{ inputs.modes == 'fault' && 8 || 40 }}
+      max-parallel: ${{ (inputs.modes == 'fix' || inputs.modes == 'fault') && 8 || 40 }}   # 只跑 fix 或 fault 时最多同时占 8 台机器
       matrix: { j: "${{ fromJSON(needs.build.outputs.jobs) }}" }
     steps:
       - uses: actions/checkout@v4
@@ -56,7 +56,7 @@ jobs:
           if [ "$MODE" = data ]; then timeout 600 node scripts/ui-crawl/front-data.js http://127.0.0.1:18140 Test-Pass-123 || echo "FOUND [脚本] 退出码 $?"
           elif [ "$MODE" = func ]; then bash scripts/ui-crawl/func-env.sh; timeout 900 node scripts/ui-crawl/front-func.js http://127.0.0.1:18140 Test-Pass-123 || echo "FOUND [脚本] 退出码 $?"
           elif [ "$MODE" = fix ]; then F=scripts/ui-crawl/fix/$PAGES; [ ! -f "$F.sh" ] || bash "$F.sh" "$PWD/bin"; timeout 1200 node "$F.js" http://127.0.0.1:18140 Test-Pass-123 "$PWD/bin" || echo "FOUND [脚本] 退出码 $?"
-          elif [ "$MODE" = fault ]; then if [ "$PAGES" = stat ]; then bash scripts/ui-crawl/func-env.sh; else bash scripts/ui-crawl/fault-seed.sh; fi; FAULT="${VIEW:-$FAULT}" LIMIT_MS=$((${FAULT_MIN:-13} * 60000)) timeout 1100 node scripts/ui-crawl/fault.js http://127.0.0.1:18140 Test-Pass-123 "$PAGES" || echo "FOUND [脚本] 退出码 $?"
+          elif [ "$MODE" = fault ]; then if [ "$PAGES" = stat ]; then bash scripts/ui-crawl/func-env.sh; sudo mv /usr/bin/tmux /usr/bin/tmux.off || true; else bash scripts/ui-crawl/fault-seed.sh; fi; FAULT="${VIEW:-$FAULT}" LIMIT_MS=$((${FAULT_MIN:-13} * 60000)) timeout 1100 node scripts/ui-crawl/fault.js http://127.0.0.1:18140 Test-Pass-123 "$PAGES" || echo "FOUND [脚本] 退出码 $?"
             [ ! -s out/sent.json ] || timeout 420 node scripts/ui-crawl/fault-api.js http://127.0.0.1:18140 Test-Pass-123 out/sent.json || echo "FOUND [脚本] 退出码 $?"
           else timeout 1900 node scripts/ui-crawl/crawl.js http://127.0.0.1:18140 Test-Pass-123 "$PAGES" || echo "FOUND [脚本] 退出码 $?"; fi
           echo "== 前端发了、后端没读的字段"; grep -E "字段没有被读取|空值被当成没填" /tmp/nlx-ui/panel.log | sed -E 's/^time=[^ ]+ //; s/^/FIELD /' | sort | uniq -c || true
