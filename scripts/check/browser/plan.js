@@ -24,6 +24,8 @@ for (const w of (W === 'all' ? ALL : W).split(/\s+/)) {
     for (const [PART, SHARD] of O ? [['look', '']] : [['look', '1/3'], ['look', '2/3'], ['look', '3/3'], ['fill', '']]) task(`tz ${PART} ${b || 'chromium'} ${SHARD.replace('/', '-')}`, { KIND: 'tz', PART, SHARD, BROWSER: b || 'chromium', ONLY: O, DEBUG: O }, { weight: 2 });
   } else if (k === 'feat') {
     for (const n of b ? [b] : ['chromium', 'webkit', 'firefox']) for (const VIEW of ['', 'mobile']) task(`feat ${n} ${VIEW}`, { KIND: 'feat', BROWSER: n, VIEW, ONLY: O }, { weight: 2 });
+  } else if (k === 'try') {
+    for (const n of b ? [b] : ['chromium', 'webkit', 'firefox']) task('try ' + n, { KIND: 'try', BROWSER: n });
   } else if (k === 'old') {
     for (const pw of ['1.12.3-focal', '1.14.1-focal', '1.16.3-focal', '1.25.2-focal', '1.32.3-focal']) task('old ' + pw, { KIND: 'old' }, { pw });
   } else if (k === 'safari') {
