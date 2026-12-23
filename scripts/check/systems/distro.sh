@@ -30,7 +30,7 @@ case "$D" in
   opencloud8) u=$OC/8/images/x86_64/; IMG=$u$(last "$u" 'OpenCloudOS-GenericCloud-8[0-9.]*-[0-9.]*\.x86_64\.qcow2'); MEM=1536 ;;
   opencloud9) u=$OC/9/images/qcow2/x86_64/; u=$u$(last "$u" '2[0-9]{7}\.[0-9]+')/; IMG=$u$(last "$u" 'OpenCloudOS-GenericCloud-9[0-9.]*-[0-9.]*\.x86_64\.qcow2'); MEM=1536 ;;
   oracle9)  IMG=$(last https://yum.oracle.com/oracle-linux-templates.html 'https://[^"<>]*/OL9U[0-9]+_x86_64-kvm-b[0-9]+\.qcow2'); MEM=1536 ;;
-  alinux3)  u=https://mirrors.aliyun.com/alinux/3/image/; IMG=$u$(last "$u" 'aliyun_3_x64_20G_nocloud_alibase_[0-9]+\.qcow2'); MEM=1536 ;;
+  alinux3)  IMG=$(last https://mirrors.aliyun.com/alinux/3/image/ 'https://[^"<> ]*/aliyun_3_x64_20G_nocloud_alibase_[0-9]+\.qcow2'); MEM=1536 ;;
   local) LOCAL=1; HOSTIP=127.0.0.1; MEM=$(free -m | awk '/^Mem/{print $2}') ;;
   *) echo "不认识的系统：$D"; exit 2 ;;
 esac
