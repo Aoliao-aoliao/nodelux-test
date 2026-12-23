@@ -285,6 +285,9 @@ func TestMonthStats(t *testing.T) {
 // 删节点时留账单历史：节点没删掉，历史里不能多出一台「已删除」；历史没存上，节点要留着。
 func TestDeleteKeepsBill(t *testing.T) {
 	s := fullServer(t)
+	if s.store.IsPG() {
+		t.Skip("下面的触发器是 SQLite 的写法")
+	}
 	saveNode(t, s, &store.Server{SID: "a", Status: 1, Data: json.RawMessage(`{"billing":{"price":"10","currency":"USD","cycle":"monthly"}}`)})
 	v, err := s.store.Server("a")
 	mustDo(t, err)

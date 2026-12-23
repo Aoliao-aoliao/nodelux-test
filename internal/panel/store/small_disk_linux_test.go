@@ -34,11 +34,12 @@ func TestExportSmallDisk(t *testing.T) {
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	var pages, size int64
-	if err := src.DB.QueryRow(`PRAGMA page_count`).Scan(&pages); err != nil {
+	full := filepath.Join(t.TempDir(), "x.db")
+	if err := src.ExportSQLite(context.Background(), full); err != nil {
 		t.Fatal(err)
 	}
-	if err := src.DB.QueryRow(`PRAGMA page_size`).Scan(&size); err != nil {
+	fi, err := os.Stat(full)
+	if err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {
@@ -46,7 +47,7 @@ func TestExportSmallDisk(t *testing.T) {
 		ok  bool
 	}{{60, false}, {120, true}, {150, true}, {180, true}, {300, true}} {
 		dir := t.TempDir()
-		if err := syscall.Mount("tmpfs", dir, "tmpfs", 0, fmt.Sprintf("size=%d", pages*size*c.pct/100)); err != nil {
+		if err := syscall.Mount("tmpfs", dir, "tmpfs", 0, fmt.Sprintf("size=%d", fi.Size()*c.pct/100)); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = syscall.Unmount(dir, 0) })

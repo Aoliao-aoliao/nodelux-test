@@ -302,6 +302,9 @@ func (s *Server) runDBSwitch(target string) {
 	dstDB.Close()
 	if err != nil {
 		cleanTmp()
+		if tmp != "" { // 写的是面板这边的硬盘，空间不够时说清楚要空出多少
+			err = s.roomErr(err)
+		}
 		fail(err)
 		return
 	}
