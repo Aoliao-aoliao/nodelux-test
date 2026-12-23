@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"syscall"
@@ -53,6 +54,8 @@ func defaultDataDir() string {
 	return filepath.Join(filepath.Dir(exe), "data")
 }
 
+var errDataInUse = errors.New("数据目录正被另一个面板使用")
+
 func main() {
 	cmd := "serve"
 	args := os.Args[1:]
@@ -72,6 +75,12 @@ func main() {
 	// 后台"恢复数据库"后会重启进程，在打开数据库前换上新库
 	var rollback func(why string) error
 	if cmd == "serve" {
+		lock, lerr := lockData(*dataDir, 20*time.Second)
+		if lerr != nil {
+			fmt.Fprintf(os.Stderr, "另一个面板正在用这个数据目录（%s），这个没有启动。请先停掉另一个；想同时开两个，给它们各用一个数据目录\n", *dataDir)
+			os.Exit(1)
+		}
+		defer runtime.KeepAlive(lock) // 文件一关锁就放开了，要留到退出
 		rid, rb, rerr := server.ApplyPendingRestore(*dataDir)
 		if rerr != nil {
 			log.Error("数据库恢复失败，继续使用原数据库", "err", rerr, "source", "system")
@@ -292,6 +301,9 @@ func main() {
 	log.Info("Nodelux panel started", "listen", *listen, "data", *dataDir, "version", server.AppVersion)
 	if err := hs.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Error("listen", "err", err)
+		if errors.Is(err, syscall.EADDRINUSE) {
+			fmt.Fprintf(os.Stderr, "端口被别的程序占用了，面板没有启动：%s\n", *listen)
+		}
 		os.Exit(1)
 	}
 	select { // 等插件收完尾再退出
