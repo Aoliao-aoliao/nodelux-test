@@ -44,6 +44,7 @@ async function run(b, n, v) {
         const t = p.locator('main [role=tab]'), k = await t.count();
         for (let j = 0; j < k; j++) { await t.nth(j).click({ timeout: 5000 }); tabs++; await p.waitForTimeout(80); if (await t.nth(j).getAttribute('aria-selected') !== 'true') note(at, '标签页', `「${await t.nth(j).innerText()}」点了没切换`); for (const x of await p.evaluate(wide)) note(at, '排版', `标签页「${await t.nth(j).innerText()}」：${x}`); }
         await p.evaluate(() => document.querySelectorAll('main details').forEach((d) => { d.open = true; })); await p.waitForTimeout(80); for (const x of await p.evaluate(wide)) note(at, '排版', '折叠块展开后：' + x);
+        if (n === 'chromium' && await p.locator('main details').count()) await p.screenshot({ path: `${OUT}/${cur}.${v}.open.jpg`, type: 'jpeg', quality: 60, fullPage: true, timeout: 30000 });
         if (n === 'chromium' && v === 'desktop') { // 复制按钮：剪贴板里要和代码一样
           await p.bringToFront(); const btn = p.locator('main div[class*=language-] > button.copy'), m = await btn.count();
           for (let j = 0; j < m; j++) { if (!await btn.nth(j).locator('..').isVisible()) continue; const want = await btn.nth(j).evaluate((e) => e.parentElement.querySelector('pre code').innerText.trim()); await btn.nth(j).evaluate((e) => e.click()); copies++; const ok = await p.waitForFunction((w) => navigator.clipboard.readText().then((x) => x.trim().replace(/\s+/g, ' ') === w.replace(/\s+/g, ' ')), want, { timeout: 2500 }).catch(() => null); if (!ok) note(at, '复制', `「${want.slice(0, 40)}」复制出来的不一样`); }
@@ -71,7 +72,7 @@ async function run(b, n, v) {
       try {
         await p.goto(url('changelog')); await ready(p); await p.locator('.VPNavBarSearch button, #local-search button').first().click(); await p.locator('.VPLocalSearchBox input').fill(q);
         const r = p.locator('.VPLocalSearchBox .result'); await r.first().waitFor({ timeout: 8000 }); await p.waitForTimeout(300);
-        const all = (await r.evaluateAll((x) => x.map((e) => e.getAttribute('href') || ''))).map((h) => h.replace(/^\//, '').split('#')[0]), got = [...new Set(all)], miss = q.includes(' ') ? [] : want.filter((x) => !got.includes(x)), more = got.filter((x) => !want.includes(x));
+        const all = (await r.evaluateAll((x) => x.map((e) => e.getAttribute('href') || ''))).map((h) => h.replace(/^\//, '').split('#')[0]), got = [...new Set(all)], miss = q.includes(' ') ? [] : want.filter((x) => !got.includes(x)), more = /[a-z]/i.test(q) ? [] : got.filter((x) => !want.includes(x)); // 英文会模糊匹配，差一两个字母的也列出来
         if ((miss.length && all.length < 16) || more.length) note(n, '搜索', `搜「${q}」列出 ${all.length} 条，漏了 ${miss.join(' ') || '没有'}，不相干的 ${more.join(' ') || '没有'}`);
         searched.push(`${q} ${all.length} 条 / ${want.length} 页`); await r.first().click(); await p.waitForTimeout(600); if (/changelog$/.test(p.url())) note(n, '搜索', `搜「${q}」点第一条没跳过去`);
       } catch (e) { note(n, '搜索', `搜「${q}」（${want.length} 页写到）：${e.message.split('\n')[0]}`); }
