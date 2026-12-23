@@ -17,6 +17,7 @@ const json = (status, o) => ({ status, contentType: 'application/json; charset=u
 const E500 = () => json(500, { message: '保存失败', errorCode: 'SAVE_FAILED' });
 const E502 = () => ({ status: 502, contentType: 'text/html', body: '<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n<body>\r\n<center><h1>502 Bad Gateway</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n' });
 const refresh = (r) => r.request().url().includes('/api/auth/refresh');
+const QUERY = /\/api\/monitor\/batch-network-summary/; // 用 POST 发、其实只是查数据的，不拦
 const FAULTS = {
   abort: (r) => r.abort('internetdisconnected'),
   e500: (r) => r.fulfill(E500()),
@@ -150,7 +151,7 @@ class Win { // 一个窗口：记着正在发的请求，出故障时拦请求
     p.on('request', (r) => {
       if (!/^(xhr|fetch|other|ping)$/.test(r.resourceType()) || !r.url().startsWith(BASE)) return;
       this.fly.add(r); const m = r.method(), path = r.url().slice(BASE.length).split('?')[0];
-      if (!/^(GET|HEAD|OPTIONS)$/.test(m) && !refresh({ request: () => r })) { let body = ''; try { body = (r.postData() || '').slice(0, 3000); } catch {} this.reqs.push({ r, m, path, body, t: Date.now(), done: false }); }
+      if (!/^(GET|HEAD|OPTIONS)$/.test(m) && !refresh({ request: () => r }) && !QUERY.test(path)) { let body = ''; try { body = (r.postData() || '').slice(0, 3000); } catch {} this.reqs.push({ r, m, path, body, t: Date.now(), done: false }); }
     });
     const end = (r) => { this.fly.delete(r); const q = this.reqs.find((x) => x.r === r); if (q) { q.done = true; q.end = Date.now(); } };
     p.on('requestfinished', end); p.on('requestfailed', end);
@@ -159,7 +160,7 @@ class Win { // 一个窗口：记着正在发的请求，出故障时拦请求
   async arm(kind, reads) {
     await this.p.route((u) => u.href.startsWith(BASE), async (route) => {
       const r = route.request(), read = /^(GET|HEAD|OPTIONS)$/.test(r.method());
-      if (read ? !reads || !/^(xhr|fetch)$/.test(r.resourceType()) : false) return route.continue().catch(() => {});
+      if (read ? !reads || !/^(xhr|fetch)$/.test(r.resourceType()) : !reads && QUERY.test(r.url())) return route.continue().catch(() => {});
       await FAULTS[kind](route).catch(() => {});
     });
   }
@@ -240,7 +241,7 @@ async function once(w, act, kind, more = {}) {
     await w.quiet(kind === 'slow' ? 1500 : 1000, 2500);
     await w.p.waitForLoadState('load', { timeout: 3000 }).catch(() => {});
     const a = await w.run((it) => window.__f.end(it), act.x || null).catch(() => null);
-    const reqs = w.reqs.slice(); for (const r of reqs) { const k = r.m + ' ' + r.path.replace(/\/[0-9a-z]{8,}(?=\/|$)/g, (s) => (/\d/.test(s) ? '/:id' : s)).replace(/\/\d+(?=\/|$)/g, '/:n'); apis[k] = (apis[k] || 0) + 1; }
+    const reqs = w.reqs.slice(); for (const r of reqs) { const k = r.m + ' ' + r.path.replace(/\/[0-9a-z]{8,}(?=\/|$)/g, (s) => (/\d/.test(s) ? '/:id' : s)).replace(/\/\d+(?=\/|$)/g, '/:n'); apis[k] = (apis[k] || 0) + 1; keep(r, k, w.at.join(' ')); }
     const j = a ? judge(kind, act, b, a, reqs, more) : (await w.p.url()).includes('/login') ? { said: ['跳到登录页'], toLogin: true, bad: [] } : { said: [], bad: [['页面没了', w.p.url()]] };
     const res = { b, a, reqs: reqs.map((r) => `${r.m} ${r.path}`), body: reqs[0].body.slice(0, 200), again: more.again, ...j };
     if (j.bad.length) res.shot = await shot(w, kind);
@@ -266,6 +267,17 @@ async function runOp(w, u, path, act, first, more) {
   }
   ops.push(op); return last;
 }
+
+// 页面发过的请求留一份，fault-api.js 拿去问真的面板
+const sent = new Map();
+const keep = (r, api, page) => {
+  try {
+    const buf = r.r.postDataBuffer(), type = r.r.headers()['content-type'] || '', bin = buf && /multipart|octet/.test(type), body = buf && !bin ? buf.toString('utf8') : '';
+    let k = ''; try { k = Object.keys(JSON.parse(body)).sort().join(','); } catch {}
+    if ((buf?.length || 0) > 300000 || sent.has(api + ' ' + k) || [...sent.values()].filter((x) => x.api === api).length >= 3) return;
+    sent.set(api + ' ' + k, { api, m: r.m, path: r.r.url().slice(BASE.length), type, page, ...(bin ? { b64: buf.toString('base64') } : { body }) });
+  } catch {}
+};
 
 const queue = [];
 async function visit(w, { u, path }) {
@@ -356,6 +368,7 @@ async function reads(w, u) {
   for (const n of notes) console.log('NOTE ' + n);
   const uniq = new Map(); for (const f of found) { const k = [f.page, f.path.replace(/（.*?）$/, ''), f.kind, f.detail].join('|'); const o = uniq.get(k); if (o) { if (!o.fault?.includes(CN[f.fault])) o.fault += '、' + CN[f.fault]; } else uniq.set(k, { ...f, fault: CN[f.fault] || '' }); }
   for (const f of [...uniq.values()].sort((x, y) => x.kind.localeCompare(y.kind))) console.log(`FOUND [${f.kind}] ${f.page} | ${f.path} | ${f.fault} | ${String(f.detail).replace(/\s+/g, ' ').slice(0, 300)} | ${f.api || ''} ${f.shot || ''}`);
+  fs.writeFileSync(`${OUT}/sent.json`, JSON.stringify([...sent.values()]));
   fs.writeFileSync(`${OUT}/fault.json`, JSON.stringify({ ops, miss, apis, notes, found: [...uniq.values()] }, null, 1));
   console.log(`结果：看了 ${seenStates.size} 个界面状态，点了 ${clicks} 次，测了 ${ops.length} 个操作（${Object.entries(cnt).map(([k, n]) => CN[k] + ' ' + n).join('，')}），有问题的 ${uniq.size} 条，用时 ${Math.round((Date.now() - T0) / 1000)} 秒`);
   process.exit(0);
