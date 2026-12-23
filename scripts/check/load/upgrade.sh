@@ -5,7 +5,7 @@ set -u; source "$(dirname "$0")/lib.sh"
 WHAT=${1:-native}; N=${2:-100}; T=${3:-10}; SLOW=${4:-15}; SLOW=${SLOW%\%}
 I=/opt/nlx-upgrade; P=18130; S=http://127.0.0.1:18131; REL=$W/releases; V1=1.0.1; V2=1.0.2; V3=1.0.3   # 原来的、新的、起不来的
 SRC=$(cd "$HERE/../../.." && pwd); H=http://127.0.0.1:$P/health
-info() { grep -vE '^ *#+|^$|\r' <<< "$1" | sed -E 's/\x1b\[[0-9;]*m//g; s/^/  | /' | cut -c1-220 | tail -"${2:-12}"; }
+info() { grep -vE $'^ *#+|^$|\r' <<< "$1" | sed -E 's/\x1b\[[0-9;]*m//g; s/^/  | /' | cut -c1-220 | tail -"${2:-12}"; }
 clean() {
   if [[ $WHAT == native ]]; then systemctl disable --now nodelux > /dev/null 2>&1; rm -rf /etc/systemd/system/nodelux.service /etc/systemd/system/nodelux.service.d /usr/local/bin/nodelux; systemctl daemon-reload
   else docker rm -f nodelux > /dev/null 2>&1; fi
@@ -46,7 +46,7 @@ say "升级到 $V3：程序在运行，但一直没反应"; pack $V3 "$W/stuck"
 t0=$(ms); OUT=$(nlx update --image-tag=$V3 2>&1); took=$(secs "$t0"); info "$OUT" 30; echo "从开始到换回一共 $took 秒"
 MB=$(du -m "$I/data/nodelux.db" | cut -f1); lim=$((300 + MB / 4))
 want "等满了才换回（按库的大小是 $lim 秒左右）" "(( ${took%.*} >= lim - 5 && ${took%.*} <= lim * 2 + 120 ))" "$took 秒"
-want "提示写清楚：没有升级、已经换回、接下来怎么办" '[[ $OUT == *面板没有正常启动* && $OUT == *"没有升级到 $V3，已换回原来的"* && $OUT == *按上面的* ]]'
+want "提示写清楚：还要等多久、新版本的日志、没有升级、已经换回、接下来怎么办" '[[ $OUT == *最多再等*分钟* && $OUT == *面板没有正常启动* && $OUT == *正在启动* && $OUT == *"没有升级到 $V3，已换回原来的"* && $OUT == *按上面的* ]]'
 want "换回后是原来的版本，能访问，数据都在" '[[ $(ver) == "$V2" && $(sqlite3 "$I/data/nodelux.db" "SELECT count(*) FROM servers") == "$N" ]] && alive 5'
 want "数据库完好" '[[ $(sqlite3 "$I/data/nodelux.db" "PRAGMA quick_check") == ok ]]'; want "没留下临时文件" '[[ -z $(ls -d "$I"/.prev "$I"/.new.* "$I"/*.prev 2> /dev/null) ]]'
 clean; finish

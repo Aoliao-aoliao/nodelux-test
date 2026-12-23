@@ -43,7 +43,7 @@ elif [[ $WHAT == targets ]]; then
     while ((have < n)); do have=$((have + 1)); add "目标$have" "127.0.$((have / 250)).$((have % 250 + 1))" 18220; done
     sleep 65; say "$n 个 TCP 目标"; aw "探针" 125s "agent-$n"
     sqlite3 "$D/nodelux.db" "SELECT strftime('%H:%M',ts,'unixepoch')||' 有结果的目标 '||count(DISTINCT tid)||' 个，平均丢包 '||round(avg(loss),1)||'%，延迟 '||round(avg(avg),2)||'ms' FROM nq_m GROUP BY ts ORDER BY ts DESC LIMIT 3"
-    want "$n 个目标每分钟都有结果，没有丢包" "[[ $(sqlite3 "$D/nodelux.db" "SELECT count(DISTINCT tid)||'|'||(avg(loss)<1) FROM nq_m WHERE ts=(SELECT DISTINCT ts FROM nq_m ORDER BY ts DESC LIMIT 1 OFFSET 1)") == '$n|1' ]]"
+    want "$n 个目标每分钟都有结果，没有丢包" "[[ '$(sqlite3 "$D/nodelux.db" "SELECT count(DISTINCT tid)||'|'||(avg(loss)<1) FROM nq_m WHERE ts=(SELECT DISTINCT ts FROM nq_m ORDER BY ts DESC LIMIT 1 OFFSET 1)")' == '$n|1' ]]"
   done
 elif [[ $WHAT == offline ]]; then
   reg "$B"; agent_up; sleep 30; aw "连着的时候" 60s

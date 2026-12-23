@@ -246,6 +246,7 @@ healthy() {
     curl -fs -m 2 "http://127.0.0.1:$P/health" >/dev/null 2>&1 && ! taken && return 0
     n="$(systemctl show -p NRestarts --value "$SERVICE" 2>/dev/null || true)"
     [ "${n:-0}" -ge 4 ] 2>/dev/null && return 1   # 一直启动失败，不用等满
+    [ "$i" != 30 ] || [ "$1" -le 90 ] || info "面板还没启动好，最多再等 $((($1 + 29) / 60)) 分钟，不要关掉窗口…"
     sleep 1
   done
   return 1
