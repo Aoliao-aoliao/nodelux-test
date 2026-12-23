@@ -58,6 +58,11 @@ const enter = async () => { await p.fill('input[type=password]', PASS); await p.
 
     console.log('== 下拉、取色');
     await step('TCPing 的预设目标', async () => { await go(`${BASE}/stats/${SID}/#manual-diagnosis/tcping`); const i = p.locator('input[aria-label="目标域名或 IP"]'); await i.click(); const x = p.locator('.md-target-choice:visible').first(); await x.waitFor(); const w = (await x.innerText()).split(':')[0].trim(); await p.mouse.click(...(await mid(x)).slice(0, 2)); await sleep(400); const v = await i.inputValue(); must(v === w, `点了「${w}」，输入框里是「${v}」`); return v; });
+    await step('TCPing 目标右边的箭头', async () => {
+      await go(`${BASE}/stats/${SID}/#manual-diagnosis/tcping`); const a = p.locator('button[aria-label="预设与历史目标"]'), m = p.locator('.md-target-menu'), open = async () => { await a.click(); await m.waitFor(); }, gone = (w) => m.waitFor({ state: 'detached', timeout: 3000 }).catch(() => { throw new Error(w + '，列表没有收起来'); });
+      await open(); await p.locator('section[aria-label=TCPing] h3').first().click(); await gone('点别处'); await open(); await p.keyboard.press('Escape'); await gone('按 ESC'); await open(); const x = m.locator('.md-target-choice').first(), w = (await x.innerText()).split(':')[0].trim(); await x.click(); await gone('选了一项');
+      const v = await p.locator('input[aria-label="目标域名或 IP"]').inputValue(); must(v === w, `点了「${w}」，输入框里是「${v}」`); return v;
+    });
     await step('取色：拖色相', async () => {
       await go(BASE + '/admin/personalization'); await p.locator('button:visible,[role=button]:visible').filter({ hasText: '大屏主题' }).first().click(); await sleep(900);
       const t = p.locator('.admin-color-swatch-trigger:visible').first(); await t.scrollIntoViewIfNeeded(); await t.click(); const r = p.locator('input.admin-color-range-hue:visible'); await r.waitFor(); const c0 = await t.getAttribute('data-color'), bx = await r.boundingBox();
