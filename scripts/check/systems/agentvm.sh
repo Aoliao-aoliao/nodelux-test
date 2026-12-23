@@ -73,7 +73,8 @@ if [[ $D == alpine || $D == freebsd* ]]; then # 先用普通账号装（没有 s
   vm_reboot
   check "重启后普通账号的探针自己起来" 'wait_online "$USID" 120' "$(U 'crontab -l; tail -5 ~/.nodelux/agent.log') $(G 'ps aux | grep -i cron')"
 fi
-R=$(G "$CMD"); echo "$R" | sed 's/^/    | /'; check "安装完成" '[[ $R == *安装完成* ]]' "$R"
+CSH=":"; [[ $D != freebsd14 ]] || CSH="pw usermod root -s /bin/csh"   # FreeBSD 13 及更早的 root 默认用 csh：这台上装的时候换成它，顺便验证
+R=$(G "$CSH; $CMD; grep ^root: /etc/passwd; ${CSH/csh/sh}"); echo "$R" | sed 's/^/    | /'; check "安装完成" '[[ $R == *安装完成* ]]' "$R"
 [[ -z $USID ]] || check "自动停用普通账号的探针" '[[ $R == *已停用账号\ tester* && -z $(U "ls -d ~/.nodelux 2>/dev/null; crontab -l 2>/dev/null | grep nodelux") && $(procs | wc -w) -eq 1 ]]' "$(procs) $(U 'ls -d ~/.nodelux; crontab -l')"
 SID=$(G cat /etc/nodelux/agent.json | J1 "d['sid']" 2>/dev/null); check "上线" 'wait_online "$SID" 60' "$(procs) $(G 'tail -5 /var/log/nodelux-agent.log; logread -e nodelux | tail -5')"
 sleep 12; stat_of "$SID" > "$W/stat.json"; S root@127.0.0.1 sh -s < "$HERE/snap.sh" > "$W/snap.txt"
