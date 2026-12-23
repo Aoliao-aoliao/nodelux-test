@@ -448,8 +448,8 @@ func TestNoFalseRenewFailAfterSleep(t *testing.T) {
 		map[string]any{"params": map[string]any{"times": []any{wake.Add(-time.Minute).In(cst).Format("15:04")}}}, map[string]any{}, defActions(), true)
 	sum["updated_at"] = now.Add(-time.Hour).Unix()
 	mustDo(t, s.saveRule(sum))
-	for sid, grace := range map[string]float64{"a": 0, "b": 3} {
-		v := &store.Server{SID: sid, Status: 1, AgentVersion: "0.3.6", ExpireTime: now.Add(-time.Hour).Unix()}
+	for sid, grace := range map[string]float64{"a": 0, "b": 3, "c": 3} {
+		v := &store.Server{SID: sid, Name: sid, Status: 1, AgentVersion: "0.3.6", ExpireTime: now.Add(-time.Hour).Unix()}
 		v.SetData("billing", map[string]any{"price": 5.0, "cycle": "monthly", "autoRenew": true, "offlineAsNoRenew": true, "graceDays": grace})
 		saveNode(t, s, v)
 	}
@@ -460,12 +460,15 @@ func TestNoFalseRenewFailAfterSleep(t *testing.T) {
 		s.hub.Update(sid, protocol.Stat{}, 1000)
 	}
 	s.minuteJobs(now)
-	got := strings.Join(wait(3), "\n")
+	got := strings.Join(wait(4), "\n")
 	if strings.Count(got, "已自动顺延一期") != 2 || !strings.Contains(got, "状态汇总") {
 		t.Errorf("连回来以后要顺延、发汇总：%q", got)
 	}
-	if n := count(t, s, `SELECT COUNT(*) FROM notify_events WHERE body LIKE '在线 2 台，离线 0 台%'`); n != 1 {
-		t.Error("汇总里应该是 2 台都在线")
+	if !strings.Contains(got, "c：已到期且离线，宽限期中") {
+		t.Errorf("过了 3 分钟还没连回来的是真离线，宽限期提醒要照发：%q", got)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM notify_events WHERE body LIKE '在线 2 台，离线 1 台%'`); n != 1 {
+		t.Error("汇总里应该是 2 台在线、1 台离线")
 	}
 }
 
