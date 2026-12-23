@@ -44,7 +44,7 @@ jobs:
       - name: 点一遍
         env: { MODE: "${{ matrix.j.mode }}", VIEW: "${{ matrix.j.view }}", AS: "${{ matrix.j.as }}", PAGES: "${{ matrix.j.pages }}", LIMIT_MS: "1680000", DEBUG: "${{ inputs.only }}" }
         run: |
-          export NODE_PATH="$PWD/node_modules"
+          export NODE_PATH="$PWD/node_modules"; [ -z "$COVER" ] || export JSCOV="$PWD/js.json"
           if [ "$MODE" = data ]; then timeout 600 node scripts/ui-crawl/front-data.js http://127.0.0.1:18140 Test-Pass-123 || echo "FOUND [脚本] 退出码 $?"
           elif [ "$MODE" = func ]; then bash scripts/ui-crawl/func-env.sh; timeout 900 node scripts/ui-crawl/front-func.js http://127.0.0.1:18140 Test-Pass-123 || echo "FOUND [脚本] 退出码 $?"
           else timeout 1900 node scripts/ui-crawl/crawl.js http://127.0.0.1:18140 Test-Pass-123 "$PAGES" || echo "FOUND [脚本] 退出码 $?"; fi
@@ -53,7 +53,7 @@ jobs:
       - if: always() && env.COVER != ''
         run: |
           sleep 3; sudo rm -rf /var/covdata/tmp*; sudo chmod -R a+rX /var/covdata; mkdir -p cov
-          go tool covdata merge -pcombine -i=/var/covdata -o=cov
+          go tool covdata merge -pcombine -i=/var/covdata -o=cov; [ ! -f js.json ] || mv js.json cov/
       - uses: actions/upload-artifact@v4
         if: always() && env.COVER != ''
         with: { name: "cov-ui-${{ strategy.job-index }}", path: cov, retention-days: 3 }

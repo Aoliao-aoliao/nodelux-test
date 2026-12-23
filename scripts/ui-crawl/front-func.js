@@ -1,6 +1,6 @@
 // 前台功能真的用一遍：顶栏、节点详情的每个标签页（终端敲命令、跑 TCPing / iperf3 / 路由检测、查 IP、切时间范围）。
 // 用法：node front-func.js <面板地址> <密码>（先跑 seed.sh 和 func-env.sh）；MOBILE=1 用手机宽度
-const { chromium } = require('playwright-core'), fs = require('fs');
+const { chromium } = require('playwright-core'), fs = require('fs'), jscov = require('./jscov');
 const [,, BASE, PASS] = process.argv, MOBILE = process.env.VIEW === 'mobile';
 const SID = JSON.parse(fs.readFileSync('/tmp/nlx-ui/agent.json', 'utf8')).sid, IPSID = fs.readFileSync('/tmp/nlx-ui/ip-sid', 'utf8').trim();
 const UP = ['二号机', JSON.parse(fs.readFileSync('/tmp/nlx-ui/names.json', 'utf8'))[0]];
@@ -15,7 +15,7 @@ const painted = () => p.evaluate(() => [...document.querySelectorAll('canvas')].
 (async () => {
   const b = await chromium.launch({ executablePath: process.env.CHROME || '/usr/bin/google-chrome', args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
   const c = await b.newContext({ ...(MOBILE ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } : { viewport: { width: 1440, height: 1000 } }), locale: 'zh-CN', timezoneId: 'Asia/Shanghai' });
-  p = await c.newPage(); p.setDefaultTimeout(10000);
+  p = await c.newPage(); p.setDefaultTimeout(10000); await jscov.attach(p);
   p.on('pageerror', (e) => errs.push(e.message)); p.on('console', (m) => { if (m.type() === 'error' && !/Failed to load|net::ERR/.test(m.text())) errs.push(m.text().slice(0, 300)); });
   p.on('response', async (r) => { if (r.url().startsWith(BASE) && r.status() >= 400) errs.push(`${r.status()} ${r.url().slice(BASE.length)} ${(await r.text().catch(() => '')).slice(0, 160)}`); });
   await p.goto(BASE + '/login'); await p.fill('input[type=password]', PASS); await p.click('button[type=submit]'); await p.waitForURL((u) => !u.pathname.startsWith('/login'));
@@ -103,5 +103,5 @@ const painted = () => p.evaluate(() => [...document.querySelectorAll('canvas')].
     await tab('manual-diagnosis/iperf3', /带宽测试/); await p.waitForTimeout(2000); const s = p.locator('section[aria-label=iperf3]'); await s.locator('.md-host input').fill('127.0.0.1'); const n = s.locator('.md-iperf-fields input[type=number]'); await n.nth(0).fill('15202'); await n.nth(1).fill('3');
     await btn(/^开始测试$/, s).click(); const t0 = Date.now(); let t = ''; while (Date.now() - t0 < 45000) { t = (await s.innerText()).replace(/\s+/g, ' '); if (/是否成功 ?(成功|失败)/.test(t)) break; await p.waitForTimeout(500); } must(/是否成功 ?成功/.test(t), t.slice(0, 600)); return t.match(/总带宽.{0,40}/)?.[0];
   });
-  await b.close(); console.log(`结果：功能 ${ok + bad} 项，${bad} 项不对`);
+  await jscov.done(); await b.close(); console.log(`结果：功能 ${ok + bad} 项，${bad} 项不对`);
 })().catch((e) => { console.log('FOUND [脚本] ' + e.stack); process.exit(1); });

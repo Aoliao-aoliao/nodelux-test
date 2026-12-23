@@ -2,7 +2,7 @@
 // 用法：node crawl.js <面板地址> <密码> <页面1,页面2…>
 // 环境变量 MODE：click 点遍 / save 改完保存再看 / danger 真的点删除、清空、重置；VIEW=mobile 用手机宽度；AS=guest 不登录（只用于前台页面）
 const { chromium } = require('playwright-core');
-const fs = require('fs');
+const fs = require('fs'), jscov = require('./jscov');
 const [,, BASE, PASS, PAGES] = process.argv;
 const LIMIT = Number(process.env.LIMIT_MS || 11 * 60000), T0 = Date.now();
 const left = () => LIMIT - (Date.now() - T0);
@@ -248,7 +248,7 @@ async function danger(u) {
 (async () => {
   const b = await chromium.launch({ executablePath: process.env.CHROME || '/usr/bin/google-chrome', args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
   const c = await b.newContext({ ...(MOBILE ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 } : { viewport: { width: 1440, height: 1000 } }), locale: 'zh-CN', timezoneId: 'Asia/Shanghai', permissions: ['clipboard-read', 'clipboard-write'] });
-  p = await c.newPage(); p.setDefaultTimeout(8000);
+  p = await c.newPage(); p.setDefaultTimeout(8000); await jscov.attach(p);
   p.on('dialog', (d) => d.accept().catch(() => {}));
   p.on('pageerror', (e) => note(ctx.page, ctx.path, '脚本错误', e.message + ' ' + (e.stack || '').split('\n')[1]));
   p.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource|net::ERR/.test(m.text())) note(ctx.page, ctx.path, '控制台错误', m.text()); });
@@ -270,7 +270,7 @@ async function danger(u) {
     else if (process.env.MODE !== 'save') await explore(u, null, true).catch((e) => note(u, ctx.path, '点击脚本出错', e.message));
     else { checked = 0; unsaved = 0; await explore(u, (path) => roundtrip(u, path), false).catch((e) => note(u, ctx.path, '保存脚本出错', e.message)); notes.push(`${u}：检查了 ${checked} 项设置能不能存下来，${unsaved} 项没存下来`); }
   }
-  await b.close();
+  await jscov.done(); await b.close();
   for (const n of notes) console.log('NOTE ' + n);
   for (const f of [...found.values()].sort((a, b2) => a.kind.localeCompare(b2.kind))) console.log(`FOUND [${f.kind}] ${f.page} | ${f.path} | ${f.detail.replace(/\s+/g, ' ')}${f.n > 1 ? ' ×' + f.n : ''}`);
   console.log(`结果：发现 ${found.size} 条，用时 ${Math.round((Date.now() - T0) / 1000)} 秒`);
