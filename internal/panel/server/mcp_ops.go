@@ -1185,6 +1185,9 @@ func argStrs(a map[string]any, k string) []string {
 	return out
 }
 
+// mcpGrantHint 权限没开时去哪里开：全局有默认的，单个客户端也能单独设
+const mcpGrantHint = "可在面板「安全与访问 → 远程操作 → 默认工具权限」开启；这个客户端单独设过权限的，在它那一行的「权限」里开。"
+
 // mcpCallOp 有权限检查的工具调用（含查看类以外的全部工具）。
 func (s *Server) mcpCallOp(ctx context.Context, mc *mcpCaller, name string, a map[string]any) (any, error) {
 	g, known := mcpToolGroup[name]
@@ -1195,14 +1198,14 @@ func (s *Server) mcpCallOp(ctx context.Context, mc *mcpCaller, name string, a ma
 		return nil, errUnknownTool
 	}
 	if !mc.Groups[g] {
-		why := "「" + groupTitle(g) + "」权限已关闭"
+		why, how := "「"+groupTitle(g)+"」权限已关闭", mcpGrantHint
 		if (g == "terminal" || g == "files") && s.misc().WebSSHOff {
-			why = "需先在「安全与访问 → 远程操作」开启「网页终端与命令执行」"
+			why, how = "需先在「安全与访问 → 远程操作」开启「网页终端与命令执行」", ""
 		}
 		if g != "view" {
 			s.mcpRecord(mc, name, firstNonEmpty(mcpToolTitle[name], name), why, argStr(a, "sid"), false, true)
 		}
-		return nil, mcpError("已拦截：" + why + "。可在面板「安全与访问 → 远程操作 → 工具权限」开启。")
+		return nil, mcpError("已拦截：" + why + "。" + how)
 	}
 	if a == nil {
 		a = map[string]any{}

@@ -1611,7 +1611,7 @@ func (s *Server) mcpPluginCall(ctx context.Context, mc *mcpCaller, t plugToolRef
 	if g := t.mcpGroup(); mc == nil || !mc.Groups[g] {
 		why := "「" + groupTitle(g) + "」权限已关闭"
 		s.mcpRecord(mc, t.tool.Name, t.title(), why, "", false, true)
-		return nil, mcpError("已拦截：" + why + "。可在面板「安全与访问 → 远程操作 → 工具权限」开启。")
+		return nil, mcpError("已拦截：" + why + "。" + mcpGrantHint)
 	}
 	res, err := s.runPluginTool(ctx, t, a, dry)
 	if t.tool.Category == "write" {

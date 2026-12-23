@@ -3031,7 +3031,7 @@ const MCP_SETTING_FIELDS = [
   {
     key: "readRatePerMinute",
     id: "sec-mcp-read-rate",
-    label: "读请求 / 分",
+    label: "每分钟请求数",
     min: 1,
     max: 10000,
     fallback: 120,
@@ -7217,7 +7217,12 @@ function SecondFactorSection({
             await onRefresh();
           },
           {
-            action: "更新 2FA 设置",
+            action:
+              C.kind === "disable-channel"
+                ? `关闭${q(C.channel)}`
+                : C.kind === "clear-trusted"
+                  ? "清除已记住的浏览器"
+                  : "重新生成备用码",
           },
         );
       } finally {

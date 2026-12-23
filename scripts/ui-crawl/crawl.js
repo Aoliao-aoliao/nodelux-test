@@ -290,7 +290,7 @@ async function danger(u) {
 }
 
 (async () => {
-  const b = await launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
+  const b = await launch({ args: ['--disable-gpu-compositing', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
   const c = await context(b, { ...(MOBILE ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 } : { viewport: { width: 1440, height: 1000 } }), locale: 'zh-CN', timezoneId: 'Asia/Shanghai', permissions: ['clipboard-read', 'clipboard-write'] });
   p = await c.newPage(); p.setDefaultTimeout(8000); await jscov.attach(p);
   p.on('dialog', (d) => d.accept().catch(() => {}));

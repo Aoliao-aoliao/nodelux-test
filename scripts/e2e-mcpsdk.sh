@@ -113,7 +113,7 @@ print(json.dumps({"url":"https://panel.nlx.test","panel":"$P","dir":"$D","sa":"$
 PY
 cat $D/env.json; echo; curl -s -o /dev/null -w "https %{http_code}\n" https://panel.nlx.test/health
 
-for c in ${MCP_CLIENTS:-defs raw ts1 ts2 py1 py2 remote inspector codex claude}; do
+for c in ${MCP_CLIENTS:-defs raw ts1 ts2 py1 py2 remote inspector codex claude docs}; do
   echo; T0=$(date +%s)
   (cd $D/npm && HOME=$D timeout 900 node --no-warnings main.mjs $c) > $D/out/$c.log 2>&1 || echo "  FAIL $c 没有跑完（退出码 $?）" >> $D/out/$c.log
   cat $D/out/$c.log; echo "   · 用时 $(( $(date +%s) - T0 )) 秒"

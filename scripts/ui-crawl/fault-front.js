@@ -5,6 +5,7 @@ const TAGS = [css('[aria-label^="管理 "]'), re(/^编辑标签$/)];
 const TCP = 'section[aria-label=TCPing]', IPERF = 'section[aria-label=iperf3]';
 module.exports = {
   home: [
+    { u: '/login', path: [], depth: 0, guest: true },
     { u: '/', path: [], only: /^(剩余|已创造)/ },
     { u: '/', path: [], only: /^CPU使用率$/, lazy: 3000 },
     { u: '/', path: [re(/^CPU使用率/), re(/^排序/)], only: /设为访客默认/ },
@@ -14,7 +15,7 @@ module.exports = {
     { u: '/', path: [re(/^切换延迟监控目标$/)], only: /上海电信/ },
     { u: '/', path: [re(/^列表视图$/), re(/^切换监控目标$/)], only: /上海电信/ },
     { u: '/', path: [re(/^三网$/), css('[data-action="select-isp-targets"]'), { wait: /点选即保存/ }], depth: 0 },
-    { u: '/', path: [re(/^主题与外观$/)], only: /^(?!浅色|深色|跟随系统)/ },
+    { u: '/', path: [re(/^主题与外观$/)], only: /^(石墨深灰|暖黑|玻璃|壁纸|自定义样式)$/ },
     { u: '/network-quality', path: [], only: /^(卡片|表格|跨节点对比|线路.*|运营商|管理.*|切换.*)$/, depth: 1 },
     { u: '/service-status', path: [], depth: 1 },
   ],
@@ -23,7 +24,7 @@ module.exports = {
     { u: tab('manual-diagnosis/tcping'), path: [set(TCP + ' [aria-label="目标域名或 IP"]', '127.0.0.1'), set(TCP + ' [aria-label="端口"]', '18141'), set(TCP + ' [aria-label="探测次数"]', '50'), re(/^开始测试$/)], only: /终止|停止|取消/ },
     { u: tab('manual-diagnosis/iperf3'), path: [set(IPERF + ' .md-host input', '127.0.0.1')], only: /^开始测试$/ },
     { u: tab('mtr-monitor'), path: [re(/快速检测/), set('[aria-label="检测目标"]', '127.0.0.1')], only: /^开始检测$/ },
-    { u: tab('mtr-monitor'), path: [re(/手动快照/)], only: /手动快照|删除|清理/, depth: 2 },
+    { u: tab('mtr-monitor'), path: [re(/^(查看)?手动快照/)], only: /清理|删除|清空/, depth: 1 },
     { u: tab('ip-info'), path: [], only: /IP 信息$/ },
     { u: tab('terminal'), path: [re(/^连接设置$/)], depth: 1 },
     { u: tab('terminal'), path: [set('input[aria-label="单条命令"]', 'uptime')], only: /^(执行|运行|发送)/ },

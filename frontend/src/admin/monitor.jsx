@@ -7343,7 +7343,7 @@ function TargetsTab({
       return;
     }
     const x = withDualCompanions(Array.from(ke), _e);
-    const result = await runWithToast(() => batchDeleteTargets(x), {
+    const result = await runWithToast(() => batchDeleteTargets(x, { partial: true }), {
       action: "批量删除监控目标",
     });
     if (result.ok) {
@@ -11238,6 +11238,15 @@ function NodeMtrDrawer({
   const [U, D] = useState(null);
   const ve = useAsyncAction();
   const H = useAsyncAction();
+  const [working, setWorking] = useState(""); // 正在改哪条计划的哪个按钮
+  const track = (key, fn) => async () => {
+    setWorking(key);
+    try {
+      await fn();
+    } finally {
+      setWorking("");
+    }
+  };
   const ee = useQuery(
     async (p) => {
       const [$, j] = await Promise.all([getMtrSchedules(node_sid, p), getDefaultDisplayTarget(node_sid, p)]);
@@ -11620,7 +11629,13 @@ function NodeMtrDrawer({
           </div>
           <div className="inline-flex items-center gap-1.5">
             {j ? null : (
-              <Button size="sm" variant="ghost" onClick={() => void Me(p)}>
+              <Button
+                size="sm"
+                variant="ghost"
+                loading={working === `default:${p.id}`}
+                disabled={!!working}
+                onClick={track(`default:${p.id}`, () => Me(p))}
+              >
                 设为默认
               </Button>
             )}
@@ -11637,7 +11652,13 @@ function NodeMtrDrawer({
                 <Button size="sm" variant="ghost" onClick={() => se(p)}>
                   编辑
                 </Button>
-                <Button size="sm" variant="ghost" onClick={() => void W(p)}>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  loading={working === `toggle:${p.id}`}
+                  disabled={!!working}
+                  onClick={track(`toggle:${p.id}`, () => W(p))}
+                >
                   {p.enabled ? "暂停" : "恢复"}
                 </Button>
                 <IconButton
@@ -11997,6 +12018,7 @@ function StreamingTab({ active, persistedState, onPersistState, onConfirm }) {
   const [ue, X] = useState(() => persistedState?.filter ?? "all");
   const [I, A] = useState(() => new Set(persistedState?.selectedIds ?? []));
   const [oe, J] = useState(null);
+  const [submitting, setSubmitting] = useState(false); // 正在提交全量、批量检测
   const ne = useRef(null);
   const [U, D] = useState(false);
   const [ve, H] = useState([]);
@@ -12433,9 +12455,11 @@ function StreamingTab({ active, persistedState, onPersistState, onConfirm }) {
       n_2(`没有可立即检测的已配置节点${skipped ? `：${skipped}` : ""}`, "info");
       return;
     }
+    setSubmitting(true);
     const G = await runWithToast(() => batchSubmitStreamingChecks(b.map((O) => O.id)), {
       action: "批量触发流媒体检测",
     });
+    setSubmitting(false);
     if (G.ok) {
       const O = G.value.filter((Se) => !Se.success);
       const le = G.value.length > 0 ? G.value.length - O.length : b.length;
@@ -12940,6 +12964,7 @@ function StreamingTab({ active, persistedState, onPersistState, onConfirm }) {
               size="sm"
               icon="start"
               disabled={bt.length === 0}
+              loading={submitting}
               onClick={() => void Tt(bt.map((t) => t.id))}
             >
               全量检测
@@ -13049,7 +13074,7 @@ function StreamingTab({ active, persistedState, onPersistState, onConfirm }) {
                     {Pt > 0 ? `（${Pt} 台不在当前筛选中）` : ""}
                   </span>
                   <div className="inline-flex items-center flex-wrap gap-1.5">
-                    <Button size="sm" onClick={() => void Tt(Array.from(I))}>
+                    <Button size="sm" loading={submitting} onClick={() => void Tt(Array.from(I))}>
                       批量检测
                     </Button>
                     <Button size="sm" variant="primary" onClick={() => vt(Array.from(I))}>

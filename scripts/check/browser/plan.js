@@ -10,7 +10,7 @@
 //   glass             开着毛玻璃时，弹窗后面的内容有没有糊住（在虚拟屏幕上开真窗口截图）
 //   old               旧版浏览器打开关键页面：能用的不报错，太旧的要看到「请升级」；old:1.32.3-focal 只跑一种（Playwright 镜像的版本）
 //   crash:1.32.3-focal  旧版浏览器一打开就崩溃时，逐样去掉网页里的写法，找是哪一样引起的
-//   safari            四台 mac：真 Safari、iPhone 模拟器里的 Safari、mac 版 WebKit；safari:ios 只跑一种（safari / ios / kit / click / tap）；
+//   safari            四台 mac：真 Safari、iPhone 模拟器里的 Safari、mac 版 WebKit；safari:ios 只跑一种（safari / ios / kit / click / tap / drag）；
 //                     safari:ios-16.4 用旧系统的 iPhone 模拟器打开每一页，看崩不崩溃
 //   留空 = 发版前那一套：open tz feat fixes notch glass old safari func:webkit func:firefox；all = 再加上全部逐页点击
 // ONLY 只跑某一页；PER 一台机器同时开几个（默认 4）
@@ -27,7 +27,7 @@ for (const w0 of (W === 'all' ? ALL : W).split(/\s+/)) {
     const admin = ADMIN.join(',').split(','), n = Math.ceil(admin.length / 4);
     for (const p of O ? [O] : [...front, ...[0, 1, 2, 3].map((i) => admin.slice(i * n, i * n + n).join(','))]) task('open ' + p, { KIND: 'open', PAGES: p }, { weight: 2 });
   } else if (['tz', 'look', 'fill'].includes(k)) {
-    for (const [PART, SHARD] of O ? [['look', '']] : [['look', '1/3'], ['look', '2/3'], ['look', '3/3'], ['fill', '']].filter(([x]) => k === 'tz' || k === x)) task(`tz ${PART} ${b || 'chromium'} ${SHARD.replace('/', '-')}`, { KIND: 'tz', PART, SHARD, BROWSER: b || 'chromium', ONLY: O, DEBUG: O }, { weight: 4 });
+    for (const [PART, SHARD] of O ? [[k === 'fill' ? 'fill' : 'look', '']] : [['look', '1/3'], ['look', '2/3'], ['look', '3/3'], ['fill', '']].filter(([x]) => k === 'tz' || k === x)) task(`tz ${PART} ${b || 'chromium'} ${SHARD.replace('/', '-')}`, { KIND: 'tz', PART, SHARD, BROWSER: b || 'chromium', ONLY: O, DEBUG: O }, { weight: 4 });
   } else if (k === 'feat') {
     for (const n of b ? [b] : ['chromium', 'webkit', 'firefox']) for (const VIEW of ['', 'mobile']) task(`feat ${n} ${VIEW}`, { KIND: 'feat', BROWSER: n, VIEW, ONLY: O }, { weight: 2 });
   } else if (k === 'notch') {

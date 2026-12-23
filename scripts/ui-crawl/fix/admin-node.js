@@ -42,9 +42,15 @@ require('./lib')(async (t) => {
   });
 
   // 升级要官方签名的安装包，测试里没有，所以「升级」这一个请求由这里回答，其他都是真的
+  // 在列表里勾上测试节点，点批量升级、确认；返回结果窗口和发出去的升级请求
+  const upgrade = async (answer) => { const sent = []; await p.route('**/probe-upgrade', (r) => { sent.push(new URL(r.request().url()).pathname); return r.fulfill({ json: { status: 0, code: 0, method: 'agent', msg: '', log: '', resultUnknown: false, ...answer } }); }); await list(); await k.btn(p, '批量操作').click(); await k.check(row(real).locator('label.admin-checkbox'));
+    await k.btn(p.locator('[role=region][aria-label=批量操作栏]'), '批量升级 Agent').click(); const d = k.dlg(p, /批量升级 Agent/); await k.wait(() => k.btn(d, /确认升级（1 台）/).isEnabled(), 25000, async () => '不能升级：' + (await flat(d)).slice(0, 300)); await k.btn(d, /确认升级（1 台）/).click(); await t.reauth(p, 1500); return { e: k.dlg(p, '批量升级'), sent }; };
+  await k.step('甲8 在线的 Windows 节点（0.3.5 以上）批量升级：列在「拟升级」里，确认后真的发出升级', async () => {
+    const plat = async (x) => { const r = await t.api(p, `/admin/servers/${t.SID}/edit`, { data: { installProfile: { platform: x } } }); t.must(r.success && t.rows(`select platform from servers where sid='${t.SID}'`)[0].platform === x, '平台没改成 ' + x); }; await plat('windows');
+    try { const { e, sent } = await upgrade({ success: true, status: 1, code: 1, message: '升级成功' }); await k.wait(async () => sent.length && /(已确认|等待确认) 1 台/.test(await flat(e)), 20000, async () => `发出 ${sent.length} 次升级，写的是 ` + (await flat(e)).slice(0, 300)); t.must(sent.length === 1 && sent[0].includes(`/${t.SID}/`), '升级发给了 ' + sent); } finally { await p.unroute('**/probe-upgrade'); await plat('unix'); }
+  });
   await k.step('甲29 批量升级没等到结果：写「结果未知」，不说失败', async () => {
-    await p.route('**/probe-upgrade', (r) => r.fulfill({ json: { success: false, status: 0, code: 0, method: 'agent', reasonCode: 'UPGRADE_TIMEOUT', message: '已下发升级，3 分钟内没有收到结果，请稍后刷新查看版本', msg: '', log: '', resultUnknown: true } })); await list(); await k.btn(p, '批量操作').click(); await k.check(row(real).locator('label.admin-checkbox'));
-    await k.btn(p.locator('[role=region][aria-label=批量操作栏]'), '批量升级 Agent').click(); const d = k.dlg(p, /批量升级 Agent/); await k.wait(() => k.btn(d, /确认升级（1 台）/).isEnabled(), 25000, async () => '不能升级：' + (await flat(d)).slice(0, 300)); await k.btn(d, /确认升级（1 台）/).click(); await t.reauth(p, 1500); const e = k.dlg(p, '批量升级');
+    const { e } = await upgrade({ success: false, reasonCode: 'UPGRADE_TIMEOUT', message: '已下发升级，3 分钟内没有收到结果，请稍后刷新查看版本', resultUnknown: true });
     await k.wait(async () => /已下发升级，3 分钟内没有收到结果/.test(await e.innerText()), 20000, async () => '写的是 ' + (await flat(e)).slice(0, 300)); const s = await flat(e); await p.unroute('**/probe-upgrade'); t.must(/结果未知/.test(s) && !/失败 1|复制更新命令/.test(s), '写的是 ' + s.slice(0, 400));
   });
 

@@ -1,12 +1,16 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -308,6 +312,16 @@ func TestClockSkew(t *testing.T) {
 	rep.Shift(clockSkew(now.Add(-time.Hour).UnixMilli(), now))
 	if rep.Round != 3700 || rep.Results[0].At != 3701 {
 		t.Errorf("探针时钟慢 1 小时，结果要往后挪：%+v", rep)
+	}
+}
+
+// 查不到 IP 归属地时说中文原因，不带网址（里面有节点的 IP）。
+func TestIPLookupErr(t *testing.T) {
+	for _, in := range []error{context.DeadlineExceeded, &net.DNSError{Name: "ipwho.is", Err: "no such host", IsNotFound: true}, syscall.ECONNREFUSED, io.EOF} {
+		got := ipLookupErr(&url.Error{Op: "Get", URL: "https://ipwho.is/203.0.113.9", Err: in}).Error()
+		if left := strings.ReplaceAll(got, "ipwho.is", ""); strings.Contains(got, "203.0.113") || strings.ContainsAny(left, "abcdefghijklmnopqrstuvwxyz") {
+			t.Errorf("%v 说成了 %q", in, got)
+		}
 	}
 }
 

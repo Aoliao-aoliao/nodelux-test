@@ -82,7 +82,10 @@ jobs:
       - uses: actions/setup-node@v4   # 插件要 Node 26 才能运行
         with: { node-version: 26 }
       - run: bash scripts/check/browser/mac.sh ${{ matrix.kind }}
+        timeout-minutes: 48
         env: { ONLY: "${{ inputs.only }}" }
       - uses: actions/upload-artifact@v4
         if: always()
+        continue-on-error: true
+        timeout-minutes: 4   # 模拟器把机器拖垮时会传不动；整个任务超时的话连日志都拿不到
         with: { name: "out-mac-${{ matrix.kind }}", path: out, retention-days: 5 }

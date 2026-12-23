@@ -1847,12 +1847,11 @@ const cycleShortLabel = (cycle, periodDays) => {
   }
   return CYCLE_SHORT_LABELS[cycle] || "月";
 };
-function formatMonthDay(t) {
-  if (!t || !Number.isFinite(t) || t <= 0) {
-    return "—";
-  }
-  const a = B_1.parts(t * 1000);
-  return `${pad2(a.month0 + 1)}-${pad2(a.day)}`;
+// 「月-日 – 月-日」；两头不在同一年的写上年份，不然年付的看着是同一天
+function formatPeriod(start, end) {
+  const days = [start, end].map((t) => B_1.dateKey(t * 1000));
+  const sameYear = days[0].slice(0, 4) === days[1].slice(0, 4);
+  return days.map((d) => (sameYear ? d.slice(5) : d)).join(" – ");
 }
 function pollQueueStatus(t, a = Date.now()) {
   const n = Number(t.queueCount) || 0;
@@ -4851,7 +4850,7 @@ function BillingFields({
     if (ie?.periodType === "one_time") {
       m = "流量周期：累计（不重置）";
     } else if (ie && ie.periodStart > 0 && ie.periodEnd > 0) {
-      m = `流量周期 ${formatMonthDay(ie.periodStart)} – ${formatMonthDay(ie.periodEnd)}`;
+      m = `流量周期 ${formatPeriod(ie.periodStart, ie.periodEnd)}`;
     }
     if (!ie) {
       return {
@@ -4978,7 +4977,7 @@ function BillingFields({
       We.periodType === "one_time"
         ? "累计（不重置）"
         : We.periodStart > 0 && We.periodEnd > 0
-          ? `${formatMonthDay(We.periodStart)} – ${formatMonthDay(We.periodEnd)}`
+          ? formatPeriod(We.periodStart, We.periodEnd)
           : "—";
     const Oe = We.limit > 0 && We.used > We.limit ? "，超出上限" : "";
     return `保存后：已用 ${formatBytes(We.used, values.trafficUnitBase)}${Ce}${X} · 流量周期 ${ce}${Oe}`;
@@ -9975,7 +9974,9 @@ function TagsDrawer({ server = null, batchServers = [], onClose, onChanged }) {
           tagName: J,
           items: $,
         });
-        S("");
+        if ($.every((T) => T.status === "added" || T.status === "exists")) {
+          S(""); // 有没加上的就留着名称，再点一次就能补上
+        }
         const F = $.filter((T) => T.status === "added").length;
         const ge = $.filter((T) => T.status === "exists").length;
         const Ae = $.filter((T) => T.status === "failed").length;
@@ -21615,19 +21616,21 @@ function ServersListPage() {
     ht(true);
     let W = 0;
     let G = 0;
+    const why = new Set();
     try {
       for (const ue of targets) {
         try {
           await setServerStatus(ue, _);
           W += 1;
-        } catch {
+        } catch (error) {
           G += 1;
+          why.add(d_2(error, mode === "disable" ? "停用节点" : "启用节点", { method: "POST" }).message);
         }
       }
       const Ne =
         mode === "disable" ? "停用" : _ === 2 ? "恢复为私有" : "恢复为公开";
       n_2(
-        G > 0 ? `已${Ne} ${W} 个节点，${G} 个失败` : `已${Ne} ${W} 个节点`,
+        G > 0 ? `已${Ne} ${W} 个节点，${G} 个没成功：${[...why].join("；")}` : `已${Ne} ${W} 个节点`,
         G > 0 ? "warning" : "success",
       );
       je(null);

@@ -37,7 +37,10 @@ const DATE = /\d{4}\s*[-/年.]\s*\d{1,2}|\d{1,2}\s*[-/月]\s*\d{1,2}|\d+\s*(天|
     } catch (e) { errs.push('没打开：' + e.message.split('\n')[0]); }
     for (const e of new Set(errs)) out('错', name, e); errs = [];
   }
-  const cell = async (sid, k) => { const l = p.locator(`[id="${sid}_${k}"]`); await l.scrollIntoViewIfNeeded(); await p.waitForTimeout(200); return (await l.innerText()).replace(/\s+/g, ' ').trim(); };
+  const cell = async (sid, k) => { // 离得远的卡片只有空壳，滚到跟前才画出来
+    await p.locator(`.server-card[data-sid="${sid}"]`).scrollIntoViewIfNeeded(); await p.waitForTimeout(300);
+    return (await p.locator(`[id="${sid}_${k}"]`).innerText()).replace(/\s+/g, ' ').trim();
+  };
   if (job.home) { // 首页卡片上的字。at 有几个时刻就看几次，中间不刷新
     await p.goto(B + '/', { waitUntil: 'load' }); await p.waitForTimeout(2000);
     for (const at of job.home.at) {
@@ -54,6 +57,10 @@ const DATE = /\d{4}\s*[-/年.]\s*\d{1,2}|\d{1,2}\s*[-/月]\s*\d{1,2}|\d+\s*(天|
       out('续', name, from, got.join(' '));
     } catch (e) { out('错', '编辑 ' + name, e.message.split('\n')[0]); }
     for (const e of new Set(errs)) out('错', '编辑 ' + name, e); errs = [];
+  }
+  for (const [name, sid] of job.range || []) { // 编辑页上写的流量周期从哪天到哪天
+    await p.goto(B + '/admin/servers/' + sid + '#billing', { waitUntil: 'load' });
+    out('期', name, await p.locator('[data-traffic-period-range]').filter({ hasNotText: '—' }).innerText().catch((e) => e.message.split('\n')[0]));
   }
   if (job.add) try { // 加一台新节点，只填价格，不填到期时间
     await p.goto(B + '/admin/servers/add?mode=manual', { waitUntil: 'load' }); await p.fill('#srv-name', '页面新加'); await p.getByRole('switch', { name: '开启仅记录模式' }).click();

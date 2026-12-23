@@ -33,6 +33,6 @@ require('./lib')(async (t) => {
     await s.locator('input[aria-label="目录路径"]').fill(to); await s.locator('input[aria-label="目录路径"]').press('Enter'); await t.wait(async () => /空目录/.test(await tidy(s)), '没有进到空文件夹');
     const r = await s.locator('.sftp-file-list').boundingBox(), c = await p.context().newCDPSession(p); for (const type of ['dragEnter', 'dragOver', 'drop']) await c.send('Input.dispatchDragEvent', { type, x: r.x + r.width / 2, y: r.y + 60, data: { items: [], files: [from + '/一个文件夹', from + '/说明.txt'], dragOperationsMask: 1 } });
     await t.wait(() => fs.existsSync(to + '/说明.txt'), async () => '一起拖的文件没有传上去：' + (await tidy(s)).slice(0, 300)); const w = await t.text(p); t.must(/一个文件夹：读不出这个文件（不支持上传文件夹）/.test(w), '没有写明不支持文件夹：' + (w.match(/.{0,20}一个文件夹：.{0,120}/)?.[0] || w.slice(-200)));
-    t.must(fs.readFileSync(to + '/说明.txt', 'utf8') === body, '传上去的内容不对'); await t.wait(async () => /已上传 1 \/ 2/.test(await tidy(s)), async () => '状态写的是 ' + await s.locator('.sftp-status').innerText());
+    t.must(fs.readFileSync(to + '/说明.txt', 'utf8') === body, '传上去的内容不对'); await t.wait(async () => /上传了 1 \/ 2，一个文件夹：读不出这个文件/.test(await tidy(s)), async () => '状态写的是 ' + await s.locator('.sftp-status').innerText());
   });
 });

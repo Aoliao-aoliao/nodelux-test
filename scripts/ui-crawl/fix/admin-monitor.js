@@ -87,8 +87,11 @@ require('./lib')(async (t) => {
   });
 
   await k.step('23 路由覆盖明细的搜索框写的都真能搜（名称、分组、标签、目标）', async () => {
-    await k.go(p, '/admin/monitor#monitor-nodes'); await k.radio(p, '节点视角子视图', '路由覆盖明细').click(); const i = p.locator('input[aria-label="搜索路由检测节点"]'); await i.waitFor(); const x = await i.getAttribute('placeholder'); t.must(!/方案/.test(x) && /节点名称/.test(x), '写的是 ' + x);
-    await i.fill('香港'); await k.wait(async () => { const n = await p.locator('tr[data-mtr-node]').allInnerTexts(); return n.length === 1 && /香港机/.test(n[0]); }, 10000, '搜「香港」没有只剩香港机'); return x;
+    const ok = async (path, body) => { const r = await t.api(p, path, body); t.must(r.success, `${path} ${JSON.stringify(r).slice(0, 200)}`); }, real = t.rows(`select name from servers where sid='${t.SID}'`)[0].name;
+    await ok(`/admin/servers/${sidOf('东京机')}/update-group`, { group_ids: ['default', t.rows("select id from groups where name='亚太'")[0].id] }); await ok(`/api/servers/${sidOf('离线机')}/tags`, { name: '夜间线路' }); await ok(`/api/admin/v1/servers/${t.SID}/mtr/schedules`, { targetHost: '127.0.0.3', addressFamily: 'ipv4', intervalType: 'daily', mtrCount: 3 });
+    await k.go(p, '/admin/monitor#monitor-nodes'); await k.radio(p, '节点视角子视图', '路由覆盖明细').click(); const i = p.locator('input[aria-label="搜索路由检测节点"]'); await i.waitFor(); const x = await i.getAttribute('placeholder'); t.must(x === '搜索节点名称、分组、标签或目标', '写的是 ' + x);
+    const names = async () => (await p.locator('tr[data-mtr-node]').allInnerTexts()).map((s) => s.trim().split('\n')[0]).join('、');
+    for (const [w, n] of [['香港', '香港机'], ['亚太', '东京机'], ['夜间线路', '离线机'], ['127.0.0.3', real]]) { await i.fill(w); await k.wait(async () => { const l = await p.locator('tr[data-mtr-node]').allInnerTexts(); return l.length === 1 && l[0].includes(n); }, 10000, async () => `搜「${w}」应该只有${n}，列出的是 ${await names() || '一台都没有'}`); } return x;
   });
 
   await k.step('8 一个监控分组都没有时，把服务器设为目标也能提交', async () => {

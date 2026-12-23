@@ -6703,15 +6703,16 @@ function SettingsPage({ route }) {
       : tn.hasUpdate === false
         ? `${CHANNEL_LABELS[At]} · 已是最新`
         : CHANNEL_LABELS[At];
-  const loading = !a_data;
+  const failed = !a_data && !!a.loadError; // 没读到就写「—」，不一直显示正在加载
+  const loading = !a_data && !failed;
   const strip = [
     {
       key: "version",
       label: "运行版本",
-      dot: loading ? "neutral" : Wa,
+      dot: loading || (failed && !en) ? "neutral" : Wa,
       loading: loading && !en,
-      value: en || CHANNEL_LABELS[At],
-      meta,
+      value: en || (failed ? "—" : CHANNEL_LABELS[At]),
+      meta: en || !failed ? meta : "",
       actionLabel: Wn ? "切换 →" : undefined,
       onClick: Wn
         ? () => {
@@ -6743,7 +6744,7 @@ function SettingsPage({ route }) {
       label: "Agent 长连接",
       dot: a_data?.agentLinkStatus.connected > 0 ? "success" : "neutral",
       loading,
-      value: `已连接 ${a_data?.agentLinkStatus.connected ?? 0} 台`,
+      value: failed ? "—" : `已连接 ${a_data?.agentLinkStatus.connected ?? 0} 台`,
       meta: "WebSocket 实时通道",
     },
   ];

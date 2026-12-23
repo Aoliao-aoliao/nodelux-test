@@ -11,7 +11,7 @@ const size = (t) => { const m = String(t).replace(/,/g, '').match(/([\d.]+)\s*([
 const num = (t) => Number((String(t).match(/-?[\d.]+/) || [NaN])[0]);
 const near = (a, b, pct) => Math.abs(a - b) <= Math.max(Math.abs(b) * pct / 100, 1e-9);
 (async () => {
-  const b = await launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
+  const b = await launch({ args: ['--disable-gpu-compositing', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
   const c = await context(b, { viewport: { width: 1440, height: 1000 }, locale: 'zh-CN', timezoneId: 'Asia/Shanghai' }), p = await c.newPage();
   await p.goto(BASE + '/login'); await p.fill('input[type=password]', PASS); await p.click('button[type=submit]'); await p.waitForURL((u) => !u.pathname.startsWith('/login')); await p.waitForLoadState('load');
   await p.goto(`${BASE}/stats/${SID}/`); await p.waitForTimeout(8000);
