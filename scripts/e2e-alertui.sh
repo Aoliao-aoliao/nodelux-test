@@ -38,6 +38,7 @@ CODE=$(/opt/nodelux/nodelux-panel login --data $D/data | grep -oE "[A-Z0-9]{4}-[
 curl -s -c $J -b $J -H "Content-Type: application/json" -d "{\"code\":\"$CODE\"}" $B/login/first-code >/dev/null; csrf
 post -d '{"newPassword":"Test-Pass-123"}' $B/admin/change-password >/dev/null
 rm -f $J; curl -s -c $J -b $J -H "Content-Type: application/json" -d '{"originalPassword":"Test-Pass-123"}' $B/login >/dev/null; csrf
+post -d '{}' $B/api/admin/v1/auth/second-factor/reminder/actions/snooze >/dev/null   # 「建议开启 2FA」的提醒 1.5 秒后弹出来，会挡住要点的按钮
 TOK=$(post -d '{"validityMinutes":30}' $B/api/admin/v1/node-enrollments | grep -oE '"token":"[^"]+"' | cut -d'"' -f4)
 A=$D/data/agents/nodelux-agent-linux-amd64; $A register --panel $B --key "$TOK" --config $D/agent.json >/dev/null 2>&1
 agent(){ (exec -a nlx-aui-agent $A run --config $D/agent.json > $D/agent.log 2>&1) & }

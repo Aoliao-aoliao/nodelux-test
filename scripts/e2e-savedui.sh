@@ -39,6 +39,7 @@ csrf() { CSRF=$(get $B/admin/servers | grep -oE '"csrfToken":"[0-9a-f]{64}"' | c
 curl -s -c $J -b $J -H "Content-Type: application/json" -d "{\"code\":\"$CODE\"}" $B/login/first-code >/dev/null; csrf
 post -d '{"newPassword":"Test-Pass-123"}' $B/admin/change-password >/dev/null
 rm -f $J; curl -s -c $J -b $J -H "Content-Type: application/json" -d '{"originalPassword":"Test-Pass-123"}' $B/login >/dev/null; csrf
+post -d '{}' $B/api/admin/v1/auth/second-factor/reminder/actions/snooze >/dev/null   # 「建议开启 2FA」的提醒 1.5 秒后弹出来，会挡住要点的按钮
 HERE=$(cd "$(dirname "$0")" && pwd); mkdir -p $D/pw; (cd $D/pw && npm init -y >/dev/null 2>&1; npm i -s playwright-core@1.49 >/dev/null 2>&1)
 ui() { R=$(NODE_PATH=$D/pw/node_modules node $HERE/ui-crawl/saved-setup.js $B Test-Pass-123 "$@" 2>&1); echo "$R"; }
 T=$B/api/admin/scheduled-tasks
