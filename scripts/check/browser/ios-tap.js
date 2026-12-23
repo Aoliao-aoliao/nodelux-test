@@ -1,4 +1,4 @@
-// iPhone 模拟器里的 Safari 真的用手指点几下：点输入框、下拉框时页面会不会自己放大，预设目标、复制、日期、网页终端、「添加到主屏幕」的提示这些点了有没有用，横着拿有没有东西被挡住。
+// iPhone 模拟器里的 Safari 真的用手指点几下：点输入框、下拉框时页面会不会自己放大，预设目标、复制、日期、弹窗里打字、网页终端、「添加到主屏幕」的提示这些点了有没有用，横着拿有没有东西被挡住。
 // 系统的鼠标点模拟器的窗口（mac-mouse.swift），等于手指点。页面怎么遥控见 ios-remote.js。
 // 用法：UDID=<模拟器> node ios-tap.js <面板地址> <编好的 mac-mouse>；TAP 只做名字对得上的（正则）
 const { start, sleep, log, probe } = require('./ios-remote');
@@ -43,6 +43,12 @@ const spy = () => { if (window.__keys) return; const L = window.__keys = [], add
   });
   await step('复制链接', async () => { await go('/network-quality?node=@sid', 5000); await tap('button[aria-label="复制链接"]', '', 800); const t = await S.js(body), b = (await S.sim('pbpaste', ID).catch((e) => '读不到：' + e.message)).trim(); await S.shot('复制链接'); must(/链接已复制/.test(t), '没有提示复制成功'); must(/network-quality\?/.test(b), '剪贴板里是 ' + b.slice(0, 100)); return b.replace(/^https?:\/\/[^/]+/, ''); });
   await step('日期选择：点日历里的一天', async () => { await go('/admin/servers/@sid#billing'); await tap('.admin-datetime-field:has(#srv-billing-expire-date) .admin-datetime-trigger'); await S.shot('日历'); await tap('.admin-datepicker-day[data-date$="-15"]'); const v = await S.js(() => [...document.querySelectorAll('input')].map((x) => x.value).filter((x) => /^\d{4}-\d{2}-15$/.test(x))[0] || ''); must(v, '点了 15 号，输入框没变'); return v; });
+  await step('弹窗里打字再保存：新增分组', async () => {
+    await go('/admin/groups'); await tap('button', '新增分组', 2500); await tap('#grp-name-input', '', 3000); const lost = await keys('phone'); await S.shot('弹窗里打字');
+    const r = await S.js(() => { const v = visualViewport, top = v.pageTop - scrollY, on = (e) => { const b = e.getBoundingClientRect(); return b.top >= top - 1 && b.bottom <= top + v.height + 1; }; return { v: document.querySelector('#grp-name-input').value, box: on(document.querySelector('#grp-name-input')), save: on(document.querySelector('button[form="grp-editor-form"]')) }; });
+    must(r.v.toLowerCase() === 'phone', `打了 phone，输入框里是 ${r.v}`); must(r.box, '打字的时候输入框被挡住了'); if (r.save) await tap('button[form="grp-editor-form"]', '', 4000); else { await keys('\n'); await sleep(4000); }
+    const t = await S.js(body); await S.shot('弹窗里打字 保存以后'); must(!await S.js(() => !!document.querySelector('#grp-name-input')), '保存后弹窗还在：' + t.slice(0, 200)); must(t.includes(r.v), '列表里没有新分组'); return `键盘开着时输入框看得见，保存按钮${r.save ? '也看得见，点它' : '在键盘后面，按键盘上的回车'}，存好了${lost}`;
+  });
   await step('「添加到主屏幕」的提示', async () => { await go('/', 500); await S.js(() => localStorage.removeItem('nodelux-pwa-snooze')); await go('/', 6000); const r = await S.js(() => { const e = document.querySelector('.ds-install'); if (!e) return null; const q = e.getBoundingClientRect(); return { box: [q.left, q.top, q.right, q.bottom, innerWidth, innerHeight].map(Math.round), text: e.innerText.replace(/\s+/g, ' ') }; }); must(r, '没弹出来'); await S.shot('添加到主屏幕'); const [l, , x, b, W, H] = r.box; must(l >= 0 && x <= W && b <= H, '提示伸到屏幕外 ' + r.box); await tap('.ds-install button', '关闭'); must(!await S.js(() => !!document.querySelector('.ds-install')), '点了关闭还在'); await go('/', 6000); must(!await S.js(() => !!document.querySelector('.ds-install')), '关掉以后重新打开又弹了'); return `${r.text}（左上右下 ${r.box.slice(0, 4)}，屏幕 ${W}×${H}），关掉后不再弹`; });
   await step('Safari 右下角的 ⋯ 里有没有「分享」（看截图）', async () => { await go('/', 3000); await S.touch(W - 58, H - 58); await sleep(2500); await S.shot('系统菜单'); await S.touch(60, 160); await sleep(1500); return `屏幕 ${W}×${H}`; });
   const term = () => [...document.querySelectorAll('.xterm-rows > div')].map((x) => x.innerText).join('\n').replace(/\u00a0/g, ' ').trim();
