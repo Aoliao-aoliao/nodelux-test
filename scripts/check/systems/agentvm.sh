@@ -147,6 +147,8 @@ if [[ $D == alpine ]]; then
   R=$(G "apk add docker docker-cli-compose >/dev/null && rc-update add docker default && rc-service docker start; sleep 3; echo 127.0.0.1 api.ipify.org >> /etc/hosts; curl -fsSL $SITE/install.sh | bash -s -- --ip"); check "先装好 Docker：Docker 版能装，查不到公网 IP 时也给出登录码" '[[ $R == *安装完成* && $R == *访问地址* && $R == *首次登录码* ]]' "$R"
   R=$(G nlx status); check "nlx status" '[[ $R == *运行正常* ]]' "$R"
   R=$(G nlx auto-update on); R2=$(G nlx auto-update); check "没有 systemd 时打开自动更新：写明开不了，面板照常运行" '[[ $R == *没有\ systemd* && $R2 == *关闭* && $(G nlx status) == *运行正常* ]]' "$R ---- $R2"; vm_reboot; sleep 20; R=$(G nlx status); check "重启后面板自己起来" '[[ $R == *运行正常* ]]' "$R"
+  R=$(G nlx update --image-tag=dev); check "nlx update 升到 $V2" '[[ $R == *已升级到\ $V2* && $(G nlx version) == "$V2" && $(G nlx status) == *运行正常* ]]' "$R"
+  R=$(G nlx uninstall --purge-data --yes); check "卸载并删除数据：容器、镜像、目录、命令都没了" '[[ $R == *删除全部数据* && -z $(G "docker ps -aq; docker images -q nodelux/nodelux; ls -d /opt/nodelux /usr/local/bin/nlx /usr/bin/nlx 2>/dev/null") ]]' "$R $(G 'docker ps -a; docker images; ls -d /opt/nodelux /usr/local/bin/nlx')"
 fi
 check "面板日志没有报错" '! grep -E "level=ERROR|panic" "$W/panel.log"' "$(grep -E "level=ERROR|panic" "$W/panel.log" | head -5)"
 done_
