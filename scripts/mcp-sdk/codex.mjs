@@ -22,7 +22,7 @@ async function server(dir, env) {
 
 export const codexDriver = {
   key: 'codex', name: 'Codex 命令行 0.180.0', ip: '10.9.0.6',
-  on401: /Authentication required/,   // 只看状态码，用自己的英文说明
+  on401: /Authentication ?required/i,   // 只看状态码，用自己的英文说明
   async open(auth) {
     const dir = auth.store?.dir ?? home(), env = auth.token ? { NODELUX_TOKEN: auth.token } : {};
     if (auth.token) {

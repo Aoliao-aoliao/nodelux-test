@@ -434,8 +434,13 @@ func TestSecMCP(t *testing.T) {
 	}
 	// 停用、撤销立即生效
 	e.set(settingMCP, map[string]any{"enabled": false})
-	if code, _ := call(ro, "tools/list", nil); code != 403 {
-		t.Errorf("停用 MCP 后：%d", code)
+	for _, m := range []string{"initialize", "tools/list", "ping"} {
+		if _, out := call(ro, m, nil); out["result"] != nil || !strings.Contains(fmt.Sprint(out["error"]), "未启用") {
+			t.Errorf("停用 MCP 后 %s：%v", m, out)
+		}
+	}
+	if _, out := call(ro, "tools/call", map[string]any{"name": "status"}); mm(out["result"])["isError"] != true || !strings.Contains(fmt.Sprint(out), "未启用") {
+		t.Errorf("停用 MCP 后还能调工具：%v", out)
 	}
 	e.set(settingMCP, map[string]any{"enabled": true})
 	e.set(settingMCPTokens, []mcpToken{})

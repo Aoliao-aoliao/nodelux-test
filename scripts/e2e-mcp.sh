@@ -92,7 +92,7 @@ check "不认识的工具 → -32602" '[[ $(call rm_rf) == *-32602* ]]' ""
 
 echo "== 5 限速、撤销"
 for i in $(seq 1 40); do rpc $TK '{"jsonrpc":"2.0","id":1,"method":"ping"}' >/dev/null; done
-check "超过每分钟次数 → 429" '[[ $(code -H "Authorization: Bearer $TK" -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}" $B/mcp) == 429 ]]' ""
+R=$(rpc $TK '{"jsonrpc":"2.0","id":9,"method":"ping"}'); check "超过每分钟次数：报错带上请求编号和原因" '[[ $R == *"\"id\":9"* && $R == *频繁* && $R != *"\"result\""* ]]' "$R"
 R=$(curl -s -b $J $B/api/admin/v1/mcp)
 check "记录了最近使用时间和来源 IP" '[[ $(echo "$R" | J1 "d[\"data\"][\"tokens\"][0][\"lastIp\"]") == 127.0.0.1 ]]' "${R:0:300}"
 R=$(curl -s -b $J -X DELETE -H "X-CSRF-Token: $CSRF" $B/api/admin/v1/mcp/tokens/$TID)

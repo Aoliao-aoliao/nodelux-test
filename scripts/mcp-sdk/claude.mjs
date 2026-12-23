@@ -86,7 +86,7 @@ export async function claudeSuite() {
 
   await reauth(); await mcpSettings({ enabled: false });
   l = await list(); note('关掉远程 MCP 后 claude mcp list 显示', l);
-  ok(`${K} 关掉远程 MCP：显示连不上，不说成要重新授权`, !/Connected/.test(l) && !/authentication/i.test(l), l);
+  ok(`${K} 关掉远程 MCP：显示连不上和中文原因，不说成令牌不对或要重新授权`, !/✔ Connected/.test(l) && /未启用/.test(l) && !/authentication|token is valid/i.test(l), l);
   r = await cc(dir, ['mcp', 'get', 'nodelux'], { timeout: 90000 }); note('claude mcp get 显示', r.out);
   await mcpSettings({ enabled: true });
   idleToken(tk.id); l = await list(); note('Token 过期后显示', l);
@@ -126,4 +126,13 @@ export async function claudeSuite() {
   r = await cc(d2, ['mcp', 'login', 'nodelux'], { tty: true, timeout: 60000, login: true }); l = await list2();
   ok(`${K} 面板里没有这个客户端的注册记录了：再 login 一次就好`, r.code === 0 && /✔ Connected/.test(l), [r.out, l]);
   if (!/✔ Connected/.test(l)) dump(from);
+
+  // 客户端先因为撤销丢了令牌，登记后来才没的：它只会拿着旧编号去授权页，页面要说清楚怎么办，照做就能连上
+  await reauth(); await dropGrants(); await list2();
+  editSetting('mcp.oauth', (v) => { v.clients = []; v.grants = []; });
+  r = await cc(d2, ['mcp', 'login', 'nodelux'], { tty: true, timeout: 60000, login: true });
+  const told = /claude mcp logout nodelux/.test(r.out); note('登记没了时授权页说', r.out.split('授权失败：')[1] ?? r.out);
+  const o = await cc(d2, ['mcp', 'logout', 'nodelux']); note('claude mcp logout 说', o.out);
+  r = await cc(d2, ['mcp', 'login', 'nodelux'], { tty: true, timeout: 60000, login: true }); l = await list2();
+  ok(`${K} 登记没了、令牌也没了：照授权页说的 logout 再 login 就好`, told && o.code === 0 && r.code === 0 && /✔ Connected/.test(l), [told, o.code, r.out, l]);
 }

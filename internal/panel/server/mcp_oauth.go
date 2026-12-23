@@ -330,7 +330,8 @@ func (s *Server) oauthRoutes(m *http.ServeMux, a func(string, http.HandlerFunc))
 		var q authzReq
 		c, okC := s.oauthLoad().client(get("client_id"))
 		if !okC {
-			return q, "客户端不存在或已失效，请在客户端里重新连接"
+			return q, "面板里没有这个客户端的登记了（恢复过备份，或太久没用被清掉）。请在客户端里清掉旧的授权再连：" +
+				"Claude Code 先运行 claude mcp logout nodelux（换成你起的名字）再 login，Codex 重新运行 codex mcp login nodelux，别的客户端把这个 MCP 删掉再加一次。"
 		}
 		q.client = c
 		q.redirect = get("redirect_uri")

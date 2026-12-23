@@ -5,6 +5,7 @@
 """
 import json
 import sys
+import time
 from contextlib import asynccontextmanager
 from importlib.metadata import version
 from urllib.parse import parse_qs, urlsplit
@@ -12,6 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 import anyio
 
 V2 = version("mcp").startswith("2.")
+OAUTH = None
 
 
 def say(**x):
@@ -74,9 +76,11 @@ async def connect_v1(cmd):
         q = parse_qs(urlsplit((await hear())["callback"]).query)
         return q["code"][0], q["state"][0]
 
-    kw = {"headers": {"Authorization": "Bearer " + cmd["token"]}} if cmd.get("token") else {
-        "auth": OAuthClientProvider(cmd["url"], OAuthClientMetadata(client_name=cmd["oauth"], redirect_uris=["http://localhost:18176/callback"],
-                                    grant_types=["authorization_code", "refresh_token"], response_types=["code"]), Mem(), show, back)}
+    global OAUTH
+    if not cmd.get("token"):
+        OAUTH = OAuthClientProvider(cmd["url"], OAuthClientMetadata(client_name=cmd["oauth"], redirect_uris=["http://localhost:18176/callback"],
+                                    grant_types=["authorization_code", "refresh_token"], response_types=["code"]), Mem(), show, back)
+    kw = {"auth": OAUTH} if OAUTH else {"headers": {"Authorization": "Bearer " + cmd["token"]}}
     async with httpx.AsyncClient(timeout=httpx.Timeout(30, read=300), **kw) as h:
         async with streamable_http_client(cmd["url"], http_client=h) as (r, w, *_):
             async with ClientSession(r, w) as s:
@@ -96,6 +100,10 @@ async def main():
                     if q["op"] == "list":
                         r = await s.list_tools()
                         say(ok=[t.model_dump(mode="json", by_alias=True, exclude_none=True) for t in r.tools])
+                    elif q["op"] == "expire":  # 1.x 自己记着令牌几点到期，到点才刷新：把它拨到已经到期
+                        if OAUTH:
+                            OAUTH.context.token_expiry_time = time.time() - 10
+                        say(ok=True)
                     elif q["op"] == "ping":
                         await s.send_ping()
                         say(ok=True)

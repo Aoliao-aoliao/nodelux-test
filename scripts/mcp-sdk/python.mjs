@@ -3,9 +3,9 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { D, E, approve, goBack } from './lib.mjs';
 
-function py(key, name, venv, ip) {
+function py(key, name, venv, ip, more) {
   return {
-    key, name, ip,
+    key, name, ip, ...more,
     async open(auth) {
       const p = spawn(`${D}/${venv}/bin/python`, [`${D}/npm/client.py`], { stdio: ['pipe', 'pipe', 'pipe'] });
       let log = ''; p.stderr.on('data', (b) => { log += b; });
@@ -30,11 +30,12 @@ function py(key, name, venv, ip) {
         p.stdin.write(JSON.stringify(o) + '\n');
       });
       const info = await ask({ url: E.url + '/mcp', token: auth.token, oauth: auth.store && name });
-      return { info, list: () => ask({ op: 'list' }), call: (n, a) => ask({ op: 'call', name: n, args: a }), ping: () => ask({ op: 'ping' }),
+      return { info, list: () => ask({ op: 'list' }), call: (n, a) => ask({ op: 'call', name: n, args: a }), ping: () => ask({ op: 'ping' }), expire: () => ask({ op: 'expire' }),
         close: () => new Promise((r) => { if (p.exitCode !== null) { r(); return; } p.on('close', r); p.stdin.write('{"op":"close"}\n'); setTimeout(() => { p.kill(); r(); }, 5000).unref(); }) };
     },
     newStore: () => ({ asked: 0 }),
   };
 }
-export const py1 = py('py1', 'Python SDK 1.30.0', 'py1', '10.9.0.4');
-export const py2 = py('py2', 'Python SDK 2.4.1', 'py2', '10.9.0.5');
+// 1.x 遇到 401 整个会话就断了，只说状态码；换令牌一失败就把授权丢掉，也不会重新登记，要人再点一次
+export const py1 = py('py1', 'Python SDK 1.30.0', 'py1', '10.9.0.4', { on401: /401 Unauthorized|ClosedResourceError/, forgets: true });
+export const py2 = py('py2', 'Python SDK 2.4.1', 'py2', '10.9.0.5', { on401: /rejected the access token/ });

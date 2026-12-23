@@ -1,7 +1,7 @@
 // 每个客户端都走一遍的检查：连接、列工具、逐个调用并和面板接口核对、权限被关 / 总开关关掉 / 限流 / 令牌过期 / 撤销、浏览器授权全过程。
 import fs from 'node:fs';
 import { isDeepStrictEqual as same } from 'node:util';
-import { E, admin, dropGrants, dropToken, dump, editSetting, errText, expireAccess, fromIP, grants, idleToken, mark, mcpSettings, newToken, note, ok, parse, readable, reauth, requests, runPlan, save } from './lib.mjs';
+import { E, admin, dropGrants, dropToken, dump, editSetting, errText, expireAccess, fromIP, grants, idleToken, mark, mcpSettings, newToken, note, ok, parse, readable, reauth, requests, runPlan, save, sleep } from './lib.mjs';
 
 // ---------- 和面板接口核对 ----------
 export async function truth() {
@@ -32,7 +32,7 @@ export async function verify(client, out, T) {
   await chk('servers', (d) => same(ids(d.servers, 'sid'), [E.sb]));
   await chk('server', (d) => d.sid === E.sa && d.memory.total === T.all[E.sa].stat.mem.virtual.total && d.name === on[0].name && d.host.hostname.length > 0 && d.disks.length > 0);
   await chk('alerts', (d) => d.total === d.events.length && d.total >= 2 && d.events.every((e, i) => !i || e.at <= d.events[i - 1].at));
-  await chk('groups', (d) => same(d.groups.map((g) => [g.id, g.name, g.nodes]).sort(), T.groups.map((g) => [g.id, g.name, g.server_count]).sort()));
+  await chk('groups', (d) => same(d.groups.map((g) => [g.id, g.name, g.nodes]).sort(), T.groups.map((g) => [g.id, g.name, g.server_count - (g.id === 'default' ? T.pending.length : 0)]).sort())); // 待审核的节点不算在内
   await chk('load_ranking', (d) => d.by === 'memory' && same(ids(d.servers, 'sid'), ids(on, 'sid')));
   await chk('disk_forecast', (d) => same(ids(d.data.items, 'mount'), ids(T.disk.items, 'mount')) && d.data.total === T.disk.total);
   await chk('idle_servers', (d) => d.data.total === T.idle.total && same(d.data.criteria, T.idle.criteria));
@@ -75,7 +75,7 @@ export async function judge(d, out, tools) {
 }
 
 /** 给客户端加上时限：卡住也算一种结果，要看得出来 */
-const limit = (p, what, ms = 60000) => { let t; return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(new Error(`${what} ${ms / 1000} 秒没有结果（卡住了）`)), ms); })]).finally(() => clearTimeout(t)); };
+const limit = (p, what, ms = 70000) => { let t; return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(new Error(`${what} ${ms / 1000} 秒没有结果（卡住了）`)), ms); })]).finally(() => clearTimeout(t)); };
 const timed = (d) => ({ ...d, open: async (auth) => {
   const c = await limit(d.open(auth), '连接', 90000);
   return { ...c, list: () => limit(c.list(), '列工具'), call: (n, a) => limit(c.call(n, a), n), ping: c.ping && (() => limit(c.ping(), 'ping')), close: () => limit(c.close(), '断开', 10000) };
@@ -148,7 +148,22 @@ export async function suite(d0) {
   a = await tryCall(c);
   ok(`${K} Token 撤销后马上不能用`, gone(a.bad), a.bad ?? '居然还能用');
   await quiet(c.close());
+  if (K === 'ts1') await stuckNode(d);
   if (d.newStore) await signIn(d);
+}
+
+/** 探针卡住（进程被暂停）时读文件：要在客户端自己放弃之前（SDK 默认 60 秒）说清楚原因 */
+async function stuckNode(d) {
+  const tk = await newToken('stuck'), c = await d.open({ token: tk.token }), pid = Number(fs.readFileSync(`${E.dir}/agent.pid`, 'utf8'));
+  process.kill(pid, 'SIGSTOP');
+  const t = Date.now();
+  let r;
+  try { r = await c.call('read_file', { sid: E.sa, path: '/etc/hostname' }); } catch (e) { r = { thrown: errText(e) }; } finally { process.kill(pid, 'SIGCONT'); }
+  const sec = Math.round((Date.now() - t) / 1000);
+  ok(`${d.key} 节点卡住时读文件：在客户端放弃之前就说清楚原因`, r.isError && readable(r.text) && sec < 58, [sec + ' 秒', r]);
+  note('等了', sec + ' 秒，', r.text ?? r.thrown);
+  await quiet(c.close()); await dropToken(tk.id);
+  for (let i = 0; i < 60; i++) { if ((await admin('GET', '/api/admin/v1/servers/overview')).data.servers.find((s) => s.sid === E.sa).isOnline) break; await sleep(1000); }
 }
 
 /** 浏览器授权全过程 */
@@ -163,28 +178,29 @@ export async function signIn(d) {
   note('面板里显示的客户端名字', g[0]?.clientName);
   dump(from);
 
-  expireAccess(); from = mark();
+  const expire = async () => { expireAccess(); if (o.expire) await o.expire(); };
+  await expire(); from = mark();
   r = await tryCall(o);
   ok(`${K} 访问令牌过期：自己刷新，不用再点授权`, r.ok && st.asked === 1 && requests(from).some((q) => q.path === '/oauth/token' && q.st === 200), [r.bad, st.asked, requests(from).map((q) => q.path + q.st)]);
 
   // 停用期间客户端正好要刷新令牌：重新开启后授权还在，不用再点
-  await reauth(); await mcpSettings({ enabled: false }); expireAccess();
+  await reauth(); await mcpSettings({ enabled: false }); await expire();
   const off = await tryCall(o);
   await mcpSettings({ enabled: true });
   r = await tryCall(o);
   if (!r.ok) { note('停用期间说', off.bad, '重新开启后说', r.bad); await quiet(o.close()); try { o = await d.open({ store: st }); r = await tryCall(o); } catch (e) { r = { bad: errText(e) }; } }
-  ok(`${K} 停用期间令牌过期，重新开启后不用再授权`, r.ok && st.asked === 1 && !!off.bad, [off, r, st.asked]);
+  ok(`${K} 停用期间令牌过期，重新开启后${d.forgets ? '再授权一次就好' : '不用再授权'}`, r.ok && st.asked === (d.forgets ? 2 : 1) && !!off.bad, [off, r, st.asked]);
 
   const again = async (what) => {
     from = mark();
-    const n = st.asked;
+    const n = st.asked, most = d.forgets ? 2 : 1;
     r = await tryCall(o);
     if (!r.ok) {
       note(what + '，客户端说', r.bad);
       await quiet(o.close());
       try { o = await d.open({ store: st, again: true }); r = await tryCall(o); } catch (e) { r = { bad: errText(e) }; }
     }
-    ok(`${K} ${what}：重新授权一次就好`, r.ok && st.asked === n + 1, [r.bad, `问了 ${st.asked - n} 次`]);
+    ok(`${K} ${what}：重新授权${most > 1 ? '（最多两次）' : '一次'}就好`, r.ok && st.asked > n && st.asked <= n + most, [r.bad, `问了 ${st.asked - n} 次`]);
     if (!r.ok) dump(from);
   };
   await dropGrants(); await again('授权被撤销');

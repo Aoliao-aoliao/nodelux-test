@@ -228,6 +228,43 @@ func TestMCPBadRequests(t *testing.T) {
 	}
 }
 
+// 没启用、太频繁：每条请求都拿到带编号的原因，调工具的原因写在结果里。
+func TestMCPRefuse(t *testing.T) {
+	s, call := mcpMux(t)
+	const auth = "Bearer " + mcpTokenPrefix + "abc"
+	check := func(why string) {
+		t.Helper()
+		for _, c := range []struct {
+			body, want string
+			status     int
+		}{
+			{`{"jsonrpc":"2.0","id":"a","method":"initialize","params":{}}`, `"id":"a"`, 200},
+			{`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"status"}}`, `"isError":true`, 200},
+			{`[{"jsonrpc":"2.0","id":8,"method":"ping"},{"jsonrpc":"2.0","method":"notifications/initialized"}]`, `"id":8`, 200},
+			{`{"jsonrpc":`, ``, 400},
+		} {
+			w := call("POST", "/mcp", auth, c.body)
+			if b := w.Body.String(); w.Code != c.status || !strings.Contains(b, c.want) || !strings.Contains(b, why) || strings.Contains(b, "serverInfo") || !json.Valid([]byte(b)) {
+				t.Errorf("%s：%s → %d %s", why, c.body, w.Code, b)
+			}
+		}
+		if w := call("POST", "/mcp", auth, `{"jsonrpc":"2.0","method":"notifications/initialized"}`); w.Code != 202 || w.Body.Len() != 0 {
+			t.Errorf("%s：通知 → %d %s", why, w.Code, w.Body)
+		}
+	}
+	_ = s.store.SetSetting(settingMCP, map[string]any{"enabled": true, "readRatePerMinute": 1})
+	if time.Now().Second() == 59 { // 次数按分钟算，别正好跨过去
+		time.Sleep(1100 * time.Millisecond)
+	}
+	call("POST", "/mcp", auth, `{"jsonrpc":"2.0","id":1,"method":"ping"}`)
+	check("每分钟最多 1 次")
+	_ = s.store.SetSetting(settingMCP, map[string]any{"enabled": false})
+	check("未启用")
+	if w := call("POST", "/mcp", "", `{"jsonrpc":"2.0","id":1,"method":"ping"}`); !strings.Contains(w.Body.String(), "未启用") {
+		t.Errorf("没带令牌、又没启用：%d %s", w.Code, w.Body)
+	}
+}
+
 // 地址末尾多一个斜杠、请求头里的 bearer 用小写，都照样能连。
 func TestMCPLooseAddress(t *testing.T) {
 	_, call := mcpMux(t)

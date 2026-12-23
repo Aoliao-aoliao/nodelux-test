@@ -1454,9 +1454,9 @@ func (s *Server) mcpCallOp(ctx context.Context, mc *mcpCaller, name string, a ma
 				wantSize = len(raw)
 			}
 		}
-		cctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+		cctx, cancel := context.WithTimeout(ctx, 50*time.Second) // 很多客户端一次最多等 60 秒，要赶在它放弃之前说清楚原因
 		defer cancel()
-		run, via, err := s.nodeExec(cctx, mc.CredKey, v, script, 60*time.Second, 3<<20)
+		run, via, err := s.nodeExec(cctx, mc.CredKey, v, script, 40*time.Second, 3<<20)
 		out := run.Output
 		sz, _ := scanMarker(out, "NLX_SIZE:")
 		sz = strings.TrimSpace(sz)

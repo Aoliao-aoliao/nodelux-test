@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"sort"
@@ -316,9 +317,11 @@ func (s *Server) mcpRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)) {
 			return bad
 		}
 		if !c.Enabled {
-			if !down() {
-				writeJSON(w, 403, rpcErr(nil, -32001, "远程 MCP 未启用：在面板后台「安全与访问 → 远程操作」开启"))
+			if down() {
+				return
 			}
+			body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20)) // 还没核对令牌，不多读
+			mcpRefuse(w, body, -32001, "远程 MCP 未启用：在面板后台「安全与访问 → 远程操作」开启")
 			return
 		}
 		tok, okT := s.mcpAuth(r, c)
@@ -333,14 +336,14 @@ func (s *Server) mcpRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)) {
 		}
 		mc := &mcpCaller{CredKey: credKeyOf(tok), Name: tok.Name, IP: clientIP(r), Origin: origin(r), Groups: s.mcpEffectiveGroups(tok, c)}
 		s.mcpSeenNetwork(mc.CredKey, tok.Name, mc.IP)
-		if !st.allow(tok.ID, c.ReadRatePerMinute) {
-			w.Header().Set("Retry-After", "60")
-			writeJSON(w, 429, rpcErr(nil, -32002, "请求太频繁，请稍后再试"))
-			return
-		}
+		busy := !st.allow(tok.ID, c.ReadRatePerMinute)
 		body, err := io.ReadAll(io.LimitReader(r.Body, mcpMaxBody+1))
 		if err != nil {
 			writeJSON(w, 400, rpcErr(nil, -32700, "读取请求失败"))
+			return
+		}
+		if busy {
+			mcpRefuse(w, body, -32002, fmt.Sprintf("请求太频繁：每分钟最多 %d 次，请 1 分钟后再试（上限在面板后台「远程 MCP → 限额与失效」里改）", c.ReadRatePerMinute))
 			return
 		}
 		if len(body) > mcpMaxBody {
@@ -443,13 +446,55 @@ func rpcOK(id any, res any) map[string]any {
 	return map[string]any{"jsonrpc": "2.0", "id": id, "result": res}
 }
 
+// mcpRefuse 现在不让用（没启用、太频繁）：每条请求都带上编号和原因，按 200 发回去。
+// 只回 403 / 429 的话，有的客户端一直等到超时，有的说成令牌不对，都看不到原因。
+func mcpRefuse(w http.ResponseWriter, body []byte, code int, msg string) {
+	var reqs []json.RawMessage
+	batch := json.Unmarshal(body, &reqs) == nil
+	if !batch {
+		if !json.Valid(body) {
+			writeJSON(w, 400, rpcErr(nil, code, msg))
+			return
+		}
+		reqs = []json.RawMessage{body}
+	}
+	var outs []any
+	for _, raw := range reqs[:min(len(reqs), 20)] {
+		var q struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		if json.Unmarshal(raw, &q) != nil || q.Method == "" || len(q.ID) == 0 || string(q.ID) == "null" {
+			continue // 通知，不用回
+		}
+		if q.Method == "tools/call" { // 写成工具的结果，模型才看得到
+			outs = append(outs, rpcOK(q.ID, mcpFail(msg)))
+		} else {
+			outs = append(outs, rpcErr(q.ID, code, msg))
+		}
+	}
+	switch {
+	case len(outs) == 0:
+		w.WriteHeader(http.StatusAccepted)
+	case batch:
+		writeJSON(w, 200, outs)
+	default:
+		writeJSON(w, 200, outs[0])
+	}
+}
+
+// mcpFail 工具没做成：原因写在文字里
+func mcpFail(msg string) map[string]any {
+	return map[string]any{"content": []any{map[string]any{"type": "text", "text": msg}}, "isError": true}
+}
+
 // mcpResult 工具结果：文字部分给模型看；结构化部分按协议只能是对象，插件返回列表、一句话或空值时不带，不然客户端会整条拒收。
 func mcpResult(res any) map[string]any {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false) // 命令和文件里的 < > & 原样给模型看，不写成 \u003c
 	if err := enc.Encode(res); err != nil {
-		return map[string]any{"content": []any{map[string]any{"type": "text", "text": "结果没法转成 JSON：" + err.Error()}}, "isError": true}
+		return mcpFail("结果没法转成 JSON：" + err.Error())
 	}
 	b := bytes.TrimSpace(buf.Bytes())
 	out := map[string]any{"content": []any{map[string]any{"type": "text", "text": string(b)}}, "isError": false}
@@ -514,7 +559,7 @@ func (s *Server) mcpHandle(ctx context.Context, raw json.RawMessage, mc *mcpCall
 			return rpcErr(id, -32602, "没有这个工具："+p.Name)
 		}
 		if err != nil {
-			return rpcOK(id, map[string]any{"content": []any{map[string]any{"type": "text", "text": err.Error()}}, "isError": true})
+			return rpcOK(id, mcpFail(err.Error()))
 		}
 		return rpcOK(id, mcpResult(res))
 	case "resources/list":
