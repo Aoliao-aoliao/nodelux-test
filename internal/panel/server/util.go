@@ -18,7 +18,7 @@ import (
 	"nodelux/internal/panel/store"
 )
 
-// 演示站统一返回格式：成功 {success:true,data}；失败 {success:false,message,errorCode,timestamp}。
+// 统一返回格式：成功 {success:true,data}；失败 {success:false,message,errorCode,timestamp}。
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")

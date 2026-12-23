@@ -309,7 +309,7 @@ func (s *Server) runAgentScript(p map[string]any) (map[string]any, error) {
 }
 
 // ---------- 主动模式全局策略 ----------
-// 我们的探针只有"主动模式"（探针连面板）；被动模式（面板连探针 9999 端口）不提供。
+// 只管主动模式（探针连面板）的节点；被动模式（面板连探针）在 passive_mode.go。
 
 type agentStrategy struct {
 	ReportServer       string `json:"reportServer"`

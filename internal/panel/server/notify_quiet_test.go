@@ -541,3 +541,46 @@ func TestHeldOnceWhenDBUnwritable(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+// 外部推送、心跳没存下来：如实回 503，让对方重发；重发以后照常通知，不会多也不会少。
+func TestInboundUnsaved(t *testing.T) {
+	s := testServer(t)
+	s.ensureBuiltinRules()
+	wait := hookTo(t, s)
+	mustDo(t, s.inboundSave(&inboundEP{ID: "w", Name: "宝塔", Kind: "webhook", Source: "json", TokenHash: inboundHash("w"), Enabled: true}))
+	mustDo(t, s.inboundSave(&inboundEP{ID: "h", Name: "备份", Kind: "heartbeat", Source: "heartbeat", TokenHash: inboundHash("h"), GraceSec: 900, Enabled: true,
+		HBStatus: "missed", Schedule: inboundSchedule{Type: "daily", Time: "03:00"}}))
+	m := http.NewServeMux()
+	m.HandleFunc("/api/inbound/{token}", s.handleInbound)
+	send := func(when, tok, body string, want int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		m.ServeHTTP(w, httptest.NewRequest("POST", "/api/inbound/"+tok, strings.NewReader(body)))
+		if w.Code != want || strings.Contains(w.Body.String(), `"ok":true`) != (want == 200) {
+			t.Errorf("%s：%s 回了 %d %s，应该是 %d", when, tok, w.Code, w.Body, want)
+		}
+	}
+	fire, fixed := `{"title":"备份失败","key":"k"}`, `{"title":"备份正常","key":"k","status":"resolved"}`
+	defer store.PauseWrites(false)
+	store.PauseWrites(true)
+	send("存不进去", "w", fire, 503)
+	send("存不进去", "h", "", 503)
+	wait(0)
+	store.PauseWrites(false)
+	send("好了以后重发", "w", fire, 200)
+	send("好了以后重报", "h", "", 200)
+	if got := strings.Join(wait(2), "\n"); !strings.Contains(got, "备份失败") || !strings.Contains(got, "恢复上报：备份") {
+		t.Errorf("重发以后的通知不对：%q", got)
+	}
+	store.PauseWrites(true)
+	send("恢复消息存不进去", "w", fixed, 503)
+	store.PauseWrites(false)
+	send("恢复消息重发", "w", fixed, 200)
+	if got := wait(3); !strings.Contains(got[2], "备份正常") {
+		t.Errorf("恢复通知不对：%q", got)
+	}
+	send("没有这个地址", "x", fire, 404)
+	_ = s.store.DB.Close()
+	send("数据库断开", "w", fire, 503)
+	send("数据库断开", "h", "", 503)
+}

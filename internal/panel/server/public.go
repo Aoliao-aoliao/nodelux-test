@@ -69,7 +69,7 @@ func offlineStat() map[string]any {
 	}
 }
 
-// nodeView 生成单台节点的前台数据（字段与演示站 /api/allnode_status 一致）。
+// nodeView 生成单台节点的前台数据，首页、详情页和实时推送都用它。
 func nodeView(v *store.Server, live *hub.Live, groups map[string]string, tr metrics.Traffic, now time.Time) map[string]any {
 	online := live.Online(now)
 	var stat any = offlineStat()

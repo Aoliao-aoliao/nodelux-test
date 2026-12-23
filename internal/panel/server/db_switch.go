@@ -160,6 +160,9 @@ func (s *Server) dbSwitchRoutes(a func(string, http.HandlerFunc)) {
 			return
 		}
 		changed := cfg.PG.Host != p.Host || cfg.PG.Port != p.Port || cfg.PG.Database != p.Database || cfg.PG.Username != p.Username || cfg.PG.Password != p.Password
+		if changed && s.needReauth(w, r) { // 数据会写到这个地址去：和下载备份一样，要再验证身份
+			return
+		}
 		cfg.PG = p
 		if err := store.SaveDBConfig(s.cfg.DataDir, cfg); err != nil {
 			legacyFail(w, 500, "SAVE_FAILED", "保存失败："+whyText(err))
@@ -190,12 +193,15 @@ func (s *Server) dbSwitchRoutes(a func(string, http.HandlerFunc)) {
 			legacyFail(w, 400, "SAME_MODE", "当前已经在使用这个数据库")
 			return
 		}
+		p, _ := store.ActivePG(s.cfg.DataDir)
+		if b.TargetMode == store.KindPG && !p.Enabled {
+			legacyFail(w, 400, "PG_NOT_CONFIGURED", "先启用并保存 PostgreSQL 连接信息")
+			return
+		}
+		if s.needReauth(w, r) { // 整个数据库会搬到另一台机器上，和下载备份一样要再验证身份
+			return
+		}
 		if b.TargetMode == store.KindPG {
-			p, _ := store.ActivePG(s.cfg.DataDir)
-			if !p.Enabled {
-				legacyFail(w, 400, "PG_NOT_CONFIGURED", "先启用并保存 PostgreSQL 连接信息")
-				return
-			}
 			if _, err := store.TestPG(p); err != nil {
 				legacyFail(w, 400, "PG_TEST_FAILED", "PostgreSQL 连不上："+err.Error())
 				return
@@ -283,7 +289,7 @@ func (s *Server) runDBSwitch(target string) {
 	}
 	cleanTmp := func() {
 		if tmp != "" {
-			for _, suf := range []string{"", "-wal", "-shm"} {
+			for _, suf := range []string{"", "-wal", "-shm", "-journal"} {
 				_ = os.Remove(tmp + suf)
 			}
 		}
@@ -299,12 +305,12 @@ func (s *Server) runDBSwitch(target string) {
 		}
 		swSet(func(x *dbSwitchState) { x.Progress, x.Message, x.Details = pct, "正在复制数据", det })
 	})
-	if err == nil && target == store.KindSQLite {
-		_, _ = dstDB.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
-	}
 	dstDB.Close()
 	if err != nil {
 		cleanTmp()
+		if tmp != "" { // 写的是面板这边的硬盘，空间不够时说清楚要空出多少
+			err = s.roomErr(err)
+		}
 		fail(err)
 		return
 	}
@@ -313,7 +319,6 @@ func (s *Server) runDBSwitch(target string) {
 		db := s.dbPath()
 		for _, suf := range []string{"-wal", "-shm"} {
 			_ = os.Remove(db + suf)
-			_ = os.Remove(tmp + suf)
 		}
 		if err := os.Rename(tmp, db); err != nil {
 			cleanTmp()

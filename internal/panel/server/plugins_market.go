@@ -1,7 +1,7 @@
 package server
 
 // 插件市场：只有随主控附带的官方包（pluginbundled/<id>/，不用联网）。
-//   在线市场已取消（全部免费后不再跑市场服务），第三方插件、主题在后台手动上传。
+//   没有在线市场，第三方插件、主题在后台手动上传。
 
 import (
 	"context"
@@ -67,7 +67,7 @@ type marketPkg struct {
 	Outbound    json.RawMessage   `json:"outboundPurposes"`
 }
 
-// fetchMarket 在线市场已取消（全部免费后不再跑市场服务）：只列随附的官方插件和主题
+// fetchMarket 没有在线市场：只列随附的官方插件和主题
 func (s *Server) fetchMarket(refresh bool) ([]marketPkg, int64, string) {
 	return nil, 0, ""
 }
@@ -226,7 +226,7 @@ func (s *Server) installMarketTheme(ctx context.Context, id, version, sum string
 	return meta, action, nil
 }
 
-// marketDownload 在线市场已取消，没有可下载的包
+// marketDownload 没有在线市场，也就没有可下载的包
 func (s *Server) marketDownload(ctx context.Context, id, typ, version, sum string) (*marketPkg, []byte, error) {
 	return nil, nil, &pmError{Code: "PLUGIN_NOT_FOUND", Message: "没有在线市场，请在「插件」页手动上传插件包", Status: 404}
 }

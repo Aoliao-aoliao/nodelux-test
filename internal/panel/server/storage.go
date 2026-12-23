@@ -656,11 +656,14 @@ func (s *Server) storageRoutes(a func(string, http.HandlerFunc)) {
 		writeJSON(w, 200, map[string]any{"success": true, "status": 1, "message": fmt.Sprintf("已清理 %d 条过期记录", n), "deletedCount": n})
 	})
 	a("GET /api/admin/config/health", func(w http.ResponseWriter, r *http.Request) {
-		ad, _ := s.adminAuth()
+		ad := s.readAuth(w)
+		if ad == nil {
+			return
+		}
 		entry := GetLoginEntry(s.store)
 		checks := map[string]any{
-			"adminPassword": map[string]any{"exists": ad != nil && ad.PasswordHash != "", "secure": ad != nil && ad.PasswordHash != "",
-				"message": map[bool]string{true: "已设置", false: "未设置"}[ad != nil && ad.PasswordHash != ""]},
+			"adminPassword": map[string]any{"exists": ad.PasswordHash != "", "secure": ad.PasswordHash != "",
+				"message": map[bool]string{true: "已设置", false: "未设置"}[ad.PasswordHash != ""]},
 			"twoFactor": map[string]any{"secure": ad.anyTwoFA(),
 				"message": map[bool]string{true: "已开启", false: "未开启（建议开启）"}[ad.anyTwoFA()]},
 			"loginPath": map[string]any{"exists": true, "valid": true,

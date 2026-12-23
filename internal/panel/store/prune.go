@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"slices"
 	"strings"
 	"time"
 )
@@ -14,6 +15,9 @@ var pruneKeys = map[string][]string{
 
 // pruneStep 一条语句最多删多长一段（秒）。平时每几小时清一次，只有很短一段；停了很久、改短了保留天数以后，一台节点就有几万行。
 var pruneStep = map[string]int64{"nq_m": 6 * 3600, "nq_5m": 30 * 3600, "nq_h": 15 * 86400}
+
+// pruneIn 一条语句里最多写几个主键值：反复换挂载点的节点一年能攒下几万个，SQLite 一条语句最多带 32766 个参数。
+const pruneIn = 500
 
 // breathe 删完一批歇一会儿，歇的时间和删的一样长。打开一个页面要查好几条，不歇的话每一条都得排在一次删除后面。
 func breathe(t0 time.Time) { time.Sleep(min(time.Since(t0), 300*time.Millisecond)) }
@@ -45,33 +49,40 @@ func Prune(db *sql.DB, table, col string, cut int64) (int64, error) {
 	}
 	step := pruneStep[table]
 	err := eachKey(db, table, keys[0], "", nil, func(k string) error {
-		where, args, oldest := keys[0]+"=? AND ", []any{k}, cut
-		if len(keys) > 1 { // 主键的每一列都写上，才能直接找到最旧的那几行
-			var in []any
-			err := eachKey(db, table, keys[1], where, args, func(v string) error {
-				in = append(in, v)
-				if step == 0 {
-					return nil
+		where, oldest := keys[0]+"=? AND ", cut
+		cutAll := func(where string, args ...any) error {
+			for t := oldest + step; step > 0 && t < cut; t += step {
+				if err := del(t, where, args...); err != nil {
+					return err
 				}
-				var lo sql.NullInt64
-				err := db.QueryRow(`SELECT MIN(`+col+`) FROM `+table+` WHERE `+where+keys[1]+`=?`, k, v).Scan(&lo)
-				if lo.Valid {
-					oldest = min(oldest, lo.Int64)
-				}
-				return err
-			})
-			if err != nil || len(in) == 0 {
+			}
+			return del(cut, where, args...)
+		}
+		if len(keys) == 1 {
+			return cutAll(where, k)
+		}
+		var in []any // 主键的每一列都写上，才能直接找到最旧的那几行
+		err := eachKey(db, table, keys[1], where, []any{k}, func(v string) error {
+			in = append(in, v)
+			if step == 0 {
+				return nil
+			}
+			var lo sql.NullInt64
+			err := db.QueryRow(`SELECT MIN(`+col+`) FROM `+table+` WHERE `+where+keys[1]+`=?`, k, v).Scan(&lo)
+			if lo.Valid {
+				oldest = min(oldest, lo.Int64)
+			}
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		for part := range slices.Chunk(in, pruneIn) {
+			if err := cutAll(where+keys[1]+" IN (?"+strings.Repeat(",?", len(part)-1)+") AND ", append([]any{k}, part...)...); err != nil {
 				return err
 			}
-			where += keys[1] + " IN (?" + strings.Repeat(",?", len(in)-1) + ") AND "
-			args = append(args, in...)
 		}
-		for t := oldest + step; step > 0 && t < cut; t += step {
-			if err := del(t, where, args...); err != nil {
-				return err
-			}
-		}
-		return del(cut, where, args...)
+		return nil
 	})
 	return total, err
 }

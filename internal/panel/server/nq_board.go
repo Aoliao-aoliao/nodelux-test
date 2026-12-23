@@ -134,10 +134,7 @@ func (s *Server) board(spec boardSpec) boardCells {
 	if err != nil {
 		failed = true
 	}
-	for _, v := range servers {
-		if v.Status == 0 {
-			continue
-		}
+	for _, v := range servers { // 停用的也算上：重新启用时窗口可能还没动，不算的话最多要一小时后才看得到以前的数据
 		ts, err := s.nq.Slots(spec.gran, v.SID, spec.start, spec.end, spec.slotSec, int(spec.slots))
 		if err != nil {
 			s.log.Warn("network board", "err", err)

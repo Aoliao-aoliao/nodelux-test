@@ -7,9 +7,10 @@ import (
 
 	"nodelux/internal/panel/hub"
 	"nodelux/internal/panel/metrics"
+	"nodelux/internal/panel/store"
 )
 
-// 详情页的三个接口（路径没有 /api 前缀，与演示站一致）。
+// 详情页的三个接口（路径没有 /api 前缀）。
 
 func (s *Server) statsDetailRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /stats/{sid}/latest", s.statsLatest)
@@ -17,10 +18,10 @@ func (s *Server) statsDetailRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /stats/{sid}/disk-history", s.statsDiskHistory)
 }
 
-func (s *Server) nodeOf(r *http.Request) (map[string]any, string, bool) {
-	v, ok := s.statVisible(r, r.PathValue("sid"))
-	if !ok {
-		return nil, "", false
+func (s *Server) nodeOf(r *http.Request) (map[string]any, *store.Server, error) {
+	v, err := s.visibleNode(r, r.PathValue("sid"))
+	if err != nil {
+		return nil, nil, err
 	}
 	var lp *hub.Live
 	if l, okL := s.hub.Snapshot()[v.SID]; okL {
@@ -28,17 +29,17 @@ func (s *Server) nodeOf(r *http.Request) (map[string]any, string, bool) {
 	}
 	now := time.Now()
 	admin := s.currentSession(r) != nil
-	return s.withMoney(decorate(redact(nodeView(v, lp, s.groupNames(), s.trafficOne(v, now), now), admin), v, s.merchantMap(), admin), v, admin), v.SID, true
+	return s.withMoney(decorate(redact(nodeView(v, lp, s.groupNames(), s.trafficOne(v, now), now), admin), v, s.merchantMap(), admin), v, admin), v, nil
 }
 
 func (s *Server) statsLatest(w http.ResponseWriter, r *http.Request) {
-	n, sid, ok := s.nodeOf(r)
-	if !ok {
-		writeJSON(w, 404, map[string]any{"status": "error", "message": "节点不存在"})
+	n, v, err := s.nodeOf(r)
+	if err != nil {
+		nodeErr(w, err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"status": "success", "timestamp": time.Now().Unix(), "pushIntervalMs": s.pushMs.Load(),
-		"data": map[string]any{sid: n}})
+		"data": map[string]any{v.SID: n}})
 }
 
 func bucketsJSON(bs []metrics.Bucket, now int64) ([][2]uint64, []map[string]any) {
@@ -59,12 +60,12 @@ func bucketsJSON(bs []metrics.Bucket, now int64) ([][2]uint64, []map[string]any)
 
 // statsTraffic 流量统计：最近 24 小时、31 天、12 个计费周期，以及本周期用量。
 func (s *Server) statsTraffic(w http.ResponseWriter, r *http.Request) {
-	n, sid, ok := s.nodeOf(r)
-	if !ok {
-		fail(w, 404, "NOT_FOUND", "节点不存在")
+	n, v, err := s.nodeOf(r)
+	if err != nil {
+		nodeErr(w, err)
 		return
 	}
-	v, _ := s.store.Server(sid)
+	sid := v.SID
 	loc := s.metrics.Loc()
 	now := time.Now()
 	nowMs := now.UnixMilli()
@@ -104,9 +105,9 @@ func ok2(w http.ResponseWriter, data any) {
 
 // statsDiskHistory 各分区每小时使用率。
 func (s *Server) statsDiskHistory(w http.ResponseWriter, r *http.Request) {
-	v, okV := s.statVisible(r, r.PathValue("sid"))
-	if !okV {
-		fail(w, 404, "NOT_FOUND", "节点不存在")
+	v, err := s.visibleNode(r, r.PathValue("sid"))
+	if err != nil {
+		nodeErr(w, err)
 		return
 	}
 	rng := r.URL.Query().Get("range")

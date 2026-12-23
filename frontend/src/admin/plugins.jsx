@@ -42,7 +42,7 @@ import {
 import "../app/format";
 import "../app/shared-utils";
 import { ICON_NAMES as S_3, Icon as I_2 } from "../app/Icon";
-import { toast as n_2, Dialog as D_2 } from "../app/ui-core";
+import { toast as n_2, Dialog as D_2, visibleArea } from "../app/ui-core";
 import { ADMIN_ICON_NAMES, refreshBootstrap, emitPageTitle } from "./admin";
 import { StateLines as CA_2 } from "../app/State";
 import { useReauthDialog } from "./AdminReauthDialog";
@@ -842,10 +842,9 @@ function connectPluginFrame(
   const Q = () => {
     H = 0;
     const f = n.getBoundingClientRect();
-    const window_visualViewport = window.visualViewport;
-    const $ = window_visualViewport?.offsetTop || 0;
-    const top = Math.max(0, Math.min(f.height, $ - f.top));
-    const X = Math.min(f.height, $ + (window_visualViewport?.height || window.innerHeight) - f.top);
+    const seen = visibleArea();
+    const top = Math.max(0, Math.min(f.height, seen.top - f.top));
+    const X = Math.min(f.height, seen.bottom - f.top);
     q({
       t: "evt",
       name: "viewport.changed",
@@ -4107,7 +4106,10 @@ function PluginsManager(n) {
                           searchAriaLabel="搜索插件市场"
                         />
                         {Le.length === 0 ? (
-                          <EmptyState kind="empty" title="暂无可安装的扩展" />
+                          <EmptyState
+                            kind="empty"
+                            title={G?.unread?.includes("可安装的扩展") ? "可安装的扩展没有读取到" : "暂无可安装的扩展"}
+                          />
                         ) : In.length === 0 ? (
                           <EmptyState
                             kind="empty"

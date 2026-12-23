@@ -46,4 +46,12 @@ require('./lib')(async (t) => {
     await k.go(p, P); await k.sw(p, '启用壁纸').waitFor(); await p.waitForTimeout(1500); const s = await t.text(p); t.must(/当前前台正在使用自定义主题「演示主题」/.test(s) && /v1\.2\.0/.test(s), '个性化页没有提示'); t.must(/壁纸\s*仅官方默认主题/.test(s), '壁纸那一项没标「仅官方默认主题」');
     await k.go(p, '/admin/plugins#installed'); await card.getByRole('button', { name: '停用', exact: true }).click(); const c = k.dlg(p); if (await c.isVisible().catch(() => false)) await k.btn(c, '停用').click(); await t.reauth(p, 1500); await k.toast(p, '已停用前台主题'); await k.go(p, P); await k.sw(p, '启用壁纸').waitFor(); await p.waitForTimeout(1500); t.must(!/正在使用自定义主题/.test(await t.text(p)), '停用后还有提示');
   });
+
+  await k.step('预览自制主题：页面开着一分多钟、重新读过设置，主题读到的还是「正在预览」', async () => {
+    const on = (id) => t.api(p, '/api/admin/frontend-theme/preview', { id }, 'PUT'), r = await on('demo-theme'); t.must(r.success, '预览没开起来：' + JSON.stringify(r).slice(0, 200));
+    try {
+      await k.go(p, '/'); await t.until(p, /演示/); const now = () => p.evaluate(() => window.NodeluxTheme.config.preview); await k.wait(async () => (await now()).active, 15000, '打开时就不是预览'); let n = 0; p.on('response', (x) => { if (x.url().includes('/api/public/bootstrap')) n++; });
+      await p.evaluate(() => { window.NodeluxTheme.configuration.subscribe(() => {}); }); await k.wait(() => n > 0, 90000, '一分多钟没有重新读设置'); await p.waitForTimeout(1500); const v = await now(); t.must(v.active === true && v.themeId === 'demo-theme', '重新读过设置以后变成了 ' + JSON.stringify(v));
+    } finally { await on(null); }
+  });
 });

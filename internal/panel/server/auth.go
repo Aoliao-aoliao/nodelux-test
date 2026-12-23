@@ -25,7 +25,7 @@ const (
 	settingFirstKey = "admin.firstCode"
 )
 
-// AdminAuth 是唯一管理员的凭据（与演示站一样：只有密码，没有用户名）。
+// AdminAuth 是唯一管理员的凭据（只有密码，没有用户名）。
 type AdminAuth struct {
 	PasswordHash string        `json:"passwordHash"`
 	ForceChange  bool          `json:"forceChange"`
@@ -98,6 +98,16 @@ func (s *Server) adminAuth() (*AdminAuth, error) {
 		return &AdminAuth{}, nil
 	}
 	return &a, nil
+}
+
+// readAuth 读出管理员信息；数据库暂时读不到就回 503、返回 nil。
+func (s *Server) readAuth(w http.ResponseWriter) *AdminAuth {
+	a, err := s.adminAuth()
+	if err != nil {
+		fail(w, 503, "DB_READ_FAILED", dbDownText)
+		return nil
+	}
+	return a
 }
 
 func (s *Server) saveAdminAuth(a *AdminAuth) error {
@@ -537,7 +547,11 @@ func (s *Server) handleFirstCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var fc firstCode
-	found, _ := s.store.GetSetting(settingFirstKey, &fc)
+	found, err := s.store.GetSetting(settingFirstKey, &fc)
+	if err != nil {
+		loginDown(w)
+		return
+	}
 	code := strings.ToUpper(strings.TrimSpace(req.Code))
 	if !found || time.Now().Unix() > fc.ExpiresAt || !checkPassword(code, fc.Hash) {
 		legacyFail(w, 200, "INVALID_CODE", "登录码无效或已过期，请在服务器上重新执行 nlx login")
@@ -737,7 +751,7 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	s.loginLimit.reset(key)
 	s.audit(r, "password_changed", nil)
-	// 改密码后所有会话失效（与演示站提示一致）
+	// 改密码后所有会话失效
 	_ = s.store.DeleteAllSessions()
 	s.dropSessionSecretsExcept("")
 	clearSessionCookie(w, r)

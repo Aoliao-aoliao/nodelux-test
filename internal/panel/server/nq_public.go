@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"math"
 	"net/http"
 	"slices"
@@ -14,7 +15,7 @@ import (
 	"nodelux/internal/panel/store"
 )
 
-// 网络质量：前台接口（与演示站格式一致）。
+// 网络质量：前台接口。
 
 const (
 	lossWarn = 3.0
@@ -181,7 +182,11 @@ func (s *Server) apiNQOverview(w http.ResponseWriter, r *http.Request) {
 	switch q.Get("view") {
 	case "slots":
 		if e, err := strconv.ParseInt(q.Get("end"), 10, 64); err == nil && e > 0 && e <= now {
-			spec.end, spec.start = e, e-(spec.end-spec.start)
+			if x, _ := specFor(rng, e); x.end == e { // 和页面上那份总览同一个窗口：7 天、30 天的起点对齐到整格，窗口长短每小时不一样
+				spec = x
+			} else {
+				spec.end, spec.start = e, e-(spec.end-spec.start)
+			}
 		}
 		s.nqSlots(w, admin, rng, spec)
 		return
@@ -458,8 +463,11 @@ func (s *Server) apiMonitorTargets(w http.ResponseWriter, r *http.Request) {
 			fail(w, 403, "GUEST_DETAIL_HIDDEN", "节点详情不对访客开放")
 			return
 		}
-		if _, okV := s.statVisible(r, sid); !okV {
+		if _, err := s.visibleNode(r, sid); errors.Is(err, store.ErrNotFound) {
 			okMsg(w, "ok", out)
+			return
+		} else if err != nil {
+			nodeErr(w, err)
 			return
 		}
 	}
@@ -522,8 +530,8 @@ func (s *Server) apiMonitorData(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "GUEST_DETAIL_HIDDEN", "节点详情不对访客开放")
 		return
 	}
-	if _, okV := s.statVisible(r, sid); !okV {
-		fail(w, 404, "NOT_FOUND", "节点不存在")
+	if _, err := s.visibleNode(r, sid); err != nil {
+		nodeErr(w, err)
 		return
 	}
 	rng := q.Get("time_range")

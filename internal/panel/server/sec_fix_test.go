@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -172,6 +173,38 @@ func TestSecBadAgent(t *testing.T) {
 	}
 	if v := getNode(t, e.s, secPub); len(v.HostInfo) > 4096 {
 		t.Errorf("超长的主机名原样存了下来：%d 字节", len(v.HostInfo))
+	}
+}
+
+// 换数据库地址、切换数据库会把整个库搬到另一台机器上：和下载备份一样，要先再验证身份。
+func TestSecDBSwitchReauth(t *testing.T) {
+	e := newSecEnv(t, "public")
+	if e.s.store.IsPG() {
+		t.Skip("从 SQLite 切换出去的检查")
+	}
+	post := func(path, body string) string {
+		w := e.do("POST", path, body, e.asAdmin)
+		return strconv.Itoa(w.Code) + " " + w.Body.String()
+	}
+	const conf, to = `{"enabled":true,"host":"127.0.0.1","port":1,"database":"d","username":"u","password":"p"}`, `{"targetMode":"postgresql"}`
+	if got := post("/admin/database-switch", to); !strings.Contains(got, "PG_NOT_CONFIGURED") {
+		t.Errorf("没填过连接信息，直接说明就行，不用先验证身份：%s", got)
+	}
+	if got := post("/admin/postgresql-config", conf); !strings.Contains(got, "REAUTH_REQUIRED") || store.LoadDBConfig(e.dir).PG.Host != "" {
+		t.Errorf("没再验证身份就换了数据库地址：%s", got)
+	}
+	mustDo(t, store.SaveDBConfig(e.dir, store.DBConfig{PG: store.PGConfig{Enabled: true, Host: "127.0.0.1", Port: 1, Database: "d", Username: "u", Password: "p"}}))
+	if got := post("/admin/database-switch", to); !strings.Contains(got, "REAUTH_REQUIRED") {
+		t.Errorf("没再验证身份就切换了数据库：%s", got)
+	}
+	if got := post("/admin/postgresql-config", conf); !strings.HasPrefix(got, "200") {
+		t.Errorf("什么都没改，不用再验证：%s", got)
+	}
+	if got := post("/api/admin/v1/auth/reauth", `{"secret":"`+secPass+`"}`); !strings.HasPrefix(got, "200") {
+		t.Fatalf("再验证：%s", got)
+	}
+	if got := post("/admin/database-switch", to); !strings.Contains(got, "PG_TEST_FAILED") {
+		t.Errorf("验证过以后应该往下走（这里数据库连不上）：%s", got)
 	}
 }
 

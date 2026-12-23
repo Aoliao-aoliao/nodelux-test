@@ -319,9 +319,11 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 	// 通知设置（默认渠道、免打扰、来源行）
 	a("GET "+base+"/policy", func(w http.ResponseWriter, r *http.Request) { ok(w, s.policy()) })
 	a("POST "+base+"/policy", func(w http.ResponseWriter, r *http.Request) {
+		var sent json.RawMessage
+		err := readJSON(r, &sent) // 先收完再排队：这个人网络卡住时，别人照样能保存
 		defer editing(keyPolicy)()
 		p := s.policy()
-		if readJSON(r, &p) != nil {
+		if err != nil || len(sent) > 0 && json.Unmarshal(sent, &p) != nil {
 			fail(w, 400, "BAD_REQUEST", "请求格式错误")
 			return
 		}

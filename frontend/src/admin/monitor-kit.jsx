@@ -592,12 +592,10 @@ const getCurveSettings = (e) =>
     signal: e,
     fallbackError: "读取曲线配置失败",
   });
-async function saveCurveSettings(e) {
-  await apiPost("/admin/advanced-settings/network-quality", e, {
+const saveCurveSettings = (e) =>
+  apiPost("/admin/advanced-settings/network-quality", e, {
     fallbackError: "保存曲线配置失败",
   });
-  return e;
-}
 const getIspDisplayTargets = (e) =>
   apiGet("/api/admin/monitor/isp-display-targets", {
     signal: e,

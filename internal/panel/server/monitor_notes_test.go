@@ -182,6 +182,36 @@ func TestUnlockDue(t *testing.T) {
 	if d := s.unlockDue(now); len(d) != 0 {
 		t.Errorf("同一轮只测一次：%v", d)
 	}
+	mustDo(t, s.store.SetSetting("unlock.last_sched", map[string]int64{"a": now.Add(240 * time.Hour).Unix()}))
+	if d := s.unlockDue(now); !slices.Equal(d, []string{"a"}) || ran() != now.Unix() {
+		t.Errorf("系统时间跳到 10 天后又改回来，要接着测：%v %d", d, ran())
+	}
+}
+
+// 路由监控到点了没有：平时按间隔；没测成的提前补测；系统时间跳到将来又改回来的，不能等到那一天。
+func TestRouteScheduleDue(t *testing.T) {
+	now := time.Now().Unix()
+	for _, x := range []struct {
+		name string
+		sc   mtrSchedule
+		want bool
+	}{
+		{"没测过", mtrSchedule{}, true},
+		{"半小时前测过", mtrSchedule{LastRunAt: now - 1800}, false},
+		{"一小时前测过", mtrSchedule{LastRunAt: now - 3600}, true},
+		{"没测成，到补测的时间了", mtrSchedule{LastRunAt: now - 400, RetryAt: now - 1}, true},
+		{"没测成，还没到补测的时间", mtrSchedule{LastRunAt: now - 100, RetryAt: now + 200}, false},
+		{"刚刚手动测过", mtrSchedule{LastRunAt: now + 2}, false},
+		{"记在 10 天后", mtrSchedule{LastRunAt: now + 10*86400}, true},
+	} {
+		x.sc.Enabled, x.sc.IntervalType = true, "hourly"
+		if got := x.sc.due(now); got != x.want {
+			t.Errorf("%s：该测 %v，应为 %v", x.name, got, x.want)
+		}
+		if x.sc.Enabled = false; x.sc.due(now) {
+			t.Errorf("%s：停用了不该测", x.name)
+		}
+	}
 }
 
 // 状态页没有结果时写清原因：监测节点离线、刚建好还没测、管理员暂停了，三种说法不一样。

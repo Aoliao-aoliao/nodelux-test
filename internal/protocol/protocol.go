@@ -345,7 +345,7 @@ type Diagnostics struct {
 	Pressure           map[string]*Pressure `json:"pressure,omitempty"`
 }
 
-// Stat 一次采样（字段与演示站 node.stat 一致）。
+// Stat 一次采样。
 type Stat struct {
 	CPU          CPU           `json:"cpu"`
 	Load         [3]float64    `json:"load"`

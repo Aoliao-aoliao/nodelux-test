@@ -11,18 +11,17 @@ import (
 	"github.com/pquerna/otp/totp"
 )
 
-// 动态码（TOTP）两步验证，接口与演示站一致。
+// 动态码（TOTP）两步验证。
 func (s *Server) twoFactorRoutes(a func(string, http.HandlerFunc)) {
 	s.twoFactorChannelRoutes(a)
 
 	a("GET /api/admin/2fa/status", func(w http.ResponseWriter, r *http.Request) {
-		au, _ := s.adminAuth()
-		on := au != nil && au.TOTPEnabled
-		n := 0
-		if au != nil {
-			n = len(au.BackupCodes)
+		au := s.readAuth(w)
+		if au == nil {
+			return
 		}
-		writeJSON(w, 200, map[string]any{"success": true, "status": map[string]any{"enabled": on, "backupCodesCount": n, "hasBackupCodes": n > 0}})
+		n := len(au.BackupCodes)
+		writeJSON(w, 200, map[string]any{"success": true, "status": map[string]any{"enabled": au.TOTPEnabled, "backupCodesCount": n, "hasBackupCodes": n > 0}})
 	})
 
 	a("POST /api/admin/2fa/generate", func(w http.ResponseWriter, r *http.Request) {
@@ -69,7 +68,10 @@ func (s *Server) twoFactorRoutes(a func(string, http.HandlerFunc)) {
 		_ = readJSON(r, &req)
 		s.authMu.Lock()
 		defer s.authMu.Unlock()
-		au, _ := s.adminAuth()
+		au := s.readAuth(w)
+		if au == nil {
+			return
+		}
 		if au.TOTPPending == "" || req.Secret != au.TOTPPending {
 			fail(w, 400, "SECRET_MISMATCH", "密钥已失效，请重新生成")
 			return
@@ -108,7 +110,10 @@ func (s *Server) twoFactorRoutes(a func(string, http.HandlerFunc)) {
 		}
 		s.authMu.Lock()
 		defer s.authMu.Unlock()
-		au, _ := s.adminAuth()
+		au := s.readAuth(w)
+		if au == nil {
+			return
+		}
 		if au.TOTPEnabled && !s.checkTOTP(au, strings.TrimSpace(req.Token)) && !useBackupCode(au, req.Token) { // 手机丢了可以用备用码关
 			fail(w, 400, "INVALID_CODE", "验证码错误")
 			return

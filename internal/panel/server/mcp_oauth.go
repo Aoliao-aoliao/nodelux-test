@@ -240,8 +240,8 @@ func (s *Server) oauthRoutes(m *http.ServeMux, a func(string, http.HandlerFunc))
 	// 客户端注册
 	m.HandleFunc("POST /oauth/register", func(w http.ResponseWriter, r *http.Request) {
 		corsOpen(w)
-		if !s.mcpSettings().Enabled {
-			oauthErr(w, 403, "access_denied", "远程 MCP 未启用")
+		if code, why := s.mcpOff(); why != "" {
+			oauthErr(w, code, map[bool]string{true: "temporarily_unavailable", false: "access_denied"}[code == 503], why)
 			return
 		}
 		ip := clientIP(r)
@@ -398,8 +398,8 @@ label{display:block;font-size:14px;margin:16px 0 8px}input[type=password]{width:
 <div class="b"><button class="p" type="submit" name="decision" value="allow">允许</button><button type="submit" name="decision" value="deny" formnovalidate>拒绝</button></div></form>`)
 	}
 	m.HandleFunc("GET /oauth/authorize", func(w http.ResponseWriter, r *http.Request) {
-		if !s.mcpSettings().Enabled {
-			page(w, 403, `<h1>远程 MCP 未启用</h1><p>请先在面板后台「安全与访问 → 远程操作」开启。</p>`)
+		if code, why := s.mcpOff(); why != "" {
+			page(w, code, `<h1>`+why+`</h1>`+map[bool]string{false: `<p>请先在面板后台「安全与访问 → 远程操作」开启。</p>`}[code == 503])
 			return
 		}
 		qv := r.URL.Query()
@@ -438,8 +438,8 @@ label{display:block;font-size:14px;margin:16px 0 8px}input[type=password]{width:
 			page(w, 403, `<h1>请求无效</h1><p>页面已过期，请回到客户端重新发起连接。</p>`)
 			return
 		}
-		if !s.mcpSettings().Enabled {
-			page(w, 403, `<h1>远程 MCP 未启用</h1>`)
+		if code, why := s.mcpOff(); why != "" {
+			page(w, code, `<h1>`+why+`</h1>`)
 			return
 		}
 		q, msg := parseAuthz(r.PostForm.Get)

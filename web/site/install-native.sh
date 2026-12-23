@@ -29,12 +29,20 @@ green() { printf '\033[32m%s\033[0m\n' "$*"; }
 info()  { printf '%s\n' "$*"; }
 die()   { red "错误：$*"; exit 1; }
 
+# 系统防火墙（ufw、firewalld）开着、还没放行端口 $1 时，写出放行它的命令。nlx 里也要用，所以放在变量里
+FW_FN='fw() {
+  local s c=""; s="$(LC_ALL=C ufw status 2>/dev/null || true)"
+  if [[ $s == "Status: active"* ]]; then grep -qE "^$1(/tcp)? +ALLOW" <<<"$s" || c="ufw allow $1/tcp"
+  elif firewall-cmd --state >/dev/null 2>&1; then firewall-cmd --query-port="$1/tcp" >/dev/null 2>&1 || c="firewall-cmd --permanent --add-port=$1/tcp && firewall-cmd --reload"; fi
+  [ -z "$c" ] || echo "这台机器开着系统防火墙，要先运行这条命令放行，才能从外面打开：$c"
+}'
+eval "$FW_FN"
+
 for a in "$@"; do
   case "$a" in
     --image-tag=*)   TAG="${a#*=}" ;;
     --port=*)        PORT="${a#*=}"; ARG_PORT="$PORT" ;;
     --install-dir=*) DIR="${a#*=}"; DIRSET=1 ;;
-    --license-key=*) ;;  # 已全部免费，不再需要许可证；兼容老命令
     --update)        MODE=update ;;
     --uninstall)     MODE=uninstall ;;
     --ip)            IPACCESS=1 ;;
@@ -92,17 +100,19 @@ case "$(uname -m)" in
   *) die "暂不支持这个 CPU 架构：$(uname -m)（支持 x86_64、arm64）" ;;
 esac
 command -v curl >/dev/null 2>&1 || die "需要 curl"
-command -v tar  >/dev/null 2>&1 || die "需要 tar"
+pkg() { # 自动装一个系统软件包：$1 是 Debian、Ubuntu 上的名字，$2 是 CentOS 这类系统上的；没装上不在这里报错
+  command -v apt-get >/dev/null 2>&1 || command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1 || return 0
+  info "正在从系统软件源安装 $2（软件源慢的要等几分钟）…"   # 不写的话，慢的时候看着像卡死了
+  if command -v apt-get >/dev/null 2>&1; then apt-get install -y -qq "$1" || { apt-get update -qq && apt-get install -y -qq "$1"; }
+  elif command -v dnf >/dev/null 2>&1; then dnf install -y -q "$2"
+  elif command -v yum >/dev/null 2>&1; then yum install -y -q "$2"
+  fi </dev/null >/dev/null 2>&1 || true   # </dev/null：脚本是从管道读进来的，不能让包管理器把后面的内容吃掉
+}
+command -v tar  >/dev/null 2>&1 || pkg tar tar   # openEuler、龙蜥 23 的官方镜像里都没有
+command -v tar  >/dev/null 2>&1 || die "需要 tar，自动安装没成功。先自己装上（比如 dnf install -y tar），再运行一次"
 command -v sha256sum >/dev/null 2>&1 || die "需要 sha256sum（coreutils）"
 # 第三方插件的运行环境（Node.js）要用 libatomic，精简系统默认没有；装不上不影响面板本身
-# </dev/null：脚本是从管道读进来的，不能让包管理器把后面的内容吃掉
-if ! ldconfig -p 2>/dev/null | grep -q 'libatomic\.so\.1'; then
-  if command -v apt-get >/dev/null 2>&1; then
-    { apt-get install -y -qq libatomic1 || { apt-get update -qq && apt-get install -y -qq libatomic1; }; } </dev/null >/dev/null 2>&1 || true
-  elif command -v dnf >/dev/null 2>&1; then dnf install -y -q libatomic </dev/null >/dev/null 2>&1 || true
-  elif command -v yum >/dev/null 2>&1; then yum install -y -q libatomic </dev/null >/dev/null 2>&1 || true
-  fi
-fi
+ldconfig -p 2>/dev/null | grep -q 'libatomic\.so\.1' || pkg libatomic1 libatomic
 
 [ "$MODE" = update ] && [ ! -x "$DIR/nodelux-panel" ] && die "没有在 $DIR 找到已安装的面板，去掉 --update 重新安装"
 [ -f "$UNIT" ] || MODE=install   # 卸载过、程序还在：重新装上服务
@@ -173,6 +183,7 @@ if [ ! -e "$NLX" ] || grep -q "Nodelux 管理命令" "$NLX" 2>/dev/null; then
 DIR="$DIR"
 SERVICE="$SERVICE"
 SITE="__SITE__"
+$FW_FN
 EOF
   cat >> "$NLX.new" <<'EOF'
 set -u
@@ -192,7 +203,8 @@ case "${1:-help}" in
              off) H=127.0.0.1 ;;
              *)   case "$L" in 127.*) echo "IP 访问：只允许本机（nlx ip on 打开）" ;; *) echo "IP 访问：已允许（端口 ${L##*:}）" ;; esac; exit 0 ;;
            esac
-           sed -i "s#^\(ExecStart=.*--listen \)[^ ]*#\1$H:${L##*:}#" "$U" && systemctl daemon-reload && again && systemctl restart "$SERVICE" && echo "设置已生效" ;;
+           sed -i "s#^\(ExecStart=.*--listen \)[^ ]*#\1$H:${L##*:}#" "$U" && systemctl daemon-reload && again && systemctl restart "$SERVICE" && echo "设置已生效" || exit 1
+           if [ -z "$H" ]; then echo "用 http://服务器IP:${L##*:} 访问（记得在防火墙 / 安全组放行 TCP ${L##*:}）"; fw "${L##*:}"; fi ;;
   update)  shift; curl -fsSL "$SITE/install-native.sh" | bash -s -- --update "$@" ;;
   uninstall) curl -fsSL "$SITE/install-native.sh" | bash -s -- --uninstall ;;
   *) cat <<H
@@ -282,7 +294,7 @@ if [ "$MODE" = update ]; then
   # 还没设过管理员密码（第一次没装成、改好后重跑的）：照样给出访问地址和登录码
   case "$("$DIR/nodelux-panel" rescue --data "$DIR/data" status </dev/null 2>/dev/null || true)" in
     *管理员密码：未设置*) ;;
-    *) exit 0 ;;
+    *) case "$LISTEN" in :*) fw "$P" ;; esac; exit 0 ;;   # 刚改成能用 IP 访问、或换了端口
   esac
 else
   green "安装完成（$VER）"
@@ -290,6 +302,7 @@ fi
 if grep -q -- "--listen :$P " "$UNIT"; then
   IP="$(curl -fs -m 5 https://api.ipify.org 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}' || true)"   # 都查不到时（Arch、Alpine 没有 hostname -I）也要接着往下走
   info "访问地址：http://${IP:-服务器IP}:$P   （记得在防火墙 / 安全组放行 TCP $P）"
+  fw "$P"
 else
   info "面板只监听本机 127.0.0.1:$P，请用 Nginx / Caddy 反向代理到这个地址并绑定域名；想直接用 IP 访问，运行 nlx ip on（或加 --ip 重新运行安装命令）。"
 fi

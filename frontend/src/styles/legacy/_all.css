@@ -1,4 +1,4 @@
-/* 前台样式，之后逐步改成 Tailwind 写法 */
+/* 前台样式入口 */
 @import "./ThemeMenu.css";
 @import "./index.css";
 @import "./controls.css";

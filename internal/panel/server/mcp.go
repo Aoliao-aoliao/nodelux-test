@@ -94,6 +94,17 @@ func (s *Server) mcpSettings() mcpSettings {
 	return c
 }
 
+// mcpOff 远程 MCP 没启用时给出状态码和说明，启用了返回空的；数据库暂时读不到的，不能说成没启用。
+func (s *Server) mcpOff() (code int, why string) {
+	switch {
+	case s.mcpSettings().Enabled:
+		return 200, ""
+	case s.store.ReadFailed(settingMCP):
+		return 503, dbDownText
+	}
+	return 403, "远程 MCP 未启用"
+}
+
 func (s *Server) mcpTokens() []mcpToken {
 	var ts []mcpToken
 	_, _ = s.store.GetSetting(settingMCPTokens, &ts)
@@ -652,8 +663,11 @@ func mcpRow(v map[string]any, sid string, live *hub.Live, now time.Time) map[str
 	return row
 }
 
-func (s *Server) mcpNodes() ([]map[string]any, map[string]*hub.Live, []string) {
+func (s *Server) mcpNodes() ([]map[string]any, map[string]*hub.Live, []string, error) {
 	f := s.buildFrame(true, false)
+	if f == nil { // 数据库暂时读不到：不能说成一台节点都没有
+		return nil, nil, nil, mcpError(dbDownText)
+	}
 	data, _ := f["data"].(map[string]any)
 	order, _ := f["order"].([]string)
 	snap := s.hub.Snapshot()
@@ -669,7 +683,7 @@ func (s *Server) mcpNodes() ([]map[string]any, map[string]*hub.Live, []string) {
 			lives[sid] = &l
 		}
 	}
-	return views, lives, order
+	return views, lives, order, nil
 }
 
 func (s *Server) mcpCall(name string, a map[string]any) (any, error) {
@@ -679,7 +693,10 @@ func (s *Server) mcpCall(name string, a map[string]any) (any, error) {
 	now := time.Now()
 	switch name {
 	case "status":
-		views, lives, order := s.mcpNodes()
+		views, lives, order, err := s.mcpNodes()
+		if err != nil {
+			return nil, err
+		}
 		on := 0
 		for i := range views {
 			if lives[order[i]].Online(now) {
@@ -690,7 +707,10 @@ func (s *Server) mcpCall(name string, a map[string]any) (any, error) {
 		return map[string]any{"panel": s.site().Name, "version": AppVersion, "nodes": len(views), "online": on, "offline": len(views) - on,
 			"alerts24h": alerts, "now": now.UnixMilli()}, nil
 	case "servers":
-		views, lives, order := s.mcpNodes()
+		views, lives, order, err := s.mcpNodes()
+		if err != nil {
+			return nil, err
+		}
 		want := argStr(a, "status")
 		group := argStr(a, "group")
 		kw := strings.ToLower(argStr(a, "keyword"))
@@ -715,7 +735,10 @@ func (s *Server) mcpCall(name string, a map[string]any) (any, error) {
 		return map[string]any{"count": len(rows), "servers": rows}, nil
 	case "server":
 		sid := argStr(a, "sid")
-		views, lives, order := s.mcpNodes()
+		views, lives, order, err := s.mcpNodes()
+		if err != nil {
+			return nil, err
+		}
 		for i, v := range views {
 			if order[i] != sid {
 				continue
@@ -758,7 +781,10 @@ func (s *Server) mcpCall(name string, a map[string]any) (any, error) {
 		}
 		return map[string]any{"hours": hours, "total": len(evs), "events": out}, nil
 	case "groups":
-		views, lives, order := s.mcpNodes()
+		views, lives, order, err := s.mcpNodes()
+		if err != nil {
+			return nil, err
+		}
 		gs, _ := s.store.Groups()
 		type cnt struct{ n, on int }
 		c := map[string]*cnt{}

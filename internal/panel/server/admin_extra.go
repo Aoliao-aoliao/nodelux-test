@@ -80,7 +80,7 @@ func (s *Server) apiActiveProbeStatus(w http.ResponseWriter, r *http.Request) {
 		if v["apiMode"] != true || v["status"] == 0 { // 只列启用中的主动模式节点
 			continue
 		}
-		// 我们的探针用长连接收任务，连接活跃就等于"刚轮询过"
+		// 探针用长连接收任务，连接活跃就等于"刚轮询过"
 		var poll any
 		if l, okL := snap[v["sid"].(string)]; okL && l.Online(now) {
 			poll = l.UpdatedAt
@@ -101,9 +101,11 @@ func (s *Server) apiActiveProbeStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiSecurityStats(w http.ResponseWriter, r *http.Request) {
-	au, _ := s.adminAuth()
-	tfa := au.anyTwoFA()
-	backup := au != nil && len(au.BackupCodes) > 0
+	au := s.readAuth(w)
+	if au == nil {
+		return
+	}
+	tfa, backup := au.anyTwoFA(), len(au.BackupCodes) > 0
 	https := isHTTPS(r)
 	items := []map[string]any{
 		{"name": "管理员使用 argon2id 哈希", "max": 10, "ok": true},

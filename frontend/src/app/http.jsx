@@ -436,6 +436,12 @@ function redirectTo(target) {
   }
   return true;
 }
+// 首页的实时数据不走 apiFetch，被拒绝时用它转去输口令或登录
+function leaveIfShut(errorCode) {
+  return redirectTo(
+    accessRedirectFor(errorCode === "PRIVATE_MODE" ? 403 : 401, { errorCode }),
+  );
+}
 function setCsrfToken(token) {
   csrfToken = token || "";
 }
@@ -600,26 +606,34 @@ async function rawFetch(url, rest, headers, method) {
     });
   }
 }
-// 正在发的写请求。网络慢时连点两次，第二次等第一次的结果，不再发一遍，免得多建一条、多执行一次
+// 正在发的写请求，每个地址记最后发的那个。网络慢时连点两次，第二次等第一次的结果，不再发一遍，免得多建一条、多执行一次；
+// 中间改成过别的（开、关、又开）就照发，不然服务器上最后留下的是「关」
 const sending = new Map();
 async function apiFetch(url, options = {}) {
   const { method = "GET", body, signal, keepalive } = options;
+  if (!WRITE_METHODS.has(String(method).toUpperCase())) {
+    return sendRequest(url, options);
+  }
   const key =
-    WRITE_METHODS.has(String(method).toUpperCase()) &&
     !signal &&
     !keepalive && // 离开页面时补发的要照发，前一个可能已经断了
     (body == null || typeof body === "string")
-      ? `${method} ${url} ${body ?? ""}`
+      ? `${method} ${body ?? ""}`
       : "";
-  if (!key) {
-    return sendRequest(url, options);
+  const target = String(url);
+  const last = sending.get(target);
+  if (key && last?.key === key) {
+    return (await last.job).clone();
   }
-  let job = sending.get(key);
-  if (!job) {
-    job = sendRequest(url, options).finally(() => sending.delete(key));
-    sending.set(key, job);
-  }
-  return (await job).clone();
+  const entry = { key, job: sendRequest(url, options) };
+  sending.set(target, entry);
+  const done = () => {
+    if (sending.get(target) === entry) {
+      sending.delete(target);
+    }
+  };
+  entry.job.then(done, done);
+  return key ? (await entry.job).clone() : entry.job;
 }
 async function sendRequest(n, { recoverAuth = true, ...rest } = {}) {
   const method = String(rest.method ?? "GET").toUpperCase();
@@ -807,6 +821,7 @@ export {
   readFailureText,
   isReadFailure,
   onNavDenied,
+  leaveIfShut,
   apiFetch,
   setCsrfToken,
   wsUrl,

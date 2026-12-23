@@ -92,6 +92,48 @@ func TestSettingReadFailBlocksWrite(t *testing.T) {
 	}
 }
 
+// 一次存几项：有一项存不进去，其余的也不能变。
+func TestSetSettingsAllOrNothing(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.DB.Close()
+	check := func(when string, a, b int) {
+		t.Helper()
+		var ga, gb int
+		if _, err := st.GetSetting("a", &ga); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.GetSetting("b", &gb); err != nil {
+			t.Fatal(err)
+		}
+		if ga != a || gb != b {
+			t.Errorf("%s：得到 %d、%d，应为 %d、%d", when, ga, gb, a, b)
+		}
+	}
+	if err := st.SetSettings(map[string]any{"a": 1, "b": 2}); err != nil {
+		t.Fatal(err)
+	}
+	check("两项都存", 1, 2)
+	st.unread.Mark("b")
+	if st.SetSettings(map[string]any{"a": 3, "b": 4}) == nil {
+		t.Error("有一项刚才没读到，不能存")
+	}
+	st.unread.m.Clear()
+	check("有一项刚才没读到", 1, 2)
+	if st.Kind == KindPG {
+		return
+	}
+	if _, err := st.DB.Exec(`CREATE TRIGGER full BEFORE UPDATE ON settings WHEN NEW.k='b' BEGIN SELECT RAISE(ABORT, 'no'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if st.SetSettings(map[string]any{"a": 5, "b": 6}) == nil {
+		t.Error("第二项没写进去，要报错")
+	}
+	check("存到一半失败", 1, 2)
+}
+
 // 数据库把连接断开（重启、被管理员踢掉）以后，紧接着的查询自动换新连接，不报错；
 // 事务里的不行：前面做的已经没了，要报错让整件事重来。
 func TestReadRetriedAfterConnLoss(t *testing.T) {

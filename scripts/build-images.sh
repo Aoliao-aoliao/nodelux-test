@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# 在服务器上把发布包打成 Docker 镜像文件，放进官网的 /releases/<版本>/，安装脚本从这里下载后 docker load。
+# 把发布包打成 Docker 镜像文件，放进 <releases 目录>/<版本>/，安装脚本下载后 docker load。
 #   用法（在源码目录里）：bash scripts/build-images.sh <版本> <releases 目录>
-# Docker 平时关着（省内存）：没运行就临时启动，打完再关回去。
+# Docker 没在运行时临时启动，打完再停掉。
 set -euo pipefail
 VER=$1; OUT=$2/$VER
 command -v docker >/dev/null || { echo "没有 Docker，跳过镜像打包"; exit 0; }

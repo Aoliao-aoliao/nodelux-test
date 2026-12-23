@@ -1,8 +1,8 @@
-// website 官网：首页 / 价格两页 + 一键安装脚本 + 安装包下载。（暂无客户端 App，/client 跳回首页）
+// website 官网：首页 / 全部功能两页 + 一键安装脚本 + 安装包下载。（没有客户端 App，/client 跳回首页）
 //
 //	website serve --listen :8092 --site-url https://你的域名 [--demo-url ...] [--docs-url ...] [--docs-listen :8094] --releases DIR
 //
-// 页面里默认的链接（客户中心、演示站、文档、官网自身、安装命令）按参数替换；参数留空就保持原样。
+// 页面里默认的链接（演示站、文档、官网自身、安装命令）按参数替换；参数留空就保持原样。
 // 根路径用 curl / wget 访问时返回安装脚本：curl -fsSL 你的域名 | bash
 package main
 
@@ -49,7 +49,7 @@ func main() {
 	fl := flag.NewFlagSet("serve", flag.ExitOnError)
 	listen := fl.String("listen", env("SITE_LISTEN", ":8092"), "监听地址")
 	siteURL := fl.String("site-url", env("SITE_URL", ""), "官网自身地址（安装命令、下载地址用）")
-	_ = fl.String("client-url", "", "已不用（全部免费后没有客户中心），留着兼容老启动参数")
+	_ = fl.String("client-url", "", "已不用，留着兼容老启动参数")
 	demoURL := fl.String("demo-url", env("SITE_DEMO_URL", ""), "演示站地址")
 	docsURL := fl.String("docs-url", env("SITE_DOCS_URL", ""), "文档地址")
 	docsListen := fl.String("docs-listen", env("SITE_DOCS_LISTEN", ""), "文档站监听地址（如 :8094，留空不开）")
@@ -127,7 +127,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case p == "/health":
 		_, _ = w.Write([]byte("ok"))
 		return
-	case p == "/client" || p == "/client.html": // 客户端页：暂无 App，跳回首页
+	case p == "/client" || p == "/client.html": // 客户端页：没有 App，跳回首页
 		http.Redirect(w, r, "/", http.StatusFound)
 		return
 	case p == "/install.sh" || (p == "/" && isCLI(r.UserAgent())):
@@ -159,7 +159,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.release(w, r)
 		return
 	}
-	// 全部免费后没有价格页：老链接跳到「全部功能」
+	// 没有价格页：老链接跳到「全部功能」
 	if p == "/pricing" || p == "/pricing/" || p == "/pricing.html" {
 		http.Redirect(w, r, "/features", http.StatusMovedPermanently)
 		return

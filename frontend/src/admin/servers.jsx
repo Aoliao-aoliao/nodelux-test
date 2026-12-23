@@ -9385,6 +9385,8 @@ function SshSection({
           <FormField label="用户名" htmlFor="srv-ssh-username">
             <Input
               id="srv-ssh-username"
+              autoCapitalize="none"
+              autoCorrect="off"
               value={values.username}
               placeholder="root"
               onChange={(Y) =>
@@ -10824,6 +10826,7 @@ function ServerFormPage({ mode, sid = "" }) {
   const Se = useRef(null);
   const [Ee, ct] = useState("");
   const [yn, ie] = useState(null);
+  const [silenceRead, setSilenceRead] = useState("loading"); // 静默状态读到了没有
   const [We, ft] = useState(null);
   const [Sn, En] = useState("");
   const [dn, nn] = useState(false);
@@ -11046,6 +11049,7 @@ function ServerFormPage({ mode, sid = "" }) {
     const d = ++sa.current;
     const u = ++Fa.current;
     const w = ++Xa.current;
+    setSilenceRead("loading");
     Ha.current.clear();
     Yt(null);
     fn.current = "";
@@ -11164,9 +11168,14 @@ function ServerFormPage({ mode, sid = "" }) {
           .then((L) => {
             if (et.current && u === Fa.current && w === Xa.current) {
               ie(L);
+              setSilenceRead("ready");
             }
           })
-          .catch(() => {});
+          .catch(() => {
+            if (et.current && u === Fa.current && w === Xa.current) {
+              setSilenceRead("failed");
+            }
+          });
         fetchNotifyRules()
           .then((L) => {
             if (et.current && u === Fa.current) {
@@ -14006,6 +14015,7 @@ ${tt.message}`
     if (d.ok) {
       Xa.current += 1;
       ie(d.value);
+      setSilenceRead("ready");
       nn(false); // 没存上时自定义那一栏留着，填的分钟数不丢
     }
   };
@@ -14401,6 +14411,15 @@ ${tt.message}`
     return `${u}${w}${length > 0 ? `；其中 ${length} 条单独指定了这台` : ""}${lack}`;
   }, [isEdit, We, Sn, sid, H?.server]);
   const zs = useMemo(() => {
+    if (silenceRead !== "ready") {
+      return {
+        activeMode: "",
+        statusText:
+          silenceRead === "failed"
+            ? "当前：没有读取到，刷新页面再试"
+            : "当前：正在读取…",
+      };
+    }
     const i = Math.floor(Date.now() / 1000);
     const d = Number(yn?.mute_until || 0);
     if (yn?.muteForever) {
@@ -14419,7 +14438,7 @@ ${tt.message}`
       activeMode: "clear",
       statusText: "当前：未静默",
     };
-  }, [yn]);
+  }, [yn, silenceRead]);
   const No = useMemo(() => {
     const i = pe.trim().toLowerCase();
     if (i) {
@@ -20405,8 +20424,8 @@ function ServersListPage() {
             );
           }
         }
-        // 每 15 秒的自动刷新没读到：不弹窗，在列表上面写一行，别让人把旧数据当成现在的
-        if (p && Mt.current && _ === an.current) {
+        // 没读到就在列表上面写一行，别让人把旧数据当成现在的；每 15 秒的自动刷新只写这一行，不弹窗
+        if (Mt.current && _ === an.current) {
           setStaleError(error);
         }
         return null;

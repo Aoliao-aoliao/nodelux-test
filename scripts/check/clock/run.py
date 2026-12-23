@@ -645,7 +645,8 @@ def reported(p):
 
 
 def cleanup(panels):
-    """面板重启后清理旧数据、旧日志：按天数算，跨年照常。每张表放一条刚过期的、一条还没到期的。"""
+    """面板重启后清理旧数据、旧日志：按天数算，跨年照常。每张表放一条刚过期的、一条还没到期的。
+    分钟数据用另一台节点的名字：重启时会把它汇总成小时数据，混在一起就分不清了。"""
     now, D = int(time.time()), 86400
     rows = [("metrics_m", "ts", 1000, 3), ("metrics_h", "ts", 1000, 91), ("nq_m", "ts", 1, 3), ("nq_h", "ts", 1, 32), ("nq_d", "ts", 1, 90), ("audit_logs", "created_at", 1000, 90),
             ("notify_deliveries", "created_at", 1, 60)]
@@ -653,7 +654,7 @@ def cleanup(panels):
         for t, col, k, keep in rows:
             for age in (keep + 1, keep - 1):
                 at = (now - age * D) * k
-                p.sql({"metrics_m": f"INSERT INTO metrics_m(sid,ts,cpu) VALUES('old',{at},1)", "metrics_h": f"INSERT INTO metrics_h(sid,ts,cpu) VALUES('old',{at},1)",
+                p.sql({"metrics_m": f"INSERT INTO metrics_m(sid,ts,cpu) VALUES('oldmin',{at},1)", "metrics_h": f"INSERT INTO metrics_h(sid,ts,cpu) VALUES('old',{at},1)",
                        "audit_logs": f"INSERT INTO audit_logs(event_type,created_at) VALUES('old',{at})",
                        "notify_deliveries": f"UPDATE notify_deliveries SET created_at={at} WHERE id=(SELECT {'min' if age > keep else 'max'}(id) FROM notify_deliveries)"}.get(
                        t, f"INSERT INTO {t}(sid,tid,ts,avg) VALUES('old','old',{at},1)"))
@@ -672,7 +673,7 @@ def cleanup(panels):
         same("首页：去年就离线的节点，日期带年份", [x[3] for x in seen if x[0] == "卡"], ["2026/11/20 03:12"])
     for p in panels:
         for t, col, k, keep in rows:
-            who = {"audit_logs": "event_type='old'", "notify_deliveries": f"created_at<{now - 50 * D}"}.get(t, "sid='old'")
+            who = {"audit_logs": "event_type='old'", "metrics_m": "sid='oldmin'", "notify_deliveries": f"created_at<{now - 50 * D}"}.get(t, "sid='old'")
             got = [round((now - r[0] / k) / D) for r in p.sql(f"SELECT {col} FROM {t} WHERE {who} ORDER BY {col}")]
             same(f"{p.name} {t} 保留 {keep} 天：{keep + 1} 天前的删掉、{keep - 1} 天前的留着", got, [keep - 1])
         logs = os.listdir(p.dir + "/data/logs")

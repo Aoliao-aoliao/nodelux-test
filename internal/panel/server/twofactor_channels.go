@@ -302,7 +302,11 @@ func (s *Server) secondFactorView(r *http.Request) map[string]any {
 }
 
 func (s *Server) twoFactorChannelRoutes(a func(string, http.HandlerFunc)) {
-	a("GET /api/admin/v1/auth/second-factor", func(w http.ResponseWriter, r *http.Request) { okMsg(w, "ok", s.secondFactorView(r)) })
+	a("GET /api/admin/v1/auth/second-factor", func(w http.ResponseWriter, r *http.Request) {
+		if s.readAuth(w) != nil {
+			okMsg(w, "ok", s.secondFactorView(r))
+		}
+	})
 
 	policy := func(w http.ResponseWriter, r *http.Request) {
 		var b struct {
@@ -315,7 +319,10 @@ func (s *Server) twoFactorChannelRoutes(a func(string, http.HandlerFunc)) {
 		}
 		s.authMu.Lock()
 		defer s.authMu.Unlock()
-		au, _ := s.adminAuth()
+		au := s.readAuth(w)
+		if au == nil {
+			return
+		}
 		if !au.anyTwoFA() {
 			fail(w, 400, "TWO_FACTOR_DISABLED", "需先开启任一验证方式")
 			return
@@ -344,7 +351,10 @@ func (s *Server) twoFactorChannelRoutes(a func(string, http.HandlerFunc)) {
 		_ = readJSON(r, &b)
 		s.authMu.Lock()
 		defer s.authMu.Unlock()
-		au, _ := s.adminAuth()
+		au := s.readAuth(w)
+		if au == nil {
+			return
+		}
 		if b.PreferredMethod != "" && !slices.Contains(au.methods(), b.PreferredMethod) && !(b.PreferredMethod == "passkey" && s.hasPasskeys()) {
 			fail(w, 400, "METHOD_NOT_ENABLED", "该验证方式未开启")
 			return
@@ -362,7 +372,10 @@ func (s *Server) twoFactorChannelRoutes(a func(string, http.HandlerFunc)) {
 	a("DELETE /api/admin/v1/auth/second-factor/trusted-devices", func(w http.ResponseWriter, r *http.Request) {
 		s.authMu.Lock()
 		defer s.authMu.Unlock()
-		au, _ := s.adminAuth()
+		au := s.readAuth(w)
+		if au == nil {
+			return
+		}
 		au.Trusted = nil
 		if err := s.saveAdminAuth(au); err != nil {
 			fail(w, 500, "INTERNAL", "保存失败")
@@ -376,7 +389,10 @@ func (s *Server) twoFactorChannelRoutes(a func(string, http.HandlerFunc)) {
 	regen := func(w http.ResponseWriter, r *http.Request) {
 		s.authMu.Lock()
 		defer s.authMu.Unlock()
-		au, _ := s.adminAuth()
+		au := s.readAuth(w)
+		if au == nil {
+			return
+		}
 		if !au.anyTwoFA() {
 			fail(w, 400, "TWO_FACTOR_DISABLED", "需先开启任一验证方式")
 			return
@@ -466,7 +482,10 @@ func (s *Server) twoFactorChannelRoutes(a func(string, http.HandlerFunc)) {
 		}
 		s.authMu.Lock()
 		defer s.authMu.Unlock()
-		au, _ := s.adminAuth()
+		au := s.readAuth(w)
+		if au == nil {
+			return
+		}
 		first := !au.anyTwoFA()
 		if ch == "telegram" {
 			au.TGEnabled = true
@@ -496,7 +515,10 @@ func (s *Server) twoFactorChannelRoutes(a func(string, http.HandlerFunc)) {
 		}
 		s.authMu.Lock()
 		defer s.authMu.Unlock()
-		au, _ := s.adminAuth()
+		au := s.readAuth(w)
+		if au == nil {
+			return
+		}
 		if ch == "telegram" {
 			au.TGEnabled = false
 		} else {
@@ -541,7 +563,11 @@ func (s *Server) verify2FAChannelRoutes(m *http.ServeMux) {
 			legacyFail(w, 200, "TOO_FREQUENT", "发送太频繁，请 30 秒后再试")
 			return
 		}
-		a, _ := s.adminAuth()
+		a, err := s.adminAuth()
+		if err != nil {
+			loginDown(w)
+			return
+		}
 		if len(s.sendLoginCodes(p, a, b.Channel)) == 0 {
 			legacyFail(w, 200, "SEND_FAILED", "验证码发送失败，可用其他方式或备用码登录")
 			return

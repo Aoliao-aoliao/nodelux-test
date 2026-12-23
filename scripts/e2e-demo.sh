@@ -45,7 +45,7 @@ curl -s -c $D/v2 -b $D/v2 -H "Content-Type: application/json" -d '{"originalPass
 check "登录页输演示密码也能进，且同样是演示会话" '[[ $(curl -s -b $D/v2 $B/admin/servers) == *"\"demoMode\":true"* ]]' ""
 check "进演示后台不记成管理员登录" '[[ -n $N0 && $(logins) == "$N0" ]]' "$N0 $(logins)"
 check "管理员会话不显示演示横幅" '[[ $(curl -s -b $J $B/admin/servers) == *"\"demoMode\":false"* ]]' ""
-check "演示会话后台菜单不显示「授权管理」" '[[ $(curl -s -b $D/v2 $B/admin/servers) != *"\"id\":\"license-management\""* ]]' ""
+check "演示会话的后台菜单里没有已经下线的页面" '[[ $(curl -s -b $D/v2 $B/admin/servers) != *"\"id\":\"license-management\""* ]]' ""
 
 echo "== 2 只读"
 vcsrf

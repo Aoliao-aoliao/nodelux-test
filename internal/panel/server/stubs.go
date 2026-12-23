@@ -63,12 +63,8 @@ func (s *Server) statNode(v *store.Server, admin bool) map[string]any {
 func (s *Server) apiStatDetail(w http.ResponseWriter, r *http.Request) {
 	sid := r.PathValue("sid")
 	v, err := s.visibleNode(r, sid)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		fail(w, 503, "DB_READ_FAILED", dbDownText)
-		return
-	}
 	if err != nil {
-		fail(w, 404, "NOT_FOUND", "节点不存在")
+		nodeErr(w, err)
 		return
 	}
 	node := s.statNode(v, s.currentSession(r) != nil)
@@ -94,11 +90,20 @@ func (s *Server) visibleNode(r *http.Request, sid string) (*store.Server, error)
 	return v, nil
 }
 
-// apiStatHistory 详情页图表历史（格式与演示站一致：status + data.timestamps + 各字段数组）。
+// nodeErr 看不到这台节点时回给页面：没有这台、不公开的是 404；数据库暂时读不到的是 503，不能说成节点不存在。
+func nodeErr(w http.ResponseWriter, err error) {
+	code, name, msg := 404, "NOT_FOUND", "节点不存在"
+	if !errors.Is(err, store.ErrNotFound) {
+		code, name, msg = 503, "DB_READ_FAILED", dbDownText
+	}
+	writeJSON(w, code, map[string]any{"success": false, "status": "error", "errorCode": name, "message": msg})
+}
+
+// apiStatHistory 详情页图表历史（格式：status + data.timestamps + 各字段数组）。
 func (s *Server) apiStatHistory(w http.ResponseWriter, r *http.Request) {
-	v, okV := s.statVisible(r, r.PathValue("sid"))
-	if !okV {
-		writeJSON(w, 404, map[string]any{"status": "error", "message": "节点不存在"})
+	v, err := s.visibleNode(r, r.PathValue("sid"))
+	if err != nil {
+		nodeErr(w, err)
 		return
 	}
 	rng := r.URL.Query().Get("range")
@@ -109,18 +114,22 @@ func (s *Server) apiStatHistory(w http.ResponseWriter, r *http.Request) {
 	if f := r.URL.Query().Get("fields"); f != "" {
 		fields = strings.Split(f, ",")
 	}
+	if _, known := metrics.Ranges[rng]; !known {
+		writeJSON(w, 400, map[string]any{"status": "error", "message": "不支持的时间范围"})
+		return
+	}
 	data, err := s.metrics.History(v.SID, rng, fields)
 	if err != nil {
-		writeJSON(w, 400, map[string]any{"status": "error", "message": "不支持的时间范围"})
+		writeJSON(w, 503, map[string]any{"status": "error", "message": dbDownText})
 		return
 	}
 	writeJSON(w, 200, map[string]any{"status": "success", "data": data})
 }
 
 func (s *Server) apiChartEvents(w http.ResponseWriter, r *http.Request) {
-	v, okV := s.statVisible(r, r.PathValue("sid"))
-	if !okV {
-		writeJSON(w, 404, map[string]any{"status": "error", "message": "节点不存在"})
+	v, err := s.visibleNode(r, r.PathValue("sid"))
+	if err != nil {
+		nodeErr(w, err)
 		return
 	}
 	rng := r.URL.Query().Get("range")

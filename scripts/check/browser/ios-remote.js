@@ -29,7 +29,8 @@ exports.probe = () => {
   for (const e of document.querySelectorAll('button,input,select,textarea,a[href]')) check(e, e.getBoundingClientRect());
   const sw = document.scrollingElement.scrollWidth; if (sw > W + 1) out.add(`整页能左右滑 ${sw} > ${W} ` + [...document.querySelectorAll('body *')].filter((e) => e.getClientRects().length && e.getBoundingClientRect().right > W + 1).slice(0, 3).map((e) => e.tagName + '.' + String(e.className?.baseVal ?? e.className).slice(0, 40)).join(' > '));
   for (const i of document.images) if (i.complete && !i.naturalWidth && i.getAttribute('src')) out.add('图片打不开 ' + i.getAttribute('src').slice(0, 100));
-  const st = document.getAnimations().filter((a) => a.playState === 'running' && a.effect.getComputedTiming().endTime !== Infinity && a.currentTime < a.effect.getComputedTiming().endTime).length;
+  // 还没播完的动画；同一页再量一次时，只算上次也没播完的那几个（数字一变，进度条就会重新播，不算）
+  const was = window.__anim, run = document.getAnimations().filter((a) => a.playState === 'running' && a.effect.getComputedTiming().endTime !== Infinity && a.currentTime < a.effect.getComputedTiming().endTime); window.__anim = new Set(run); const st = run.filter((a) => !was || was.has(a)).map((a) => `${a.animationName || a.transitionProperty || '脚本动画'} ${a.effect.target ? name(a.effect.target) : ''}${a.effect.pseudoElement || ''} 播到 ${Math.round(a.currentTime)}/${Math.round(a.effect.getComputedTiming().endTime)} 毫秒`);
   return { out: [...out], size: `${W}×${H}`, screen: `${screen.width}×${screen.height}`, zoom: Math.round(visualViewport.scale * 100) / 100, edge: [top, right, bottom, left].join(' '), st, full: (document.fullscreenEnabled ? '能全屏' : '不能全屏') + (document.querySelector('[data-orbit-action="fullscreen"]') ? '，有按钮' : '，没有按钮') };
 };
 exports.start = async (base, o = {}) => {
@@ -58,7 +59,8 @@ exports.start = async (base, o = {}) => {
   };
   S.shot = async (name) => { const f = `${OUT}/${String(++shots).padStart(3, '0')}_${name.replace(/[^\p{L}\p{N}]+/gu, '_').slice(0, 60)}.jpg`; await S.sim('io', ID, 'screenshot', '--type=jpeg', f).catch((e) => exports.log('  没截成图：' + e.message)); return f; };
   S.finger = async (bin) => {
-    S.mouse = (...a) => new Promise((ok, no) => execFile(bin, a.map(String), { encoding: 'utf8', timeout: 30000 }, (e, out) => e ? no(e) : ok(out.trim())));
+    const mouse = (a) => new Promise((ok, no) => execFile(bin, a.map(String), { encoding: 'utf8', timeout: 30000 }, (e, out) => e ? no(e) : ok(out.trim())));
+    S.mouse = (...a) => mouse(a).catch(async () => { exports.log(`  这台 mac 卡住了，鼠标 ${a[0]} 30 秒没反应，10 秒后再试一次`); await sleep(10000); return mouse(a); });
     execFile('open', ['-a', 'Simulator', '--args', '-CurrentDeviceUDID', ID]); let w = null; for (const t = Date.now(); !w && Date.now() - t < 120000;) { const l = (await S.mouse('win', 'Simulator')).split('\n')[0]; if (l) w = l.split(' ').map(Number); else await sleep(2000); }
     if (!w) throw new Error('模拟器的窗口没出来'); await sleep(4000); const win = async () => (await S.mouse('win', 'Simulator')).split('\n')[0].split(' ').map(Number);
     // 系统的提示都弹在屏幕正中间，会盖住手机、把点的那一下吃掉，所以先把手机拖到最左边

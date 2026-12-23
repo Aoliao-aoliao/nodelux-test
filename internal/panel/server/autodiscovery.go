@@ -177,12 +177,14 @@ func (s *Server) dropServer(sid string) error {
 	mtrMu.Unlock()
 	_ = s.store.DeleteSetting("mtr.default." + sid)
 	_ = s.store.DeleteSetting("ipinfo." + sid)
+	done := editing("nq.isp")
 	if cfg := s.ispConfig(); cfg.Nodes != nil {
 		if _, has := cfg.Nodes[sid]; has {
 			delete(cfg.Nodes, sid)
 			_ = s.nq.SetKV("isp", cfg)
 		}
 	}
+	done()
 	unlockMu.Lock()
 	if b := s.unlockBlacklist(); b[sid] {
 		delete(b, sid)
@@ -193,10 +195,12 @@ func (s *Server) dropServer(sid string) error {
 		_ = s.store.SetSetting("unlock.plans", p)
 	}
 	unlockMu.Unlock()
+	done = editing("nq.nodePref")
 	if m := s.netPrefs(); m[sid].TargetID != "" {
 		delete(m, sid)
 		_ = s.nq.SetKV("nodePref", m)
 	}
+	done()
 	s.metrics.Forget(sid)
 	s.nq.ForgetNode(sid)
 	return nil

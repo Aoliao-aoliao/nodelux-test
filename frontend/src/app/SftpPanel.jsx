@@ -751,6 +751,8 @@ function SftpView(e) {
     >
       <form
         className="sftp-toolbar"
+        autoCapitalize="none"
+        autoCorrect="off"
         onSubmit={(n) => {
           n.preventDefault();
           t.navigate(r);
@@ -999,6 +1001,8 @@ function SftpView(e) {
         >
           <form
             className="sftp-dialog-form"
+            autoCapitalize="none"
+            autoCorrect="off"
             onSubmit={(n) => {
               n.preventDefault();
               Q();
@@ -1038,7 +1042,7 @@ function SftpView(e) {
               <button
                 type="submit"
                 className="ds-dialog-button"
-                disabled={l.type !== "delete" && (t.busy || !D.trim())}
+                disabled={l.type !== "delete" && (disabled || !D.trim())}
                 aria-busy={(l.type !== "delete" && t.busy) || undefined}
               >
                 {l.type === "delete"

@@ -168,6 +168,9 @@ func stageCopy(src, dst string, j *prepJob) error {
 		return errors.New("读取备份失败：" + whyText(err))
 	}
 	if written > room {
+		if room <= 0 {
+			return errors.New("硬盘剩余空间不够：要给正在用的数据库留出 200 MB，先清理一些空间再恢复")
+		}
 		return fmt.Errorf("硬盘剩余空间不够：解压出来超过了 %s，先清理一些空间再恢复", mb(room))
 	}
 	f, err := os.Open(dst)

@@ -13,6 +13,7 @@ bad()  { FAILN=$((FAILN+1)); echo "  FAIL $*"; }
 check(){ if eval "$2"; then ok "$1"; else bad "$1 :: $3"; fi; }
 post() { curl -s -b $J -c $J -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF" "$@"; }
 J1()   { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
+reauth(){ post -d '{"secret":"Test-Pass-123"}' $B/api/admin/v1/auth/reauth >/dev/null; }   # 面板重启后要重新验证一次身份
 csrf() { CSRF=$(curl -s -b $J $B/admin/servers | grep -oE '"csrfToken":"[0-9a-f]{64}"' | cut -d'"' -f4); }
 pq()   { PGPASSWORD=$PGPW psql -h 127.0.0.1 -U nlxe2e -d nlxe2e -tAc "$1" 2>&1; }
 sq()   { python3 -c "import sqlite3,sys; c=sqlite3.connect('$D/data/nodelux.db'); r=c.execute(sys.argv[1]).fetchall(); c.commit(); print(r[0][0] if r else '')" "$1"; }
@@ -80,7 +81,10 @@ R=$(post -d '{"targetMode":"postgresql"}' $B/admin/database-switch)
 check "没保存连接不能切换" '[[ $R == *先启用并保存* ]]' "$R"
 R=$(post -d '{"enabled":true,"host":"127.0.0.1","port":5432,"database":"nlxe2e","username":"nlxe2e","password":""}' $B/admin/postgresql-config)
 check "保存时必须填密码" '[[ $R == *保存前需填写密码* ]]' "$R"
-R=$(post -d '{"enabled":true,"host":"127.0.0.1","port":5432,"database":"nlxe2e","username":"nlxe2e","password":"'$PGPW'"}' $B/admin/postgresql-config)
+CONF='{"enabled":true,"host":"127.0.0.1","port":5432,"database":"nlxe2e","username":"nlxe2e","password":"'$PGPW'"}'
+R=$(post -d "$CONF" $B/admin/postgresql-config)
+check "没再验证身份，不能换数据库地址" '[[ $R == *REAUTH_REQUIRED* && ! -f $D/data/database.json ]]' "$R"
+reauth; R=$(post -d "$CONF" $B/admin/postgresql-config)
 check "保存连接；配置文件只有本人可读" '[[ $R == *已保存连接信息* && $(stat -c %a $D/data/database.json) == 600 ]]' "$R"
 R=$(status)
 check "状态：密码不回显、已配置" '[[ $R == *'"'"'"password":"********"'"'"'* && $R != *$PGPW* && $R == *'"'"'"configured":true'"'"'* ]]' "$R"
@@ -111,7 +115,7 @@ R=$(curl -s -b $J $B/api/system/capabilities)
 check "能力：PostgreSQL，不支持轻量备份" '[[ $(echo "$R" | J1 "d[\"data\"][\"database\"][\"type\"]") == postgresql && $R == *'"'"'"liteSupported":false'"'"'* ]]' "$R"
 
 echo "== 3 在 PostgreSQL 上正常使用"
-post -d '{"secret":"Test-Pass-123"}' $B/api/admin/v1/auth/reauth >/dev/null
+reauth
 S3=$(post -d '{"name":"新加坡三号","status":1}' $B/admin/servers/add | grep -oE '"sid":"[a-z0-9]+"' | cut -d'"' -f4)
 check "新增节点" '[[ -n $S3 && $(pq "SELECT COUNT(*) FROM servers") == 3 ]]' ""
 R=$(post -d '{"name":"脚本B","category":"custom","content":"df -h"}' $B/admin/ssh_scripts/add)
@@ -135,7 +139,7 @@ waitjob(){ for i in $(seq 1 60); do R=$(curl -s -b $J $1); [[ $R == *completed* 
 R=$(post -X POST $B/api/admin/database-backups); JOB=$(echo "$R" | J1 "d['data']['jobId']")
 R=$(waitjob $B/api/admin/database-backups/jobs/$JOB)
 check "立即备份" '[[ $R == *completed* ]]' "$R"
-post -d '{"secret":"Test-Pass-123"}' $B/api/admin/v1/auth/reauth >/dev/null
+reauth
 post -d '{"site":{"name":"备份后改的"}}' $B/admin/setting >/dev/null
 post -d '{"name":"备份后加的脚本","category":"custom","content":"ls"}' $B/admin/ssh_scripts/add >/dev/null
 BK=$(curl -s -b $J $B/api/admin/database-backups | J1 "d['data']['backups'][0]['name']")
@@ -158,6 +162,8 @@ echo "== 5 PostgreSQL → SQLite"
 R=$(post -d '{"enabled":false,"host":"127.0.0.1","port":5432,"database":"nlxe2e","username":"nlxe2e","password":""}' $B/admin/postgresql-config)
 check "正在用 PostgreSQL 时不能停用连接" '[[ $R == *不能停用连接* ]]' "$R"
 R=$(post -d '{"targetMode":"sqlite"}' $B/admin/database-switch)
+check "没再验证身份，不能切换数据库" '[[ $R == *REAUTH_REQUIRED* && $(status) != *'"'"'"isSwitching":true'"'"'* ]]' "$R"
+reauth; R=$(post -d '{"targetMode":"sqlite"}' $B/admin/database-switch)
 check "开始切换回 SQLite" '[[ $R == *数据库切换已开始* ]]' "$R"
 switchwait sqlite; RC=$?
 check "切换完成，改用 SQLite" '[[ $RC == 0 ]]' "$(cat $D/progress.last) $(tail -5 $D/panel.log)"
@@ -166,14 +172,14 @@ check "在 PostgreSQL 上新增的数据都带回来了" '[[ $(sq "SELECT COUNT(
 R=$(post -d '{"name":"回到SQLite","category":"custom","content":"id"}' $B/admin/ssh_scripts/add)
 check "SQLite 下继续正常写入（编号接着来）" '[[ $(sq "SELECT MAX(id) FROM ssh_scripts") == 4 ]]' "$R"
 check "SQLite 的临时文件都清理了" '[[ -z $(ls -a $D/data | grep "^\.switch-") ]]' "$(ls -a $D/data)"
-R=$(post -d '{"targetMode":"postgresql"}' $B/admin/database-switch)
+reauth; R=$(post -d '{"targetMode":"postgresql"}' $B/admin/database-switch)
 check "Nodelux 用过的库可以再切换过去" '[[ $R == *数据库切换已开始* ]]' "$R"
 switchwait postgresql; RC=$?; csrf
 check "再次切到 PostgreSQL：换成现在的数据，别的程序的表还在" '[[ $RC == 0 && $(pq "SELECT COUNT(*) FROM ssh_scripts") == 4 && $(pq "SELECT id FROM other_app") == 7 ]]' "$(cat $D/progress.last) $(pq 'SELECT COUNT(*) FROM ssh_scripts')"
 ln -sfn $P $D/nodelux-panel
 R=$(printf '3\n继续\n' | setsid bash "$(dirname "$0")/../web/site/reset-password.sh" --install-dir $D 2>&1)
 check "救援脚本：正在用 PostgreSQL 时不把留下的旧 nodelux.db 说成已备份" '[[ -f $D/data/nodelux.db && $R == *使用\ PostgreSQL* && $R != *已备份数据库* && $R == *完成* && -z $(ls $D/data | grep rescue-) ]]' "$R"
-post -d '{"targetMode":"sqlite"}' $B/admin/database-switch >/dev/null; switchwait sqlite; csrf
+reauth; post -d '{"targetMode":"sqlite"}' $B/admin/database-switch >/dev/null; switchwait sqlite; csrf
 
 echo "== 6 环境变量固定引擎"
 stoploop

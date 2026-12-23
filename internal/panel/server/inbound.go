@@ -13,6 +13,7 @@ package server
 import (
 	"cmp"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -734,6 +735,10 @@ func inboundReply(w http.ResponseWriter, code int, status, msg string) {
 
 func (s *Server) handleInbound(w http.ResponseWriter, r *http.Request) {
 	e, err := s.inboundByToken(r.PathValue("token"))
+	if err != nil && !errors.Is(err, sql.ErrNoRows) { // 数据库没读到，不知道有没有这个地址
+		inboundReply(w, 503, "unavailable", dbDownText)
+		return
+	}
 	if err != nil || !e.Enabled {
 		inboundReply(w, 404, "not_found", "地址无效或已停用")
 		return
@@ -760,7 +765,10 @@ func (s *Server) handleInbound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if e.Kind == "heartbeat" {
-		s.inboundHeartbeat(e, now)
+		if err := s.inboundHeartbeat(e, now); err != nil {
+			inboundReply(w, 503, "unavailable", saveText("没有存下来", err))
+			return
+		}
 		inboundReply(w, 200, "received", "已接收")
 		return
 	}
@@ -888,8 +896,10 @@ func (s *Server) inboundWebhook(e *inboundEP, r *http.Request, body []byte, now 
 			_, _ = s.store.DB.Exec(`DELETE FROM inbound_incidents WHERE endpoint_id=? AND biz_key=?`, e.ID, key)
 			m.Status, m.Reason = "skipped", "firing_not_notified"
 		default:
-			_, _ = s.store.DB.Exec(`DELETE FROM inbound_incidents WHERE endpoint_id=? AND biz_key=?`, e.ID, key)
 			s.inboundEmit(m, inboundRuleWebhook, e, "recovered", "info", title, body2, "key:"+key)
+			if m.Status != "failed" { // 没发出去的留着，对方重发时再发
+				_, _ = s.store.DB.Exec(`DELETE FROM inbound_incidents WHERE endpoint_id=? AND biz_key=?`, e.ID, key)
+			}
 		}
 	default:
 		m.Kind = "firing"
@@ -920,6 +930,9 @@ func (s *Server) inboundWebhook(e *inboundEP, r *http.Request, body []byte, now 
 	e.LastReceived, e.Count, e.LastMessageID, e.Sample = now.UnixMilli(), e.Count+1, m.ID, sample
 	_, _ = s.store.DB.Exec(`UPDATE inbound_endpoints SET last_received_at=?, message_count=message_count+1, last_message_id=?, sample=? WHERE id=?`,
 		e.LastReceived, m.ID, sample, e.ID)
+	if m.Status == "failed" { // 没存进数据库，通知也没发：如实说，对方可以重发
+		return 503, "unavailable", saveText("没有存下来，通知没有发出去")
+	}
 	return 200, m.Status, "已接收"
 }
 
@@ -935,7 +948,8 @@ func (s *Server) inboundReject(e *inboundEP, sample, reason string, now time.Tim
 
 var inboundHBMu sync.Mutex
 
-func (s *Server) inboundHeartbeat(e *inboundEP, now time.Time) {
+// inboundHeartbeat 记一次上报。没存下来就当没收到，返回错误，让对方再报一次。
+func (s *Server) inboundHeartbeat(e *inboundEP, now time.Time) error {
 	inboundHBMu.Lock()
 	defer inboundHBMu.Unlock()
 	if x, err := s.inboundGet(e.ID); err == nil {
@@ -946,12 +960,7 @@ func (s *Server) inboundHeartbeat(e *inboundEP, now time.Time) {
 	if e.DueAt > 0 && t > e.DueAt {
 		reason = "late"
 	}
-	if e.HBStatus == "missed" {
-		m := &inboundMsg{EndpointID: e.ID, Kind: "recovered", Title: "恢复上报", At: t}
-		s.inboundEmit(m, inboundRuleHB, e, "recovered", "info", "定时任务恢复上报："+e.Name, "已重新收到上报（"+now.In(cstZone).Format("01-02 15:04")+"）", "hb")
-		s.inboundAddMsg(m)
-		_, _ = s.store.DB.Exec(`DELETE FROM inbound_incidents WHERE endpoint_id=? AND biz_key='__heartbeat'`, e.ID)
-	}
+	missed := e.HBStatus == "missed"
 	// 新的截止时间：先按上报的时刻找出它满足的是哪一次截止（宽限内迟到的算上一次），再取下一次。
 	// 不能从原来的截止往后加：一天里多报几次，截止就会被推到好几天以后。已经超时的从现在算下一个。
 	switch {
@@ -963,12 +972,21 @@ func (s *Server) inboundHeartbeat(e *inboundEP, now time.Time) {
 	default:
 		e.DueAt = nextDue(e.Schedule, now).UnixMilli()
 	}
-	s.inboundAddMsg(&inboundMsg{EndpointID: e.ID, Kind: "heartbeat", Status: "received", Reason: reason, At: t})
 	e.HBStatus, e.LastReceived, e.Count = "ok", t, e.Count+1
 	if e.HBState == "regrace" {
 		e.HBState, e.RegraceUntil = "", 0
 	}
-	_ = s.inboundSave(e)
+	if err := s.inboundSave(e); err != nil {
+		return err
+	}
+	if missed {
+		m := &inboundMsg{EndpointID: e.ID, Kind: "recovered", Title: "恢复上报", At: t}
+		s.inboundEmit(m, inboundRuleHB, e, "recovered", "info", "定时任务恢复上报："+e.Name, "已重新收到上报（"+now.In(cstZone).Format("01-02 15:04")+"）", "hb")
+		s.inboundAddMsg(m)
+		_, _ = s.store.DB.Exec(`DELETE FROM inbound_incidents WHERE endpoint_id=? AND biz_key='__heartbeat'`, e.ID)
+	}
+	s.inboundAddMsg(&inboundMsg{EndpointID: e.ID, Kind: "heartbeat", Status: "received", Reason: reason, At: t})
+	return nil
 }
 
 // inboundCheck 定期判定心跳超时（RunNotifier 里每 10 秒调用）。

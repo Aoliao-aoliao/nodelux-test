@@ -274,7 +274,7 @@ func (s *Server) ipInfo(ctx context.Context, sid, ip, name string, force bool) (
 	return c.withHistory(name), nil
 }
 
-// 访客看不到具体 IP、ASN、运营商等敏感字段（与演示站一致）。
+// 访客看不到具体 IP、ASN、运营商等敏感字段。
 func redactIPInfo(d map[string]any) map[string]any {
 	out := map[string]any{}
 	for _, k := range []string{"success", "geoStatus", "cityConfidence", "geoSources", "attributions", "country", "countryCode", "countryNameZh",
@@ -289,9 +289,9 @@ func redactIPInfo(d map[string]any) map[string]any {
 }
 
 func (s *Server) apiIPInfo(w http.ResponseWriter, r *http.Request) {
-	v, okV := s.statVisible(r, r.PathValue("sid"))
-	if !okV {
-		fail(w, 404, "NOT_FOUND", "节点不存在")
+	v, err := s.visibleNode(r, r.PathValue("sid"))
+	if err != nil {
+		nodeErr(w, err)
 		return
 	}
 	d, err := s.ipInfo(r.Context(), v.SID, publicNodeIP(r.Context(), v), v.Name, false)

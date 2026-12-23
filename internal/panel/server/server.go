@@ -1,5 +1,5 @@
 // Package server 是主控的 HTTP 层：页面、接口、WebSocket。
-// 前端用的是演示站同一套产物，所以这里的地址和返回格式都对齐演示站。
+// 前台、后台、主题、探针用到的接口都在 Handler 里登记。
 package server
 
 import (
@@ -59,6 +59,7 @@ type Server struct {
 	boards          boardCache
 	wpMu            sync.Mutex
 	wpCache         map[string]*wpEntry
+	wpSweep         sync.Once
 	wpAllow         map[string]bool
 	wpAllowVer      int64 // wpAllow 是按哪一版个性化设置算的
 
@@ -205,7 +206,7 @@ func (s *Server) Handler() http.Handler {
 		if s.themeTakeover(w, r, "service-status") {
 			return
 		}
-		s.pagePublic(w, r) // 新版前台（与第二演示站一致）
+		s.pagePublic(w, r)
 	})
 	m.HandleFunc("GET /service-status/services/{key}", func(w http.ResponseWriter, r *http.Request) {
 		if s.themeTakeover(w, r, "service-status") {
@@ -321,9 +322,9 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("GET /nodelux/agent/{file}", s.agentDownload)
 	m.HandleFunc("GET /nodelux/agent-latest", s.agentLatest)
 
-	// 其余 /api/ 统一返回演示站格式的 404
+	// 其余 /api/ 统一返回 JSON 格式的 404
 	m.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
-		if s.currentSession(r) != nil { // 只记录已登录时的请求，便于发现后台页面调用了还没实现的接口
+		if s.currentSession(r) != nil { // 只记录已登录时的请求：后台页面用错了接口，日志里能看到
 			slog.Warn("后台请求了未实现的接口", "method", r.Method, "path", cutUTF8(r.URL.Path, 200))
 		}
 		fail(w, 404, "NOT_FOUND", "接口不存在")

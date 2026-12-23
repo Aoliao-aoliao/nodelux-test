@@ -277,10 +277,10 @@ func (s *Server) apiNodeStats(w http.ResponseWriter, r *http.Request) {
 			disabled++
 		}
 	}
-	// 全部免费：不限台数（前端把 9999 当作不限）
+	// 不限台数（前端把 9999 当作不限）
 	usage := map[string]any{"percentage": 0, "remaining": 0, "over": 0, "warningLevel": "normal"}
 	ok(w, map[string]any{"total": len(servers), "active": active, "private": private, "disabled": disabled, "abnormal": s.alertingNodes(), "frozen": 0,
-		"limit": 9999, "planName": "免费版", "planId": "free", "canAddMore": true,
+		"limit": 9999, "canAddMore": true,
 		"canEdit": true, "canDelete": true, "usage": usage})
 }
 
@@ -893,7 +893,7 @@ func lastReset(v *store.Server) int64 {
 	return ps.Unix()
 }
 
-// calibDate 本期有手动校准时为校准时间，否则为本期起点（与演示站一致）。
+// calibDate 本期有手动校准时为校准时间，否则为本期起点。
 func calibDate(v *store.Server) int64 {
 	ps := trafficStart(v, time.Now())
 	if _, d, _ := v.Calibration(); d >= ps.Unix() {
