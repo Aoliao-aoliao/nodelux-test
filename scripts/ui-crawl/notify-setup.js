@@ -19,7 +19,7 @@ let bad = 0; const must = (ok, name, got) => { if (!ok) bad++; console.log(`  ${
   if (MODE === 'first') {
     must(await seen('还没有通知渠道，告警发不出去'), '没配渠道时，页面提醒告警发不出去');
     must((await tile.innerText()).includes('未配置'), '卡片写着未配置', await tile.innerText());
-    await open(); must(await sw.getAttribute('aria-checked') === 'true', '第一次配置时，启用开关默认是开的');
+    await open(); must(await p.locator('[role=switch][aria-label="启用 Telegram 通知"][aria-checked=true]').waitFor({ timeout: 5000 }).then(() => true, () => false), '第一次配置时，启用开关默认是开的'); // 窗口刚打开时先显示空表单，等读到配置再看
     await p.fill('#notif-tg-token', '123456:TEST'); await p.fill('#notif-tg-chatIds', '10001'); await p.fill('#notif-tg-baseApiUrl', TG);
     await p.getByRole('button', { name: '发送测试' }).click(); must(await seen('测试通知已发送'), '提示测试已发送');
     await close(); await p.reload(); await tile.waitFor(); await p.waitForTimeout(2000);
