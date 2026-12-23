@@ -1847,12 +1847,11 @@ const cycleShortLabel = (cycle, periodDays) => {
   }
   return CYCLE_SHORT_LABELS[cycle] || "月";
 };
-function formatMonthDay(t) {
-  if (!t || !Number.isFinite(t) || t <= 0) {
-    return "—";
-  }
-  const a = B_1.parts(t * 1000);
-  return `${pad2(a.month0 + 1)}-${pad2(a.day)}`;
+// 「月-日 – 月-日」；两头不在同一年的写上年份，不然年付的看着是同一天
+function formatPeriod(start, end) {
+  const days = [start, end].map((t) => B_1.dateKey(t * 1000));
+  const sameYear = days[0].slice(0, 4) === days[1].slice(0, 4);
+  return days.map((d) => (sameYear ? d.slice(5) : d)).join(" – ");
 }
 function pollQueueStatus(t, a = Date.now()) {
   const n = Number(t.queueCount) || 0;
@@ -4851,7 +4850,7 @@ function BillingFields({
     if (ie?.periodType === "one_time") {
       m = "流量周期：累计（不重置）";
     } else if (ie && ie.periodStart > 0 && ie.periodEnd > 0) {
-      m = `流量周期 ${formatMonthDay(ie.periodStart)} – ${formatMonthDay(ie.periodEnd)}`;
+      m = `流量周期 ${formatPeriod(ie.periodStart, ie.periodEnd)}`;
     }
     if (!ie) {
       return {
@@ -4978,7 +4977,7 @@ function BillingFields({
       We.periodType === "one_time"
         ? "累计（不重置）"
         : We.periodStart > 0 && We.periodEnd > 0
-          ? `${formatMonthDay(We.periodStart)} – ${formatMonthDay(We.periodEnd)}`
+          ? formatPeriod(We.periodStart, We.periodEnd)
           : "—";
     const Oe = We.limit > 0 && We.used > We.limit ? "，超出上限" : "";
     return `保存后：已用 ${formatBytes(We.used, values.trafficUnitBase)}${Ce}${X} · 流量周期 ${ce}${Oe}`;

@@ -666,8 +666,8 @@ def cleanup(panels):
     p = panels[0]
     if os.path.exists(ROOT + "/node_modules/playwright-core"):
         p.login()
-        r, rows = drive(p, home={"at": [0], "cells": [["离线", p.sid["离线"], "LAST_ONLINE"]]})
-        same("首页：去年就离线的节点，日期带年份", [x[3] for x in rows if x[0] == "卡"], ["2026/11/20 03:12"])
+        r, seen = drive(p, home={"at": [0], "cells": [["离线", p.sid["离线"], "LAST_ONLINE"]]})
+        same("首页：去年就离线的节点，日期带年份", [x[3] for x in seen if x[0] == "卡"], ["2026/11/20 03:12"])
     for p in panels:
         for t, col, k, keep in rows:
             who = {"audit_logs": "event_type='old'", "notify_deliveries": f"created_at<{now - 50 * D}"}.get(t, "sid='old'")
