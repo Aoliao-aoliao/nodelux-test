@@ -63,12 +63,22 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 		for _, t := range s.nq.Targets() {
 			had[t.ID] = true
 		}
+		var lost error
 		for _, id := range req.IDs {
-			if !had[id] || s.nq.Target(id) != nil && s.dropTarget(id) != nil {
+			if !had[id] {
 				failed++
+			} else if s.nq.Target(id) == nil {
+				deleted++
+			} else if err := s.dropTarget(id); err != nil {
+				failed++
+				lost = err
 			} else {
 				deleted++
 			}
+		}
+		if deleted == 0 && lost != nil {
+			fail(w, 500, "DELETE_FAILED", "删除失败")
+			return
 		}
 		writeJSON(w, 200, map[string]any{"success": true, "deleted": deleted, "failed": failed})
 	})

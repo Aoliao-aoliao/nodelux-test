@@ -797,6 +797,7 @@ function timelineHealth(e, n, a) {
         ? "在线状态数据读取失败"
         : "状态事件过多，未生成汇总；缩小时间范围后重试",
       showRetry: false,
+      showReload: r.includes("request_failed"),
     };
   }
   if (e.quality === "degraded" || e.truncated || r.length > 0) {
@@ -1677,6 +1678,11 @@ export function TimelineCard({ refreshToken }) {
                     重试精细数据
                   </Button>
                 ) : null}
+                {Re.showReload ? (
+                  <Button size="sm" variant="ghost" icon="retry" loading={ce.loading} onClick={() => void ce.reload()}>
+                    重试
+                  </Button>
+                ) : null}
               </output>
               <div className="flex items-center justify-between flex-wrap gap-2.5">
                 <label className="admin-toolbar-search">
@@ -1820,7 +1826,9 @@ export function TimelineCard({ refreshToken }) {
                         data-state={N?.state || "empty"}
                       >
                         {N?.state === "unavailable"
-                          ? "当前范围无法安全生成在线状态。"
+                          ? Re.showReload
+                            ? "没有读取到在线状态。"
+                            : "当前范围无法安全生成在线状态。"
                           : N?.state === "accumulating"
                             ? "状态数据积累中。"
                             : allHealthyHostCount(N) > 0

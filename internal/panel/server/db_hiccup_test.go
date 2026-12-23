@@ -185,7 +185,8 @@ func TestWriteFailNotSuccess(t *testing.T) {
 	s.saveMTRSchedules("a", []*mtrSchedule{{ID: "s1", TargetHost: "1.1.1.1", AddressFamily: "auto", IntervalType: "daily", MtrCount: 10, Enabled: true}})
 	group, err1 := s.store.AddGroup("g")
 	merchant, err2 := s.store.AddMerchant(store.Merchant{Name: "m"})
-	if err := errors.Join(err1, err2); err != nil {
+	target := &nq.Target{Name: "t", Host: "1.1.1.1", Port: 80, TestType: "tcping", Mode: "all"}
+	if err := errors.Join(err1, err2, s.nq.SaveTarget(target, nil)); err != nil {
 		t.Fatal(err)
 	}
 	shop := fmt.Sprintf("/admin/merchants/%d", merchant)
@@ -221,6 +222,7 @@ func TestWriteFailNotSuccess(t *testing.T) {
 		{"POST", shop + "/edit", `{"name":"m2"}`},
 		{"POST", shop + "/del", ""},
 		{"PUT", "/api/admin/packages/dev-mode", `{"enabled":false}`},
+		{"POST", "/api/admin/monitor/targets/batch-delete", `{"ids":["` + target.ID + `"]}`},
 	} {
 		store.PauseWrites(true)
 		r := call(c[0], c[1], c[2])
