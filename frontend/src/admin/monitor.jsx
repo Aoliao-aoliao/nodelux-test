@@ -3333,6 +3333,7 @@ function SchemeEditorDrawer({
   allTargets = [],
   regions,
   nodes,
+  nodesError,
   groups,
   nodeStatus,
   mtrPresets,
@@ -3343,10 +3344,13 @@ function SchemeEditorDrawer({
   defaultIntervalSec = 60,
   onConfirm,
   onJumpToBatchNodes,
+  onReloadNodes,
   onSaved,
   onClose,
 }) {
   const pe = !!(editingScheme || editingTarget);
+  const nodesUnread = !!nodesError && nodes.length === 0; // 没读到节点：照实说，不写成「0 台」「没有匹配的节点」
+  const nodesRetry = useAsyncAction();
   const [te, q] = useState(false);
   const [K, Ae] = useState(false);
   const [S, ze] = useState(initialMethod);
@@ -5988,10 +5992,10 @@ https://api.example.com/healthz`}
                     value: "all",
                     label:
                       S === "mtr"
-                        ? `全部节点 (${nodes.length - windowsSids.size})`
+                        ? `全部节点${nodesUnread ? "" : ` (${nodes.length - windowsSids.size})`}`
                         : S === "streaming"
                           ? `全部可用节点 (${streamAll.ids.length})`
-                          : `全部在线节点 (${Ca.length})`,
+                          : `全部在线节点${nodesUnread ? "" : ` (${Ca.length})`}`,
                   },
                   {
                     value: "group",
@@ -6004,6 +6008,22 @@ https://api.example.com/healthz`}
                 ]}
               />
             </FormField>
+            {nodesUnread ? (
+              <Banner
+                actions={
+                  <Button
+                    size="sm"
+                    icon="retry"
+                    loading={nodesRetry.busy}
+                    onClick={() => void nodesRetry.run(onReloadNodes, {})}
+                  >
+                    重试
+                  </Button>
+                }
+              >
+                {readErrorMessage(nodesError, "节点列表")}
+              </Banner>
+            ) : null}
             {jt === "all" && S === "streaming" ? (
               <p className="mon-meta-text m-0">
                 按现在在线的节点生成，以后新加的要另外添加。
@@ -6136,7 +6156,7 @@ https://api.example.com/healthz`}
                       </div>
                     );
                   })}
-                  {ms.length === 0 ? (
+                  {ms.length === 0 && !nodesUnread ? (
                     <div className="mon-meta-text py-3 text-center">没有匹配的节点</div>
                   ) : null}
                 </div>
@@ -14607,6 +14627,7 @@ function MonitorPage(a) {
         streamingPluginEnabled={streamingPluginEnabled}
         regions={H.regions}
         nodes={H.nodes}
+        nodesError={H.nodesError || D}
         groups={H.groups}
         nodeStatus={H.nodeStatus}
         mtrPresets={ze}
@@ -14623,6 +14644,7 @@ function MonitorPage(a) {
           A((f) => f + 1);
           it("monitor-nodes");
         }}
+        onReloadNodes={onReloadAll}
         onSaved={async () => {
           await onReloadAll();
         }}

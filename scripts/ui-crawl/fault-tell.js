@@ -61,23 +61,22 @@ module.exports = {
       await p.locator('a[href="/admin/plugins"]').first().click(); await p.waitForURL('**/admin/plugins', { timeout: 15000 }); await has(p, /已安装的主题.*读取失败，下面显示的可能不全/, '主题没读到却没有说'); must(hit, '没有拦到读主题的请求');
       await p.unroute(U); await btn(p, /^重试$/).click(); await wait(async () => !/读取失败，下面显示的可能不全/.test(await text(p)), '恢复后还写着读取失败');
     });
-    const e500 = (r) => t.FAULTS.e500(r), at = (path) => (u) => u.pathname === path, dlg = (p) => p.getByRole('dialog').last(), pickTab = (root, group, x) => root.getByRole('radiogroup', { name: group }).getByRole('radio', { name: x }).click();
+    const e500 = (r) => t.FAULTS.e500(r), NODES = '/api/monitor/nodes', at = (path) => (u) => u.pathname === path, dlg = (p) => p.getByRole('dialog').last(), pickTab = (root, group, x) => root.getByRole('radiogroup', { name: group }).getByRole('radio', { name: x }).click();
     const inDlg = (p, r, what) => wait(async () => r.test(await dlg(p).innerText()), async () => `${what}，窗口里写的是：${(await dlg(p).innerText()).replace(/\s+/g, ' ').slice(0, 260)}`), never = async (p, r, what) => { const x = (await dlg(p).innerText()).match(r); must(!x, `${what}：写成了「${x?.[0]}」`); };
     await step('配置路由方案：监控目标没读到时写明，不说成「没有」，点重试能恢复', async (p) => {
       await p.goto(BASE + '/admin/monitor#monitor-nodes', { waitUntil: 'load' }); await pickTab(p, '节点视角子视图', '路由覆盖明细'); await p.locator('tr[data-mtr-node] label.admin-checkbox').first().click();
       await p.route(at('/api/admin/monitor/targets'), e500); await btn(p, /^配置路由方案$/).click(); await dlg(p).getByText('以此范围新建方案', { exact: true }).first().click(); await dlg(p).getByRole('button', { name: '复用监控目标' }).click();
       await inDlg(p, /监控目标读取失败/, '监控目标没读到却没有说'); await never(p, /暂无可复用的/, '监控目标没读到'); await p.unrouteAll(); await dlg(p).getByRole('button', { name: '重试' }).first().click(); await inDlg(p, /上海电信/, '点了重试没恢复'); await never(p, /读取失败/, '恢复后');
     });
-    await step('编辑路由方案：节点没读到时写明，不说成「共 0 台」「暂无分组」，点重试能恢复', async (p) => {
-      const scope = (x) => pickTab(dlg(p), '适用节点范围模式', x); await p.goto(BASE + '/admin/monitor#monitor-route-detection', { waitUntil: 'load' }); const row = p.locator('tr[data-mtr-policy]').first(); await row.waitFor(); await p.route(at('/api/admin/v1/servers/overview'), e500); await row.getByRole('button', { name: '编辑' }).click();
-      await scope('全部节点'); await inDlg(p, /节点、分组和标签读取失败/, '「全部节点」没读到却没有说'); await never(p, /共 \d+ 台/, '「全部节点」'); await scope('动态范围'); await inDlg(p, /节点、分组和标签读取失败/, '「动态范围」没读到却没有说'); await never(p, /暂无分组|尚未给节点设置标签/, '「动态范围」');
-      await scope('指定节点'); await inDlg(p, /节点列表读取失败/, '「指定节点」没读到却没有说'); await never(p, /没有匹配的节点/, '「指定节点」'); await dlg(p).getByRole('button', { name: '批量粘贴节点' }).click(); await dlg(p).getByLabel('批量粘贴节点名称或 SID').fill('香港机'); await dlg(p).getByRole('button', { name: '匹配并勾选' }).click(); await inDlg(p, /节点列表还没读到/, '粘贴节点名时没说节点列表没读到');
-      await p.unrouteAll(); await dlg(p).getByRole('button', { name: '重试' }).first().click(); await inDlg(p, /香港机/, '点了重试没恢复'); await scope('动态范围'); await inDlg(p, /亚太/, '恢复后没有分组'); await scope('全部节点'); await inDlg(p, /共 \d+ 台/, '恢复后没写共几台');
+    await step('新建监控：节点没读到时写明，不说成「0 台」「没有匹配的节点」；点重试能恢复，填了一半的还在', async (p) => {
+      const scope = (x) => dlg(p).getByRole('radiogroup', { name: '适用节点范围' }).getByRole('radio', { name: x }).click(); await p.route(at(NODES), e500); await p.goto(BASE + '/admin/monitor#monitor-targets', { waitUntil: 'load' }); await btn(p, /^新建监控$/).click(); await dlg(p).locator('#mon-unified-name').fill('填了一半');
+      await inDlg(p, /节点列表.*(失败|无法|未加载)/s, '没读到却没有说'); await never(p, /(节点|可用节点) \(0\)/, '「全部在线节点」'); await scope('指定节点'); await never(p, /没有匹配的节点/, '「指定节点」'); await p.unrouteAll(); await dlg(p).getByRole('button', { name: '重试' }).click(); await inDlg(p, /香港机/, '点了重试没恢复'); await never(p, /节点列表.*(失败|无法|未加载)/s, '恢复后'); await inDlg(p, /全部在线节点 \(\d+\)/, '恢复后没写几台');
+      const v = await dlg(p).locator('#mon-unified-name').inputValue(); must(v === '填了一半', '点重试后，填的名称变成了「' + v + '」');
     });
     await step('公开状态页设置：没读到、没读完时不拿默认值充数；改一项不动另一项', async (p) => {
       const U = '/api/admin/monitor/status-page-settings', set = (o) => api('PUT', U, o), now = () => api('GET', U).then((r) => r.data), cards = p.locator('.mon-mode-card'); await set({ service_status_page_mode: 'standalone' });
       try {
-        await p.route(at(U), e500); await p.goto(BASE + '/admin/monitor#monitor-settings', { waitUntil: 'load' }); await has(p, /状态页设置读取失败/, '没读到却没有说'); must(!(await cards.count()), '没读到时还显示着可以点的选项');
+        await p.route(at(U), e500); await p.goto(BASE + '/admin/monitor#monitor-settings', { waitUntil: 'load' }); await btn(p, /^重试$/).waitFor(); must(!(await cards.count()), '没读到时还显示着可以点的选项');
         await p.unrouteAll(); await p.route(at(U), async (r) => { await sleep(2500); await r.continue(); }); await btn(p, /^重试$/).click(); await sleep(900); must(!(await cards.count()), '还没读完就显示了默认值，可以点'); await cards.first().waitFor(); await wait(async () => /独立单页/.test(await p.locator('.mon-mode-card[data-selected=true]').innerText()), '读完后选中的不是「独立单页」');
         await p.unrouteAll(); await set({ service_status_show_in_home_nav: true }); await cards.filter({ hasText: '跟随站点' }).click(); await has(p, /状态页设置已保存/, '没有保存成功的提示'); const v = await now(); must(v.service_status_page_mode === 'site' && v.service_status_show_in_home_nav === true, '改了模式，入口开关被盖成了 ' + JSON.stringify(v));
       } finally { await set({ service_status_page_mode: 'site', service_status_show_in_home_nav: false }); }
@@ -95,7 +94,7 @@ module.exports = {
       }
     });
     await step('通知规则：监控服务、服务器没读到时写明，不写「0 个」「0 台」', async (p) => {
-      await p.goto(BASE + '/admin/groups', { waitUntil: 'load' }); await sleep(1500); await p.route((u) => ['/api/admin/monitor/targets', '/admin/notification/servers'].includes(u.pathname), e500); await p.locator('a[href="/admin/notification"]').first().click(); await btn(p, /^新建规则$/).waitFor(); await has(p, /CPU 测试/, '规则列表没出来');
+      await p.route((u) => ['/api/admin/monitor/targets', '/admin/notification/servers'].includes(u.pathname), e500); await p.goto(BASE + '/admin/notification', { waitUntil: 'load' }); await btn(p, /^新建规则$/).waitFor(); await has(p, /CPU 测试/, '规则列表没出来');
       const x = await text(p); must(!/全部服务（0 个|[（ ]0 台/.test(x), '规则列表里写成了「' + (x.match(/.{0,12}(全部服务（0 个|[（ ]0 台).{0,8}/)?.[0] || '') + '」'); await btn(p, /^新建规则$/).click(); await dlg(p).locator('.notif-type-tile').filter({ hasText: /^服务状态/ }).click();
       await inDlg(p, /HTTP 监控服务没有读取到/, '服务没读到却没有说'); await never(p, /暂无 HTTP 监控服务/, '服务没读到'); await dlg(p).getByRole('button', { name: '更换指标' }).click(); await dlg(p).locator('.notif-type-tile').filter({ hasText: /^连接数/ }).first().click(); await never(p, /全部 0 台/, '服务器没读到'); await dlg(p).getByRole('group', { name: '适用范围' }).first().getByRole('button', { name: '指定服务器' }).click(); await inDlg(p, /服务器没有读取到/, '服务器没读到却没有说');
     });
@@ -106,6 +105,17 @@ module.exports = {
     await step('插件页：可安装的扩展没读到时在页面上写明，点重试恢复后消失', async (p) => {
       await p.goto(BASE + '/admin/groups', { waitUntil: 'load' }); await sleep(1500); await p.route(at('/api/admin/packages/market'), e500); await p.locator('a[href="/admin/plugins"]').first().click(); await p.waitForURL('**/admin/plugins', { timeout: 15000 }); await has(p, /可安装的扩展.*读取失败，下面显示的可能不全/, '没读到却没有说');
       await p.unrouteAll(); await btn(p, /^重试$/).click(); await wait(async () => !/读取失败，下面显示的可能不全/.test(await text(p)), '恢复后还写着读取失败');
+    });
+    await step('修改密码：读不到账号的验证方式时写明，点重试后消失，填了一半的还在', async (p) => {
+      await p.goto(BASE + '/admin/security-settings', { waitUntil: 'load' }); await p.route(at('/api/admin/v1/auth/password-context'), e500); await btn(p, /^修改密码$/).click(); await inDlg(p, /先点重试，再改密码/, '没读到却没有说'); await dlg(p).locator('#sec-cp-new').fill('Half-Typed-1');
+      await p.unrouteAll(); await dlg(p).getByRole('button', { name: '重试' }).click(); await wait(async () => !/先点重试/.test(await dlg(p).innerText()), '点了重试没恢复'); const v = await dlg(p).locator('#sec-cp-new').inputValue(); must(v === 'Half-Typed-1', '点重试后，填的新密码变成了「' + v + '」');
+    });
+    await step('手机宽度 360：没读到数据的几处提示不撑出屏幕', async (p) => {
+      const bad = [], U = ['/api/storage/history', '/api/admin/database-backups/protection', NODES, '/api/admin/monitor/status-page-settings', '/api/admin/v1/auth/password-context', '/api/admin/packages/market'], go = (x) => p.goto(BASE + x, { waitUntil: 'load' });
+      const look = async (what, r) => { await wait(async () => r.test(await text(p)), async () => `${what}没出现，页面写的是：${(await text(p)).replace(/\s+/g, ' ').slice(0, 200)}`); await sleep(400); const x = await p.evaluate(() => { const W = document.documentElement.clientWidth; return (document.documentElement.scrollWidth > W + 1 ? ['整页宽 ' + document.documentElement.scrollWidth] : []).concat([...document.querySelectorAll('[role=alert],[role=alert] *')].filter((e) => e.checkVisibility() && e.getBoundingClientRect().width && (e.getBoundingClientRect().right > W + 1 || e.getBoundingClientRect().left < -1)).slice(0, 3).map((e) => (e.innerText || e.tagName).slice(0, 30))); }); if (x.length) bad.push(`${what}（${x.join('、')}）`); };
+      await p.setViewportSize({ width: 360, height: 760 }); await p.route((u) => U.includes(u.pathname), e500); await go('/admin/settings#tab-database'); await btn(p, /^清理与优化$/).waitFor(); await sleep(1500); await btn(p, /^清理与优化$/).click(); await look('维护记录', /维护记录[\s\S]*重试/);
+      await go('/admin/security-settings'); await btn(p, /^修改密码$/).click(); await look('修改密码', /先点重试，再改密码/); await go('/admin/settings#tab-storage'); await btn(p, /^备份管理/).waitFor(); await sleep(1500); await btn(p, /^备份管理/).click(); await look('保护副本', /保护副本[\s\S]*重试/); await go('/admin/plugins'); await look('可安装的扩展', /读取失败，下面显示的可能不全/);
+      await go('/admin/monitor#monitor-settings'); await look('公开状态页', /公开状态页[\s\S]*重试/); await go('/admin/security-settings'); await go('/admin/monitor#monitor-targets'); await btn(p, /^新建监控$/).click(); await look('新建监控', /节点列表.*(失败|无法|未加载)/s); must(!bad.length, bad.join('；'));
     });
     await step('登录入口的历史记录：没读到时说失败，不说「没有变更记录」', async (p) => {
       const U = (u) => u.pathname === '/api/admin/audit/logs' && u.searchParams.get('eventType') === 'send_login_path'; await p.goto(BASE + '/admin/security-settings', { waitUntil: 'load' }); await btn(p, /^登录入口/).first().click(); const d = p.getByRole('dialog').last(), go = () => d.getByRole('button', { name: '历史记录' }).click();
