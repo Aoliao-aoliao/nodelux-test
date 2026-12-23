@@ -5,10 +5,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
+	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"nodelux/internal/panel/store"
@@ -23,6 +26,17 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+var editLocks sync.Map // 设置名 → *sync.Mutex
+
+// editing 同一项设置「读出来 → 改 → 存回去」要排队：两个请求同时改时，后存的会把先存的冲掉。
+// 用法：defer editing("billing.history")()
+func editing(key string) func() {
+	v, _ := editLocks.LoadOrStore(key, new(sync.Mutex))
+	mu := v.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
 func ok(w http.ResponseWriter, data any) {
 	writeJSON(w, 200, map[string]any{"success": true, "data": data})
 }
@@ -31,9 +45,21 @@ func okMsg(w http.ResponseWriter, msg string, data any) {
 	writeJSON(w, 200, map[string]any{"success": true, "message": msg, "data": data})
 }
 
-// explain 「保存失败」这类提示：是因为硬盘满了、变成只读的，把原因补上。
+// rawDB 数据库自己报的英文错误，看不懂，也说不清是硬盘的问题。
+var rawDB = regexp.MustCompile(`(?i)constraint failed|database or disk is full|attempt to write a readonly database|database is locked|disk i/o error|sql logic error|SQLSTATE (23|53|57P|25006)`)
+
+// explain 「保存失败」这类提示：带着数据库英文报错的，去掉英文；是因为硬盘满了、变成只读的，把原因补上。
 func explain(status int, msg string) string {
-	if status == http.StatusInternalServerError {
+	at := rawDB.FindStringIndex(msg)
+	if at != nil {
+		slog.Error("写数据库出错", "err", cutUTF8(msg, 500))
+		if i := strings.LastIndex(msg[:at[0]], "："); i > 0 {
+			msg = msg[:i]
+		} else {
+			msg = "保存失败"
+		}
+	}
+	if at != nil || msg == "保存失败" || status == http.StatusInternalServerError {
 		if why := store.WriteProblem(); why != "" && !strings.Contains(msg, why) {
 			return msg + "：" + why
 		}

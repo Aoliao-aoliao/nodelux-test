@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -43,8 +42,6 @@ func sizeMB(p string) float64 {
 	return float64(fi.Size()) / (1 << 20)
 }
 
-var goroRe = regexp.MustCompile(`goroutine profile: total (\d+)`)
-
 func httpText(url string) string {
 	cl := &http.Client{Timeout: 5 * time.Second}
 	resp, err := cl.Get(url)
@@ -56,7 +53,7 @@ func httpText(url string) string {
 	return string(b)
 }
 
-// memStat 从堆信息末尾的 "# HeapAlloc = 123" 里取数。
+// memStat 从 "# HeapAlloc = 123" 这样的一行里取数。
 func memStat(txt, k string) float64 {
 	_, rest, ok := strings.Cut(txt, "# "+k+" = ")
 	if !ok {
@@ -126,15 +123,13 @@ func take(unit, data, pprof string, gc bool) (s sample) {
 		}
 	}
 	if pprof != "" {
-		if m := goroRe.FindStringSubmatch(httpText(pprof + "/debug/pprof/goroutine?debug=1")); m != nil {
-			s.goros, _ = strconv.Atoi(m[1])
-		}
-		u := pprof + "/debug/pprof/heap?debug=1"
+		u := pprof + "/debug/mem"
 		if gc {
-			u += "&gc=1"
+			u += "?gc=1"
 		}
 		t := httpText(u)
 		s.heap, s.sys, s.gcs = memStat(t, "HeapAlloc")/(1<<20), memStat(t, "Sys")/(1<<20), memStat(t, "NumGC")
+		s.goros = int(memStat(t, "Goroutines"))
 	}
 	s.db, s.wal = sizeMB(filepath.Join(data, "nodelux.db")), sizeMB(filepath.Join(data, "nodelux.db-wal"))
 	return s
@@ -164,7 +159,7 @@ func watch(args []string) {
 	if *csv != "" {
 		f, _ = os.Create(*csv)
 		defer f.Close()
-		fmt.Fprintln(f, "time,cpu_pct,rss_mb,anon_mb,cgroup_mb,heap_mb,sys_mb,goroutines,fds,sockets,db_mb,wal_mb,gc,restarts")
+		fmt.Fprintln(f, "time,cpu_pct,rss_mb,anon_mb,cgroup_mb,heap_mb,sys_mb,goroutines,fds,sockets,db_mb,wal_mb,gc,restarts,wrote_mb")
 	}
 	first := take(*unit, *data, *pprof, *gc)
 	prev, last := first, first
@@ -187,7 +182,7 @@ func watch(args []string) {
 		cpu := used / s.at.Sub(prev.at).Seconds() * 100
 		cpuMax, rssMax, anonMax, walMax, heapMax = max(cpuMax, cpu), max(rssMax, s.rss), max(anonMax, s.anon), max(walMax, s.wal), max(heapMax, s.heap)
 		goMax, fdMax = max(goMax, s.goros), max(fdMax, s.fds)
-		line := fmt.Sprintf("%s,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%d,%d,%d,%.1f,%.1f,%.0f,%d", s.at.Format("15:04:05"), cpu, s.rss, s.anon, s.total, s.heap, s.sys, s.goros, s.fds, s.socks, s.db, s.wal, s.gcs, s.restarts)
+		line := fmt.Sprintf("%s,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%d,%d,%d,%.1f,%.1f,%.0f,%d,%.1f", s.at.Format("15:04:05"), cpu, s.rss, s.anon, s.total, s.heap, s.sys, s.goros, s.fds, s.socks, s.db, s.wal, s.gcs, s.restarts, wrote)
 		if f != nil {
 			fmt.Fprintln(f, line)
 		}

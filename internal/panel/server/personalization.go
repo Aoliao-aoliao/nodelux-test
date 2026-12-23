@@ -459,6 +459,7 @@ func (s *Server) mediaRoutes(m *http.ServeMux, a func(string, http.HandlerFunc))
 		}
 		cur, msg := s.savePers(b.Personalization, false)
 		if msg != "" {
+			msg = explain(400, msg)
 			writeJSON(w, 400, map[string]any{"code": 0, "success": false, "msg": msg, "message": msg})
 			return
 		}
@@ -473,6 +474,7 @@ func (s *Server) mediaRoutes(m *http.ServeMux, a func(string, http.HandlerFunc))
 
 // saveMediaSettings 系统设置里的公开素材访问配置（/admin/setting）。
 func (s *Server) saveMediaSettings(b map[string]any) string {
+	defer editing("media.config")()
 	c := s.mediaConf()
 	changed := false
 	if v, has := b["public_files_url_prefix"]; has {

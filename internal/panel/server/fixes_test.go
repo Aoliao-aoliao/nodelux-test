@@ -310,3 +310,21 @@ func TestClockSkew(t *testing.T) {
 		t.Errorf("探针时钟慢 1 小时，结果要往后挪：%+v", rep)
 	}
 }
+
+// 数据库自己的英文报错不直接给人看，其他原因原样保留。
+func TestExplainRawDB(t *testing.T) {
+	for in, want := range map[string]string{
+		"database or disk is full (13)":                                                              "保存失败",
+		"保存失败：attempt to write a readonly database (8)":                                              "保存失败",
+		"清理失败：constraint failed: UNIQUE constraint failed: a (1555)":                                 "清理失败",
+		`清理失败：ERROR: duplicate key value violates unique constraint "a_pkey" (SQLSTATE 23505)`:       "清理失败",
+		"FATAL: terminating connection due to administrator command, database down (SQLSTATE 57P01)": "保存失败",
+		"升级失败：write /usr/local/bin/x: no space left on device":                                       "升级失败：write /usr/local/bin/x: no space left on device",
+		"节点不在线": "节点不在线",
+	} {
+		got := explain(409, in)
+		if !strings.HasPrefix(got, want) || strings.Contains(got, "constraint") || strings.Contains(got, "database") {
+			t.Errorf("%q 说成了 %q，应该是 %q", in, got, want)
+		}
+	}
+}

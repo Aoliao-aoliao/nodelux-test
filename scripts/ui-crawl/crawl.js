@@ -69,21 +69,26 @@ const findAndClick = ({ it, real }) => {
 };
 // 新弹出来的菜单、面板、弹窗：不能超出屏幕；菜单和下拉要挨着刚才点的按钮
 const place = async () => {
-  for (const t of await p.evaluate((btn) => {
+  const measure = () => p.evaluate((btn) => {
     const W = innerWidth, H = innerHeight, S = '[role=menu],[role=listbox],.ds-popover,[role=dialog]', out = [];
+    const from = [...document.querySelectorAll('[aria-expanded="true"]')].filter((e) => e.checkVisibility()).map((e) => { const b = e.getBoundingClientRect(); return { l: b.left, t: b.top, r: b.right, b: b.bottom }; }); if (!from.length && btn) from.push(btn); // 点完页面可能又滚了，按展开着的按钮现在的位置算
     for (const e of document.querySelectorAll(S)) {
       const b = e.getBoundingClientRect(), c = getComputedStyle(e);
       if (!e.checkVisibility() || b.width < 3 || b.height < 3 || c.visibility === 'hidden' || Number(c.opacity) === 0 || e.parentElement.closest(S)) continue;
       const n = (e.getAttribute('role') || '') + '.' + String(e.className).split(' ').slice(0, 2).join('.') + ' ' + (e.getAttribute('aria-label') || e.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 24);
       let sc = false; for (let x = e.parentElement; x && x !== document.body; x = x.parentElement) if (/auto|scroll/.test(getComputedStyle(x).overflowY) && x.scrollHeight > x.clientHeight + 1) sc = true;
       if (b.left < -2 || b.right > W + 2 || (!sc && (b.top < -2 || b.bottom > H + 2))) out.push(`超出屏幕：${n} 左${Math.round(b.left)} 上${Math.round(b.top)} 右${Math.round(b.right)} 下${Math.round(b.bottom)}（屏幕 ${W}×${H}）`);
-      if (btn && /menu|listbox/.test(e.getAttribute('role')) && c.position !== 'static') {
-        const dx = Math.max(0, b.left - btn.r, btn.l - b.right), dy = Math.max(0, b.top - btn.b, btn.t - b.bottom);
-        if ((dx > 40 || dy > 40) && b.width < W * 0.9) out.push(`离按钮太远：${n} 横 ${Math.round(dx)} 竖 ${Math.round(dy)}`);
+      if (from.length && /menu|listbox/.test(e.getAttribute('role')) && c.position !== 'static') {
+        const far = from.map((x) => [Math.max(0, b.left - x.r, x.l - b.right), Math.max(0, b.top - x.b, x.t - b.bottom)]).sort((x, y) => Math.max(...x) - Math.max(...y))[0];
+        if (Math.max(...far) > 40 && b.width < W * 0.9) out.push(`离按钮太远：${n} 横 ${Math.round(far[0])} 竖 ${Math.round(far[1])}`);
       }
+      const h = e.querySelector('.ds-dialog-header h2'), x = e.querySelector('.ds-dialog-header > button[aria-label="关闭"]'); if (h && x && x.getBoundingClientRect().top > h.getBoundingClientRect().bottom) out.push(`关闭按钮掉到标题下面：${n}`);
     }
     return out.slice(0, 3);
-  }, lastBox).catch(() => [])) note(ctx.page, ctx.path, '弹层位置', t);
+  }, lastBox).catch(() => []);
+  let r = await measure();
+  for (let i = 0; i < 15 && r.some((t) => t.startsWith('超出屏幕')); i++) { await p.waitForTimeout(1000); const x = await measure(); if (String(x) === String(r)) break; r = x; } // 还在滑动的，等它停下来再算
+  for (const t of r) note(ctx.page, ctx.path, '弹层位置', t);
 };
 
 const BADTEXT = /undefined|\bNaN\b|\[object Object\]|Invalid Date|加载失败|读取失败|页面出错|出错了|未实现|Cannot read|is not a function/;
@@ -97,7 +102,7 @@ const texts = async () => {
   }, BADTEXT.source).catch(() => []);
   for (const t of r) note(ctx.page, ctx.path, '界面文字', t);
   if (!MOBILE && !REAL) return;
-  const w = await p.evaluate(() => {
+  const w = await p.evaluate((real) => {
     const W = document.documentElement.clientWidth, out = [];
     if (document.scrollingElement.scrollWidth > W + 2) out.push('整页能左右滑，宽 ' + document.scrollingElement.scrollWidth + '：' + [...document.querySelectorAll('body *')].filter((e) => e.checkVisibility() && e.getBoundingClientRect().right > W + 2).slice(0, 4).map((e) => e.tagName.toLowerCase() + '.' + String(e.className?.baseVal ?? e.className).split(' ').slice(0, 3).join('.') + ' ' + Math.round(e.getBoundingClientRect().right)).join(' > '));
     const clip = (e) => { for (let x = e.parentElement; x && x !== document.body; x = x.parentElement) { const c = getComputedStyle(x); if (/auto|scroll|hidden|clip/.test(c.overflowX)) return true; } return false; };
@@ -105,8 +110,9 @@ const texts = async () => {
       const b = e.getBoundingClientRect(); if (!e.checkVisibility() || b.width < 3 || b.height < 3) continue;
       if ((b.right > W + 3 || b.left < -3) && !clip(e)) out.push('超出屏幕：' + (e.getAttribute('aria-label') || e.innerText || e.id || e.tagName).trim().slice(0, 30) + ` ${Math.round(b.left)}~${Math.round(b.right)}`);
     }
+    if (real) for (const e of document.querySelectorAll('body *')) { if (e.children.length || out.length > 3) continue; const t = (e.textContent || '').trim(); if (t.length < 4 || t.length > 60 || !e.checkVisibility() || getComputedStyle(e).writingMode !== 'horizontal-tb') continue; const g = document.createRange(); g.selectNodeContents(e); const l = new Set([...g.getClientRects()].map((x) => Math.round(x.top))).size; if (l > 2 && t.length / l < 2) out.push(`挤成一字一行：${t.slice(0, 20)} ${l} 行`); }
     return out.slice(0, 4);
-  }).catch(() => []);
+  }, REAL).catch(() => []);
   for (const t of w) note(ctx.page, ctx.path, MOBILE ? '手机排版' : '排版', t);
 };
 const settle = async (ms = 350) => { // 切换标签页有过渡动画，放完了新内容才在页面上

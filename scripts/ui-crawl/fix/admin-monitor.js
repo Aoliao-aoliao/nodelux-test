@@ -1,0 +1,99 @@
+// 网络监控：流媒体方案、双栈目标、一组目标改名、复制 HTTP 监控、批量删除、把服务器设为目标
+const http = require('http');
+require('./lib')(async (t) => {
+  const k = require('./kit/admin')(t), M = '/api/admin/monitor', L = '/admin/monitor#monitor-targets';
+  const p = await k.open(), sidOf = (n) => t.rows(`select sid from servers where name='${n}'`)[0].sid, HK = sidOf('香港机');
+  const target = (w) => t.rows(`select id,region_id,name,host,port,mode,address_family,dual_parent_id,probe_config,alert_enabled from nq_targets where ${w}`), binds = (id) => t.rows(`select sid from nq_bind where target_id='${id}' order by sid`).map((x) => x.sid).join();
+  const add = async (path, body) => { const r = await t.api(p, M + path, body); t.must(r.success, `${path} ${JSON.stringify(r).slice(0, 200)}`); return r.data; };
+  const view = async (x) => { await k.go(p, L); await k.radio(p, '列表视图切换', x).click(); }; // 选过的视图浏览器会记住，每次都明确选一下
+  const rowOf = (x) => p.locator('tr[data-unified-scheme]', { hasText: x }).first();
+  // 打开新建 / 编辑窗口，返回那个抽屉
+  const create = async (method) => { await k.go(p, L); await k.btn(p, '新建监控').click(); const d = k.dlg(p, '新建监控'); await d.waitFor(); if (method) await d.locator(`[data-unified-method=${method}]`).click(); return d; };
+  const edit = async (row) => { await row.waitFor(); await row.locator('button', { hasText: /^编辑$/ }).click(); const d = k.dlg(p, /编辑/); await d.locator('#mon-unified-name,[data-unified-monitor-drawer]').first().waitFor(); return d; };
+  const family = (d, x) => k.radio(d, '地址类型', x).click();
+  const addHost = async (d, h) => { await d.locator('#mon-unified-catalog').fill(h); await d.locator('#mon-unified-catalog').press('Enter'); await d.locator('[data-unified-target-chips]').waitFor(); await d.locator('#mon-unified-catalog').press('Tab'); };
+  const closed = (d) => d.waitFor({ state: 'hidden', timeout: 15000 });
+
+  await k.step('2 流媒体方案里有连不上的节点：连着保存两次，其他节点的计划还在', async () => {
+    const r = await t.api(p, '/api/admin/plugins/streaming-unlock', { enabled: true }, 'PUT'); t.must(r.success !== false, JSON.stringify(r).slice(0, 200));
+    let d = await create('streaming'); if (!(await d.locator('.mon-check-pill[data-selected=true]').count())) await d.locator('.mon-check-pill label').first().click();
+    await k.radio(d, '适用节点范围', '指定节点').click(); for (const s of [t.SID, HK]) await k.check(d.locator(`[data-picker-sid="${s}"] label`));
+    await k.btn(d, '仅保存计划').click(); await k.toast(p, /已为 2 台节点保存/); await closed(d);
+    const plans = () => Object.keys(k.setting('unlock.plans') || {}).sort().join(), want = [t.SID, HK].sort().join(); t.must(plans() === want, '第一次只存了 ' + plans());
+    d = await edit(p.locator('tr[data-scheme-method=streaming]').first()); await k.btn(d, '保存并立即检测').click(); await k.toast(p, /香港机/, 20000); t.must(plans() === want, '保存一次后剩下 ' + plans());
+    await k.btn(d, '保存并立即检测').click(); await k.toast(p, /香港机/, 20000); t.must(plans() === want, `保存两次后只剩 ${plans().split(',').filter(Boolean).length} 台的计划`);
+    await k.go(p, '/admin/monitor#monitor-streaming'); await t.until(p, /已启用自动巡检|自动/);
+  });
+
+  let v4;
+  await k.step('3 新建公共 DNS 双栈：列表里只有一行', async () => {
+    const d = await create(); await d.locator('#mon-unified-name').fill('谷歌解析'); await addHost(d, '8.8.8.8'); await d.locator('#mon-unified-port').fill('53'); await family(d, '双栈'); await k.btn(d, '保存监控').click(); await closed(d);
+    v4 = target("host='8.8.8.8'")[0]; const v6 = target(`dual_parent_id='${v4.id}'`); t.must(v6.length === 1 && v6[0].host === '2001:4860:4860::8888', 'IPv6 那条是 ' + JSON.stringify(v6));
+    await rowOf('谷歌解析').waitFor(); const n = await p.locator('tr[data-unified-scheme]', { hasText: '谷歌解析' }).count(); await k.radio(p, '列表视图切换', '平铺目标').click(); await p.locator('tr[data-target-id]').first().waitFor();
+    const f = await p.locator('tr[data-target-id]', { hasText: '谷歌解析' }).count(); t.must(n === 1 && f === 1, `按方案 ${n} 行，平铺 ${f} 行`);
+  });
+  await k.step('3 双栈目标改名：IPv6 那条还是原来那条', async () => {
+    const before = target(`dual_parent_id='${v4.id}'`)[0]; await view('平铺目标'); const d = await edit(p.locator(`tr[data-target-id="${v4.id}"]`)); await d.locator('#mon-unified-name').fill('谷歌解析改名'); await k.btn(d, '保存修改').click(); await k.toast(p, '监控目标已更新'); await closed(d);
+    const after = target(`dual_parent_id='${v4.id}'`); t.must(target(`id='${v4.id}'`)[0].name === '谷歌解析改名', '名字没改'); t.must(after.length === 1 && after[0].id === before.id, 'IPv6 那条' + (after.length ? '换了一条新的' : '没了'));
+  });
+
+  const reg = await add('/regions', { name: '机房互测', description: '' });
+  const a = await add('/targets', { name: '甲', host: '127.0.0.1', port: 22, test_type: 'tcping', address_family: 'ipv4', mode: 'specific', node_ids: [t.SID], region_id: reg.id, description: '' });
+  const b = await add('/targets', { name: '乙', host: 'localhost', port: 18141, test_type: 'tcping', address_family: 'auto', mode: 'specific', node_ids: [HK], region_id: reg.id, description: '' });
+  const own = () => [a, b].map((x) => { const r = target(`id='${x.id}'`)[0]; return `${r.name}/${r.address_family}/${r.mode}/${binds(x.id)}`; }).join(' | ');
+  await k.step('5 一组目标绑了不同节点、不同地址类型：只改组名，各自的都不变', async () => {
+    await view('按方案'); const before = own(), d = await edit(rowOf('机房互测')); await d.locator('#mon-unified-name').fill('机房互测改名'); await k.btn(d, '保存修改').click(); await k.toast(p, /已更新/); await closed(d);
+    t.must(t.rows(`select name from nq_regions where id='${reg.id}'`)[0].name === '机房互测改名', '组名没改'); const now = own(); t.must(now === before, `原来 ${before}，现在 ${now}`); await rowOf('机房互测改名').waitFor(); return now;
+  });
+  await k.step('20 往方案里加一个别处已有的目标：说明没加进去', async () => {
+    await view('按方案'); const d = await edit(rowOf('机房互测')); await d.locator('#mon-unified-paste').fill('127.0.0.1:18141'); await k.btn(d, '加入列表').click(); await k.btn(d, '保存修改').click(); await k.toast(p, '新加的目标有 1 个已存在或添加失败，没有加入'); t.must(target(`region_id='${reg.id}'`).length === 2, '组里的目标数变了');
+  });
+
+  const wreg = await add('/regions', { name: '两个网页', description: '' });
+  const web = async (name, path, x) => add('/targets', { name, test_type: 'http', mode: 'all', node_ids: [], region_id: wreg.id, description: '', alert_enabled: x.alert, probe_config: { version: 2, enabled: true, url: 'http://127.0.0.1:18141' + path, method: x.method, bodyType: 'json', expectedStatus: x.st, assertion: { operator: '', value: '' }, followRedirects: true, timeoutSec: x.sec, publicStatusEnabled: false } });
+  const w1 = await web('页一', '/one', { method: 'GET', st: [], sec: 5, alert: true }), w2 = await web('页二', '/two', { method: 'POST', st: [201], sec: 20, alert: false });
+  await k.step('5 一组网页监控设置各不相同：只改组名，请求方式、状态码、超时、告警都不变', async () => {
+    const see = () => [w1, w2].map((x) => { const r = target(`id='${x.id}'`)[0], c = JSON.parse(r.probe_config); return [r.name, c.method, (c.expectedStatus || []).join('+'), c.timeoutSec, r.alert_enabled].join('/'); }).join(' | '), before = see();
+    await view('按方案'); const d = await edit(rowOf('两个网页')); await d.locator('#mon-unified-name').fill('两个网页改名'); await k.btn(d, '保存修改').click(); await k.toast(p, /已更新/); await closed(d); t.must(t.rows(`select name from nq_regions where id='${wreg.id}'`)[0].name === '两个网页改名', '组名没改'); const now = see(); t.must(now === before, `原来 ${before}，现在 ${now}`); return now;
+  });
+
+  const seen = []; http.createServer((q, s) => { let x = ''; q.on('data', (c) => { x += c; }); q.on('end', () => { seen.push({ url: q.url, method: q.method, key: q.headers['x-key'], body: x }); s.end('ok'); }); }).listen(18150, '127.0.0.1');
+  await k.step('19 复制带请求体和请求头的网页监控，只改网址：节点真的把它们发出去，也存进数据库', async () => {
+    let d = await create('http'); await d.locator('#mon-unified-name').fill('表单提交'); await k.pick(p, d.locator('button[role=combobox][aria-label="HTTP 请求方式"]'), /^POST$/); await d.locator('#mon-unified-http-urls').fill('http://127.0.0.1:18150/first');
+    await d.locator('summary', { hasText: '高级请求设置' }).click(); await d.locator('#mon-http-body').fill('{"ping":true}'); await k.btn(d, '添加请求头').click(); await d.locator('input[placeholder="Header 名称"]').fill('X-Key'); await d.locator('input[placeholder="Header 值"]').fill('abc123');
+    await k.btn(d, '保存监控').click(); await k.toast(p, /已创建/, 40000); await closed(d); const c1 = JSON.parse(target("name='表单提交'")[0].probe_config); t.must(c1.body === '{"ping":true}' && c1.headers['X-Key'] === 'abc123', '第一个就没存好 ' + JSON.stringify(c1).slice(0, 200));
+    await view('按方案'); await k.menu(p, rowOf('表单提交').locator('button[aria-label^="更多操作"]'), '复制为新监控'); d = k.dlg(p, '新建监控'); await d.locator('#mon-unified-http-urls').waitFor(); await d.locator('#mon-unified-name').fill('表单提交二'); await d.locator('#mon-unified-http-urls').fill('http://127.0.0.1:18150/second'); await d.locator('summary', { hasText: '高级请求设置' }).click();
+    t.must(/已保存请求体/.test(await d.locator('#mon-http-body').getAttribute('placeholder')), '没写已保存请求体'); await k.btn(d, '立即测试').click(); await k.wait(() => seen.some((x) => x.url === '/second'), 40000, '节点没发请求');
+    const s = seen.find((x) => x.url === '/second'); t.must(s.method === 'POST' && s.body === '{"ping":true}' && s.key === 'abc123', '测试时发出去的是 ' + JSON.stringify(s)); await k.wait(async () => /测试通过/.test(await d.innerText()), 20000, '没写测试通过');
+    await k.btn(d, '保存监控').click(); await k.toast(p, /已创建/, 40000); await closed(d); const c2 = JSON.parse(target("name='表单提交二'")[0].probe_config); t.must(c2.body === '{"ping":true}' && (c2.headers || {})['X-Key'] === 'abc123', '新的那个存的是 ' + JSON.stringify(c2).slice(0, 200));
+  });
+
+  await k.step('21 编辑单个目标，主机填「域名:端口」：拆开存', async () => {
+    await view('平铺目标'); const id = target("name='上海电信'")[0].id, d = await edit(p.locator(`tr[data-target-id="${id}"]`).first()); await d.locator('#mon-unified-host').fill('example.com:8443'); await d.locator('#mon-unified-host').press('Tab'); await k.btn(d, '保存修改').click(); await k.toast(p, '监控目标已更新'); await closed(d);
+    const r = target(`id='${id}'`)[0]; t.must(r.host === 'example.com' && r.port === 8443, `存成了 ${r.host} 端口 ${r.port}`);
+  });
+  await k.step('22 填好三网预设后先选 IPv6 再选双栈：能保存，三条都有配对的 IPv6', async () => {
+    const d = await create(); await d.locator('[data-drawer-preset=tri-isp-south]').click(); await d.locator('[data-unified-target-chips]').waitFor(); await family(d, 'IPv6'); await family(d, '双栈'); await k.btn(d, '保存监控').click(); await k.toast(p, /已创建|已保存|已添加 \d+ 个监控|个监控目标/, 15000); await closed(d);
+    const l = target("host like 'gd-%-v4.ip.zstaticcdn.com'"), l6 = target("host like 'gd-%-v6.ip.zstaticcdn.com' and dual_parent_id is not null and dual_parent_id<>''"); t.must(l.length === 3 && l6.length === 3, `IPv4 ${l.length} 条，配对的 IPv6 ${l6.length} 条`);
+  });
+  await k.step('18 平铺视图批量删双栈目标：提示都删掉了，数据库里也没了', async () => {
+    const tri = () => target("host like 'gd-%-v4.ip.zstaticcdn.com'"); if (!tri().length) { const d = await create(); await d.locator('[data-drawer-preset=tri-isp-south]').click(); await d.locator('[data-unified-target-chips]').waitFor(); await family(d, '双栈'); await k.btn(d, '保存监控').click(); await k.wait(() => tri().length === 3, 15000, '准备用的双栈目标没建好'); await closed(d); await k.clear(p); }
+    await view('平铺目标'); const ids = target("host like 'gd-%-v4.ip.zstaticcdn.com'").slice(0, 2).map((x) => x.id); for (const id of ids) await k.check(p.locator(`tr[data-target-id="${id}"] label.admin-checkbox`));
+    await k.btn(p, '批量删除').click(); await k.btn(k.dlg(p, '删除已选的 2 个监控目标'), '删除').click(); const m = await k.toast(p, /个监控目标|没有删除成功/); t.must(m === '已删除 2 个监控目标', '提示是：' + m); t.must(!target(`id in ('${ids.join("','")}') or dual_parent_id in ('${ids.join("','")}')`).length, '数据库里还有');
+  });
+
+  await k.step('新 平铺视图的勾选框有名字，读屏软件读得出选的是哪个', async () => {
+    await view('平铺目标'); const l = await p.locator('table:visible label.admin-checkbox input').evaluateAll((x) => x.map((i) => i.getAttribute('aria-label') || '')); t.must(l.length > 1 && l[0] === '全选当前目标' && l.slice(1).every((x) => /^选择 ./.test(x)), '勾选框的名字是：' + JSON.stringify(l.slice(0, 4))); return l.slice(0, 2).join('、');
+  });
+
+  await k.step('23 路由覆盖明细的搜索框写的都真能搜（名称、分组、标签、目标）', async () => {
+    await k.go(p, '/admin/monitor#monitor-nodes'); await k.radio(p, '节点视角子视图', '路由覆盖明细').click(); const i = p.locator('input[aria-label="搜索路由检测节点"]'); await i.waitFor(); const x = await i.getAttribute('placeholder'); t.must(!/方案/.test(x) && /节点名称/.test(x), '写的是 ' + x);
+    await i.fill('香港'); await k.wait(async () => { const n = await p.locator('tr[data-mtr-node]').allInnerTexts(); return n.length === 1 && /香港机/.test(n[0]); }, 10000, '搜「香港」没有只剩香港机'); return x;
+  });
+
+  await k.step('8 一个监控分组都没有时，把服务器设为目标也能提交', async () => {
+    for (const x of target('1=1')) await t.api(p, `${M}/targets/${x.id}`, undefined, 'DELETE'); for (const x of t.rows('select id from nq_regions')) await t.api(p, `${M}/regions/${x.id}`, undefined, 'DELETE'); t.must(!target('1=1').length && !t.rows('select id from nq_regions').length, '准备时没删干净');
+    await k.go(p, '/admin/monitor#monitor-nodes'); await k.btn(p, '批量把服务器设为监控目标').click(); await k.btn(p.locator(`tr[data-node-row="${HK}"]`), '设为目标').click(); const d = k.dlg(p, '批量添加监控目标'); await d.locator('#mon-batch-port').fill('22'); await k.btn(d, '确认添加').click(); await closed(d);
+    const r = target('1=1'); t.must(r.length === 1 && r[0].name === '香港机' && r[0].host === '127.0.0.9' && r[0].port === 22, '数据库里是 ' + JSON.stringify(r).slice(0, 300)); return (await k.toasts(p)).join(' / ');
+  });
+});

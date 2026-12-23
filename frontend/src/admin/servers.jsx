@@ -4353,7 +4353,7 @@ function BillingFields({
       pt.current = window.setTimeout(() => {
         fetchTrafficPreview(sid, bn())
           .then(ne)
-          .catch(() => {});
+          .catch(() => ne((old) => (old ? { ...old, preview: null } : old))); // 没算出来就不显示「保存后」，免得还是按旧设置算的
       }, 350);
       return () => {
         if (pt.current !== null) {
@@ -7764,7 +7764,7 @@ function CapabilityDialog({
   onRecheck,
 }) {
   const b = error
-    ? `Agent 检测失败：${error}`
+    ? error
     : result
       ? capabilityReport(result)
       : "";
@@ -10828,6 +10828,8 @@ function ServerFormPage({ mode, sid = "" }) {
   const [We, ft] = useState(null);
   const [Sn, En] = useState("");
   const [dn, nn] = useState(false);
+  const [muting, setMuting] = useState(false);
+  const [rotating, setRotating] = useState(false);
   const [qn, Da] = useState("");
   const [wn, Dt] = useState(false);
   const [Wt, Un] = useState(false);
@@ -13332,10 +13334,12 @@ function ServerFormPage({ mode, sid = "" }) {
     if (!isEdit) {
       return;
     }
+    setRotating(true);
     const i = await runWithToast(() => rotateApiKey(sid), {
       action: "轮换通信密钥",
       method: "POST",
     });
+    setRotating(false);
     if (i.ok) {
       Le({
         apiKey: i.value,
@@ -13997,9 +14001,10 @@ ${tt.message}`
     za(true);
   };
   const ue = async (i) => {
-    if (!isEdit) {
+    if (!isEdit || muting) {
       return;
     }
+    setMuting(true);
     const d = await runWithToast(() => updateNotifySilence(sid, i), {
       action: "更新静默设置",
       method: "PUT",
@@ -14009,12 +14014,11 @@ ${tt.message}`
           ? "已设为一直静默"
           : "已更新静默设置",
     });
+    setMuting(false);
     if (d.ok) {
       Xa.current += 1;
       ie(d.value);
-      if (!i.mute_minutes) {
-        nn(false);
-      }
+      nn(false); // 没存上时自定义那一栏留着，填的分钟数不丢
     }
   };
   const Re = async () => {
@@ -14026,7 +14030,6 @@ ${tt.message}`
     await ue({
       mute_minutes: i,
     });
-    nn(false);
   };
   const xe = async () => {
     if (!(!isEdit || !sid)) {
@@ -15375,6 +15378,7 @@ ${tt.message}`
                               size="sm"
                               icon="rotate-key"
                               data-tooltip="生成新的通信密钥"
+                              loading={rotating}
                               onClick={() => void Bs()}
                             >
                               轮换
@@ -15913,8 +15917,8 @@ ${tt.message}`
                             <button
                               type="button"
                               aria-pressed={!dn && zs.activeMode === "clear"}
+                              disabled={muting}
                               onClick={() => {
-                                nn(false);
                                 ue({
                                   clear_mute: true,
                                 });
@@ -15925,8 +15929,8 @@ ${tt.message}`
                             <button
                               type="button"
                               aria-pressed={false}
+                              disabled={muting}
                               onClick={() => {
-                                nn(false);
                                 ue({
                                   mute_minutes: 60,
                                 });
@@ -15937,8 +15941,8 @@ ${tt.message}`
                             <button
                               type="button"
                               aria-pressed={false}
+                              disabled={muting}
                               onClick={() => {
-                                nn(false);
                                 ue({
                                   mute_minutes: 1440,
                                 });
@@ -15949,8 +15953,8 @@ ${tt.message}`
                             <button
                               type="button"
                               aria-pressed={!dn && zs.activeMode === "forever"}
+                              disabled={muting}
                               onClick={() => {
-                                nn(false);
                                 ue({
                                   muteForever: true,
                                 });
@@ -15983,6 +15987,7 @@ ${tt.message}`
                             <Button
                               variant="primary"
                               size="sm"
+                              loading={muting}
                               onClick={() => void Re()}
                             >
                               应用静默
@@ -18497,13 +18502,13 @@ function BulkEditDrawer({ open, targets, groups, onClose, onSaved }) {
             `配置成功 ${H.config.successCount} / 失败 ${H.config.failedCount}`,
           );
         } else if (H.configError) {
-          Pe.push(`配置失败：${H.configError}`);
+          Pe.push(H.configError);
         }
         if (H.notify) {
           Pe.push(
             H.notify.ok
               ? "通知静默已应用"
-              : `通知静默失败：${H.notify.message}`,
+              : H.notify.message,
           );
         }
         n_2(Pe.join("；"), "warning");

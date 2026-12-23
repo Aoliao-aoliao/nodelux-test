@@ -13,6 +13,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	stdlog "log"
 	"log/slog"
 	"net/http"
 	"nodelux/internal/panel/logs"
@@ -69,6 +70,9 @@ func main() {
 
 	logStore := logs.New(*dataDir)
 	log := slog.New(logs.NewHandler(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: &logs.Level}), logStore))
+	slog.SetDefault(log)        // 公用函数里记的（比如数据库的原始报错）也要能在「运行日志」里看到
+	stdlog.SetOutput(os.Stderr) // 网页服务自己的零碎提示照旧只写到容器日志，免得被乱请求刷屏
+	stdlog.SetFlags(stdlog.LstdFlags)
 	if os.Getenv("GOMEMLIMIT") == "" {
 		debug.SetMemoryLimit(softMemory(machineMemory("/")))
 	}
