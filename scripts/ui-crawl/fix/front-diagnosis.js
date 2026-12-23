@@ -1,5 +1,5 @@
 // 手动诊断和文件管理：测到一半切走两分钟，回来能看到结果；TCPing 目标自己带端口时用它的，目标列表点开了收得起来；iperf3 的时长写明是秒；
-// 往文件管理里拖文件夹时写明不支持，一起拖进来的文件照样上传。
+// 往文件管理里拖文件夹时写明不支持，一起拖进来的文件照样上传；新建目录时列表正在刷新也不会点了没反应。
 const fs = require('fs');
 require('./lib')(async (t) => {
   const p = await t.open(), S = t.SID, tcp = p.locator('section[aria-label=TCPing]'), perf = p.locator('section[aria-label=iperf3]'), tidy = async (x) => (await x.innerText()).replace(/\s+/g, ' ');
@@ -40,5 +40,13 @@ require('./lib')(async (t) => {
     const r = await s.locator('.sftp-file-list').boundingBox(), c = await p.context().newCDPSession(p); for (const type of ['dragEnter', 'dragOver', 'drop']) await c.send('Input.dispatchDragEvent', { type, x: r.x + r.width / 2, y: r.y + 60, data: { items: [], files: [from + '/一个文件夹', from + '/说明.txt'], dragOperationsMask: 1 } });
     await t.wait(() => fs.existsSync(to + '/说明.txt'), async () => '一起拖的文件没有传上去：' + (await tidy(s)).slice(0, 300)); const w = await t.text(p); t.must(/一个文件夹：读不出这个文件（不支持上传文件夹）/.test(w), '没有写明不支持文件夹：' + (w.match(/.{0,20}一个文件夹：.{0,120}/)?.[0] || w.slice(-200)));
     t.must(fs.readFileSync(to + '/说明.txt', 'utf8') === body, '传上去的内容不对'); await t.wait(async () => /上传了 1 \/ 2，一个文件夹：读不出这个文件/.test(await tidy(s)), async () => '状态写的是 ' + await s.locator('.sftp-status').innerText());
+  });
+
+  await t.step('新建目录：列表还在重新读的时候按钮先不能点，读完再点能建成', async () => {
+    const to = '/tmp/nlx-up', made = to + '/慢一点', url = /\/sftp\/servers\/[^/]+\/list/; fs.mkdirSync(to, { recursive: true }); fs.rmSync(made, { recursive: true, force: true });
+    await go('terminal', /连接/); await p.locator('button[aria-label="文件管理"]').click(); const s = p.locator('section[aria-label="文件管理"]'), path = s.locator('input[aria-label="目录路径"]'), state = () => s.locator('.sftp-status').innerText(); await t.wait(async () => /\d+ 项/.test(await state()), '目录没有打开', 30000);
+    await path.fill(to); await path.press('Enter'); await t.wait(async () => (await path.inputValue()) === to && /\d+ 项/.test(await state()), '没有进到 ' + to); await s.locator('button[aria-label="新建目录"]').click(); const d = p.getByRole('dialog').filter({ hasText: '目录名称' }), b = d.locator('button[type=submit]'); await d.locator('input').fill('慢一点');
+    let free, asked = 0; const gate = new Promise((r) => { free = r; }); await p.route(url, async (r) => { asked++; await gate; await r.continue().catch(() => {}); }); await t.hide(p, true); await t.hide(p, false); await t.wait(() => asked, '切回这个标签页没有重新读列表'); const off = await b.isDisabled(); if (!off) await b.click();
+    await p.waitForTimeout(800); const early = fs.existsSync(made); free(); await p.unroute(url); t.must(off || early, '列表还在读的时候按钮能点，点了没有反应'); await t.wait(async () => !(await b.isDisabled()), '列表读完了，按钮还是不能点'); await b.click(); await t.wait(() => fs.existsSync(made), async () => '没有建成：' + await state()); await d.waitFor({ state: 'detached' });
   });
 });

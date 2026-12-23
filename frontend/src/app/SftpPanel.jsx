@@ -1038,7 +1038,7 @@ function SftpView(e) {
               <button
                 type="submit"
                 className="ds-dialog-button"
-                disabled={l.type !== "delete" && (t.busy || !D.trim())}
+                disabled={l.type !== "delete" && (disabled || !D.trim())}
                 aria-busy={(l.type !== "delete" && t.busy) || undefined}
               >
                 {l.type === "delete"
