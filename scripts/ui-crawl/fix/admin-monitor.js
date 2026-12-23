@@ -14,7 +14,7 @@ require('./lib')(async (t) => {
   const addHost = async (d, h) => { await d.locator('#mon-unified-catalog').fill(h); await d.locator('#mon-unified-catalog').press('Enter'); await d.locator('[data-unified-target-chips]').waitFor(); await d.locator('h2').first().click(); await p.locator('[data-catalog-popover]').waitFor({ state: 'hidden' }); }; // 点一下空白处，预设列表才收起来
   const closed = (d) => d.waitFor({ state: 'hidden', timeout: 15000 });
 
-  await k.step('2 流媒体方案里有连不上的节点：连着保存两次，其他节点的计划还在', async () => {
+  await k.step('2 流媒体方案里有连不上的节点：连着保存两次，其他节点的计划还在；再加一台，只测没开始的那两台', async () => {
     const r = await t.api(p, '/api/admin/plugins/streaming-unlock', { enabled: true }, 'PUT'); t.must(r.success !== false, JSON.stringify(r).slice(0, 200));
     let d = await create('streaming'); if (!(await d.locator('.mon-check-pill[data-selected=true]').count())) await d.locator('.mon-check-pill label').first().click();
     await k.radio(d, '适用节点范围', '指定节点').click(); for (const s of [t.SID, HK]) await k.check(d.locator(`[data-picker-sid="${s}"] label`));
@@ -22,6 +22,7 @@ require('./lib')(async (t) => {
     const plans = () => Object.keys(k.setting('unlock.plans') || {}).sort().join(), want = [t.SID, HK].sort().join(); t.must(plans() === want, '第一次只存了 ' + plans());
     d = await edit(p.locator('tr[data-scheme-method=streaming]').first()); await k.btn(d, '保存并立即检测').click(); await k.toast(p, /香港机/, 20000); t.must(plans() === want, '保存一次后剩下 ' + plans());
     await k.btn(d, '保存并立即检测').click(); await k.toast(p, /香港机/, 20000); t.must(plans() === want, `保存两次后只剩 ${plans().split(',').filter(Boolean).length} 台的计划`);
+    const C = sidOf('东京机'); await k.check(d.locator(`[data-picker-sid="${C}"] label`)); const rq = p.waitForRequest((q) => q.method() === 'POST' && q.url().endsWith('/api/admin/streaming-unlock/runs'), { timeout: 15000 }); await k.btn(d, '保存并立即检测').click(); const ids = (await rq).postDataJSON().ids.map(String).sort().join(), need = [HK, C].sort().join(); t.must(ids === need, `要测的应该是 ${need}，提交的是 ${ids}`); await k.toast(p, /东京机/, 20000);
     await k.go(p, '/admin/monitor#monitor-streaming'); await t.until(p, /已启用自动巡检|自动/);
   });
 
