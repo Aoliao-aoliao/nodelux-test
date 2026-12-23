@@ -59,6 +59,7 @@ type Server struct {
 	boards          boardCache
 	wpMu            sync.Mutex
 	wpCache         map[string]*wpEntry
+	wpSweep         sync.Once
 	wpAllow         map[string]bool
 	wpAllowVer      int64 // wpAllow 是按哪一版个性化设置算的
 

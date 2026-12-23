@@ -1,8 +1,13 @@
 package server
 
 import (
+	"io"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"nodelux/internal/panel/store"
 )
@@ -41,4 +46,44 @@ func TestKeepWallpaper(t *testing.T) {
 		t.Errorf("只存了一张壁纸时，日间夜间图应留空：%v", w)
 	}
 	keepWallpaper(map[string]any{}) // 没存过壁纸
+}
+
+// 一张壁纸下载得很慢时，别的壁纸不用等它。
+func TestWallpaperSlowDownload(t *testing.T) {
+	s := testServer(t)
+	s.cfg.DataDir, s.wpCache = t.TempDir(), map[string]*wpEntry{}
+	old := filepath.Join(s.cfg.DataDir, "cache", "wallpaper", "w-old")
+	mustDo(t, os.MkdirAll(filepath.Dir(old), 0o700))
+	mustDo(t, os.WriteFile(old, nil, 0o600))
+	pr, pw := io.Pipe()
+	done := make(chan *wpEntry, 1)
+	go func() {
+		e, _ := s.keepWallpaper("https://slow.example.com/a.png", "image/png", pr)
+		done <- e
+	}()
+	if _, err := pw.Write([]byte("abc")); err != nil { // 写得进去，说明已经在下载了
+		t.Fatal(err)
+	}
+	other := make(chan *wpEntry, 1)
+	go func() {
+		e, _ := s.keepWallpaper("https://fast.example.com/b.png", "image/png", strings.NewReader("xyz"))
+		other <- e
+	}()
+	select {
+	case e := <-other:
+		if b, err := os.ReadFile(e.file); err != nil || string(b) != "xyz" {
+			t.Errorf("另一张内容不对：%q %v", b, err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("另一张在等慢的那张下完")
+	}
+	_ = pw.Close()
+	if e := <-done; e == nil {
+		t.Error("慢的那张没存下来")
+	} else if b, err := os.ReadFile(e.file); err != nil || string(b) != "abc" {
+		t.Errorf("慢的那张内容不对：%q %v", b, err)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Error("上次留下的应该清掉")
+	}
 }

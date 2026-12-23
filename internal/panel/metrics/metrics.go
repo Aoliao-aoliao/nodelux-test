@@ -258,6 +258,9 @@ func (r *Recorder) Add(sid string, st *protocol.Stat, at time.Time) {
 		if len(n.ring) > ringMax {
 			n.ring = append(n.ring[:0], n.ring[len(n.ring)-ringMax:]...)
 		}
+		for len(n.ring) > 0 && n.ring[len(n.ring)-1].ts >= b15 { // 系统时间往回改过：记到将来去的点不要了，留着的话实时图只看得到它
+			n.ring = n.ring[:len(n.ring)-1]
+		}
 		n.a15 = nil
 	}
 	if n.a15 == nil {

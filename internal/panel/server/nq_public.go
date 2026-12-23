@@ -181,7 +181,11 @@ func (s *Server) apiNQOverview(w http.ResponseWriter, r *http.Request) {
 	switch q.Get("view") {
 	case "slots":
 		if e, err := strconv.ParseInt(q.Get("end"), 10, 64); err == nil && e > 0 && e <= now {
-			spec.end, spec.start = e, e-(spec.end-spec.start)
+			if x, _ := specFor(rng, e); x.end == e { // 和页面上那份总览同一个窗口：7 天、30 天的起点对齐到整格，窗口长短每小时不一样
+				spec = x
+			} else {
+				spec.end, spec.start = e, e-(spec.end-spec.start)
+			}
 		}
 		s.nqSlots(w, admin, rng, spec)
 		return

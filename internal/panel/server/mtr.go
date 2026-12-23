@@ -328,6 +328,11 @@ type mtrSchedule struct {
 	PolicyEnabled bool   `json:"policyEnabled,omitempty"` // 上次同步时方案的开关
 }
 
+// due 到点该测了。上次的时间记在将来，是系统时间跳过以后又改回来了，也算到点，不然要等到那一天才会再测。
+func (sc *mtrSchedule) due(now int64) bool {
+	return sc.Enabled && (now-sc.LastRunAt >= intervalSec[sc.IntervalType] || sc.LastRunAt > now+60 || sc.RetryAt > 0 && now >= sc.RetryAt)
+}
+
 var mtrMu sync.Mutex
 
 const mtrMaxSchedules = 20
@@ -481,7 +486,7 @@ func (s *Server) RunMTRScheduler(ctx context.Context) {
 			}
 			wait := []*mtrSchedule{}
 			for _, sc := range list {
-				if sc.Enabled && (now-sc.LastRunAt >= intervalSec[sc.IntervalType] || sc.RetryAt > 0 && now >= sc.RetryAt) {
+				if sc.due(now) {
 					wait = append(wait, sc)
 				}
 			}
