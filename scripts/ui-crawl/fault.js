@@ -404,6 +404,7 @@ async function reads(w, u) {
     if (a.url !== '/login') {
       if (!a.text.trim() || (a.text.length < 20 && !said.length)) add('白屏', a.text); if (raw.length) add('看不懂的提示', raw.slice(0, 2).join('；'));
       if (!said.length && a.text.length < good * (how === '打开页面' ? 0.9 : 0.97)) add('没说读取失败', `正常 ${good} 字，现在 ${a.text.length} 字，少了：${rows.filter((t) => !a.all.includes(t)).slice(0, 8).join('／')}；多了：${a.all.filter((t) => !rows.includes(t)).slice(0, 6).join('／')}`);
+      const none = [...new Set(a.all.filter((t) => /暂无|还没有|^没有|^无(数据|记录)/.test(t) && !FAIL.test(t) && !rows.includes(t) && t.length < 80))]; if (none.length) add('没读到却说没有', none.slice(0, 4).join('；')); // 平时有内容的地方，读不到时不能写成「暂无」
       if (said.length && !a.retry) add('没有重试', said.slice(0, 2).join('；')); if (a.spin > 0) add('一直转圈', `${a.spin} 处：${a.where.join('／')}`);
     }
     let back = ''; if (a.retry && a.url !== '/login') { for (let i = 0; i < 6; i++) { const n = await w.run(() => { const b = [...document.querySelectorAll('button')].find((e) => e.checkVisibility() && /重试|重新加载/.test(e.innerText)); if (b) b.click(); return !!b; }).catch(() => false); if (!n) break; await w.quiet(900, 2500); } const z = await get(), rest = z ? z.all.filter((t) => FAIL.test(t) && !/可重试/.test(t) && !z.auto.includes(t) && said.includes(t)) : []; back = z ? `重试后 ${z.text.length} 字` : '重试后页面没了'; if (rest.length && z.retry) add('重试了还是失败', rest.slice(0, 2).join('；')); }
