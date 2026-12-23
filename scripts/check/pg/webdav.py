@@ -99,7 +99,7 @@ for s, url in SRV.items():
     if s == "nextcloud":
         sh("docker exec -u www-data nc php occ security:bruteforce:reset 172.17.0.1")
         note(sh("docker exec -u www-data nc php occ user:setting dav2 files quota '3 MB'"))
-    small = {"apache": SRV["apache"] + "/small", "nginx": SRV["nginx"] + "/small", "rclone": "http://127.0.0.1:8113", "nextcloud": url.replace("/dav", "/dav2") if url.endswith("/dav") else url.replace("/files/dav", "/files/dav2")}[s]
+    small = {"apache": SRV["apache"] + "/small", "nginx": SRV["nginx"] + "/small", "rclone": "http://127.0.0.1:8113", "nextcloud": url + "2"}[s]
     e, t = conf(small, "/nodelux", user="dav2" if s == "nextcloud" else "dav"); note("小盘检测：", repr(e))
     c = sqlite3.connect(W + "/p/nodelux.db"); c.execute("create table if not exists junk(b blob)"); c.execute("insert into junk values(randomblob(6000000))"); c.commit(); c.close()
     v = runtask(tid); note(f"{s} 空间不够：", v.get("error")); check(f"{s}：空间不够时说清楚" + ("（nginx 只回 500，看不出原因）" if s == "nginx" else ""), v.get("status") == "failed" and ("空间" in str(v.get("error")) or s == "nginx" and "HTTP 500" in str(v.get("error"))), v.get("error"))
@@ -126,6 +126,25 @@ if not ONLY or "nginx" in ONLY:
     e, t = conf("http://127.0.0.1:8180", "/tls"); note("http 跳 https：", repr(e)); check("地址会跳转时说清楚", "跳转" in e, e)
     e, t = conf("http://127.0.0.1:8999", "/x"); note("端口没开：", repr(e)); e, t = conf("http://no-such.invalid", "/x"); note("主机名不存在：", repr(e))
     e, t = conf("http://127.0.0.1:18700", "/x"); note("填的根本不是 WebDAV：", repr(e))
+if not ONLY or "wrong" in ONLY:
+    print("== 地址填错了，不能说检测通过（不然备份其实哪儿都没存）", flush=True)
+    OL = "http://127.0.0.1:8105"
+    for name, u, user in (("Nextcloud 只填了域名", "http://127.0.0.1:8104", "dav"), ("Nextcloud 填了浏览器里看文件的地址", "http://127.0.0.1:8104/index.php/apps/files", "dav"),
+                          ("Nextcloud 路径打错一个字", "http://127.0.0.1:8104/remote.php/dav2/files/dav", "dav"), ("Nextcloud 用户名打错", "http://127.0.0.1:8104/remote.php/dav/files/nobody", "dav"),
+                          ("OpenList 漏了 /dav", OL, "admin"), ("OpenList 存储名打错", OL + "/dav/no-such", "admin"), ("OpenList 没选存储", OL + "/dav", "admin")):
+        A = {"Authorization": "Basic " + base64.b64encode(f"{user}:{PASS}".encode()).decode()}
+        c, b = dav("PUT", u + "/wrong-test.txt", b"x", A); note(f"{name}：直接上传返回 HTTP {c}，", repr(b[:80]))
+        e, t = conf(u, "/nodelux", user=user); check(f"{name}：检测要报错", e != "", (e, f"{t:.1f} 秒")); note("提示：", e)
+    e, t = conf(OL + "/dav/local", "/备份 目录", user="admin"); check("OpenList：地址填对时检测通过", e == "", e)
+    v = runtask(tid); check("OpenList：定时备份传上去", v.get("status") == "completed", v)
+    A = {"Authorization": "Basic " + base64.b64encode(f"admin:{PASS}".encode()).decode()}
+    loc = sorted(x["name"] for x in p.get("/api/admin/database-backups").get("data", {}).get("backups", []) if "auto" in x["name"])
+    c, blob = dav("GET", OL + "/dav/local/" + urllib.parse.quote("备份 目录") + "/" + loc[-1], None, A); lb = open(f"{W}/p/backups/{loc[-1]}", "rb").read()
+    check("OpenList：下载回来和本机的一模一样", c == 200 and blob == lb, (c, len(blob), len(lb)))
+    r = p.req("DELETE", "/api/admin/database-backups/" + loc[-1]); check("OpenList：删除时远程的一起删", dav("GET", OL + "/dav/local/" + urllib.parse.quote("备份 目录") + "/" + loc[-1], None, A)[0] == 404, r)
+    for i in range(4):
+        e, t = conf(OL + "/dav/local", "/备份 目录", pw="wrong", user="admin"); check(f"OpenList：密码错第 {i + 1} 次提示对", "密码" in e, e)
+    e, t = conf(OL + "/dav/local", "/备份 目录", user="admin"); check("OpenList：改对密码后马上能用", e == "", e)
 if "slow" in ONLY:
     print("== 网速慢、备份大：传 10 分钟以上", flush=True)
     # 同时用已发布的旧版对照：一次请求最多 10 分钟，到点就断

@@ -20,7 +20,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=mail.test" -addext
 cp ca.pem /usr/local/share/ca-certificates/mailtest.crt; update-ca-certificates >/dev/null
 id vmail >/dev/null 2>&1 || useradd -r -u 5000 -d /var/mail/vhosts vmail; mkdir -p /var/mail/vhosts; chown -R vmail:vmail /var/mail/vhosts
 for u in alice bob carol dave erin; do echo "$u@mail.test:{PLAIN}pw-$u-9:::::"; done > /etc/dovecot/users
-echo '中文@mail.test:{PLAIN}密码-9:::::' >> /etc/dovecot/users
+echo 'zhpw@mail.test:{PLAIN}密码-9:::::' >> /etc/dovecot/users
 DV=$(dovecot --version | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+')
 if [[ $DV == 2.3.* ]]; then
   cat > /etc/dovecot/dovecot.conf <<'C'
