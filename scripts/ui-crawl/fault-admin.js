@@ -12,6 +12,12 @@ const totp = (secret) => {
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 module.exports = {
+  // 同一个操作反复点很多次：查「偶尔一次没有提示」是界面漏了，还是那次请求没有回来。不在默认要跑的里面，用 ONLY=admin0 跑
+  admin0: [
+    { u: '/admin/settings#basic', path: [], only: /^调试模式$/, times: 24 },
+    { u: '/admin/autodiscovery', path: [], only: /^批准$/, times: 24 },
+    { u: '/admin/autodiscovery', path: [], only: /^复制$/, times: 24 },
+  ],
   // 服务器
   admin1: [
     { u: S, path: PICK, only: /^批量(标签|升级|启用|停用|删除)/, depth: 1 },
