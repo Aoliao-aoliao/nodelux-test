@@ -30,6 +30,7 @@ const body = () => js(() => document.body.innerText.replace(/\s+/g, ' '));
 const go = async (u, ms = 3000) => { await cmd('POST', '/url', { url: u.startsWith('http') ? u : U + u }); await sleep(ms); };
 const until = async (f, ms, m) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { const v = await f().catch(() => null); if (v) return v; await sleep(400); } throw new Error(m); };
 const must = (c, m) => { if (!c) throw new Error(m); };
+const crashes = () => { try { return fs.readdirSync(process.env.HOME + '/Library/Logs/DiagnosticReports').filter((f) => /WebContent|Safari|WebKit/i.test(f)); } catch { return []; } };
 let ok = 0, n = 0, seen = 0; const T0 = Date.now(), found = new Set(), note = (k, at, d) => { const x = `[${k}] ${ME} ${at} | ${String(d).replace(/\s+/g, ' ').slice(0, 420)}`; if (!found.has(x)) console.log('FOUND ' + x); found.add(x); };
 // 先用系统的截屏：safaridriver 自己截的图在虚拟机里是黑的
 const shot = async (name) => { const f = `${OUT}/${IOS ? 'ios' : 'mac'}_${String(++n).padStart(2, '0')}_${name.replace(/[^\p{L}\p{N}]+/gu, '_').slice(0, 60)}.png`; try { execFileSync(...(IOS ? ['xcrun', ['simctl', 'io', 'booted', 'screenshot', f]] : ['screencapture', ['-x', f]]), { stdio: 'ignore', timeout: 20000 }); if (fs.statSync(f).size > 20000) return; } catch {} fs.writeFileSync(f, Buffer.from(await cmd('GET', '/screenshot'), 'base64')); };
@@ -47,8 +48,13 @@ const openers = () => [...([...document.querySelectorAll('[role=dialog],[aria-mo
 const state = (e) => ({ open: e.getAttribute('aria-expanded') === 'true' || !!document.querySelector('[role=listbox],[role=menu],[role=dialog],dialog[open],.ds-popover,[aria-modal=true]'), name: (e.getAttribute('aria-label') || e.innerText || '').trim().slice(0, 24) });
 (async () => {
   fs.mkdirSync(OUT, { recursive: true }); await new Promise((r) => proxy.listen(PORT, '127.0.0.1', r));
-  const caps = { browserName: 'Safari', ...(IOS ? { platformName: 'iOS', 'safari:useSimulator': true, 'safari:deviceType': 'iPhone' } : {}) };
-  let s; for (let i = 0; !s; i++) try { s = await wd('POST', '/session', { capabilities: { alwaysMatch: caps } }); } catch (e) { if (i > 4) throw e; console.log('  还没开起来：' + e.message); await sleep(15000); }
+  const caps = { browserName: 'Safari', ...(IOS ? { platformName: 'iOS', 'safari:useSimulator': true, ...(process.env.UDID ? { 'safari:deviceUDID': process.env.UDID } : { 'safari:deviceType': 'iPhone' }) } : {}) };
+  let s; for (let i = 0; !s; i++) try { s = await wd('POST', '/session', { capabilities: { alwaysMatch: caps } }); } catch (e) {
+    console.log('  还没开起来：' + e.message); if (i < 5) { await sleep(15000); continue; } if (!process.env.UDID) throw e;
+    // 旧系统的模拟器有时接不上 safaridriver，那就直接叫它打开几个不用登录的页面，看有没有崩溃报告
+    for (const u of ['/login', '/', `/stats/${SID}/#status`]) { const had = new Set(crashes()); execFileSync('xcrun', ['simctl', 'openurl', process.env.UDID, U + u]); await sleep(25000); await shot('直接打开 ' + u); const c = crashes().filter((f) => !had.has(f)); console.log(`  ${u.replace(SID, '@sid')} 崩溃报告 ${c.length} 份 ${c.slice(0, 3).join('、')}`); if (c.length) note('崩溃', u.replace(SID, '@sid'), c.join('、')); }
+    console.log(`结果：没接上 safaridriver，只直接打开了 3 页，发现 ${found.size} 条`); process.exit(0);
+  }
   S = s.sessionId; console.log(`${ME} ${s.capabilities.browserVersion}，${s.capabilities.platformName} ${s.capabilities['safari:platformVersion'] || ''} ${s.capabilities['safari:deviceName'] || ''}`);
   if (!IOS) await cmd('POST', '/window/rect', { x: 0, y: 0, width: 1440, height: 900 }).catch(() => {});
   await go('/__blur', 1500); await shot('毛玻璃');
@@ -76,6 +82,11 @@ const state = (e) => ({ open: e.getAttribute('aria-expanded') === 'true' || !!do
 
   if (!ONLY && !IOS) await lookAll();
   console.log('== 关键操作');
+  await step('打开主要页面不崩溃', async () => {
+    const had = new Set(crashes()), bad = [], main = ['/', `/stats/${SID}/#status`, `/stats/${SID}/#network-quality`, `/stats/${SID}/#terminal`, '/network-quality', '/service-status', '/theme/orbit', '/admin/dashboard', '/admin/servers', `/admin/servers/${SID}`, '/admin/monitor', '/admin/notification', '/admin/personalization', '/admin/settings', '/admin/security-settings', '/admin/log-management'];
+    for (const u of main) { const t = await go(u, 5000).then(body).catch((e) => '读不到页面：' + e.message), c = crashes().filter((f) => !had.has(f)); c.forEach((f) => had.add(f)); await shot('打开 ' + u.replace(SID, 'sid')).catch(() => {}); if (c.length || t.length < 40 || /读不到页面|problem repeatedly occurred|重复出现问题/.test(t)) bad.push(`${u.replace(SID, '@sid')} 崩溃报告 ${c.length} 份，页面上是「${t.slice(0, 80)}」`); }
+    await sleep(15000); const c = crashes().filter((f) => !had.has(f)); if (c.length) bad.push(`后来又多了 ${c.length} 份崩溃报告`); must(!bad.length, bad.join('；')); return `${main.length} 页`;
+  });
   await step('TCPing 的预设目标', async () => { await go(`/stats/${SID}/#manual-diagnosis/tcping`); await click(await el('input[aria-label="目标域名或 IP"]')); await sleep(500); const x = await el('.md-target-choice'), w = (await js((e) => e.innerText, x)).split(':')[0].trim(); await click(x); await sleep(500); const v = await js(() => document.querySelector('input[aria-label="目标域名或 IP"]').value); must(v === w, `点了「${w}」，输入框里是「${v}」`); return v; });
   await step('复制按钮', async () => { await go('/network-quality'); if (IOS) await go('/network-quality?node=' + SID); else await click(await el('tr[data-id] .nqb-node-name')); await sleep(2500); await click(await el('button[aria-label="复制链接"]')); await sleep(600); const t = await body(); must(/链接已复制/.test(t), '没有提示复制成功：' + (t.match(/https?:\S+/) || [''])[0]); const b = IOS ? '' : execSync('pbpaste').toString(); must(IOS || /network-quality\?/.test(b), '剪贴板里是 ' + JSON.stringify(b.slice(0, 100))); return b; });
   await step('复制要先问服务器拿的命令', async () => { await go('/admin/servers', 3500); await click(await js((s) => document.querySelector(`tr.srv-row[data-server-sid="${s}"] button[aria-label$="更多操作"]`), SID)); await sleep(1800); await click(await el('button', 'Linux/macOS')); await sleep(2500); const t = await body(); must(/已复制安装/.test(t), '没有提示复制成功：' + t.slice(-200)); const b = IOS ? '' : execSync('pbpaste').toString(); must(IOS || /install/.test(b), '剪贴板里是 ' + b.slice(0, 80)); return '复制成功'; });
