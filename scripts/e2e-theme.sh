@@ -99,7 +99,7 @@ H=$(curl -s $B/)
 DG=$(python3 -c "import json;print(json.load(open('$D/data/themes/nlx-aurora/.meta.json'))['digest'])")
 check "访客首页由主题接管" '[[ $H == *"<title>T</title>"* && $H == *id=\"ds-theme\"* && $H == *data-theme-preview=\"false\"* ]]' "${H:0:300}"
 check "<base> 紧跟 <head>，指向带摘要的主题目录" '[[ $H == *"<head><base href=\"/_t/nlx-aurora/$DG/\">"* ]]' "${H:0:200}"
-check "占位符被替换成：首屏守护、#ds-theme、#ds-bootstrap、SDK" '[[ $H != *"<!--nlx:inject-->"* && $H == *ds-theme-ready* && $H == *id=\"ds-bootstrap\"* && $H == *"<script type=\"module\" src=\"/_theme-sdk/v1.js\"></script>"* ]]' ""
+check "占位符被替换成：首屏守护、#ds-theme、#ds-bootstrap、SDK" '[[ $H != *"<!--nlx:inject-->"* && $H == *ds-theme-ready* && $H == *id=\"ds-bootstrap\"* && $H == *"<script type=\"module\" src=\"/_nlx/sdk/theme-sdk-"*".js\"></script>"* ]]' ""
 check "#ds-theme 只列主控认识的页面" '[[ $(echo "$H" | python3 -c "import sys,re,json; print(json.loads(re.search(r\"id=.ds-theme.>(.*?)</script>\",sys.stdin.read()).group(1))[\"pages\"])") == "['"'"'home'"'"', '"'"'node'"'"', '"'"'service-status'"'"']" ]]' ""
 check "启动数据带站点、首页、访客身份、主题设置默认值" '[[ $(echo "$H" | boot "sorted(k for k in (\"site\",\"home\",\"viewer\",\"stat\",\"theme\") if k in d), d[\"themeSettings\"], d[\"preview\"][\"active\"]") == "(['"'"'home'"'"', '"'"'site'"'"', '"'"'stat'"'"', '"'"'theme'"'"', '"'"'viewer'"'"'], {'"'"'accentColor'"'"': '"'"'#2563eb'"'"', '"'"'density'"'"': '"'"'comfortable'"'"', '"'"'note'"'"': '"'"''"'"'}, False)" ]]' "$(echo "$H" | boot "d.get(\"themeSettings\")")"
 pers(){ post -d "{\"personalization\":$1}" $B/api/admin/personalization >/dev/null; }
@@ -123,11 +123,12 @@ check "主题文件按入口目录提供，带长缓存" '[[ $(curl -s $B/_t/nlx
 check "摘要不对 404" '[[ $(curl -s -o /dev/null -w "%{http_code}" $B/_t/nlx-aurora/deadbeef00000000/assets/app.js) == 404 ]]' ""
 C4=$(for u in "_t/nlx-aurora/$DG/index.html" "_t/nlx-aurora/$DG/%2e%2e/manifest.json" "_t/nlx-aurora/$DG/%2e%2e/.meta.json" "_t/nlx-aurora/$DG/%2e%2e/settings.schema.json" "_t/nlx-aurora/$DG/.env"; do curl -s --path-as-is -o /dev/null -w "%{http_code} " "$B/$u"; done)
 check "入口页、越界路径、隐藏文件都拿不到" '[[ $C4 != *200* ]]' "$C4"
-R=$(curl -s -o /dev/null -w "%{http_code} %{redirect_url}" $B/_theme-sdk/v1.js)
-check "/_theme-sdk/v1.js 跳到运行期入口" '[[ $R == "302 "*"/_nlx/sdk/theme-sdk-"*".js" ]]' "$R"
-EMB=$(curl -sL $B/_theme-sdk/v1.js)
+SDK=$(echo "$H" | grep -oE '/_nlx/sdk/theme-sdk-[A-Za-z0-9_-]+\.js' | head -1)
+R=$(curl -s -w " %{http_code} %{content_type}" $B/_theme-sdk/v1.js)
+check "固定地址 /_theme-sdk/v1.js 引用的是同一个文件（两个地址会让浏览器执行两遍）" '[[ -n $SDK && $R == "import \"$SDK\";"*" 200 text/javascript"* ]]' "$R"
+EMB=$(curl -s $B$SDK)
 check "运行期入口能下载（JS 模块）" '[[ ${#EMB} -gt 5000 && $EMB == *"/api/public/bootstrap"* ]]' "${#EMB}"
-MISS=$(for f in $(curl -sL $B/_theme-sdk/v1.js | grep -oE '"\./[A-Za-z0-9_.-]+\.js"' | tr -d '"' | sed 's#^\./##' | sort -u); do
+MISS=$(for f in $(curl -s $B$SDK | grep -oE '"\./[A-Za-z0-9_.-]+\.js"' | tr -d '"' | sed 's#^\./##' | sort -u); do
   c=$(curl -s -o $D/chunk -w "%{http_code}" $B/_nlx/sdk/$f); [[ $c == 200 ]] || echo "$f"
   for g in $(grep -oE '"\./[A-Za-z0-9_.-]+\.js"' $D/chunk | tr -d '"' | sed 's#^\./##'); do [[ $(curl -s -o /dev/null -w "%{http_code}" $B/_nlx/sdk/$g) == 200 ]] || echo "$g"; done
 done | sort -u)

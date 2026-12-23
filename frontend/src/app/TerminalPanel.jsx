@@ -10,6 +10,7 @@ import {
   getWsTicket,
 } from "./http";
 import { availableWidth } from "./available-width";
+import { BusinessTime } from "./business-time";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
@@ -1005,100 +1006,6 @@ class SshVault {
     this.revision = "";
   }
 }
-class OutputBuffer {
-  constructor() {
-    this.records = [];
-  }
-  add(T, W) {
-    const V = [
-      W.stdout,
-      W.stderr
-        ? `[stderr]
-${W.stderr}`
-        : "",
-    ].filter(Boolean).join(`
-`);
-    const I = V ? V.split(/\r?\n/) : [];
-    const M = (r) => {
-      if (r.length > 2000) {
-        return `${r.slice(0, 2000)}…`;
-      }
-      return r;
-    };
-    const R = {
-      id: crypto.randomUUID(),
-      command: T,
-      exitCode: W.exitCode,
-      time: new Date().toISOString(),
-      totalLines: I.length,
-      head: I.slice(0, 200).map(M),
-      tail: I.slice(Math.max(200, I.length - 200)).map(M),
-    };
-    for (
-      this.records.push(R);
-      this.records.length > 50 ||
-      this.records.reduce(
-        (acc, record) =>
-          acc +
-          record.command.length +
-          [...record.head, ...record.tail].reduce(
-            (acc_1, item) => acc_1 + item.length,
-            0,
-          ),
-        0,
-      ) > 2000000;
-    ) {
-      this.records.shift();
-    }
-    return R;
-  }
-  get(T = "last") {
-    if (T === "last") {
-      return this.records.at(-1);
-    }
-    return this.records.find((W) => W.id === T);
-  }
-  list() {
-    return [...this.records];
-  }
-  query(T, W, V) {
-    const I = this.get(T);
-    if (!I) {
-      return {
-        ok: false,
-        content: "",
-        coverage: "",
-      };
-    }
-    const M = Math.max(1, Math.floor(W) || 1);
-    const R = Math.min(I.totalLines, Math.max(M, Math.floor(V) || M));
-    const r = I.totalLines - I.tail.length + 1;
-    const o = [];
-    let h = false;
-    for (let u = M; u <= R; u++) {
-      if (u <= I.head.length) {
-        o.push(I.head[u - 1]);
-      } else if (u >= r) {
-        o.push(I.tail[u - r]);
-      } else if (!h) {
-        o.push("[...该行不在本地缓存（输出已截断）...]");
-        h = true;
-      }
-    }
-    return {
-      ok: true,
-      content: o.join(`
-`),
-      coverage:
-        I.totalLines > I.head.length + I.tail.length
-          ? `本地缓存已截断，仅保留 1-${I.head.length} 与 ${r}-${I.totalLines} 行`
-          : `可用范围：1-${I.totalLines}`,
-    };
-  }
-  clear() {
-    this.records = [];
-  }
-}
 const THEME_MODE_KEY = "nodelux:terminal:websshThemeMode:v1";
 const SIDEBAR_WIDTH_KEY = "nodelux:terminal-agent:sidebarWidth:v1";
 function readLocal(O) {
@@ -1181,7 +1088,6 @@ function useTerminalSession(sid, active, theme) {
       }),
     [A],
   );
-  const [H] = useState(() => new OutputBuffer());
   function q() {
     let j = false;
     let B = false;
@@ -1518,7 +1424,6 @@ function useTerminalSession(sid, active, theme) {
         document.removeEventListener("visibilitychange", ve);
         window.removeEventListener("pagehide", re);
         ee.dispose();
-        H.clear();
         A.lock();
       }
     };
@@ -1690,7 +1595,6 @@ function useTerminalSession(sid, active, theme) {
           }
           const Z = await runOneShot(sid, K.trim(), abortController_signal);
           if (F()) {
-            H.add(K, Z);
             writeOneShotResult(term, K, Z);
             requestFit();
             if (!se.running) {
@@ -1702,7 +1606,6 @@ function useTerminalSession(sid, active, theme) {
         } catch (err) {
           const te = partialOutput(err);
           if (F() && te) {
-            H.add(K, te);
             writeOneShotResult(term, K, te, false);
             requestFit();
           }
@@ -1769,7 +1672,6 @@ function useTerminalSession(sid, active, theme) {
     runStarted,
     draft,
     vault: A,
-    history: H,
   };
 }
 function writeOneShotResult(term, T, W, V = true) {
@@ -1780,7 +1682,7 @@ function writeOneShotResult(term, T, W, V = true) {
 `,
     );
   term.write(`\r
-\x1B[2m${new Date().toLocaleTimeString()} 单条命令\x1B[0m \x1B[1m$ ${I(T)}\x1B[0m\r
+\x1B[2m${BusinessTime.format(Date.now(), { year: undefined, month: undefined, day: undefined, second: "2-digit" })} 单条命令\x1B[0m \x1B[1m$ ${I(T)}\x1B[0m\r
 `);
   if (W.stdout) {
     term.write(`${I(W.stdout)}\r\n`);

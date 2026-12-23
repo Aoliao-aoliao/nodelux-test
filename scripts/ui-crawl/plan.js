@@ -1,4 +1,4 @@
-// 列出 ui-crawl 要开的任务：环境变量 MODES（空格分开）、ONLY（只跑某一页）
+// 列出 ui-crawl 要开的任务：环境变量 MODES（空格分开）、ONLY（只跑某一页；几页放一个任务里用逗号，分成几个任务用空格）
 const M = (process.env.MODES || '').split(/\s+/).filter(Boolean), O = process.env.ONLY;
 const ADMIN = [
   "/admin/dashboard,/admin/autodiscovery",
@@ -26,10 +26,12 @@ const ADMIN = [
 ];
 const FRONT = ["/", "/stats/@sid/", "/network-quality,/service-status", "/service-status/services/@svc,/theme/orbit,/login"];
 const out = [], add = (mode, pages, view = '', as = '') => pages.forEach((x) => out.push({ mode, pages: x, view, as }));
-const admin = O ? (O.startsWith('/admin') ? [O] : []) : ADMIN, front = O ? (O.startsWith('/admin') ? [] : [O]) : FRONT;
+const some = (O || '').split(/\s+/).filter(Boolean), isAdmin = (x) => x.startsWith('/admin'), admin = O ? some.filter(isAdmin) : ADMIN, front = O ? some.filter((x) => !isAdmin(x)) : FRONT;
 for (const m of ['click', 'save', 'danger']) if (M.includes(m)) add(m, admin);
 if (M.includes('mobile')) add('click', admin, 'mobile');
 if (M.includes('front')) for (const v of ['', 'mobile']) { add('click', front, v, 'guest'); add('click', front.filter((x) => O || !x.includes('/login')).concat(O ? [] : ['/service-status/services/@svc,/theme/orbit']), v, 'admin'); }
 if (M.includes('data')) out.push({ mode: 'data', pages: '前台数字', view: '', as: '' });
 if (M.includes('func')) for (const v of ['', 'mobile']) out.push({ mode: 'func', pages: '前台功能', view: v, as: '' });
+// fix：fix/ 目录里每个文件一组，各用一个新面板；ONLY 填文件名的开头只跑那几组
+if (M.includes('fix')) for (const f of require('fs').readdirSync(__dirname + '/fix').filter((x) => x.endsWith('.js') && x !== 'lib.js').sort()) if (!O || f.startsWith(O)) out.push({ mode: 'fix', pages: f.slice(0, -3), view: '', as: '' });
 console.log(JSON.stringify(out));

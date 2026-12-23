@@ -142,10 +142,6 @@ func ResetAdmin(st *store.Store) error {
 
 // ---------- 会话 ----------
 
-type viewer struct {
-	session *store.Session
-}
-
 func (s *Server) currentSession(r *http.Request) *store.Session {
 	sess, _ := s.session(r)
 	return sess
@@ -205,6 +201,7 @@ const (
 	twoFAKey  = "2fa:all"
 	fwdMax    = 100 // 来源地址由转发头给出的密码登录：全站合计，见 spoofable
 	fwdKey    = "fwd:all"
+	passFwd   = "passfwd:all" // 站点口令同样，见 spoofable
 	limitSpan = 10 * time.Minute
 )
 
@@ -696,7 +693,7 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		legacyFail(w, 200, "WEAK_PASSWORD", "新密码至少 8 位")
 		return
 	}
-	key := "reauth:" + clientIP(r)
+	key := s.identityKey(r)
 	if !s.loginLimit.take(key, loginMax) {
 		legacyFail(w, 429, "TOO_MANY_ATTEMPTS", "尝试次数过多，请 10 分钟后再试")
 		return
@@ -755,8 +752,6 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{"status": 1, "code": 1, "success": true, "message": msg, "data": map[string]any{"changed": true}})
 }
-
-var errNoAuth = errors.New("unauthorized")
 
 // checkTOTP 校验动态码（允许前后 30 秒误差），同一时间片的码只能用一次。
 func (s *Server) checkTOTP(a *AdminAuth, code string) bool {

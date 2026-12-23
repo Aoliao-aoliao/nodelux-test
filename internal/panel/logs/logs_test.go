@@ -38,6 +38,10 @@ func names(s *Store) map[string]bool {
 
 // 归档后的文件（包括旧版本手动归档留下的）看得到、清得掉；重启后能查到前几天的记录。
 func TestArchives(t *testing.T) {
+	// 服务器设成别的时区，归档的日期也按北京时间
+	local := time.Local
+	time.Local = time.FixedZone("UTC-12", -12*3600)
+	t.Cleanup(func() { time.Local = local })
 	dir, now := t.TempDir(), time.Now()
 	write(t, dir, "system-2026-01-01.log", now.Add(-48*time.Hour), "前天的")
 	write(t, dir, "system-2026-01-02-150405.log", now.Add(-24*time.Hour), "昨天的")
@@ -57,7 +61,7 @@ func TestArchives(t *testing.T) {
 	if !s.Rotate("system.log") {
 		t.Fatal("归档失败")
 	}
-	n := now.Format("2006-01-02")
+	n := now.UTC().Add(8 * time.Hour).Format("2006-01-02")
 	if active, has := names(s)["system-"+n+".log"]; !has || active {
 		t.Errorf("归档后的文件应该在列表里：%v", names(s))
 	}

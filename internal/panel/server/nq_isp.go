@@ -96,8 +96,7 @@ type ispEff struct {
 }
 
 // effectiveISP 节点三网各自用哪些目标。
-func (s *Server) effectiveISP(sid string) map[string]ispEff {
-	cfg := s.ispConfig()
+func (s *Server) effectiveISP(cfg *ispCfg, sid string) map[string]ispEff {
 	node := cfg.Nodes[sid]
 	out := map[string]ispEff{}
 	for _, c := range ispCodes {
@@ -157,8 +156,7 @@ func (s *Server) namesOf(ids []string) []string {
 	return out
 }
 
-func (s *Server) nodeISPJSON(sid, name string) map[string]any {
-	cfg := s.ispConfig()
+func (s *Server) nodeISPJSON(cfg *ispCfg, sid, name string) map[string]any {
 	n := cfg.Nodes[sid]
 	ov := cleanISP(n.Overrides)
 	ro := map[string]any{"telecom": nil, "unicom": nil, "mobile": nil}
@@ -177,10 +175,10 @@ func (s *Server) nodeISPJSON(sid, name string) map[string]any {
 			hasRo = true
 		}
 	}
-	eff := s.effectiveISP(sid)
+	eff := s.effectiveISP(cfg, sid)
 	effJ, re := map[string]any{}, map[string]any{}
 	for _, c := range ispCodes {
-		re[c] = s.ispRoute(&cfg, sid, c)
+		re[c] = s.ispRoute(cfg, sid, c)
 	}
 	for _, c := range ispCodes {
 		e := eff[c]
@@ -190,9 +188,13 @@ func (s *Server) nodeISPJSON(sid, name string) map[string]any {
 	for _, c := range ispCodes {
 		gn[c] = s.namesOf(cfg.Global[c])
 	}
+	avail := slices.DeleteFunc(s.ispTargetList(), func(m map[string]any) bool { // 这台没在测的，选了也不会有数字
+		t := s.nq.Target(fmtStr(m["id"]))
+		return t == nil || !s.nq.Applies(t, sid)
+	})
 	return map[string]any{"sid": sid, "name": name, "hasOverride": hasOv, "hasRouteOverride": hasRo, "overrides": ov,
 		"routeOverrides": ro, "routeEffective": re, "routePolicy": cfg.RoutePolicy, "routePresets": routePresets,
-		"global": cfg.Global, "globalNames": gn, "effective": effJ, "availableTargets": s.ispTargetList()}
+		"global": cfg.Global, "globalNames": gn, "effective": effJ, "availableTargets": avail}
 }
 
 func (s *Server) apiISPDisplay(w http.ResponseWriter, r *http.Request) {
@@ -200,7 +202,7 @@ func (s *Server) apiISPDisplay(w http.ResponseWriter, r *http.Request) {
 	nodes := []map[string]any{}
 	overridden, routeOv, fallback := 0, 0, 0
 	for _, n := range s.nqNodes(true) {
-		j := s.nodeISPJSON(n.SID, n.Name)
+		j := s.nodeISPJSON(&cfg, n.SID, n.Name)
 		if j["hasOverride"] == true {
 			overridden++
 		}
@@ -208,10 +210,8 @@ func (s *Server) apiISPDisplay(w http.ResponseWriter, r *http.Request) {
 			routeOv++
 		}
 		isFallback := false
-		for _, c := range ispCodes {
-			if s.effectiveISP(n.SID)[c].source == "fallback" {
-				isFallback = true
-			}
+		for _, e := range s.effectiveISP(&cfg, n.SID) {
+			isFallback = isFallback || e.source == "fallback"
 		}
 		if isFallback {
 			fallback++

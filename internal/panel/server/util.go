@@ -10,6 +10,8 @@ import (
 	"net/netip"
 	"strings"
 	"time"
+
+	"nodelux/internal/panel/store"
 )
 
 // 演示站统一返回格式：成功 {success:true,data}；失败 {success:false,message,errorCode,timestamp}。
@@ -29,14 +31,49 @@ func okMsg(w http.ResponseWriter, msg string, data any) {
 	writeJSON(w, 200, map[string]any{"success": true, "message": msg, "data": data})
 }
 
-func fail(w http.ResponseWriter, status int, code, msg string) {
-	if status == 500 {
-		msg = saveText(msg)
+// explain 「保存失败」这类提示：是因为硬盘满了、变成只读的，把原因补上。
+func explain(status int, msg string) string {
+	if status == http.StatusInternalServerError {
+		if why := store.WriteProblem(); why != "" && !strings.Contains(msg, why) {
+			return msg + "：" + why
+		}
 	}
+	return msg
+}
+
+// saveText 给不走 fail 的回复用：没存进去时把原因补上。写文件失败的把 err 传进来：
+// 写一个大文件空间不够，不等于数据库也存不进去，所以只说这一次，不记到 WriteProblem 里（那边会发通知）。
+func saveText(msg string, errs ...error) string {
+	for _, err := range errs {
+		if why := store.WhyNot(err); why != "" && !strings.Contains(msg, why) {
+			return msg + "：" + why
+		}
+	}
+	return explain(http.StatusInternalServerError, msg)
+}
+
+// whyText 出错的原因：硬盘的问题说清楚，别的照原样。
+func whyText(err error) string {
+	if why := store.WhyNot(err); why != "" {
+		return why
+	}
+	return err.Error()
+}
+
+func fail(w http.ResponseWriter, status int, code, msg string) {
 	writeJSON(w, status, map[string]any{
-		"success": false, "message": msg, "errorCode": code,
+		"success": false, "message": explain(status, msg), "errorCode": code,
 		"timestamp": time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
 	})
+}
+
+// uploadFail 上传的文件没收下来。大文件会先写到临时目录，硬盘满了时不能说成文件太大。
+func uploadFail(w http.ResponseWriter, err error, code, msg string) {
+	if why := store.WhyNot(err); why != "" {
+		fail(w, 500, "SAVE_FAILED", "上传失败："+why)
+		return
+	}
+	fail(w, 400, code, msg)
 }
 
 // saveFailed 没写进数据库就告诉页面，返回 true。硬盘满了、正在切换数据库时读得出来、写不进去，不能照样说「已删除」「已撤销」。
@@ -53,9 +90,7 @@ func legacyOK(w http.ResponseWriter, data any) {
 }
 
 func legacyFail(w http.ResponseWriter, status int, code, msg string) {
-	if status == 500 {
-		msg = saveText(msg)
-	}
+	msg = explain(status, msg)
 	// data 也放一份文字：旧版登录页直接显示 data
 	writeJSON(w, status, map[string]any{"status": 0, "code": 0, "success": false, "errorCode": code, "message": msg, "data": msg})
 }

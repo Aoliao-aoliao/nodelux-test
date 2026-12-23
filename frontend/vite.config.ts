@@ -3,12 +3,12 @@ import react from '@vitejs/plugin-react'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 
-// first-paint.js / admin-first-paint.js 放在 public 里原样输出（要同步执行），地址后面加内容指纹，改了内容浏览器才会重新拿
+// browser-check.js / first-paint.js / admin-first-paint.js 放在 public 里原样输出（要同步执行），地址后面加内容指纹，改了内容浏览器才会重新拿
 function firstPaintVersion(): Plugin {
   return {
     name: 'first-paint-version',
     transformIndexHtml(html) {
-      for (const f of ['first-paint.js', 'admin-first-paint.js']) {
+      for (const f of ['browser-check.js', 'first-paint.js', 'admin-first-paint.js']) {
         const v = createHash('md5').update(readFileSync('public/' + f)).digest('hex').slice(0, 8)
         html = html.replace(`/_nlx/next/${f}"`, `/_nlx/next/${f}?v=${v}"`)
       }

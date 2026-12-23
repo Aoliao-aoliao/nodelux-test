@@ -14,7 +14,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"html"
 	"io"
 	"io/fs"
 	"net/http"
@@ -105,22 +104,6 @@ func (s *Server) loginCaptcha() map[string]any {
 	}
 	return map[string]any{"enabled": true, "provider": "cap", "endpoint": "/api/captcha/cap/",
 		"scriptSrc": "/vendor/cap/cap.min.js", "wasmUrl": "/vendor/cap/cap_wasm_bg.wasm", "pakoUrl": "/vendor/cap/pako_inflate.min.js"}
-}
-
-// captchaHTML 经典登录页里的验证组件（login.js 读 window.__CAPTCHA_* 取凭证）
-func (s *Server) captchaHTML() string {
-	c := s.captchaConf()
-	if !c.Enabled {
-		return ""
-	}
-	if c.Provider == "turnstile" {
-		return `<div class="cf-turnstile flex justify-center" data-sitekey="` + html.EscapeString(c.SiteKey) + `" data-response-field-name="cf-turnstile-response"></div>
-<script>window.__CAPTCHA_ENABLED=true;window.__CAPTCHA_PROVIDER="turnstile";window.__CAPTCHA_TOKEN_FIELD="cf-turnstile-response";</script>
-<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>`
-	}
-	return `<div class="flex justify-center"><cap-widget data-cap-api-endpoint="/api/captcha/cap/" data-cap-hidden-field-name="cap-token"><input type="hidden" name="cap-token"></cap-widget></div>
-<script>window.__CAPTCHA_ENABLED=true;window.__CAPTCHA_PROVIDER="cap";window.__CAPTCHA_TOKEN_FIELD="cap-token";window.CAP_CUSTOM_WASM_URL="/vendor/cap/cap_wasm_bg.wasm";window.CAP_PAKO_URL="/vendor/cap/pako_inflate.min.js";</script>
-<script type="module" src="/vendor/cap/cap.min.js"></script>`
 }
 
 // ---------- Cap ----------

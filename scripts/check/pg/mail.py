@@ -160,4 +160,26 @@ for l in p.errors()[:5]:
     note("面板报错：", l)
 check("面板没有崩溃", not [l for l in p.errors() if "panic" in l])
 p.stop()
+
+print("== 6 面板装在 Docker 里，邮件服务器就装在这台服务器上", flush=True)
+
+
+class DP(Panel):
+    def code(s):
+        m = re.search(r"[A-Z0-9]{4}-[A-Z0-9]{4}", sh("docker exec nxm /panel login --data /data")); return m.group(0) if m else ""
+
+    def tail(s, k=800):
+        return sh("docker logs --tail 30 nxm")[-k:]
+
+
+sh("systemctl start docker; docker rm -f nxm; docker network create nxmnet", 60)
+sh("docker run -d --name nxm --network nxmnet -p 127.0.0.1:18602:8080 -v /opt/nodelux/nodelux-panel:/panel:ro debian:12-slim /panel serve --listen :8080 --data /data", 200)
+p = DP(18602, W + "/dk"); check("容器里的面板启动、登录", p.healthy(60) and p.first(), p.tail())
+GW = "172.17.0.1"; note("Docker 里看到的这台服务器：", sh("ip -4 -o addr show docker0")[:80], "｜容器地址：", sh("docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' nxm"))
+refused("容器里填 127.0.0.1", "拒绝", host="127.0.0.1", **FREE)
+sent(f"容器里填 {GW}、收件人在这台服务器上", host=GW, **FREE); sent(f"容器里填内网地址 {LAN}", host=LAN, **FREE)
+refused("Postfix 默认不给容器转发到外面", "服务器拒绝", host=GW, default_to=["old@legacy.test"], **FREE)
+note(sh('postconf -e "mynetworks = 127.0.0.0/8 [::1]/128 172.16.0.0/12"; postfix reload; sleep 2; rm -f /tmp/sink/m.*'))
+r, t = test(); check("mynetworks 加上容器网段后能发到外面", r.get("success") is True and wait(lambda: glob.glob("/tmp/sink/m.*"), 20, 1), (r, sh("tail -5 /var/log/postfix-test.log")))
+sh("docker rm -f nxm; docker network rm nxmnet")
 done()

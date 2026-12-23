@@ -17,8 +17,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"sort"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -435,9 +433,6 @@ func safeDetails(raw json.RawMessage) any {
 	}
 	return d
 }
-
-var knownIcons = map[string]bool{"extension": true, "world-www": true, "bell": true, "clock": true, "database": true, "report": true, "key": true,
-	"unlock-status": true, "network": true, "server": true, "chart": true, "shield": true, "cloud": true, "calendar": true, "code": true, "settings": true}
 
 func gnIcon(s string) string {
 	if s == "" {
@@ -1085,23 +1080,6 @@ func (s *Server) runPluginTool(ctx context.Context, t plugToolRef, args map[stri
 	return v, nil
 }
 
-// pluginToolDefs 给 AI 的函数清单
-func (s *Server) pluginToolDefs() []map[string]any {
-	var out []map[string]any
-	for _, t := range s.pluginTools() {
-		desc := t.tool.Description
-		if t.tool.Category == "write" {
-			desc += "（写入操作：会请管理员确认后执行"
-			if t.tool.DryRun {
-				desc += "；可先传 dryRun:true 预览"
-			}
-			desc += "）"
-		}
-		out = append(out, map[string]any{"type": "function", "function": map[string]any{"name": t.tool.Name, "description": cutUTF8(desc, 1000), "parameters": t.schema()}})
-	}
-	return out
-}
-
 // mcpGroup 工具归哪个 MCP 权限：读→「查看数据」，写→「账单、插件与个性化」
 func (t plugToolRef) mcpGroup() string {
 	if t.tool.Category == "write" {
@@ -1129,19 +1107,6 @@ func (s *Server) mcpPluginTools(groups map[string]bool) []any {
 	return out
 }
 
-// pluginPreviewText 写工具确认卡里显示的预览
-func pluginPreviewText(v any) string {
-	if m, ok := v.(map[string]any); ok {
-		for _, k := range []string{"preview", "summary", "message"} {
-			if s, okS := m[k].(string); okS && strings.TrimSpace(s) != "" {
-				return s
-			}
-		}
-	}
-	b, _ := json.MarshalIndent(v, "", "  ")
-	return cutUTF8(string(b), 4000)
-}
-
 // ---------- 路由 ----------
 
 func (s *Server) pluginExtRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)) {
@@ -1165,7 +1130,7 @@ func (s *Server) pluginExtRoutes(m *http.ServeMux, a func(string, http.HandlerFu
 			writeJSON(w, 400, map[string]any{"success": false, "errorCode": we.Code, "message": we.Message})
 			return
 		}
-		fail(w, 500, "INTERNAL", def+"："+err.Error())
+		fail(w, 500, "INTERNAL", def+"："+whyText(err))
 	}
 	builtin := func(id string) map[string]any {
 		for _, x := range builtinPlugins {
@@ -1490,7 +1455,7 @@ func (s *Server) pluginExtRoutes(m *http.ServeMux, a func(string, http.HandlerFu
 		if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
 			r.Body = http.MaxBytesReader(w, r.Body, pkgMaxZip+1<<20)
 			if e := r.ParseMultipartForm(8 << 20); e != nil {
-				fail(w, 400, "BAD_REQUEST", "上传失败或超过 50 MiB")
+				uploadFail(w, e, "BAD_REQUEST", "上传失败或超过 50 MiB")
 				return
 			}
 			f, _, e := r.FormFile("package")
@@ -1583,18 +1548,6 @@ func (s *Server) pluginPageData(rest string) any {
 	}
 	return data
 }
-
-// sortedKeys 小工具
-func sortedKeys(m map[string]any) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
-}
-
-var _ = strconv.Itoa
 
 // mcpPluginCall MCP 调插件工具：没有对应权限的一律拦下，只预览（dryRun）也不行
 func (s *Server) mcpPluginCall(ctx context.Context, mc *mcpCaller, t plugToolRef, a map[string]any) (any, error) {

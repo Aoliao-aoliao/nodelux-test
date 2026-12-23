@@ -24,7 +24,6 @@ var (
 	tgPollMu      sync.Mutex
 	tgPollRunning bool
 	tgPollOffset  int64
-	tgPollClient  = &http.Client{Timeout: 40 * time.Second}
 )
 
 type tgMsgRef struct {
@@ -81,7 +80,7 @@ func (s *Server) sendLoginTelegram(p *pending2FA, code string) bool {
 		ua = "未知"
 	}
 	text := "🔐 " + site + " 后台登录确认\n\n" +
-		"IP：" + ip + "\n浏览器：" + cutUTF8(ua, 90) + "\n时间：" + time.Now().In(cst).Format("2006-01-02 15:04:05") + "\n\n" +
+		"IP：" + ip + "\n浏览器：" + cutUTF8(ua, 90) + "\n时间：" + time.Now().In(cst).Format("2006-01-02 15:04:05") + "（北京时间）\n\n" +
 		"是你本人在登录吗？点「是我」直接登录，或在登录页输入验证码：" + code + "（5 分钟内有效）。\n" +
 		"不是你本人请点「不是我」，并尽快修改后台密码。"
 	refs, _ := s.tgAsk(c, text, nonce)
@@ -290,26 +289,6 @@ func (s *Server) tgHandleCallback(c tgConfig, cb *tgCallback) {
 		result = "⌛ 已过期或已处理"
 	}
 	edit(result)
-}
-
-// tgConfirmHTML 经典登录页：需要两步验证且开了 Telegram 时，等待 Telegram 里的「是我」并自动进入后台
-func (s *Server) tgConfirmHTML() string {
-	a, err := s.adminAuth()
-	if err != nil || a == nil || !a.TGEnabled {
-		return ""
-	}
-	return `<script>document.addEventListener("DOMContentLoaded",function(){var o=window.postjson;if(typeof o!=="function")return;
-var t=null,tok="",rem=false;function say(m,k){if(typeof notice==="function")notice(m,k)}
-function stop(){if(t){clearInterval(t);t=null}}
-function poll(){o("/verify-2fa/status",{tempToken:tok,rememberDevice:rem}).then(function(r){var d=(r&&r.data)||{};
- if(r&&r.status&&d.accessToken){stop();say("已在 Telegram 确认，正在进入后台","success");
-  var q=new URLSearchParams(location.search).get("redirect")||"";location.href=(/^\/(?![\/\\])[^\x00-\x1f]*$/.test(q))?q:"/admin/dashboard"}
- else if(d.state==="denied"||d.state==="expired"){stop();say(d.state==="denied"?"已在 Telegram 中拒绝本次登录":"登录确认已过期，请重新登录","error")}
-}).catch(function(){})}
-window.postjson=async function(u,b){var r=await o.apply(this,arguments);try{
- if(u==="/login"&&r&&r.status&&r.data&&r.data.requireTwoFactor&&r.data.tempToken&&(r.data.methods||[]).indexOf("telegram")>=0){stop();tok=r.data.tempToken;rem=!!(b&&b.rememberDevice);t=setInterval(poll,2000)}
- if(u==="/verify-2fa"&&r&&r.status)stop()}catch(e){}return r};
-var cb=document.getElementById("cancelTwoFactor");if(cb)cb.addEventListener("click",stop)});</script>`
 }
 
 // verify2FAStatus 登录页轮询：Telegram 里点了「是我」就完成登录

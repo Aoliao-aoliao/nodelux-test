@@ -451,7 +451,7 @@ function computeNodes(t) {
     const y = !!m;
     const k = c && billingSummary?.available === true && billingSummary?.supported !== false;
     const M = c ? k && Number.isFinite(price) && price >= 0 : Number.isFinite(price) && price > 0;
-    const offline = isOffline(o);
+    const offline = o?.online === false || isOffline(o);
     const expireTime = toPositiveSec(o?.expire_time);
     const S = toPositiveSec(m?.startTime);
     let U = null;

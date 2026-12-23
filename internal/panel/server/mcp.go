@@ -71,7 +71,7 @@ type mcpToken struct {
 	CreatedAt  int64           `json:"createdAt"`
 	LastUsedAt int64           `json:"lastUsedAt"`
 	LastIP     string          `json:"lastIp"`
-	ToolGroups map[string]bool `json:"toolGroups,omitempty"` // 自定义权限；没有 = 用默认
+	ToolGroups map[string]bool `json:"toolGroups"` // 自定义权限；null = 用默认，空的 {} 是一项都不给，所以不能省略
 }
 
 func (t mcpToken) idleExpiresAt(days int) int64 {

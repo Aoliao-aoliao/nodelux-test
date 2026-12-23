@@ -221,7 +221,7 @@ func RunIperf(ctx context.Context, p IperfParams) (map[string]any, error) {
 	for _, x := range j.Intervals {
 		stats = append(stats, map[string]any{"interval": iv(x.Sum.Start, x.Sum.End), "bitrate": mbps(x.Sum.BitsPerSecond), "transfer": x.Sum.Bytes})
 	}
-	total := map[string]any{}
+	var total map[string]any
 	if p.Protocol == "udp" {
 		s := j.End.Sum
 		bps, bytes := j.End.SumReceived.BitsPerSecond, j.End.SumReceived.Bytes // 新版 iperf3 会给出接收端实际收到的

@@ -372,7 +372,10 @@
       }
       v !== 1 && (l["--glass-brightness"] = String(v));
     }
-    let K = e.customCss && t.customCssOff !== !0 ? e.customCss : null;
+    let K =
+      e.customCss && !e.customCssOff && t.customCssOff !== !0
+        ? e.customCss
+        : null;
     return {
       mode: o,
       dark: s,

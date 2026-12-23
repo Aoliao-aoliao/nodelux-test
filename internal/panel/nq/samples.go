@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"nodelux/internal/panel/store"
 	"nodelux/internal/protocol"
 )
 
@@ -47,6 +48,18 @@ func (e *Engine) LatestFor(tid string) map[string]*Latest {
 		out[k] = &c
 	}
 	return out
+}
+
+// LatestOf 一台节点对一个目标的最近结果，没有就是 nil。
+func (e *Engine) LatestOf(tid, sid string) *Latest {
+	e.latMu.RLock()
+	defer e.latMu.RUnlock()
+	l := e.latest[tid][sid]
+	if l == nil {
+		return nil
+	}
+	c := *l
+	return &c
 }
 
 // mergeMinute 探测间隔不到一分钟时，同一分钟的几轮合在一起，不能后一轮盖掉前一轮（会漏掉丢包）。
@@ -139,7 +152,7 @@ func (e *Engine) Ingest(sid string, rep protocol.ProbeReport, oldNoV6 bool) {
 	}()
 	for _, r := range rep.Results {
 		t := e.Target(r.ID)
-		if t == nil {
+		if t == nil || !e.Applies(t, sid) { // 没让这台测的不收：HTTP 监控的可用率是几台合在一起算的，不能被别的节点改掉
 			continue
 		}
 		if why := notApplicable(t, r, oldNoV6); why != "" {
@@ -257,8 +270,6 @@ func KeepDays(g Gran) int {
 	}
 	return g.Keep
 }
-
-var cst = time.FixedZone("UTC+8", 8*3600)
 
 // bucketStart 桶起点；按天的桶以北京时间零点为界。
 func bucketStart(ts, b int64) int64 {
@@ -445,6 +456,16 @@ func (e *Engine) Rollup() {
 			}
 			wm = bucketStart(first.Int64, g.Bucket)
 		}
+		if wm > now { // 系统时间跳到过将来、又改回来了：不退回来的话，要等到那一天图表才会再更新
+			wm = bucketStart(now, g.Bucket)
+			if g.Bucket < 86400 { // 刚改回来的那一格多半已经过完了；按天的不能退，昨天的分钟数据可能不全
+				wm -= g.Bucket
+			}
+			if err := e.SetKV("wm."+g.Name, wm); err != nil {
+				continue
+			}
+			e.forgetHourly()
+		}
 		end := bucketStart(now-90, g.Bucket) // 留 90 秒给晚到的上报
 		if end <= wm {
 			continue
@@ -506,20 +527,29 @@ func ptr(p *float64) any {
 	return *p
 }
 
-// Cleanup 按保留天数删除旧数据。
+// Cleanup 按保留天数删除旧数据。数据多时要几分钟，不能占着每分钟的汇总。
 func (e *Engine) Cleanup() {
+	e.purging.Lock()
+	defer e.purging.Unlock()
 	now := time.Now().Unix()
 	for _, g := range []Gran{GranM, Gran5m, GranH, GranD} {
-		_, _ = e.db.Exec(`DELETE FROM `+g.Table+` WHERE ts < ?`, now-int64(KeepDays(g))*86400)
+		if _, err := store.Prune(e.db, g.Table, "ts", now-int64(KeepDays(g))*86400); err != nil {
+			e.log.Warn("nq cleanup", "err", err)
+		}
 	}
-	_, _ = e.db.Exec(`DELETE FROM nq_http WHERE ts < ?`, now-91*86400)
+	if _, err := store.Prune(e.db, "nq_http", "ts", now-91*86400); err != nil {
+		e.log.Warn("nq cleanup", "err", err)
+	}
 }
 
 // Run 后台：每分钟汇总，每 6 小时清理。
 func (e *Engine) Run(stop <-chan struct{}) {
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
-	e.Cleanup()
+	go func() {
+		e.purge()
+		e.Cleanup()
+	}()
 	last := time.Now()
 	for {
 		select {
@@ -528,7 +558,7 @@ func (e *Engine) Run(stop <-chan struct{}) {
 		case <-t.C:
 			e.Rollup()
 			if time.Since(last) > 6*time.Hour {
-				e.Cleanup()
+				go e.Cleanup()
 				last = time.Now()
 			}
 		}

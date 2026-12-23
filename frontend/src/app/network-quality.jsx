@@ -1,4 +1,5 @@
 import { classifyLatency, normalizeMeasurement } from "./node-view";
+import { BusinessTime } from "./business-time";
 import "./network-target-isp";
 import "./format";
 const QUALITY_LABELS = {
@@ -9,8 +10,8 @@ const QUALITY_LABELS = {
 };
 export { QUALITY_LABELS };
 const pad2 = (t) => String(t).padStart(2, "0");
-const dayLabel = (t) => `${t.getMonth() + 1}月${t.getDate()}日`;
-const clockLabel = (t) => `${pad2(t.getHours())}:${pad2(t.getMinutes())}`;
+const dayLabel = (t) => `${t.month0 + 1}月${t.day}日`;
+const clockLabel = (t) => `${pad2(t.hour)}:${pad2(t.minute)}`;
 function hourIndexAt(t, a, e = 24) {
   if (t.width <= 0) {
     return 0;
@@ -19,12 +20,9 @@ function hourIndexAt(t, a, e = 24) {
 }
 export { hourIndexAt };
 function rangeLabel(t, a) {
-  const e = new Date(t * 1000);
-  const n = new Date(a * 1000);
-  const o =
-    e.getFullYear() === n.getFullYear() &&
-    e.getMonth() === n.getMonth() &&
-    e.getDate() === n.getDate();
+  const e = BusinessTime.parts(t * 1000);
+  const n = BusinessTime.parts(a * 1000);
+  const o = BusinessTime.dateKey(t * 1000) === BusinessTime.dateKey(a * 1000);
   return `${dayLabel(e)} ${clockLabel(e)}–${o ? clockLabel(n) : `${dayLabel(n)} ${clockLabel(n)}`}`;
 }
 function hourTooltip(t, a, e, n) {

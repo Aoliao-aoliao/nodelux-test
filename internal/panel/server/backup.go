@@ -96,6 +96,14 @@ func gzipFile(src, dst string) error {
 	return os.Rename(tmp, dst)
 }
 
+// roomErr 备份、压缩数据库都要先写一份完整的副本：空间不够时说清楚要空出多少。
+func (s *Server) roomErr(err error) error {
+	if store.DiskFull(err) {
+		return fmt.Errorf("硬盘剩余空间不够，要先写一份完整的副本，请至少空出 %s", mb(s.dbBytes()))
+	}
+	return err
+}
+
 func stamp(t time.Time) string { return t.In(cst).Format("20060102-150405") }
 
 // ---------- 备份任务 ----------
@@ -129,7 +137,7 @@ func (s *Server) createBackup(syncWebDav, auto bool, j *backupJob) (name string,
 	bkRun.Lock()
 	defer bkRun.Unlock()
 	if err := os.MkdirAll(s.backupDir(), 0o700); err != nil {
-		return "", nil, err
+		return "", nil, s.roomErr(err)
 	}
 	pre := "nodelux-"
 	if auto {
@@ -145,13 +153,13 @@ func (s *Server) createBackup(syncWebDav, auto bool, j *backupJob) (name string,
 		setJob(j, func() { j.Progress, j.Message = 20, "正在生成快照" })
 	}
 	if err := s.snapshotDB(tmp); err != nil {
-		return "", nil, fmt.Errorf("生成快照失败：%w", err)
+		return "", nil, fmt.Errorf("生成快照失败：%w", s.roomErr(err))
 	}
 	if j != nil {
 		setJob(j, func() { j.Progress, j.Message = 60, "正在压缩" })
 	}
 	if err := gzipFile(tmp, filepath.Join(s.backupDir(), name)); err != nil {
-		return "", nil, fmt.Errorf("压缩失败：%w", err)
+		return "", nil, fmt.Errorf("压缩失败：%w", s.roomErr(err))
 	}
 	if syncWebDav {
 		if cfg := s.webdavCfg(); cfg.on() {
@@ -185,7 +193,7 @@ func (s *Server) startBackupJob(syncWebDav bool) *backupJob {
 		setJob(j, func() {
 			j.FinishedAt = time.Now().Unix()
 			if err != nil {
-				j.Status, j.Error, j.Message = "failed", saveText(store.NoteErr(err).Error()), "备份失败"
+				j.Status, j.Error, j.Message = "failed", err.Error(), "备份失败"
 				return
 			}
 			j.Status, j.Progress, j.Message = "completed", 100, "备份完成"
@@ -284,16 +292,16 @@ func (s *Server) pruneBackups(keep int, cleanDav, autoOnly bool) (deleted []stri
 // saveProtection 恢复前给当前库存一份保护副本，最多留 protectLimit 份。
 func (s *Server) saveProtection(kind string) (string, error) {
 	if err := os.MkdirAll(s.protectDir(), 0o700); err != nil {
-		return "", err
+		return "", s.roomErr(err)
 	}
 	name := "pre-" + kind + "-" + stamp(time.Now()) + ".db.gz"
 	tmp := filepath.Join(s.protectDir(), ".snap-"+randHex(6)+".db")
 	defer os.Remove(tmp)
 	if err := s.snapshotDB(tmp); err != nil {
-		return "", err
+		return "", s.roomErr(err)
 	}
 	if err := gzipFile(tmp, filepath.Join(s.protectDir(), name)); err != nil {
-		return "", err
+		return "", s.roomErr(err)
 	}
 	trimProtection(s.protectDir())
 	return name, nil
@@ -378,7 +386,6 @@ func davURL(cfg webdavConfig, parts ...string) string {
 	return u
 }
 
-// davDo 发一个请求；连不上或返回失败状态都算错误。
 // davError WebDAV 返回的错误状态。
 type davError struct {
 	code int
@@ -400,6 +407,7 @@ func davTimeout(size int64) time.Duration {
 	return 10*time.Minute + time.Duration(max(size, 0)>>17)*time.Second
 }
 
+// davDo 发一个请求；连不上或返回失败状态都算错误。
 func davDo(ctx context.Context, cfg webdavConfig, method, u string, body io.Reader, size int64) error {
 	req, err := http.NewRequestWithContext(ctx, method, u, body)
 	if err != nil {
@@ -618,7 +626,7 @@ func (s *Server) downloadCurrent(kind string) http.HandlerFunc {
 		tmp := filepath.Join(dir, ".dl-"+randHex(6)+".db")
 		defer os.Remove(tmp)
 		if err := s.snapshotDB(tmp); err != nil {
-			fail(w, 500, "BACKUP_FAILED", "生成快照失败："+err.Error())
+			fail(w, 500, "BACKUP_FAILED", "生成快照失败："+s.roomErr(err).Error())
 			return
 		}
 		name := "nodelux-" + stamp(time.Now())

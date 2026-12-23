@@ -116,7 +116,7 @@ func TestSQLUnlockAndNode(t *testing.T) {
 	if n := count(t, s, `SELECT count(*) FROM node_public_ip`); n != 0 {
 		t.Error("关掉公网地址后应删掉")
 	}
-	// SSH 认证跟着新地址走；远程操作记录跟着凭据删
+	// SSH 认证跟着新地址走
 	ex := func(q string, a ...any) {
 		t.Helper()
 		if _, err := s.store.DB.Exec(q, a...); err != nil {
@@ -129,11 +129,6 @@ func TestSQLUnlockAndNode(t *testing.T) {
 	s.retargetCred(v)
 	if n := count(t, s, `SELECT count(*) FROM ssh_credentials WHERE target LIKE '%192.0.2.7%'`); n != 1 {
 		t.Error("SSH 认证没有换到新地址")
-	}
-	ex(`INSERT INTO mcp_records(cred,at,tool,ok) VALUES('c1',1,'status',1),('c2',1,'status',1)`)
-	s.mcpDropRecords("c1")
-	if n := count(t, s, `SELECT count(*) FROM mcp_records`); n != 1 {
-		t.Errorf("只该删这个凭据的记录：%d", n)
 	}
 	// 接入消息：告警没发出去过，恢复时不发，但要把未恢复的记录删掉
 	ep := &inboundEP{ID: "e", Name: "推送", Kind: "webhook", Enabled: true}

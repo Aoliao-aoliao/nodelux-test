@@ -3,7 +3,7 @@
 重启、停掉几分钟、停着时面板重启、改密码、连接数占满、网络不通、空闲断开、表被锁、磁盘写满（lite 是 SQLite 的）、切换数据库到一半数据库没了；
 oldver 是已发布的旧版自己切换过数据库的，换成新版能不能照常启动。
 用法（root）：outage.py <PostgreSQL 版本> [只跑哪几节，逗号分开]"""
-import glob, json, os, re, signal, sqlite3, subprocess, sys, threading, time
+import glob, http.server, json, os, re, signal, sqlite3, subprocess, sys, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)) + "/lib")
 import pgdb, websocket
 from ws import Term
@@ -80,6 +80,26 @@ def logs(since):
 
 
 mark = lambda: os.path.getsize(p.log)
+HOOK = []  # 面板发出来的通知
+
+
+class Hook(http.server.BaseHTTPRequestHandler):
+    def do_POST(s):
+        HOOK.append(s.rfile.read(int(s.headers.get("Content-Length") or 0)).decode("utf-8", "replace")); s.send_response(200); s.end_headers()
+
+    def log_message(s, *a):
+        pass
+
+
+def hook(q):
+    """给面板接一个本机的 Webhook，收到的内容放进 HOOK。"""
+    HOOK.clear()
+    if not hook.srv:
+        hook.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 18599), Hook); threading.Thread(target=hook.srv.serve_forever, daemon=True).start()
+    return q.post("/api/admin/v1/notification/webhook/config", {"name": "本机", "enabled": True, "url": "http://127.0.0.1:18599/hook", "method": "POST", "headers": {}, "body_template": '{"t":"{{title}}","m":"{{message}}"}', "timeout": 5000})
+
+
+hook.srv = None
 tm = None  # 一直开着的网页终端
 
 if on("restart"):
@@ -219,20 +239,26 @@ if on("disk"):
     check("硬盘不够时切换失败，说明原因，继续用 SQLite", "失败" in str(st.get("message")) and (q.get("/admin/postgresql-status").get("data") or q.get("/admin/postgresql-status")).get("currentMode") == "sqlite", (st, q.tail(500))); check("硬盘不够时原因看得懂", "硬盘满" in str(st) and not LEAK.search(str(st)), st)
     r = q.post("/admin/merchants/add", {"name": "还能写", "admin_url": "", "aff_url": ""}); check("失败后还能正常保存", (r.get("data") or r).get("id"), r)
     c = sqlite3.connect(W + "/q/nodelux.db"); c.execute("DELETE FROM audit_logs WHERE event_type='x' AND id%200<>0"); c.commit(); c.close()
-    su("DROP DATABASE smalldb WITH (FORCE)", 5433) or note(su("DROP DATABASE smalldb", 5433)); note(su("CREATE DATABASE smalldb OWNER nlxtest", 5433))  # 腾出空间：没成功的那次写进去的还占着
-    if "online" not in sh(f"pg_lsclusters | grep small"):
-        note(sh(f"rm -f /mnt/pgsmall/zero; pg_ctlcluster {V} small start"))
+
+    def remake():
+        """腾出空间：没成功的那次写进去的还占着，删掉重建。写满后 PostgreSQL 可能正在崩溃恢复，等它好了再删。"""
+        if "online" not in sh("pg_lsclusters | grep small"):
+            sh(f"pg_ctlcluster {V} small start")
+        return "DROP DATABASE" in su("DROP DATABASE IF EXISTS smalldb", 5433) and "CREATE DATABASE" in su("CREATE DATABASE smalldb OWNER nlxtest", 5433)
+    check("（测试准备）删掉重建小硬盘上的库", wait(remake, 90, 3), sh(f"tail -5 /var/log/postgresql/postgresql-{V}-small.log"))
     r = q.post("/admin/database-switch", {"targetMode": "postgresql"}); note(json.dumps(r, ensure_ascii=False)[:200])
     ok = wait(lambda: (lambda x: (x.get("data") or x).get("currentMode"))(q.get("/admin/postgresql-status", timeout=3)) == "postgresql", 120, 1); check("腾出空间后能切过去", ok, (q.get("/admin/migration-progress"), q.tail(400)))
-    sh("dd if=/dev/zero of=/mnt/pgsmall/zero bs=1M; sync"); note(sh("df -h /mnt/pgsmall | tail -1"))
+    note("接上 Webhook：", json.dumps(hook(q), ensure_ascii=False)[:160]); sh("dd if=/dev/zero of=/mnt/pgsmall/zero bs=1M; sync"); note(sh("df -h /mnt/pgsmall | tail -1"))
     m = os.path.getsize(q.log); errs = []
+    save = lambda i: q.post("/admin/ssh_scripts/add", {"id": "", "name": "写满%d" % i, "category": "x", "tags": "", "content": os.urandom(20000).hex(), "variables": [], "examples": []}, timeout=20)
     for i in range(400):
-        r = q.post("/admin/ssh_scripts/add", {"id": "", "name": "写满%d" % i, "category": "x", "tags": "", "content": os.urandom(20000).hex(), "variables": [], "examples": []}, timeout=20)
+        r = save(i)
         if r.get("success") is not True:
             errs.append(json.dumps(r, ensure_ascii=False)[:200])
             if len(errs) > 5:
                 break
-    check("写满时保存直接说硬盘满了", errs and all("硬盘满了" in e for e in errs), errs[:3])
+    check("写满时保存直接说是 PostgreSQL 的硬盘满了", errs and all("PostgreSQL 所在的硬盘满了" in e for e in errs), errs[:3])
+    got = wait(lambda: save(1) and [x for x in HOOK if "存不进数据" in x], 150, 10); note("收到的通知：", (got or HOOK)[:2]); check("管理员收到通知，写明是 PostgreSQL 的硬盘", got and "PostgreSQL 所在的硬盘满了" in got[0], HOOK[:3])
     r = q.post("/login", {"originalPassword": PW}, headers={"Cookie": ""}); note("写满时登录返回：", json.dumps(r, ensure_ascii=False)[:300])
     note("写满时保存返回：", errs[:2]); note("数据库状态：", sh("pg_lsclusters | grep small"), sh(f"tail -4 /var/log/postgresql/postgresql-{V}-small.log"))
     c, t, h = q.raw("GET", "/api/admin/v1/servers/overview", timeout=30); note("写满时后台接口：", c, t[:100])
@@ -248,7 +274,7 @@ if on("disk"):
 if on("lite"):
     print("== 8b SQLite：面板所在的硬盘写满", flush=True)
     sh(f"umount {W}/lt; mkdir -p {W}/lt; fallocate -l 60M {W}/limg; mkfs.ext4 -q {W}/limg; mount -o loop {W}/limg {W}/lt")
-    q = Panel(18503, W + "/lt/d"); q.log = W + "/lt.log"; check("小硬盘上面板启动", q.start(loop=True) and q.first(), q.tail()); q.reauth(); sid = q.add("写满前的节点")
+    os.makedirs(W + "/lt/tmp"); q = Panel(18503, W + "/lt/d", env={"TMPDIR": W + "/lt/tmp"}); q.log = W + "/lt.log"; check("小硬盘上面板启动", q.start(loop=True) and q.first(), q.tail()); q.reauth(); sid = q.add("写满前的节点")
     sh(f"dd if=/dev/zero of={W}/lt/zero bs=64K; dd if=/dev/zero of={W}/lt/zero2 bs=1K; sync"); note(sh(f"df -h {W}/lt | tail -1")); errs = []
     for i in range(300):  # 日志文件（WAL）里可能还有几 MB 早就占好的空间，要写够
         r = q.post("/admin/ssh_scripts/add", {"id": "", "name": "写满%d" % i, "category": "x", "tags": "", "content": os.urandom(20000).hex(), "variables": [], "examples": []}, timeout=20)
@@ -256,13 +282,22 @@ if on("lite"):
             errs.append(json.dumps(r, ensure_ascii=False)[:200])
             if len(errs) > 4:
                 break
-    check("写满时保存直接说硬盘满了", errs and all("硬盘满了" in e for e in errs), errs[:3] or "一直能存进去"); note("保存返回：", errs[:1])
+    check("写满时保存直接说是面板的硬盘满了", errs and all("面板所在的硬盘满了" in e for e in errs), errs[:3] or "一直能存进去"); note("保存返回：", errs[:1])
+
+    def upload(name, size):
+        b = (f'--nlxb\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\nContent-Type: image/png\r\n\r\n').encode() + b"\x89PNG\r\n\x1a\n" + os.urandom(size) + b"\r\n--nlxb--\r\n"
+        c, t, h = q.raw("POST", "/api/admin/public-files/upload", raw=b, ctype="multipart/form-data; boundary=nlxb"); return c, t.decode("utf-8", "replace")
+    for name, size in (("small.png", 300000), ("big.png", 9 << 20)):  # 超过 8 MB 的会先写到临时目录
+        c, t = upload(name, size); check(f"写满时上传 {size >> 10} KB 的素材：说是硬盘满了", c == 500 and "面板所在的硬盘满了" in t, (c, t[:300]))
+    u = q.post("/admin/db/restore/upload/init", {"filename": "a.db.gz", "size": 300000}); c, t, h = q.raw("POST", f"/admin/db/restore/upload/chunk?uploadId={u.get('uploadId', '')}&index=0", raw=os.urandom(300000), ctype="application/octet-stream")
+    t = t.decode("utf-8", "replace"); check("写满时上传备份：说是硬盘满了", c == 500 and "面板所在的硬盘满了" in t, (c, t[:300], u))
     r = q.post("/admin/setting", {"site": {"name": "很长的站点名" * 5}}); note("保存站点名返回：", json.dumps(r, ensure_ascii=False)[:200])
     r = q.post("/login", {"originalPassword": PW}, headers={"Cookie": ""}); note("登录返回：", json.dumps(r, ensure_ascii=False)[:200])
     d, name = q.backup(); note("备份返回：", json.dumps(d, ensure_ascii=False)[:300]); check("写满时备份失败，说硬盘满了", not name and "硬盘" in json.dumps(d, ensure_ascii=False), d)
     c, t, h = q.raw("GET", "/api/admin/v1/servers/overview"); check("写满时已登录的还能看", c == 200 and sid.encode() in t, (c, t[:200]))
     sh(f"rm -f {W}/lt/zero {W}/lt/zero2"); time.sleep(4); q.token()
     r = q.post("/admin/merchants/add", {"name": "好了", "admin_url": "", "aff_url": ""}); check("腾出空间后能保存", (r.get("data") or r).get("id"), r)
+    c, t = upload("ok.png", 300000); check("腾出空间后能上传素材", c == 200, (c, t[:300]))
     d, name = q.backup(); check("腾出空间后能备份", name, d); q.stop(); sh(f"umount {W}/lt")
 
 if on("oldver"):

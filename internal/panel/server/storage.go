@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"nodelux/internal/panel/nq"
+	"nodelux/internal/panel/store"
 )
 
 // 数据保留策略、存储占用、清理/压缩任务。字段名和输出格式跟前端一致。
@@ -150,29 +152,44 @@ func fmtInt(n int64) string {
 	return b.String()
 }
 
-// runCleanup 按保留策略清理；dry 只统计。输出文字格式前端会解析。
+// runCleanup 按保留策略清理；dry 只统计。输出文字格式前端会解析。log 为 nil 是后台自动清理：不用数有多少行，直接删。
 func (s *Server) runCleanup(dry bool, log func(string)) (int64, error) {
 	now := time.Now()
 	var total int64
+	var ro *sql.DB
+	if log != nil {
+		db, done := s.readDB()
+		defer done()
+		ro = db
+	}
 	for _, c := range s.cleanRules() {
 		if c.Days <= 0 {
 			continue
 		}
-		var cand, all int64
-		if err := s.store.DB.QueryRow(`SELECT count(*) FROM `+c.Table+` WHERE `+c.Col+` < ?`, c.cut(now)).Scan(&cand); err != nil {
-			continue // 表不存在
-		}
-		_ = s.store.DB.QueryRow(`SELECT count(*) FROM ` + c.Table).Scan(&all)
-		log(fmt.Sprintf("📊 清理 %s (%s)\n  保留期限: %d 天\n  待删除记录: %s\n  表内记录: %s\n", c.Label, c.Key, c.Days, fmtInt(cand), fmtInt(all)))
-		if cand == 0 {
-			continue
-		}
-		total += cand
-		if !dry {
-			if _, err := s.store.DB.Exec(`DELETE FROM `+c.Table+` WHERE `+c.Col+` < ?`, c.cut(now)); err != nil {
-				return total, fmt.Errorf("清理 %s 失败：%w", c.Label, err)
+		if log != nil {
+			var cand, all int64
+			if err := ro.QueryRow(`SELECT count(*), COALESCE(SUM(CASE WHEN `+c.Col+` < ? THEN 1 ELSE 0 END),0) FROM `+c.Table, c.cut(now)).Scan(&all, &cand); err != nil {
+				continue // 表不存在
+			}
+			log(fmt.Sprintf("📊 清理 %s (%s)\n  保留期限: %d 天\n  待删除记录: %s\n  表内记录: %s\n", c.Label, c.Key, c.Days, fmtInt(cand), fmtInt(all)))
+			total += cand
+			if cand == 0 || dry {
+				continue
 			}
 		}
+		n, err := store.Prune(s.store.DB, c.Table, c.Col, c.cut(now))
+		if err != nil && log != nil {
+			return total, fmt.Errorf("清理 %s 失败：%w", c.Label, err)
+		}
+		if err != nil {
+			s.log.Warn("cleanup", "table", c.Table, "err", err)
+		}
+		if log == nil {
+			total += n
+		}
+	}
+	if log == nil {
+		return total, nil
 	}
 	if dry {
 		log(fmt.Sprintf("候选记录总数: %s\n", fmtInt(total)))
@@ -180,6 +197,20 @@ func (s *Server) runCleanup(dry bool, log func(string)) (int64, error) {
 		log(fmt.Sprintf("删除记录总数: %s\n", fmtInt(total)))
 	}
 	return total, nil
+}
+
+// readDB 只读、单独的一个连接：数全表的行数、算占用这类要翻整张表的查询用它，不占面板唯一的主连接。用完调 done。
+// PostgreSQL 直接用主连接。
+func (s *Server) readDB() (db *sql.DB, done func()) {
+	if s.store.IsPG() {
+		return s.store.DB, func() {}
+	}
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(s.store.Dir, "nodelux.db")+"?mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		return s.store.DB, func() {}
+	}
+	db.SetMaxOpenConns(1)
+	return db, func() { _ = db.Close() }
 }
 
 func (s *Server) dbBytes() int64 {
@@ -209,7 +240,7 @@ func (s *Server) vacuum(log func(string)) error {
 		}
 	} else {
 		if _, err := s.store.DB.Exec(`VACUUM`); err != nil {
-			return err
+			return s.roomErr(err)
 		}
 		_, _ = s.store.DB.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 	}
@@ -265,7 +296,7 @@ func (s *Server) startStorageJob(kind string, fn func(log func(string)) (map[str
 		stMu.Lock()
 		j.FinishedAt = time.Now().Unix()
 		if err != nil {
-			j.Status, j.ErrorOutput = "failed", err.Error()
+			j.Status, j.ErrorOutput = "failed", whyText(err)
 		} else {
 			j.Status = "completed"
 		}
@@ -318,19 +349,13 @@ func (s *Server) tableSizes(force bool) (map[string]int64, time.Time) {
 	if !force && tsCache != nil && time.Since(tsAt) < 10*time.Minute {
 		return tsCache, tsAt
 	}
-	var rows *sql.Rows
-	var err error
+	db, done := s.readDB()
+	defer done()
+	q := `SELECT m.tbl_name, SUM(d.pgsize) FROM dbstat d JOIN sqlite_master m ON m.name = d.name GROUP BY m.tbl_name`
 	if s.store.IsPG() {
-		rows, err = s.store.DB.Query(`SELECT relname, pg_total_relation_size(relid) FROM pg_catalog.pg_statio_user_tables`)
-	} else {
-		db, err2 := sql.Open("sqlite", "file:"+s.dbPath()+"?mode=ro&_pragma=busy_timeout(5000)")
-		if err2 != nil {
-			return nil, time.Time{}
-		}
-		defer db.Close()
-		db.SetMaxOpenConns(1)
-		rows, err = db.Query(`SELECT m.tbl_name, SUM(d.pgsize) FROM dbstat d JOIN sqlite_master m ON m.name = d.name GROUP BY m.tbl_name`)
+		q = `SELECT relname, pg_total_relation_size(relid) FROM pg_catalog.pg_statio_user_tables`
 	}
+	rows, err := db.Query(q)
 	if err != nil {
 		return nil, time.Time{}
 	}
@@ -458,7 +483,7 @@ func (s *Server) RunStorage(ctx context.Context) {
 			return
 		case <-t.C:
 			stRun.Lock()
-			_, _ = s.runCleanup(false, func(string) {})
+			_, _ = s.runCleanup(false, nil)
 			stRun.Unlock()
 			s.recordDBSize()
 			rsMu.Lock()
@@ -621,7 +646,7 @@ func (s *Server) storageRoutes(a func(string, http.HandlerFunc)) {
 		} {
 			res, err := s.store.DB.Exec(q.sql, q.arg)
 			if err != nil {
-				legacyFail(w, 500, "CLEANUP_FAILED", "清理失败："+err.Error())
+				legacyFail(w, 500, "CLEANUP_FAILED", "清理失败："+whyText(err))
 				return
 			}
 			c, _ := res.RowsAffected()

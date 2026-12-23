@@ -22,9 +22,8 @@ import (
 )
 
 var (
-	targetCatalog   = mustTemplate("target-catalog.json")
-	mtrPresets      = mustTemplate("mtr-presets.json")
-	streamingGroups = mustTemplate("streaming-groups.json")
+	targetCatalog = mustTemplate("target-catalog.json")
+	mtrPresets    = mustTemplate("mtr-presets.json")
 )
 
 func mustTemplate(name string) []byte {
@@ -41,7 +40,7 @@ func readBody(r *http.Request) ([]byte, error) {
 
 func (s *Server) nqPublicRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/network-quality/nodes-overview", s.cached(s.apiNQOverview))
-	m.HandleFunc("POST /api/monitor/batch-network-summary", s.apiBatchNetworkSummary)
+	m.HandleFunc("POST /api/monitor/batch-network-summary", s.cached(s.apiBatchNetworkSummary))
 	m.HandleFunc("GET /api/monitor/targets", s.apiMonitorTargets)
 	m.HandleFunc("GET /api/monitor/data", s.cached(s.apiMonitorData))
 	m.HandleFunc("GET /api/monitor/nodes", s.apiMonitorNodes)

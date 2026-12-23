@@ -56,6 +56,7 @@ type Server struct {
 	nqPers          json.RawMessage
 	persDefaultsRaw []byte
 	resp            respCache // 访客统计接口的短时缓存
+	boards          boardCache
 	wpMu            sync.Mutex
 	wpCache         map[string]*wpEntry
 	wpAllow         map[string]bool
@@ -405,6 +406,7 @@ func (s *Server) securityHeaders(h http.Handler) http.Handler {
 // requireAdmin 后台接口：要登录；写操作还要校验 CSRF。
 func (s *Server) requireAdmin(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store") // 管理员的数据（导出的文件也算）不让浏览器和 CDN 留一份；要缓存的接口自己再改
 		sess, err := s.session(r)
 		if err != nil {
 			fail(w, 503, "AUTH_UNAVAILABLE", dbDownText)

@@ -1514,7 +1514,9 @@ function computeTheme(input, prefs, n, origin) {
     }
   }
   const customCss =
-    input.customCss && prefs.customCssOff !== true ? input.customCss : null;
+    input.customCss && !input.customCssOff && prefs.customCssOff !== true
+      ? input.customCss
+      : null;
   return {
     mode: r_preference,
     dark,
@@ -2013,10 +2015,11 @@ class ThemeStore {
             enabled: t,
           },
         },
-        (n) => n,
-      ).then(() => {
-        applyCustomCss(this.input.customCss, t);
-      });
+        (n) => ({
+          ...n,
+          customCssOff: !t,
+        }),
+      );
     }
     this.setGuest("customCssOff", !t);
     return Promise.resolve();

@@ -60,12 +60,18 @@ type DBConfig struct {
 
 var confMu sync.Mutex
 
+// readDBConf 读配置文件的内容。有些 Windows 编辑器存的文件开头带一个看不见的标记（BOM），去掉再解析。
+func readDBConf(dir string) ([]byte, error) {
+	b, err := os.ReadFile(filepath.Join(dir, dbConfName))
+	return bytes.TrimPrefix(b, []byte("\xef\xbb\xbf")), err
+}
+
 // LoadDBConfig 读配置（没有文件就是默认 SQLite）。
 func LoadDBConfig(dir string) DBConfig {
 	confMu.Lock()
 	defer confMu.Unlock()
 	var c DBConfig
-	if b, err := os.ReadFile(filepath.Join(dir, dbConfName)); err == nil {
+	if b, err := readDBConf(dir); err == nil {
 		_ = json.Unmarshal(b, &c)
 	}
 	if c.Type != KindPG {
@@ -97,8 +103,7 @@ func checkDBConfig(dir string) error {
 			return nil
 		}
 	}
-	p := filepath.Join(dir, dbConfName)
-	b, err := os.ReadFile(p)
+	b, err := readDBConf(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -115,7 +120,7 @@ func checkDBConfig(dir string) error {
 		case errors.As(e, &se) && sqliteType.Match(b):
 			return nil // 本来就用 SQLite，照常启动
 		case errors.As(e, &se):
-			why = fmt.Sprintf("第 %d 行附近写得不对，常见的是少了英文双引号或逗号、最后一项后面多了逗号", 1+bytes.Count(b[:min(se.Offset, int64(len(b)))], []byte("\n")))
+			why = fmt.Sprintf("第 %d 行附近写得不对，常见的是少了双引号或逗号、写成了中文的引号或逗号、最后一项后面多了逗号", 1+bytes.Count(b[:min(se.Offset, int64(len(b)))], []byte("\n")))
 		case c.Type != "" && c.Type != KindSQLite && c.Type != KindPG:
 			why = fmt.Sprintf("type 写的是 %q，只能写 sqlite 或 postgresql", c.Type)
 		case c.Type == "" && c.PG.Host != "":
@@ -124,7 +129,7 @@ func checkDBConfig(dir string) error {
 			return nil // 个别项写法不规范（比如端口加了引号）的，和以前一样按默认值处理
 		}
 	}
-	where := p
+	where := filepath.Join(dir, dbConfName)
 	for _, f := range containerMarks {
 		if _, e := os.Stat(f); e == nil {
 			where = "安装目录下的 data/" + dbConfName + "（默认是 /opt/nodelux/data/" + dbConfName + "）"
@@ -326,6 +331,3 @@ func friendlyPGErr(err error) error {
 	}
 	return err
 }
-
-// FriendlyPGErr 给网页看的错误。
-func FriendlyPGErr(err error) error { return friendlyPGErr(err) }

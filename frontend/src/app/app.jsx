@@ -47,6 +47,7 @@ import {
 import { Icon } from "./Icon";
 import { broadcastLogout } from "./auth-sync";
 import { normalizeRange } from "./service-core";
+import { BusinessTime, zoneNote } from "./business-time";
 import "./traffic-libs";
 import {
   SkelIcon,
@@ -333,8 +334,12 @@ function VersionInfo({ version, admin }) {
 function SiteFooter() {
   const { site, viewer } = useBootstrap();
   const site_footer = site.footer;
+  const zone = zoneNote();
+  const zone_line = zone ? (
+    <div className="mt-2 text-center text-xs text-theme-secondary">{zone}</div>
+  ) : null;
   if (site_footer.showFooter === false) {
-    return null;
+    return zone_line && <footer className="ds-footer">{zone_line}</footer>;
   }
   const a = site_footer.customLinks.filter((o) => o.text && o.url);
   const r = !!site_footer.customText || a.length > 0;
@@ -414,6 +419,7 @@ function SiteFooter() {
             )}
           </div>
         </div>
+        {zone_line}
       </div>
     </footer>
   );
@@ -1603,7 +1609,13 @@ function fetchServiceDetail(e, n, s) {
     s,
   );
 }
+// 访客能不能打开节点详情（后台可以关掉「访客查看节点详情」）
+const nodeDetailOpen = (e) =>
+  !!e.viewer?.admin || e.stat?.guestDetailEnabled !== false;
 const ipInfoAllowed = (e) => {
+  if (!nodeDetailOpen(e)) {
+    return false;
+  }
   if (e.stat?.tabs) {
     return e.stat.tabs.allowed.includes("ip-info");
   }
@@ -2775,6 +2787,7 @@ function watchStatsHealth(statsChannel, n = toast) {
   let r = 0;
   const o = (c) =>
     dateFormatter({
+      timeZone: BusinessTime.ZONE,
       hour: "2-digit",
       minute: "2-digit",
       second: "2-digit",
@@ -3139,6 +3152,7 @@ export {
   fetchTcpingAlerts,
   PageSkeleton,
   ipInfoAllowed,
+  nodeDetailOpen,
   NQ_RANGES,
   TabSkeleton,
   TOOLBAR_EXPANDED_KEY,

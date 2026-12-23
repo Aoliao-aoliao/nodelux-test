@@ -58,6 +58,7 @@ func TestBrokenDBConfig(t *testing.T) {
 	}{
 		{"少一个引号", `{"type": "postgresql", "postgresql": {"host": "db", "password": "abc}}`, false},
 		{"多一个逗号", "{\n  \"type\": \"postgresql\",\n  \"postgresql\": {\"host\": \"db\",}\n}", false},
+		{"用了中文引号", `{"type": “postgresql”, "postgresql": {"host": "db"}}`, false},
 		{"空文件", "", false},
 		{"类型写错", `{"type": "postgres", "postgresql": {"host": "db"}}`, false},
 		{"类型那一行被删了", `{"postgresql": {"host": "db"}}`, false},
@@ -103,6 +104,7 @@ func TestGoodDBConfig(t *testing.T) {
 		}
 	}
 	for _, body := range []string{
+		"\xef\xbb\xbf" + `{"type": "postgresql", "postgresql": {"host": "db", "port": 5432}}`,                    // Windows 编辑器加的 BOM
 		`{"type": "postgresql", "postgresql": {"host": "db", "port": "5432", "database": "n", "username": "u"}}`, // 端口加了引号
 		`{"type": "postgresql", "postgresql": {"host": "db"}, "备注": "机房 A"}`,                                     // 多写了一项
 	} {

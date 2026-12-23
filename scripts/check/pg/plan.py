@@ -13,6 +13,7 @@ BINS = {
     "g": "e2e-inbound e2e-tgconfirm e2e-maint e2e-github e2e-access",
     "h": "e2e-move e2e-pwa e2e-savedui e2e-theme e2e-mcpops e2e-agentexec e2e-diag",
     "i": "e2e-passive e2e-agentsys",
+    "j": "e2e-publicapi e2e-rare e2e-themeui e2e-sshinstall",
 }
 REAL = ("compare", "outage", "pgconn", "mail", "webdav", "proxy", "docker")
 what = sys.argv[1].split() if len(sys.argv) > 1 else []

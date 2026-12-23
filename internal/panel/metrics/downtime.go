@@ -13,6 +13,9 @@ func (r *Recorder) beat(now int64) {
 	if r.db.QueryRow(`SELECT COALESCE(MAX(at),0) FROM node_events WHERE sid='' AND kind='alive'`).Scan(&last) != nil {
 		return
 	}
+	if last > now+beatGap { // 系统时间跳到过将来、又改回来了：记到将来去的停机、掉线都不是真的，留着的话到那一天之前都算没有数据
+		_, _ = r.db.Exec(`DELETE FROM node_events WHERE kind<>'alive' AND at>?`, now+beatGap)
+	}
 	if last > 0 && now-last > beatGap {
 		_, _ = r.db.Exec(`INSERT OR IGNORE INTO node_events(sid,kind,at) VALUES('','down',?),('','up',?)`, last, now)
 	}

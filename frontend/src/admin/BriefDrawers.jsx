@@ -472,7 +472,7 @@ export function BriefDrawers({
       title: "节点到期",
       description: "未来 30 天到期节点 · 按原计费周期展示",
       footerHref: "/admin/billing-report",
-      footerLabel: "查看费用报表",
+      footerLabel: "查看账单报告",
       loadMore:
         t > 0
           ? {
@@ -750,18 +750,18 @@ export function BriefDrawers({
       title: formatChineseDate(t.date),
       description: `续费日历 · ${t.count || 0} 台 · ${t.reference_cny !== null ? "¥" : ""}${gapLabel(t.reference_cny, Number(t.missing_fx_count) > 0)}`,
       footerHref: "/admin/billing-report",
-      footerLabel: "查看费用报表",
+      footerLabel: "查看账单报告",
       empty: ["当日无续费事件", "这一天没有到期节点"],
       rows: (t.events || []).map((e, a) => {
         const l =
           e.amount_cny == null ? "缺汇率，未计入人民币合计" : M.formatReference(e.amount_cny, e.currency);
         const g = formatSlashDate(e.original_due_sec);
-        const p = [l, e.overdue ? "今日待处理 · 过期" : "", g ? `原到期 ${g}` : ""].filter(Boolean);
+        const p = [l, e.overdue ? "今日待处理 · 过期" : "", e.overdue && g ? `原到期 ${g}` : ""].filter(Boolean);
         return {
           key: `${e.sid || e.name || a}-${a}`,
           title: e.name || "节点",
           headRight: <span className={className}>{M.formatMoney(e.amount, e.currency) || "—"}</span>,
-          meta: `${e.merchant_name ? String(e.merchant_name) : "未分组"}${e.overdue ? " · 过期" : ""}`,
+          meta: `${e.merchant_name ? String(e.merchant_name) : "未设置商家"}${e.overdue ? " · 过期" : ""}`,
           note: p.length > 0 ? p.join(" · ") : undefined,
           trailing: e.admin_url ? (
             <LinkButton

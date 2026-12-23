@@ -48,7 +48,7 @@ type oauthGrant struct {
 	CreatedAt   int64           `json:"createdAt"`
 	LastUsedAt  int64           `json:"lastUsedAt"`
 	LastIP      string          `json:"lastIp"`
-	ToolGroups  map[string]bool `json:"toolGroups,omitempty"`  // 自定义权限；没有 = 用默认
+	ToolGroups  map[string]bool `json:"toolGroups"`            // 自定义权限；null = 用默认，空的 {} 是一项都不给，所以不能省略
 	PrevRefresh []string        `json:"prevRefresh,omitempty"` // 轮换掉的旧刷新令牌哈希：再出现就是凭证被重复使用
 }
 
@@ -299,7 +299,7 @@ func (s *Server) oauthRoutes(m *http.ServeMux, a func(string, http.HandlerFunc))
 		err := s.oauthSave(d)
 		oauthMu.Unlock()
 		if err != nil {
-			oauthErr(w, 500, "server_error", "保存失败")
+			oauthErr(w, 500, "server_error", saveText("保存失败"))
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
@@ -394,17 +394,17 @@ label{display:block;font-size:14px;margin:16px 0 8px}input[type=password]{width:
 			page(w, 400, `<h1>无法授权</h1><p>`+html.EscapeString(msg)+`</p>`)
 			return
 		}
+		sess := s.currentSession(r)
+		if sess == nil { // 任何人都能登记回调地址：没登录时一律先去登录，不替别人往外面的网站跳
+			http.Redirect(w, r, "/login?redirect="+url.QueryEscape(r.URL.RequestURI()), http.StatusFound)
+			return
+		}
 		if qv.Get("response_type") != "code" {
 			redirectWith(w, r, q, url.Values{"error": {"unsupported_response_type"}})
 			return
 		}
 		if q.method != "S256" || len(q.challenge) < 43 || len(q.challenge) > 128 {
 			redirectWith(w, r, q, url.Values{"error": {"invalid_request"}, "error_description": {"需要 PKCE（S256）"}})
-			return
-		}
-		sess := s.currentSession(r)
-		if sess == nil {
-			http.Redirect(w, r, "/login?redirect="+url.QueryEscape(r.URL.RequestURI()), http.StatusFound)
 			return
 		}
 		if sess.Demo {
@@ -521,7 +521,7 @@ label{display:block;font-size:14px;margin:16px 0 8px}input[type=password]{width:
 				}
 			}
 			if s.oauthSave(d) != nil {
-				oauthErr(w, 500, "server_error", "保存失败")
+				oauthErr(w, 500, "server_error", saveText("保存失败"))
 				return
 			}
 			if old != "" {
@@ -620,7 +620,7 @@ label{display:block;font-size:14px;margin:16px 0 8px}input[type=password]{width:
 		}
 		oauthMu.Unlock()
 		if err != nil {
-			oauthErr(w, 503, "server_error", "保存失败，请重试")
+			oauthErr(w, 503, "server_error", saveText("保存失败，请重试"))
 			return
 		}
 		for _, g := range gone { // 和后台撤销一样，正在执行的命令一起取消

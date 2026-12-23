@@ -130,23 +130,6 @@ type ghState struct {
 	exp      time.Time
 }
 
-// githubLoginHTML 经典登录页里的 GitHub 按钮（login.js 认 #github-login）；关掉密码登录时隐藏密码表单
-func (s *Server) githubLoginHTML() string {
-	if !s.githubLoginReady() {
-		return ""
-	}
-	out := `<div class="mt-4 space-y-3">
-                <div class="flex items-center gap-3 text-xs text-theme-secondary"><span class="flex-1 border-t border-theme-light"></span><span>或</span><span class="flex-1 border-t border-theme-light"></span></div>
-                <button type="button" id="github-login" class="flex items-center justify-center w-full px-4 py-2 rounded-md border border-theme-light text-theme-main hover:bg-theme-inner transition-colors">
-                    <i class="ti ti-brand-github mr-2"></i><span>使用 GitHub 登录</span>
-                </button>
-            </div>`
-	if s.passwordLoginOff() {
-		out += `<style>#login-form>*:not(label){display:none!important}</style>`
-	}
-	return out
-}
-
 func (s *Server) githubRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)) {
 	var mu sync.Mutex
 	states := map[string]ghState{}

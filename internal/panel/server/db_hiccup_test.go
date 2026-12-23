@@ -4,9 +4,11 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -326,17 +328,47 @@ func TestDiskFullText(t *testing.T) {
 	if err := s.store.DB.QueryRow(`PRAGMA page_count`).Scan(&pages); err != nil {
 		t.Fatal(err)
 	}
+	const why = "面板所在的硬盘满了"
+	// 写文件的地方不够，只说这一次，不当成数据库也存不进去
+	if got := saveText("保存失败", &fs.PathError{Op: "write", Path: "x", Err: syscall.ENOSPC}); !strings.Contains(got, why) || saveText("保存失败") != "保存失败" {
+		t.Errorf("写文件：%q，之后 %q", got, saveText("保存失败"))
+	}
 	limit(pages)
 	for n, i := 3000, 0; n > 0; n /= 2 { // 把剩下的零碎空间也占满
 		for ; s.store.SetSetting(fmt.Sprintf("zz%06d", i), strings.Repeat("a", n)) == nil; i++ {
 		}
 	}
-	if r := save(); r["_status"] != 500 || !strings.Contains(fmt.Sprint(r["message"]), "硬盘满了") {
+	if r := save(); r["_status"] != 500 || !strings.Contains(fmt.Sprint(r["message"]), why) {
 		t.Errorf("硬盘满了：%v", r)
+	}
+	msg := ""
+	for i := 0; i < 100 && msg == ""; i++ { // 不走 fail 的回复；表里原有的空位要先占满
+		_, msg = s.createShare("a", 3600, strings.Repeat("备", 100))
+	}
+	if !strings.Contains(msg, why) {
+		t.Errorf("建分享链接：%q", msg)
 	}
 	limit(1 << 20)
 	if r := save(); r["_status"] != 200 {
 		t.Errorf("腾出空间以后：%v", r)
+	}
+}
+
+// 大文件先写到临时目录，那里满了要说硬盘满了，不能说成文件太大。
+func TestUploadFail(t *testing.T) {
+	for _, c := range []struct {
+		err    error
+		status int
+		want   string
+	}{
+		{&fs.PathError{Op: "write", Path: "x", Err: syscall.ENOSPC}, 500, "面板所在的硬盘满了"},
+		{&http.MaxBytesError{Limit: 1}, 400, "文件不能超过"},
+	} {
+		w := httptest.NewRecorder()
+		uploadFail(w, c.err, "FILE_TOO_LARGE", "文件不能超过 100 MB")
+		if w.Code != c.status || !strings.Contains(w.Body.String(), c.want) {
+			t.Errorf("%v：%d %s", c.err, w.Code, w.Body)
+		}
 	}
 }
 

@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -28,38 +27,6 @@ var paused atomic.Bool
 
 // PauseWrites 暂停 / 恢复所有写入（读不受影响）。
 func PauseWrites(on bool) { paused.Store(on) }
-
-// WritesPaused 当前是否暂停写入。
-func WritesPaused() bool { return paused.Load() }
-
-// fullNote 最近一次因为硬盘满了没写进去。
-type fullNote struct {
-	at   time.Time
-	text string
-}
-
-var full atomic.Pointer[fullNote]
-
-// DiskFull 刚才（3 秒内）因为硬盘满了没写进去的，返回说明，不是就返回空：保存失败时用来说清楚原因。
-func DiskFull() string {
-	if n := full.Load(); n != nil && time.Since(n.at) < 3*time.Second {
-		return n.text
-	}
-	return ""
-}
-
-// NoteErr 是硬盘满了的错误就记下来，原样返回。
-func NoteErr(err error) error {
-	var pe *pgconn.PgError
-	var se *sqlite.Error
-	switch {
-	case errors.As(err, &pe) && pe.Code == "53100":
-		full.Store(&fullNote{time.Now(), "PostgreSQL 所在的硬盘满了"})
-	case errors.As(err, &se) && se.Code()&0xff == 13, errors.Is(err, syscall.ENOSPC): // 13 是 SQLITE_FULL
-		full.Store(&fullNote{time.Now(), "硬盘满了"})
-	}
-	return err
-}
 
 const (
 	drvSQLite       = "nlx-sqlite"
@@ -157,13 +124,16 @@ func (c *wrapConn) BeginTx(ctx context.Context, o driver.TxOptions) (driver.Tx, 
 	if err != nil {
 		return nil, err
 	}
-	return wrapTx{tx}, nil
+	return wrapTx{tx, c.gate}, nil
 }
 
 // wrapTx 硬盘满常常到提交时才报错。
-type wrapTx struct{ driver.Tx }
+type wrapTx struct {
+	driver.Tx
+	gate bool
+}
 
-func (t wrapTx) Commit() error { return NoteErr(t.Tx.Commit()) }
+func (t wrapTx) Commit() error { return noteWrite(t.Tx.Commit(), t.gate) }
 
 func (c *wrapConn) ExecContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Result, error) {
 	e, ok := c.inner.(driver.ExecerContext)
@@ -174,8 +144,8 @@ func (c *wrapConn) ExecContext(ctx context.Context, q string, args []driver.Name
 	if err != nil {
 		return nil, err
 	}
-	res, err := e.ExecContext(ctx, q2, args)
-	return res, NoteErr(err)
+	r, err := e.ExecContext(ctx, q2, args)
+	return r, noteWrite(err, c.gate && !strings.EqualFold(firstWord(q), "VACUUM")) // 压缩要临时占一倍空间，它不够不等于硬盘满了
 }
 
 func (c *wrapConn) QueryContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Rows, error) {
@@ -193,8 +163,21 @@ func (c *wrapConn) QueryContext(ctx context.Context, q string, args []driver.Nam
 	if err != nil && again && pc.IsClosed() {
 		return nil, driver.ErrBadConn // 连接断了（数据库重启等）：只是读，换个新连接自动再查一次；写入不行，可能会做两遍
 	}
-	return rows, NoteErr(err)
+	write := c.gate && isWrite(q)
+	if err != nil {
+		return nil, noteWrite(err, write)
+	}
+	if write {
+		return wrapRows{rows}, nil
+	}
+	return rows, nil
 }
+
+// wrapRows 带 RETURNING 的写入，要到取完结果、关闭时才真正存盘，写不进去的错误可能那时才报。
+type wrapRows struct{ driver.Rows }
+
+func (r wrapRows) Next(dest []driver.Value) error { return noteWrite(r.Rows.Next(dest), true) }
+func (r wrapRows) Close() error                   { return noteWrite(r.Rows.Close(), true) }
 
 // pgConn 底下的 PostgreSQL 连接，不是 PostgreSQL 返回 nil。
 func (c *wrapConn) pgConn() *pgconn.PgConn {
@@ -264,8 +247,8 @@ func (s *wrapStmt) Exec(args []driver.Value) (driver.Result, error) {
 	if s.write && paused.Load() {
 		return nil, ErrPaused
 	}
-	res, err := s.inner.Exec(args) //nolint:staticcheck
-	return res, NoteErr(err)
+	r, err := s.inner.Exec(args) //nolint:staticcheck
+	return r, noteWrite(err, s.write)
 }
 func (s *wrapStmt) Query(args []driver.Value) (driver.Rows, error) {
 	if s.write && paused.Load() {
@@ -277,14 +260,14 @@ func (s *wrapStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (d
 	if s.write && paused.Load() {
 		return nil, ErrPaused
 	}
-	var res driver.Result
+	var r driver.Result
 	var err error
 	if e, ok := s.inner.(driver.StmtExecContext); ok {
-		res, err = e.ExecContext(ctx, args)
+		r, err = e.ExecContext(ctx, args)
 	} else {
-		res, err = s.inner.Exec(namedToValues(args)) //nolint:staticcheck
+		r, err = s.inner.Exec(namedToValues(args)) //nolint:staticcheck
 	}
-	return res, NoteErr(err)
+	return r, noteWrite(err, s.write)
 }
 func (s *wrapStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
 	if s.write && paused.Load() {

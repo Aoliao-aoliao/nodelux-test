@@ -630,6 +630,18 @@ func (s *Store) DeleteEnrollment(id string) error {
 	return err
 }
 
+// OpenEnrollment 最近一条还能用的一键安装授权（没有指定节点的）的编号，没有时为空。
+func (s *Store) OpenEnrollment(now int64) (id string) {
+	_ = s.DB.QueryRow(`SELECT id FROM enrollments WHERE target_sid='' AND (expires_at=0 OR expires_at>?) ORDER BY created_at DESC, id LIMIT 1`, now).Scan(&id)
+	return
+}
+
+// DropOpenEnrollments 作废所有一键安装授权，keep 这条除外；给某台节点单独生成的不动。
+func (s *Store) DropOpenEnrollments(keep string) error {
+	_, err := s.DB.Exec(`DELETE FROM enrollments WHERE target_sid='' AND id<>?`, keep)
+	return err
+}
+
 func (s *Store) EnrollmentByID(id string) (*Enrollment, error) {
 	var e Enrollment
 	err := s.DB.QueryRow(`SELECT id,token,target_sid,group_id,expires_at,created_at FROM enrollments WHERE id=?`, id).
