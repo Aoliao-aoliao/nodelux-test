@@ -17,13 +17,13 @@ require('./lib')(async (t) => {
   });
 
   await k.step('甲21 上传私钥后把内容删掉，再选同一个文件：还能读进来', async () => {
-    await edit(sid['香港机'], 'connection'); const f = '/tmp/id_test.pem', body = '-----BEGIN OPENSSH PRIVATE KEY-----\nYWJj\n-----END OPENSSH PRIVATE KEY-----\n'; fs.writeFileSync(f, body); const up = p.locator('#srv-ssh-key-upload'), box = p.locator('#srv-ssh-private-key');
-    const pick = async () => { const c = p.waitForEvent('filechooser'); await k.btn(p, '上传私钥').click(); await (await c).setFiles(f); await k.toast(p, '已读取私钥文件内容'); }; await pick(); t.must(/YWJj/.test(await box.inputValue()), '没读进来'); await box.fill('');
+    await edit(sid['香港机'], 'basic'); const f = '/tmp/id_test.pem', body = '-----BEGIN OPENSSH PRIVATE KEY-----\nYWJj\n-----END OPENSSH PRIVATE KEY-----\n'; fs.writeFileSync(f, body); const up = p.locator('#srv-ssh-key-upload'), box = p.locator('#srv-ssh-private-key');
+    const pick = async () => { const [c] = await Promise.all([p.waitForEvent('filechooser'), k.btn(p, '上传私钥').click()]); await c.setFiles(f); await k.toast(p, '已读取私钥文件内容'); }; await pick(); t.must(/YWJj/.test(await box.inputValue()), '没读进来'); await box.fill('');
     t.must(await up.evaluate((e) => e.value) === '', '选过的文件还记着，浏览器再选同一个文件不会有反应'); await pick(); t.must(/YWJj/.test(await box.inputValue()), '第二次没读进来');
   });
 
   await k.step('甲19 本地保险箱导入一个坏文件：提示「备份文件格式无效」', async () => {
-    await t.api(p, '/api/admin/plugins/local-vault', { enabled: true }, 'PUT'); await edit(sid['香港机'], 'connection'); const c = p.waitForEvent('filechooser'); await k.btn(p, '导入').click(); await (await c).setFiles({ name: 'bad.json', mimeType: 'application/json', buffer: Buffer.from('这不是备份') }); await k.btn(k.dlg(p, '导入本地 SSH 保险箱'), '覆盖并导入').click();
+    await t.api(p, '/api/admin/plugins/local-vault', { enabled: true }, 'PUT'); await edit(sid['香港机'], 'basic'); const [c] = await Promise.all([p.waitForEvent('filechooser'), k.btn(p, '导入').click()]); await c.setFiles({ name: 'bad.json', mimeType: 'application/json', buffer: Buffer.from('这不是备份') }); await k.btn(k.dlg(p, '导入本地 SSH 保险箱'), '覆盖并导入').click();
     await k.wait(async () => (await k.toasts(p)).length, 8000, '什么提示都没有'); const m = (await k.toasts(p)).pop(); t.must(/备份文件格式无效/.test(m), '提示是 ' + m);
   });
 
@@ -32,7 +32,7 @@ require('./lib')(async (t) => {
   });
 
   await k.step('甲28 还没上报过的节点点「远程关闭」：写明「等待关闭」，能取消', async () => {
-    await edit(sid['香港机'], 'connection'); const c = p.locator('[data-agent-exec-card]'); await c.waitFor(); await k.btn(c, '远程关闭').click(); await k.btn(k.dlg(p, '远程关闭运行脚本'), '关闭').click(); await t.reauth(p, 1500); await k.wait(async () => /等待关闭/.test(await c.innerText()), 6000, async () => '点了以后还是写 ' + await flat(c));
+    await edit(sid['香港机'], 'advanced'); const c = p.locator('[data-agent-exec-card]'); await c.waitFor(); await k.btn(c, '远程关闭').click(); await k.btn(k.dlg(p, '远程关闭运行脚本'), '关闭').click(); await t.reauth(p, 1500); await k.wait(async () => /等待关闭/.test(await c.innerText()), 6000, async () => '点了以后还是写 ' + await flat(c));
     await p.reload(); await c.waitFor(); await k.wait(async () => /等待关闭/.test(await c.innerText()), 6000, async () => '刷新后写的是 ' + await flat(c)); await k.btn(c, '取消关闭要求').click(); await k.wait(async () => !/等待关闭/.test(await c.innerText()), 6000, '取消后还写着等待关闭');
   });
 

@@ -30,12 +30,14 @@ import { BusinessTime as B } from "../app/business-time";
 import { toast as n } from "../app/ui-core";
 import { LazyChart as C_1, ChartTooltip as CA_1, lineSeriesStyle as b_1 } from "../app/chart-base";
 const CACHE_TTL_MS = 30000;
+const FRESH_MS = 3000; // 这么短时间内重复读，直接用刚才的
 const SWR_MAX_AGE_MS = 60000;
 const REQUEST_TIMEOUT_MS = 12000;
 const SINCE_TOLERANCE_SEC = 120;
 const SWR_KEY_PREFIX = "ds:admin:dashboard:swr:v1:";
 const CACHE_KEY_IGNORED_PARAMS = new Set(["since"]);
 const SWR_BLOCKS = new Set(["cost", "idle", "disk-forecast", "versions", "trends", "timeline"]);
+const EDITED_BLOCKS = new Set(["cost", "idle", "disk-forecast", "versions"]); // 改了节点就会变的几块
 const SWR_APIS = new Set(["/api/admin/v1/notifications/stats", "/api/admin/v1/notifications/deliveries"]);
 const memoryCache = new Map();
 const inflightRequests = new Map();
@@ -153,6 +155,7 @@ function readMemory(e, t = null) {
 }
 function writeMemory(e, t, a = {}) {
   memoryCache.set(e, {
+    at: Date.now(),
     expiresAt: Date.now() + CACHE_TTL_MS,
     payload: t,
     since: a.since,
@@ -302,7 +305,7 @@ function isOfflineStatus(e) {
   return typeof e_stat === "object" && e_stat.offline === true;
 }
 async function fetchPulse(e, t = false) {
-  if (!t && pulseCache && Date.now() - pulseCache.at < CACHE_TTL_MS) {
+  if (!t && pulseCache && Date.now() - pulseCache.at < FRESH_MS) {
     return pulseCache.pulse;
   }
   if (!t && pulseInflight) {
@@ -399,6 +402,9 @@ async function fetchBlock(e, t, a = {}) {
   if (!a.bypassCache) {
     const g = readMemory(i);
     if (g) {
+      if (EDITED_BLOCKS.has(e) && Date.now() - memoryCache.get(i).at > FRESH_MS) {
+        revalidateBlock(e, t, s, g); // 可能刚在别的页面改过节点：先显示旧的，核对出不一样再换上
+      }
       return unwrapData(g, r);
     }
     if (l) {
@@ -2325,7 +2331,8 @@ function CostCalendar({ refreshToken, onOpenDayDrawer }) {
   const u = useQuery(async (h) => (await fetchCostCalendar(h))?.renewalCalendar ?? null, [refreshToken], {
     enabled: i,
   });
-  const f = !i || u.loading;
+  useEffect(() => subscribeDashboardChanges((h) => h.key.startsWith("cost") && u.reload()), [u.reload]);
+  const f = !i || (u.loading && !u.data);
   const g = useEmerge(f);
   const y = useMemo(() => B.monthKey(Date.now()), []);
   const M = firstWeekdayOffset(y);
@@ -2416,7 +2423,7 @@ function CostCalendar({ refreshToken, onOpenDayDrawer }) {
           )
         }
       >
-        {!i || u.loading ? (
+        {f ? (
           <div className="flex flex-col gap-2.5" data-calendar-loading="true" aria-busy="true">
             <div className="flex items-center justify-between gap-2">
               <Button size="sm" variant="ghost" icon="previous" disabled aria-label="上个月">
