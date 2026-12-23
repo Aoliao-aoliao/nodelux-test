@@ -604,6 +604,8 @@ function TargetPicker({
       <input
         id={id}
         className="md-target-input"
+        autoCapitalize="none"
+        autoCorrect="off"
         aria-label="目标域名或 IP"
         value={host}
         onChange={(c) => {

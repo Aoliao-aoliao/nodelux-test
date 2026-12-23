@@ -14,7 +14,7 @@ require('./lib')(async (t) => {
   const addHost = async (d, h) => { await d.locator('#mon-unified-catalog').fill(h); await d.locator('#mon-unified-catalog').press('Enter'); await d.locator('[data-unified-target-chips]').waitFor(); await d.locator('h2').first().click(); await p.locator('[data-catalog-popover]').waitFor({ state: 'hidden' }); }; // 点一下空白处，预设列表才收起来
   const closed = (d) => d.waitFor({ state: 'hidden', timeout: 15000 });
 
-  await k.step('2 流媒体方案里有连不上的节点：连着保存两次，其他节点的计划还在', async () => {
+  await k.step('2 流媒体方案里有连不上的节点：连着保存两次，其他节点的计划还在；再加一台，只测没开始的那两台', async () => {
     const r = await t.api(p, '/api/admin/plugins/streaming-unlock', { enabled: true }, 'PUT'); t.must(r.success !== false, JSON.stringify(r).slice(0, 200));
     let d = await create('streaming'); if (!(await d.locator('.mon-check-pill[data-selected=true]').count())) await d.locator('.mon-check-pill label').first().click();
     await k.radio(d, '适用节点范围', '指定节点').click(); for (const s of [t.SID, HK]) await k.check(d.locator(`[data-picker-sid="${s}"] label`));
@@ -22,6 +22,7 @@ require('./lib')(async (t) => {
     const plans = () => Object.keys(k.setting('unlock.plans') || {}).sort().join(), want = [t.SID, HK].sort().join(); t.must(plans() === want, '第一次只存了 ' + plans());
     d = await edit(p.locator('tr[data-scheme-method=streaming]').first()); await k.btn(d, '保存并立即检测').click(); await k.toast(p, /香港机/, 20000); t.must(plans() === want, '保存一次后剩下 ' + plans());
     await k.btn(d, '保存并立即检测').click(); await k.toast(p, /香港机/, 20000); t.must(plans() === want, `保存两次后只剩 ${plans().split(',').filter(Boolean).length} 台的计划`);
+    const C = sidOf('东京机'); await k.check(d.locator(`[data-picker-sid="${C}"] label`)); const rq = p.waitForRequest((q) => q.method() === 'POST' && q.url().endsWith('/api/admin/streaming-unlock/runs'), { timeout: 15000 }); await k.btn(d, '保存并立即检测').click(); const ids = (await rq).postDataJSON().ids.map(String).sort().join(), need = [HK, C].sort().join(); t.must(ids === need, `要测的应该是 ${need}，提交的是 ${ids}`); await k.toast(p, /东京机/, 20000);
     await k.go(p, '/admin/monitor#monitor-streaming'); await t.until(p, /已启用自动巡检|自动/);
   });
 
@@ -72,6 +73,15 @@ require('./lib')(async (t) => {
     await view('平铺目标'); const id = target("name='上海电信'")[0].id, d = await edit(p.locator(`tr[data-target-id="${id}"]`).first()); await d.locator('#mon-unified-host').fill('example.com:8443'); await d.locator('#mon-unified-host').press('Tab'); await k.btn(d, '保存修改').click(); await k.toast(p, '监控目标已更新'); await closed(d);
     const r = target(`id='${id}'`)[0]; t.must(r.host === 'example.com' && r.port === 8443, `存成了 ${r.host} 端口 ${r.port}`);
   });
+  await k.step('新 改单个目标的地址：和地址类型对不上时说明原因、不存；对得上的能存', async () => {
+    await view('平铺目标'); const row = target(`id='${a.id}'`)[0], d = await edit(p.locator(`tr[data-target-id="${a.id}"]`).first()), host = d.locator('#mon-unified-host'), save = async (h) => { await host.fill(h); await host.press('Tab'); await k.btn(d, '保存修改').click(); }; t.must(row.address_family === 'ipv4', '准备的目标不是仅 IPv4');
+    await save('2001:db8::1'); await k.toast(p, /当前填写的是 IPv6 地址，无法仅测 IPv4/); t.must(target(`id='${a.id}'`)[0].host === '127.0.0.1', '还是存进去了'); await save('127.0.0.2'); await k.toast(p, '监控目标已更新'); await closed(d); t.must(target(`id='${a.id}'`)[0].host === '127.0.0.2', '对得上的没存');
+  });
+  await k.step('新 给一组网页监控加网址：没改的请求头、请求体也带给新的，原来那条不变', async () => {
+    await view('按方案'); const old = target("name='表单提交二'")[0], d = await edit(rowOf('表单提交二')), box = d.locator('#mon-unified-http-urls'); await box.waitFor(); await box.fill('http://127.0.0.1:18150/second\nhttp://127.0.0.1:18150/third'); await k.btn(d, '保存修改').click(); await k.toast(p, /HTTP 监控方案已更新/, 40000); await closed(d);
+    const add = target("probe_config like '%18150/third%'"); t.must(add.length === 1, `新网址有 ${add.length} 条`); const c = JSON.parse(add[0].probe_config); t.must(c.body === '{"ping":true}' && (c.headers || {})['X-Key'] === 'abc123' && c.method === 'POST', '新网址存的是 ' + JSON.stringify(c).slice(0, 200));
+    const now = target(`id='${old.id}'`)[0]; t.must(now && JSON.parse(now.probe_config).headers['X-Key'] === 'abc123', '原来那条变了 ' + JSON.stringify(now || '没了').slice(0, 200));
+  });
   await k.step('22 填好三网预设后先选 IPv6 再选双栈：能保存，三条都有配对的 IPv6', async () => {
     const d = await create(); await d.locator('[data-drawer-preset=tri-isp-south]').click(); await d.locator('[data-unified-target-chips]').waitFor(); await family(d, 'IPv6'); await family(d, '双栈'); await k.btn(d, '保存监控').click(); await k.toast(p, /已创建|已保存|已添加 \d+ 个监控|个监控目标/, 15000); await closed(d);
     const l = target("host like 'gd-%-v4.ip.zstaticcdn.com'"), l6 = target("host like 'gd-%-v6.ip.zstaticcdn.com' and dual_parent_id is not null and dual_parent_id<>''"); t.must(l.length === 3 && l6.length === 3, `IPv4 ${l.length} 条，配对的 IPv6 ${l6.length} 条`);
@@ -84,6 +94,13 @@ require('./lib')(async (t) => {
 
   await k.step('新 平铺视图的勾选框有名字，读屏软件读得出选的是哪个', async () => {
     await view('平铺目标'); const l = await p.locator('table:visible label.admin-checkbox input').evaluateAll((x) => x.map((i) => i.getAttribute('aria-label') || '')); t.must(l.length > 1 && l[0] === '全选当前目标' && l.slice(1).every((x) => /^选择 ./.test(x)), '勾选框的名字是：' + JSON.stringify(l.slice(0, 4))); return l.slice(0, 2).join('、');
+  });
+
+  await k.step('新 曲线配置：没改不存；超过 50 说明范围、不存；只改一项，别处刚改的另一项还在', async () => {
+    const U = '/admin/advanced-settings/network-quality', cfg = async () => (await t.api(p, U)).data, i = p.locator('#mon-nq-max-curves'), was = await cfg(); await k.go(p, '/admin/monitor#monitor-settings'); await i.waitFor(); await k.wait(() => i.isEnabled(), 10000, '输入框一直是灰的');
+    await i.focus(); await i.blur(); await p.waitForTimeout(1200); const m = (await k.toasts(p)).join(' / '); t.must(!/曲线配置/.test(m), '没改也提示：' + m);
+    await i.fill('80'); await i.blur(); await k.toast(p, '曲线与提示上限须为 0–50 的整数'); t.must((await cfg()).maxCurves === was.maxCurves, '超过 50 也存了');
+    await t.api(p, U, { tooltipLimit: 33 }); await i.fill('7'); await i.blur(); await k.toast(p, '曲线配置已保存'); const now = await cfg(); t.must(now.maxCurves === 7 && now.tooltipLimit === 33, '现在是 ' + JSON.stringify(now)); await k.wait(async () => (await p.locator('#mon-nq-tooltip-limit').inputValue()) === '33', 5000, '保存后页面上还是旧的提示上限'); await t.api(p, U, was);
   });
 
   await k.step('23 路由覆盖明细的搜索框写的都真能搜（名称、分组、标签、目标）', async () => {

@@ -2965,7 +2965,9 @@ const Input = forwardRef(function ({ size = "md", mono = false, className = "", 
   const l = ["admin-input", size === "sm" ? "admin-input-sm" : "", mono ? "admin-mono" : "", className]
     .filter(Boolean)
     .join(" ");
-  return <input ref={o} type={type} className={l} {...rest} />;
+  // 等宽字体的框填的都是路径、命令、密钥这类：手机键盘不要自动大写、改字
+  const plain = mono ? { autoCapitalize: "none", autoCorrect: "off" } : null;
+  return <input ref={o} type={type} className={l} {...plain} {...rest} />;
 });
 function numericInputMode(min, step) {
   if (min === undefined || min === "" || !(Number(min) >= 0)) {

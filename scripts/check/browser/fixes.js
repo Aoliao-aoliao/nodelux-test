@@ -80,6 +80,10 @@ const step = async (name, fn) => {
     }, id); await sleep(4000);
     for (const how of ['直接打开网址', '刷新']) { if (how === '刷新') await p.reload({ waitUntil: 'load' }); else await p.goto(`${BASE}/admin/plugins/${id}/pages/main`, { waitUntil: 'load' }); const t = await until(async () => ((await text(p)).match(/后台页面暂时无法显示|返回插件/) || [])[0], 25000, how + '后一直是空的'); must(t === '返回插件', `${how}后页面写着「后台页面暂时无法显示，刷新页面重试」`); } return '两种都正常';
   });
+  await step('打开带节点的网络质量链接，不冒出按钮的提示', async (keep) => { // 面板滑上来的时候焦点落在「下一台」上，提示会停在滑动前的位置，盖住图表
+    const p = keep(await open(`/network-quality?node=${SID}`, { phone: true, wait: 4000 })), tips = () => p.evaluate(() => [...document.querySelectorAll('.ds-tooltip')].filter((e) => e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden').map((e) => e.innerText.trim())); await p.locator('[role=dialog] button[aria-label="复制链接"]:visible,dialog[open] button[aria-label="复制链接"]:visible').first().waitFor();
+    const a = await tips(); must(!a.length, '冒出了「' + a.join('」「') + '」'); if (OLD) return; await p.keyboard.press('Tab'); await until(async () => (await tips()).length, 5000, '按 Tab 挪到下一个按钮，没有提示'); return `打开时没有，按 Tab 挪过去有「${(await tips())[0]}」`;
+  });
   // 下面几项不是修过的毛病，是弄清楚「看着像毛病」的情形是怎么来的
   if (!OLD) await step('商家的推广地址连改 20 次都存得下来', async (keep) => {
     const p = keep(await open('/admin/merchants')), read = () => p.evaluate(() => fetch('/api/admin/v1/merchants').then((r) => r.json()).then((j) => [j.merchants, (j.data || {}).merchants, (j.message || {}).merchants].find(Array.isArray)[0])), m = await read(); must(m, '没有商家'); const ms = [];

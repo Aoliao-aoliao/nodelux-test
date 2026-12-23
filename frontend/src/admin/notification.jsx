@@ -1002,6 +1002,9 @@ function ruleScopeText(e, servers, groups, httpTargets, rules, l) {
     if (!S.length) {
       return "未选服务";
     }
+    if (l?.monitorTargetsLoaded === false) {
+      return `服务：${S.length} 个（名称暂不可用）`;
+    }
     const U = S.map((_) => httpTargets.find((A) => A.id === _)?.name || _)
       .slice(0, 2)
       .join("、");
@@ -1012,6 +1015,9 @@ function ruleScopeText(e, servers, groups, httpTargets, rules, l) {
   }
   if (o?.scopeSubject === "service") {
     const S = uniqueStrings(c.excludeTargetIds);
+    if (l?.monitorTargetsLoaded === false) {
+      return S.length ? `全部服务（排除 ${S.length} 个）` : "全部服务";
+    }
     const C = new Set(S);
     const U = new Set(
       (rules || [])
@@ -2716,25 +2722,33 @@ function draftSummary(e, metadata, s = []) {
   }
   const o = e.uiType === "service-status" || i?.scopeSubject === "service";
   const length = e.scope.excludeSids.length;
+  // 没读到服务器列表时不写台数，不然会写成「全部 0 台」
+  const unread = metadata.serversLoaded === false;
+  const allServers = unread
+    ? `全部服务器${length ? `（排除 ${length} 台）` : ""}`
+    : `全部 ${metadata.servers.length} 台服务器`;
   let u = "";
   if (o) {
     u = i
       ? length
         ? `全部服务（排除 ${length} 个）`
-        : `全部 ${metadata.httpTargets.length} 个服务`
+        : metadata.monitorTargetsLoaded === false
+          ? "全部服务"
+          : `全部 ${metadata.httpTargets.length} 个服务`
       : e.scope.sids.length
         ? `指定 ${e.scope.sids.length} 个服务`
         : "未选服务";
   } else if (i) {
     u = i.scope
-      ? length
+      ? length && !unread
         ? `覆盖 ${Math.max(0, metadata.servers.length - length)} 台（排除 ${length} 台）`
-        : `全部 ${metadata.servers.length} 台服务器`
+        : allServers
       : "全局生效";
   } else if (e.scope.mode === "all") {
-    u = length
-      ? `全部 ${Math.max(0, metadata.servers.length - length)} 台（排除 ${length} 台）`
-      : `全部 ${metadata.servers.length} 台服务器`;
+    u =
+      length && !unread
+        ? `全部 ${Math.max(0, metadata.servers.length - length)} 台（排除 ${length} 台）`
+        : allServers;
   } else if (e.scope.mode === "groups") {
     const r = e.scope.groupIds.map((h) => metadata.groups.find((S) => S.id === h)?.name || h);
     u = r.length ? `分组：${r.join("、")}${length ? `（排除 ${length} 台）` : ""}` : "未选分组";
@@ -9113,7 +9127,11 @@ function RuleDrawer({
       return "";
     }
     if (K) {
-      return `生效 ${x ? metadata.httpTargets.filter((z) => !r.scope.excludeSids.includes(z.id)).length : r.scope.sids.length} 个，${x ? "新加的服务自动包含" : "所选服务只按本规则判断，「服务异常」不再重复通知"}`;
+      const count =
+        x && metadata.monitorTargetsLoaded === false
+          ? ""
+          : `生效 ${x ? metadata.httpTargets.filter((z) => !r.scope.excludeSids.includes(z.id)).length : r.scope.sids.length} 个，`;
+      return `${count}${x ? "新加的服务自动包含" : "所选服务只按本规则判断，「服务异常」不再重复通知"}`;
     }
     const d = y?.name || N?.label || "同类";
     const needs = RULE_NEEDS[N?.apiType];
@@ -10111,6 +10129,8 @@ function RuleDrawer({
                         ) : null}
                       </div>
                     )
+                  ) : metadata.serversLoaded === false && (x || r.scope.mode === "sids") ? (
+                    <span className="notif-muted-text">服务器没有读取到，刷新页面再试</span>
                   ) : null}
                 </div>
               </FormField>
@@ -11045,8 +11065,9 @@ function RulesTab({
     () => ({
       serversLoaded: metadata.serversLoaded,
       groupsLoaded: metadata.groupsLoaded,
+      monitorTargetsLoaded: metadata.monitorTargetsLoaded,
     }),
-    [metadata.serversLoaded, metadata.groupsLoaded],
+    [metadata.serversLoaded, metadata.groupsLoaded, metadata.monitorTargetsLoaded],
   );
   const H = useMemo(() => {
     const y = {

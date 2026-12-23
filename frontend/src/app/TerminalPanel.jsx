@@ -179,6 +179,8 @@ function SshVaultDialog({ draft, vault, onClose, onSave, onClear }) {
         ref={M}
         className="terminal-settings"
         autoComplete="off"
+        autoCapitalize="none"
+        autoCorrect="off"
         onSubmit={(t) => {
           t.preventDefault();
           i();
@@ -2051,9 +2053,12 @@ function TerminalWorkspace({ sid, active, nodeContext }) {
               </Suspense>
             )}
           </div>
+          {/* 手机键盘会把第一个字母变成大写、把命令改成别的单词，在表单上一起关掉 */}
           <form
             className="terminal-oneshot"
             aria-label="单条命令"
+            autoCapitalize="none"
+            autoCorrect="off"
             onSubmit={(B) => {
               B.preventDefault();
               j();

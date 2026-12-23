@@ -2160,6 +2160,8 @@ function TaskDrawer({
                   rows={8}
                   spellCheck={false}
                   autoComplete="off"
+                  autoCapitalize="none"
+                  autoCorrect="off"
                   disabled={saving}
                   value={h.agentScript}
                   placeholder="printf 'hello\n'"

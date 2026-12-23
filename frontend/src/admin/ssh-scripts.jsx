@@ -735,6 +735,8 @@ function ScriptEditDrawer({ open, script, categoryNames, saving, onSave, onReque
               id="ssh-script-content-input"
               rows={10}
               spellCheck={false}
+              autoCapitalize="none"
+              autoCorrect="off"
               className="ssh-textarea"
               placeholder="#!/bin/bash"
               value={d.content}

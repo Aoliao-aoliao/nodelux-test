@@ -751,6 +751,8 @@ function SftpView(e) {
     >
       <form
         className="sftp-toolbar"
+        autoCapitalize="none"
+        autoCorrect="off"
         onSubmit={(n) => {
           n.preventDefault();
           t.navigate(r);
@@ -999,6 +1001,8 @@ function SftpView(e) {
         >
           <form
             className="sftp-dialog-form"
+            autoCapitalize="none"
+            autoCorrect="off"
             onSubmit={(n) => {
               n.preventDefault();
               Q();
