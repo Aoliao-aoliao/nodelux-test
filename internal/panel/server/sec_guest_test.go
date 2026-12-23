@@ -465,7 +465,7 @@ func TestSecOpenRoutes(t *testing.T) {
 					continue
 				}
 				methods, path := secSplit(p)
-				url := firstNonEmpty(rule.url, e.secURL(path))
+				url := e.secURL(firstNonEmpty(rule.url, path))
 				for _, m := range methods {
 					n, sums, files := e.dbChanges(), e.tableSums(), e.files()
 					w := e.do(m, url, rule.body)

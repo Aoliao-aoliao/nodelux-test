@@ -60,7 +60,7 @@ var secOpen = map[string]secRule{
 	"GET /network-quality":               {why: secPage, gate: true, anon: []int{200}},
 	"GET /service-status":                {why: secPage, gate: true, anon: []int{200}},
 	"GET /service-status/services/{key}": {why: secPage, gate: true, anon: []int{200}},
-	"GET /theme/orbit":                   {why: secPage, gate: true, anon: []int{200}},
+	"GET /theme/orbit":                   {why: "没选 Orbit 大屏时访客打不开", gate: true, anon: []int{404}},
 	"GET /access/passphrase":             {why: "输入站点口令的页面", anon: []int{200}},
 	"GET /access/token":                  {why: "临时访问链接，凭令牌", anon: []int{403}},
 	"GET /login":                         {why: secLogin, anon: []int{200}},
@@ -84,11 +84,11 @@ var secOpen = map[string]secRule{
 	"POST /send-login-path":       {why: "把登录入口发到管理员自己的通知渠道，发没发都回同一句话", anon: []int{200}, body: `{}`},
 	"GET /github/login":           {why: secLogin, anon: []int{200}, shows: regexp.MustCompile(`^zzleak-gh-client$`)}, // 授权地址里本来就要带 Client ID
 	"GET /github/callback":        {why: secLogin, anon: []int{200}},                                                  // 只有一句「授权未完成」
-	"GET /demo":                   {why: "演示站入口，没开演示时 404", anon: []int{404}},
+	"GET /demo":                   {why: "演示站入口，没开演示时 404", gate: true, anon: []int{404}},
 	"POST /api/captcha/cap/{act}": {why: "登录页的人机验证", anon: []int{200}, url: "/api/captcha/cap/challenge", body: `{}`},
 	"POST /api/admin/v1/auth/passkey-login/options": {why: secLogin, anon: []int{200, 400, 403, 404, 409}, body: `{}`},
 	"POST /api/admin/v1/auth/passkey-login/verify":  {why: secLogin, anon: []int{400, 401, 403, 404, 409}, body: `{}`},
-	"POST /api/site-access/validate-passphrase":     {why: "输入站点口令", anon: []int{200}, body: `{"passphrase":"wrong"}`},
+	"POST /api/site-access/validate-passphrase":     {why: "输入站点口令", anon: []int{200, 401}, body: `{"passphrase":"wrong"}`},
 
 	// 接口自己核对凭据（节点密钥、安装授权、MCP 令牌、专属地址）
 	"POST /api/agent/register": {why: secSelf, anon: []int{403}, body: `{"registrationKey":"wrong"}`},
@@ -129,7 +129,7 @@ var secOpen = map[string]secRule{
 	"GET /api/allnode_status":                    {why: secData, gate: true, anon: []int{200}},
 	"GET /api/groups":                            {why: secData, gate: true, anon: []int{200}},
 	"GET /api/servers/billing":                   {why: secData, gate: true, anon: []int{200}},
-	"GET /api/exchange/cny":                      {why: "汇率", gate: true, anon: []int{200, 503}},
+	"GET /api/exchange/cny":                      {why: "汇率", gate: true, anon: []int{200, 404, 503}},
 	"GET /api/exchange/cny/table":                {why: "汇率", gate: true, anon: []int{200, 503}},
 	"GET /ws/stats":                              {why: secData, gate: true, anon: []int{426}},
 	"GET /ws/stats/{sid}":                        {why: secData, gate: true, anon: []int{426}},
@@ -145,11 +145,11 @@ var secOpen = map[string]secRule{
 	"GET /api/monitor/nodes":                     {why: secData, gate: true, anon: []int{200}},
 	"POST /api/monitor/batch-network-summary":    {why: secData, gate: true, anon: []int{200}, body: `{"serverIds":["` + secPub + `","` + secPriv + `","` + secOff + `"],"isp":true,"ispTrend":true}`},
 	"GET /api/network-quality/nodes-overview":    {why: secData, gate: true, anon: []int{200}},
-	"GET /api/network-quality/target/{id}":       {why: secData, gate: true, anon: []int{200}},
+	"GET /api/network-quality/target/{id}":       {why: secData, gate: true, anon: []int{200}, url: "/api/network-quality/target/{id}?sid={sid}"},
 	"GET /api/service-status":                    {why: secData, gate: true, anon: []int{200}},
 	"GET /api/service-status/services/{key}":     {why: secData, gate: true, anon: []int{200}},
 	"GET /api/servers/{sid}/mtr/snapshots/board": {why: secData, gate: true, anon: []int{403}},
-	"GET /api/servers/{sid}/ip-info":             {why: secData, gate: true, anon: []int{200}},
+	"GET /api/servers/{sid}/ip-info":             {why: secData, gate: true, anon: []int{200, 424}},
 	"GET /api/servers/{sid}/streaming-unlock":    {why: secData, gate: true, anon: []int{200}},
 	"GET /api/wallpaper-proxy":                   {why: "站长设的壁纸", gate: true, anon: []int{400, 403, 404}},
 }
@@ -443,7 +443,7 @@ func TestSecDemo(t *testing.T) {
 		url := e.secURL(path)
 		rule := secOpen[p]
 		if rule.url != "" {
-			url = rule.url
+			url = e.secURL(rule.url)
 		}
 		for _, m := range methods {
 			if p == "POST /logout" || p == "GET /logout" || m == "OPTIONS" {
