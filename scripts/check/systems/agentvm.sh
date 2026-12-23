@@ -60,7 +60,17 @@ case "$D" in
   freebsd*) R=$(G 'env ASSUME_ALWAYS_YES=yes pkg install -y bash curl') ;;
 esac
 check "装好 bash 和 curl" '[[ $(G "command -v bash && command -v curl" | wc -l) -eq 2 ]]' "$R"
+USID=""
+if [[ $D == alpine || $D == freebsd* ]]; then # 先用普通账号装（没有 systemd，靠 cron 开机自启），后面 root 装时应该自动停用它
+  [[ $D != freebsd* ]] || G 'pw useradd tester -m -s /bin/sh; mkdir -p /home/tester/.ssh; cp /root/.ssh/authorized_keys /home/tester/.ssh/; chown -R tester /home/tester/.ssh; chmod 700 /home/tester/.ssh' >/dev/null
+  R=$(U "$CMD"); echo "$R" | sed 's/^/    | /'; check "普通账号安装完成，写明功能受限" '[[ $R == *安装完成* && $R == *不是\ root* ]]' "$R"
+  USID=$(U 'cat ~/.nodelux/agent.json' | J1 "d['sid']" 2>/dev/null); check "普通账号的探针上线" 'wait_online "$USID" 60' "$(U 'tail -5 ~/.nodelux/agent.log')"
+  vm_reboot
+  if [[ $R == *重启后要* ]]; then echo "    安装时已写明重启后不会自己起来"; U 'sh ~/.nodelux/service.sh start' >/dev/null
+  else check "重启后普通账号的探针自己起来" 'wait_online "$USID" 120' "$(U 'crontab -l; tail -5 ~/.nodelux/agent.log') $(G 'ps aux | grep -i cron')"; fi
+fi
 R=$(G "$CMD"); echo "$R" | sed 's/^/    | /'; check "安装完成" '[[ $R == *安装完成* ]]' "$R"
+[[ -z $USID ]] || check "自动停用普通账号的探针" '[[ $R == *已停用账号\ tester* && -z $(U "ls -d ~/.nodelux 2>/dev/null; crontab -l 2>/dev/null | grep nodelux") && $(procs | wc -w) -eq 1 ]]' "$(procs) $(U 'ls -d ~/.nodelux; crontab -l')"
 SID=$(G cat /etc/nodelux/agent.json | J1 "d['sid']" 2>/dev/null); check "上线" 'wait_online "$SID" 60' "$(procs) $(G 'tail -5 /var/log/nodelux-agent.log; logread -e nodelux | tail -5')"
 sleep 12; stat_of "$SID" > "$W/stat.json"; S root@127.0.0.1 sh -s < "$HERE/snap.sh" > "$W/snap.txt"
 python3 "$HERE/compare.py" "$W/stat.json" "$W/snap.txt" | tee "$W/cmp.txt"; check "数据和系统命令对得上" 'tail -1 "$W/cmp.txt" | grep -q "失败 0"' "$(grep FAIL "$W/cmp.txt")"
