@@ -2,7 +2,7 @@
 # 在 mac 上开一台 iPhone 模拟器，起面板和真探针，用真的 iPhone Safari 查页面。用法：ios.sh <做什么> [boot|look|tap|end]（程序放在 bin/）
 # 流程里把开机、看页面、手指点分成几步，前一步的日志和截图不用等全部跑完就能下载；后面那个词不写就一口气做完
 #   ios  最新系统、小屏（iPhone SE）：每一页打开看一遍（ios.js），再用手指点一遍（ios-tap.js）    ios-big  同样的事，换成有刘海的大屏
-#   ios-look、ios-tap  只做其中一半    ios-16.4  先下载这个版本的系统，每一页打开看崩不崩溃    ios-boot  只开机，看机器卡在哪
+#   ios-look、ios-tap  只做其中一半    ios-16.4  先下载这个版本的系统，每一页打开看崩不崩溃（GitHub 的 mac 上还没开起来过：桌面一直在空转，网址打不开）    ios-boot  只开机，看机器卡在哪
 # GitHub 的 mac 很小，模拟器刚开机时一百多个后台服务（Siri、照片、健康、小组件、商店……）一起整理数据，机器要卡十多分钟，网址迟迟打不开。
 # 所以开机时就不让网页用不到的服务启动；每一步都打印时间和负载，卡在哪一眼能看出来。环境变量 ONLY 只看几页，TAP 只点名字对得上的几样。
 set -u; cd "$(dirname "$0")/../../.."; W=$PWD; B=http://127.0.0.1:18140; S=$W/scripts/check/browser; D=/tmp/nlx-ui; export OUT=$W/out; mkdir -p "$OUT"; chmod -R +x bin
@@ -44,9 +44,10 @@ if part boot; then
   wait $SEED || echo "FOUND [脚本] 面板没起来"; tail -3 /tmp/seed.log; ssh_seed; echo "export UDID=$UDID VER=$VER" > /tmp/ios.env; cat "$OUT/load.txt"
 fi
 . /tmp/ios.env
-if part look && [[ $K != *-tap && $K != *-boot ]]; then node "$S/ios.js" $B || echo "FOUND [脚本] 退出码 $?"; fi
+[[ -x /tmp/mac-mouse || $K == *-boot ]] || { defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false; swiftc -O -o /tmp/mac-mouse "$S/mac-mouse.swift"; }   # 不接电脑键盘，点输入框时才会像真手机那样弹出键盘
+if part look && [[ $K != *-tap && $K != *-boot ]]; then MOUSE=$([[ $K == ios-[0-9]* ]] || echo /tmp/mac-mouse) node "$S/ios.js" $B || echo "FOUND [脚本] 退出码 $?"; fi
 if part tap && [[ $K != *-look && $K != *-boot && $K != ios-[0-9]* ]]; then
-  defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false; swiftc -O -o /tmp/mac-mouse "$S/mac-mouse.swift" && node "$S/ios-tap.js" $B /tmp/mac-mouse || echo "FOUND [脚本] 退出码 $?"
+  node "$S/ios-tap.js" $B /tmp/mac-mouse || echo "FOUND [脚本] 退出码 $?"
 fi
 if [[ $K == ios-boot ]] && part look; then for i in 1 2 3; do say "第 $i 次打开网址"; xcrun simctl openurl "$UDID" "$B/login"; say "返回 $?"; sleep 25; xcrun simctl io "$UDID" screenshot --type=jpeg "$OUT/boot$i.jpg" >/dev/null 2>&1; done; fi
 if part end; then # 模拟器不关掉，后面传截图会卡住

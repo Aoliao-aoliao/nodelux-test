@@ -13,6 +13,7 @@ let old = false, bad = 0, done = 0;
 (async () => {
   const S = await start(process.argv[2], { css: (s) => old ? s.replace(/color-mix\(in srgb, ?var\(--text-color\)/g, 'color-mix(in srgb,currentColor') : s });
   log(`第一次打开 Safari：${await S.go('/__blank', 240000)} 毫秒`); if (!S.info) { await S.shot('打不开'); throw new Error('Safari 一直没打开网页'); }
+  if (process.env.MOUSE) await S.finger(process.env.MOUSE).catch((e) => log('  点不到手机：' + e.message)); // 点一下，关掉 Safari 自己的使用提示，不然每张截图都挡着一大块
   log('浏览器 ' + await S.js(() => navigator.userAgent)); await S.shot('空白页');
   const look = async (at, back) => {
     const [u, btn] = at.split('|'); S.guest = u === '/login'; const ms = await S.go(u), say = (kind, d) => { if (!back) { bad++; console.log(`FOUND [${kind}] iOS ${VER} ${at} | ${d}`); } }; await sleep(u.includes('orbit') ? 8000 : 3500);
