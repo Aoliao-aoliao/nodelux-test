@@ -16,6 +16,7 @@ AUTH = {"Authorization": "Basic " + base64.b64encode(f"dav:{PASS}".encode()).dec
 
 
 def conf(url, root="/备份 目录/nodelux 数据库", pw=PASS, on=True, user="dav"):
+    p.reauth()  # 换备份地址前要再验证一次身份
     t0 = time.time()
     r = p.post("/admin/setting", {K + "enabled": on, K + "base_url": url, K + "username": user, K + "password": pw, K + "root_path": root}, timeout=60)
     v = r.get("data") or r
