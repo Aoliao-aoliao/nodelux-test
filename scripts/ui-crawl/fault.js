@@ -74,6 +74,7 @@ const inpage = () => {
   const lines = () => document.body.innerText.split('\n').map(clean).filter((t) => t && t.length < 500);
   const offs = () => document.querySelectorAll('button:disabled,input:disabled,textarea:disabled,select:disabled,fieldset:disabled,[aria-disabled=true]').length;
   const spins = () => [...document.querySelectorAll('.animate-spin,[aria-busy=true]')].filter(vis), spin = () => spins().length;
+  const skel = () => [...document.querySelectorAll('[class*=skel]')].filter(vis).length;
   const sample = () => {
     const s = window.__s; if (!s) return;
     document.querySelectorAll('.ds-toast').forEach((e) => { const k = e.dataset.type + '|' + clean(e.querySelector('span')?.innerText || e.innerText); if (!s.toasts.includes(k)) s.toasts.push(k); });
@@ -91,10 +92,10 @@ const inpage = () => {
       clearInterval(window.__s?.timer);
       return new Promise((r) => setTimeout(() => {
         window.__s = { base: new Set(lines()), fresh: new Set(), toasts: [], spin: spin() }; window.__s.timer = setInterval(sample, 200);
-        r({ look: look(), fields: fields(), spin: window.__s.spin, offs: offs() });
+        r({ look: look(), fields: fields(), spin: window.__s.spin, offs: offs(), skel: skel() });
       }, 60));
     },
-    pending: () => { sample(); const e = window.__last; return { off: !!e?.isConnected && off(e), gone: !e?.isConnected, busy: spin(), offs: offs(), fresh: [...window.__s.fresh].slice(0, 40) }; },
+    pending: () => { sample(); const e = window.__last; return { off: !!e?.isConnected && off(e), gone: !e?.isConnected, busy: spin(), skel: skel(), offs: offs(), fresh: [...window.__s.fresh].slice(0, 40) }; },
     end: (it) => {
       sample(); const s = window.__s; clearInterval(s.timer);
       const e = window.__last?.isConnected ? window.__last : it && find(it, true), now = new Set(lines());
@@ -116,11 +117,12 @@ const judge = (kind, act, b, a, reqs, more) => {
   const said = words.filter((t) => FAIL.test(t) || toast.some((x) => x.text === t)), toLogin = a.url === '/login';
   if (kind === 'expired') { if (!toLogin && !said.some((t) => LOGIN.test(t))) bad.push([said.length ? '没说要重新登录' : '没有失败提示', said.slice(0, 3).join('；') || '什么都没显示']); }
   else if (!said.length) bad.push(['没有失败提示', '什么都没显示']);
-  else if ((kind === 'abort' || kind === 'e502') && !said.some((t) => NET.test(t))) bad.push(['没说是没连上', said.slice(0, 3).join('；')]);
+  else if ((kind === 'abort' || kind === 'e502') && !said.some((t) => NET.test(t) || /读取失败，可重试/.test(t))) bad.push(['没说是没连上', said.slice(0, 3).join('；')]);
   const ok = [...toast.filter((t) => t.type === 'success').map((t) => t.text), ...a.still.filter((t) => DONE.test(t) && !FAIL.test(t) && !/可能已|已(删除|停用|启用)的?(节点|服务器)|已[^，。；]{2,4}的|已(启用|停用|关闭|开启|绑定)/.test(t))]; // 后面几个是在说现在的状态，不是说刚才成功了
   if (ok.length) bad.push(['误报成功', [...new Set(ok)].slice(0, 3).join('；')]);
   const raw = [...new Set([...toast.map((t) => t.text), ...a.fresh])].filter((t) => RAW.test(t));
   if (raw.length) bad.push(['看不懂的提示', raw.slice(0, 2).join('；')]);
+  const odd = said.filter((t) => /失败失败|失败未加载|失败没有完成|失败未执行/.test(t)); if (odd.length) bad.push(['提示不通顺', odd.slice(0, 2).join('；')]);
   if (!a.stuck && act.x && TOGGLE.test(act.x.role) && a.me && a.me.on !== act.x.on) bad.push(['开关没退回', `原来 ${act.x.on}，失败后是 ${a.me.on}`]);
   if (!a.stuck && act.f && CONTROL.test(act.f.kind)) { const now = a.fields.find((f) => f.k === act.f.k); if (now && now.value !== act.f.value) bad.push(['开关没退回', `「${act.f.k}」原来 ${act.f.value}，失败后是 ${now.value}`]); }
   if (!toLogin && a.me && (a.me.busy || (a.me.off && !act.x?.off))) bad.push(['按钮一直点不了', a.me.busy ? '还在转圈' : '还是灰的']);
@@ -132,7 +134,7 @@ const judge = (kind, act, b, a, reqs, more) => {
   if (kind === 'slow') {
     const cnt = {}; for (const r of reqs) { const k = r.m + ' ' + r.path + ' ' + r.body; cnt[k] = (cnt[k] || 0) + 1; }
     const twice = Object.entries(cnt).filter(([, n]) => n > 1); if (twice.length) bad.push(['连点两次发了两次', twice.map(([k, n]) => `${k.slice(0, 160)} ×${n}`).join('；')]);
-    const w = more.pending; if (w && !w.off && !w.gone && w.busy <= b.spin && w.offs <= b.offs && !w.fresh.some((t) => /正在|即将|中…|中\.\.\.|稍候|稍等|加载|读取中/.test(t))) bad.push(['等的时候没有提示', '按钮没变灰，也没有「正在…」']);
+    const w = more.pending; if (w && !w.off && !w.gone && w.busy <= b.spin && w.skel <= b.skel && w.offs <= b.offs && !w.fresh.some((t) => /正在|即将|中…|中\.\.\.|稍候|稍等|加载|读取中/.test(t))) bad.push(['等的时候没有提示', '按钮没变灰，也没有「正在…」']);
   }
   return { said: said.slice(0, 4), toLogin, bad };
 };
@@ -144,7 +146,7 @@ const SEEDS = /香港机|东京机|离线机|公网机|二号机|上海电信|�
 const norm = (t) => t.replace(SEEDS, '#').replace(/\d+(\.\d+)?/g, '0').replace(/[↑↓]|升序|降序/g, '');
 const keyOf = (x) => x.role + '|' + norm(x.name);
 const sigOf = (s) => s.dialogs + '|' + s.pops + '|' + norm(s.title) + '|' + [...new Set(s.items.map(keyOf))].sort().join(',');
-const label = (path) => path.map((x) => (x.fill ? '填表' : x.file ? '选文件' : x.set ? '填 ' + (x.to || '勾选') : x.wait || x.ready ? '等内容出来' : x.pick ? '点 ' + x.pick : x.re ? String(x.re).replace(/[\^$/]/g, '') : x.name || (x.css ? x.css.replace(/.*=|["\]]/g, '') : `(没有名字的 ${x.role})`))).join(' → ') || '整页';
+const label = (path) => path.map((x) => (x.fill ? '填表' : x.file ? '选文件' : x.set ? '填 ' + (typeof x.to === 'function' ? '新的登录码' : x.to || '勾选') : x.wait || x.ready ? '等内容出来' : x.pick ? '点 ' + x.pick : x.re ? String(x.re).replace(/[\^$/]/g, '') : x.name || (x.css ? x.css.replace(/.*=|["\]]/g, '') : `(没有名字的 ${x.role})`))).join(' → ') || '整页';
 const found = [], ops = [], miss = [], notes = [], apis = {}, doneKeys = new Set(), seenStates = new Set(); const states = []; let shots = 0, badShots = 0, clicks = 0;
 const FILE = { name: 'test.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64') };
 
@@ -199,7 +201,7 @@ class Win { // 一个窗口：记着正在发的请求，出故障时拦请求
       if (x.fill) { await this.arm('abort'); await this.fill(x.fill); await sleep(700); await this.disarm(); continue; } // 有的项一改就存，填表时也拦着
       if (x.wait) { await this.p.waitForFunction((r) => new RegExp(r).test(document.body.innerText), x.wait.source, { timeout: 12000 }).catch(() => {}); continue; }
       if (x.file) { await this.p.locator(x.file).first().setInputFiles(FILE, { timeout: 5000 }).catch(() => {}); await sleep(400); continue; }
-      if (x.set) { const e = this.p.locator(x.set).first(); await (x.check ? e.evaluate((n) => n.click()) : e.fill(x.to, { timeout: 5000 })).catch(() => {}); await sleep(200); continue; }
+      if (x.set) { const e = this.p.locator(x.set).first(); await (x.check ? e.evaluate((n) => n.click()) : e.fill(typeof x.to === 'function' ? x.to() : x.to, { timeout: 5000 })).catch(() => {}); await sleep(200); continue; }
       if (x.pick) { await this.p.locator(x.pick).first().click({ timeout: 8000 }).catch(() => {}); await this.quiet(400); continue; }
       if (x.ready) { for (let i = 0; i < 24 && !(await this.look()).items.some((y) => !y.off && x.ready.test(y.name)); i++) await sleep(500); continue; }
       if (x.css) { const ok = await this.p.waitForSelector(x.css, { state: 'attached', timeout: 8000 }).then((e) => e.evaluate((n) => { n.click(); return true; })).catch(() => false); if (!ok) return this.lost(x); await this.quiet(400); continue; }
@@ -398,7 +400,7 @@ async function reads(w, u) {
     const file = await shot(w, 'read-' + kind); await w.disarm();
     const add = (k, d) => found.push({ page: u, path: how, kind: k, fault: kind, detail: d, shot: file });
     if (!a) { add('页面没了', w.p.url()); continue; }
-    const said = [...new Set(a.all.filter((t) => FAIL.test(t) && t !== '异常' && t.length < 200))], raw = a.all.filter((t) => RAW.test(t) && t.length < 300);
+    const said = [...new Set(a.all.filter((t) => FAIL.test(t) && t !== '异常' && !rows.includes(t) && t.length < 200))], raw = a.all.filter((t) => RAW.test(t) && t.length < 300);
     if (a.url !== '/login') {
       if (!a.text.trim() || (a.text.length < 20 && !said.length)) add('白屏', a.text); if (raw.length) add('看不懂的提示', raw.slice(0, 2).join('；'));
       if (!said.length && a.text.length < good * (how === '打开页面' ? 0.9 : 0.97)) add('没说读取失败', `正常 ${good} 字，现在 ${a.text.length} 字，少了：${rows.filter((t) => !a.all.includes(t)).slice(0, 8).join('／')}；多了：${a.all.filter((t) => !rows.includes(t)).slice(0, 6).join('／')}`);

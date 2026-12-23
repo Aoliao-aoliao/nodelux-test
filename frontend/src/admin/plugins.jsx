@@ -2585,7 +2585,7 @@ function ThemeSettingsDrawer({ theme, onClose }) {
         return;
       }
       if (O === "THEME_SETTINGS_INVALID" || O === "THEME_SETTINGS_TOO_LARGE") {
-        n_2(readErrorMessage(error, "保存主题设置失败"), "error");
+        n_2(d_2(error, "保存主题设置", { method: "PUT" }).message || "保存主题设置失败", "error");
         return;
       }
       let j = null;
@@ -2654,7 +2654,10 @@ function ThemeSettingsDrawer({ theme, onClose }) {
         I(settingsPayload(R, ae));
         n_2("已恢复默认设置", "success");
       } catch (error) {
-        n_2(readErrorMessage(error, "恢复默认设置失败"), "error");
+        const u = d_2(error, "恢复默认设置", { method: "DELETE" });
+        if (u.message) {
+          n_2(u.message, u.kind === "unknown" ? "warning" : "error");
+        }
       } finally {
         A(false);
       }

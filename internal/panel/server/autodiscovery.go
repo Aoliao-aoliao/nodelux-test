@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -357,25 +358,46 @@ func (s *Server) autodiscoveryRoutes(a func(string, http.HandlerFunc)) {
 		if in == nil {
 			return
 		}
-		list, _ := s.store.Servers()
-		n := 0
+		list, err := s.store.Servers()
+		if err != nil {
+			fail(w, 503, "DB_READ_FAILED", dbDownText)
+			return
+		}
+		n, left := 0, 0
 		for _, v := range list {
-			if discoveryState(v) == "pending" && in(v.SID) && s.dropServer(v.SID) == nil {
+			if discoveryState(v) != "pending" || !in(v.SID) {
+				continue
+			}
+			if s.dropServer(v.SID) == nil {
 				n++
+			} else {
+				left++
 			}
 		}
+		if n == 0 && left > 0 {
+			fail(w, 500, "DELETE_FAILED", "拒绝失败，节点都还在")
+			return
+		}
 		s.audit(r, "autodiscovery_clear_pending", map[string]any{"count": n})
-		writeJSON(w, 200, map[string]any{"success": true, "count": n, "message": "已拒绝全部待审核节点"})
+		msg := "已拒绝全部待审核节点"
+		if left > 0 {
+			msg = fmt.Sprintf("已拒绝 %d 台，%d 台没有删掉，请再试一次", n, left)
+		}
+		writeJSON(w, 200, map[string]any{"success": true, "count": n, "failedCount": left, "message": msg})
 	})
 	a("POST /admin/autodiscovery/clear-offline-discovered", func(w http.ResponseWriter, r *http.Request) {
 		in := listed(w, r)
 		if in == nil {
 			return
 		}
-		list, _ := s.store.Servers()
+		list, err := s.store.Servers()
+		if err != nil {
+			fail(w, 503, "DB_READ_FAILED", dbDownText)
+			return
+		}
 		snap := s.hub.Snapshot()
 		now := time.Now()
-		n, kept := 0, 0
+		n, kept, left := 0, 0, 0
 		for _, v := range list {
 			if discoveryState(v) != "approved" || !in(v.SID) {
 				continue
@@ -393,15 +415,22 @@ func (s *Server) autodiscoveryRoutes(a func(string, http.HandlerFunc)) {
 			if s.dropServer(v.SID) == nil {
 				n++
 			} else {
-				kept++
+				left++
 			}
+		}
+		if n == 0 && left > 0 {
+			fail(w, 500, "DELETE_FAILED", "删除失败，节点都还在")
+			return
 		}
 		s.audit(r, "autodiscovery_clear_offline", map[string]any{"count": n})
 		msg := "已删除离线节点"
 		if kept > 0 {
 			msg = "已删除离线满 24 小时的节点；停用的和离线不到 24 小时的已保留"
 		}
-		writeJSON(w, 200, map[string]any{"success": true, "count": n, "notDeletedCount": kept, "message": msg})
+		if left > 0 {
+			msg = fmt.Sprintf("已删除 %d 台，%d 台没有删掉，请再试一次", n, left)
+		}
+		writeJSON(w, 200, map[string]any{"success": true, "count": n, "notDeletedCount": kept, "failedCount": left, "message": msg})
 	})
 }
 

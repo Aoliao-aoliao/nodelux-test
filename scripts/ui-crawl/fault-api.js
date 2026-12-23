@@ -34,7 +34,7 @@ const said = (r) => String(r.j?.message || r.j?.msg || r.j?.error || (typeof r.j
   // 说成功的：换成只记录、不拦的触发器，在正常数据库上再发一次，看平时写哪些表
   hooks(null); sql('CREATE TABLE IF NOT EXISTS zz_log(t text, op text)'); hooks((t, op, n) => `CREATE TRIGGER "${n}" AFTER ${op} ON "${t}" BEGIN INSERT INTO zz_log VALUES('${t}','${op}'); END;`);
   const wrote = () => { const w = sql('select distinct t from zz_log').split(/\r?\n/).filter(Boolean); sql('delete from zz_log'); return w; };
-  await sleep(1000); wrote(); await sleep(20000); const noise = new Set([...wrote(), 'audit_logs', 'sessions', 'zz_log']);
+  await sleep(1000); wrote(); await sleep(20000); const noise = new Set([...wrote(), 'audit_logs', 'sessions', 'zz_log', 'nq_m', 'nq_http']); // 监控每分钟自己会写的，和请求无关
   let bad = 0; for (const x of lied) {
     wrote(); let r; try { r = await call(x.m, x.path, x.b64 ? Buffer.from(x.b64, 'base64') : x.body || null, x.type); } catch { continue; } await sleep(300);
     const w = wrote().filter((t) => !noise.has(t)), row = rows.find((y) => y.api === x.api && y.ok);

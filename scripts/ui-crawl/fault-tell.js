@@ -28,9 +28,9 @@ module.exports = {
     });
     await step('首页：账号里已有排序，换一个没存成时说清楚刷新后会变回来', async (p) => {
       await api('PUT', '/api/preferences/home.sort', { value: { type: 'cpu', direction: 'desc' } }); await p.goto(BASE + '/', { waitUntil: 'load' }); await sleep(1500); await p.route(PUT, (r) => r.abort());
-      const type = () => p.evaluate(() => JSON.parse(localStorage.getItem('sortConfig') || '{}').type); must(await type() === 'cpu', '打开时没按账号里的排');
-      await btn(p, /^CPU使用率/).click(); await p.locator('[role=option],[role=menuitemradio],[role=menuitem],[role=radio]').filter({ hasText: /内存使用率/ }).first().click(); await has(p, /排序未保存到账号，刷新后会变回原来的排序/, '没说刷新后会变回来');
-      await p.reload({ waitUntil: 'load' }); await sleep(1500); must(await type() === 'cpu', '刷新后并没有变回来');
+      const now = () => p.evaluate(() => localStorage.getItem('sortConfig') || ''); const was = await now(); must(/"cpu".*"desc"/.test(was), '打开时没按账号里的排，本机是 ' + was);
+      await btn(p, /^CPU使用率/).click(); await wait(async () => /"asc"/.test(await now()), async () => '点了 CPU使用率 排序没变，本机是 ' + await now()); await has(p, /排序未保存到账号，刷新后会变回原来的排序/, '没说刷新后会变回来');
+      await p.reload({ waitUntil: 'load' }); await sleep(1500); must(await now() === was, '刷新后并没有变回来，是 ' + await now());
     });
     await step('服务器列表：每 15 秒的自动刷新失败时在列表上写明，点重试恢复后消失', async (p) => {
       await p.goto(BASE + '/admin/servers', { waitUntil: 'load' }); await has(p, /香港机/, '列表没出来'); await sleep(1500); const U = '**/api/admin/v1/servers/overview*'; await p.route(U, (r) => r.abort());
@@ -57,8 +57,8 @@ module.exports = {
       await p.route(U, (r) => r.abort()); await sw.click(); await has(p, /未收到结果/, '没有提示'); await sleep(1500); must(await on() === was, `断网后开关成了 ${await on()}，原来是 ${was}`); await p.unroute(U);
     });
     await step('插件页面：打不开时写明原因，不是空白', async (p) => {
-      await p.goto(BASE + '/admin/plugins', { waitUntil: 'load' }); await api('PUT', '/api/admin/plugins/nodelux-weekly-report', { enabled: true }); await p.route((u) => /\/pages\/.*\/frame/.test(u.pathname), (r) => r.abort());
-      await p.goto(BASE + '/admin/plugins/nodelux-weekly-report/pages/main', { waitUntil: 'load' }); await sleep(3000); const x = await text(p); must(/失败|未收到|无法|未启用|不存在/.test(x), '没说原因：' + x.replace(/\s+/g, ' ').slice(0, 220)); return (x.match(/[^\n]*(失败|未收到|无法)[^\n]*/) || [''])[0].slice(0, 80);
+      const pick = (o) => (o && typeof o === 'object' ? (o.id === 'nodelux-weekly-report' && Array.isArray(o.grants) ? o : Object.values(o).map(pick).find(Boolean)) : null), rec = pick(await api('GET', '/api/admin/plugins')); must(rec, '没有找到运行周报插件'); await api('PUT', '/api/admin/plugins/nodelux-weekly-report/approve', { grants: rec.grants }); await api('PUT', '/api/admin/plugins/nodelux-weekly-report', { enabled: true }); await sleep(3000); await p.route((u) => /\/pages\/.*\/frame/.test(u.pathname), (r) => r.abort());
+      await p.goto(BASE + '/admin/plugins/nodelux-weekly-report/pages/main', { waitUntil: 'load' }); await sleep(3000); const x = await text(p); must(/失败|未收到|无法/.test(x), '没说原因：' + x.replace(/\s+/g, ' ').slice(-200)); return (x.match(/[^\n]*(失败|未收到|无法)[^\n]*/) || [''])[0].slice(0, 80);
     });
     await step('开启两步验证的提醒：点「稍后」没存成时有提示，提醒还在', async (p) => {
       const U = '**/api/admin/v1/auth/second-factor/reminder'; await p.route(U, (r) => r.fulfill({ json: { success: true, data: { show: true, telegramAvailable: false } } })); await p.route(U + '/actions/snooze', (r) => r.abort());
