@@ -22,9 +22,9 @@ start_panel "$MEM" "$CPU"; up=$(wait_up 1800); echo "升级启动到能访问：
 grep -aE "备份|升级|失败" "$W/panel.log" | cut -c1-200; ls -la "$D/backups/protection"
 want "一键升级等得到面板起来" "(( ${up//[^0-9]/} < WAIT * 1000 ))" "$up"
 [[ $ONLY == upgrade ]] && { stop_panel; want "数据库完好" '[[ $(sqlite3 "$D/nodelux.db" "PRAGMA quick_check") == ok ]]'; finish; exit; }
-login || exit 1
+login || exit 1; api /api/admin/personalization '{"personalization":{"themeSettings":{"themes":{"orbit":{"enabled":true}}}}}' > /dev/null
 $LOAD watch --unit "$UNIT" --data "$D" --csv "$W/start.csv" --label "启动后 4 分钟（含启动时的清理）" --dur 240s & WP=$!
-stall "启动后 4 分钟" 240s; wait $WP; echo "数据库 $(dbmb)"
+stall "启动后 4 分钟" 240s; wait $WP; grep -a cleanup "$W/panel.log" | head -3; echo "数据库 $(dbmb)"
 
 say "接上 $N 台探针，逐个接口"
 start_agents 10s; echo "全部连上用了 $(wait_agents 120) 秒"; sleep 10
@@ -38,15 +38,18 @@ during "只压缩" job /api/storage/optimize '{}'; echo "数据库 $(dbmb)"; ech
 say "删一个监控目标、删一台节点"
 TID=$(sqlite3 "$D/nodelux.db" "SELECT id FROM nq_targets WHERE test_type='tcping' LIMIT 1")
 during "删目标" curl -s -m 300 -b "$J" -H "X-CSRF-Token: $CSRF" -X DELETE -w " HTTP %{http_code}\n" "$B/api/admin/monitor/targets/$TID"
+purged() { local i; for ((i = 0; i < 300; i++)); do [[ $(sqlite3 "$D/nodelux.db" "SELECT count(*) FROM nq_kv WHERE k LIKE 'purge.%'") == 0 ]] && return; sleep 1; done; echo "5 分钟还没删完"; }
+during "后台删这个目标的历史" purged
 want "删掉的目标没留下历史" "[[ $(sqlite3 "$D/nodelux.db" "SELECT count(*) FROM nq_h WHERE tid='$TID'") == 0 ]]"
 during "删节点" curl -s -m 300 -b "$J" -H "X-CSRF-Token: $CSRF" -H "Content-Type: application/json" -d '{}' -w " HTTP %{http_code}\n" "$B/admin/servers/load000007/del"
 
 say "备份、导出、恢复"
+login # 备份下载、恢复要求刚登录过
 bk() { local id s; id=$(api /api/admin/database-backups '{}' | js "d.get('jobId') or d['data'].get('jobId') or d['data'].get('id')"); s=$(poll "/api/admin/database-backups/jobs/$id" '"(completed|failed)"'); echo "${s:0:300}"; }
 during "备份" bk; ls -la "$D/backups" | tail -3; echo "WAL $(du -m "$D/nodelux.db-wal" | cut -f1) MB"
 during "导出(gz)" curl -s -b "$J" -o "$W/export.db.gz" -w "HTTP %{http_code} %{size_download} 字节\n" "$B/admin/db/backup.gz"
 during "导出(轻量)" curl -s -b "$J" -o "$W/lite.db.gz" -w "HTTP %{http_code} %{size_download} 字节\n" "$B/admin/db/backup-lite"
-NAME=$(api /api/admin/database-backups | grep -oE 'nodelux-[0-9]+-[0-9]+\.db\.gz' | head -1)
+login; NAME=$(api /api/admin/database-backups | grep -oE 'nodelux-[0-9]+-[0-9]+\.db\.gz' | head -1)
 rst() {
   local id s pc rid; id=$(api /admin/db/restore/from-backup "{\"source\":\"backup\",\"name\":\"$NAME\"}" | js "d['jobId']")
   s=$(poll "/admin/db/restore/from-backup/$id" '"(ready|failed)"'); echo "准备好了：$((($(ms) - t0) / 1000)) 秒 ${s:0:200}"

@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"strings"
+	"time"
 )
 
 // pruneKeys 各张历史表的主键里，时间前面的列。
@@ -11,35 +12,63 @@ var pruneKeys = map[string][]string{
 	"metrics_m": {"sid"}, "metrics_h": {"sid"}, "disk_h": {"sid", "mount"}, "node_events": {"sid", "kind"},
 }
 
+// pruneStep 一条语句最多删多长一段（秒）。平时每几小时清一次，只有很短一段；停了很久、改短了保留天数以后，一台节点就有几万行。
+var pruneStep = map[string]int64{"nq_m": 6 * 3600, "nq_5m": 30 * 3600, "nq_h": 15 * 86400}
+
+// breathe 删完一批歇一会儿，歇的时间和删的一样长。打开一个页面要查好几条，不歇的话每一条都得排在一次删除后面。
+func breathe(t0 time.Time) { time.Sleep(min(time.Since(t0), 300*time.Millisecond)) }
+
 // Prune 删掉一张表里 col 早于 cut 的行，返回删了多少。
 // 历史表大多没有时间索引，一条语句全删要翻完整张表；数据库只有一个连接，表大时全站都得等，探针也会等到断开。
-// 所以按主键一台节点一台节点地删，每删完一台就让别的请求先走。没登记的是小表，直接删。
+// 所以按主键一台节点一台节点地删，每删完一批就让别的请求先走。没登记的是小表，直接删。
 func Prune(db *sql.DB, table, col string, cut int64) (int64, error) {
-	del := func(where string, args ...any) (int64, error) {
-		res, err := db.Exec(`DELETE FROM `+table+` WHERE `+where+col+`<?`, append(args, cut)...)
+	var total int64
+	del := func(before int64, where string, args ...any) error {
+		t0 := time.Now()
+		res, err := db.Exec(`DELETE FROM `+table+` WHERE `+where+col+`<?`, append(args[:len(args):len(args)], before)...)
 		if err != nil {
-			return 0, err
+			return err
 		}
-		return res.RowsAffected()
+		n, err := res.RowsAffected()
+		if total += n; n > 0 {
+			breathe(t0)
+		}
+		return err
 	}
 	keys := pruneKeys[table]
 	if keys == nil {
-		return del("")
+		err := del(cut, "")
+		return total, err
 	}
-	var total int64
+	step := pruneStep[table]
 	err := eachKey(db, table, keys[0], "", nil, func(k string) error {
-		where, args := keys[0]+"=? AND ", []any{k}
+		where, args, oldest := keys[0]+"=? AND ", []any{k}, cut
 		if len(keys) > 1 { // 主键的每一列都写上，才能直接找到最旧的那几行
 			var in []any
-			if err := eachKey(db, table, keys[1], where, args, func(v string) error { in = append(in, v); return nil }); err != nil || len(in) == 0 {
+			err := eachKey(db, table, keys[1], where, args, func(v string) error {
+				in = append(in, v)
+				if step == 0 {
+					return nil
+				}
+				var lo sql.NullInt64
+				err := db.QueryRow(`SELECT MIN(`+col+`) FROM `+table+` WHERE `+where+keys[1]+`=?`, k, v).Scan(&lo)
+				if lo.Valid {
+					oldest = min(oldest, lo.Int64)
+				}
+				return err
+			})
+			if err != nil || len(in) == 0 {
 				return err
 			}
 			where += keys[1] + " IN (?" + strings.Repeat(",?", len(in)-1) + ") AND "
 			args = append(args, in...)
 		}
-		n, err := del(where, args...)
-		total += n
-		return err
+		for t := oldest + step; step > 0 && t < cut; t += step {
+			if err := del(t, where, args...); err != nil {
+				return err
+			}
+		}
+		return del(cut, where, args...)
 	})
 	return total, err
 }
@@ -48,7 +77,9 @@ func Prune(db *sql.DB, table, col string, cut int64) (int64, error) {
 func DeleteBy(db *sql.DB, table, v string) error {
 	keys := pruneKeys[table]
 	return eachKey(db, table, keys[0], "", nil, func(k string) error {
+		t0 := time.Now()
 		_, err := db.Exec(`DELETE FROM `+table+` WHERE `+keys[0]+`=? AND `+keys[1]+`=?`, k, v)
+		breathe(t0)
 		return err
 	})
 }

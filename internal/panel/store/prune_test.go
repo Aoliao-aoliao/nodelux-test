@@ -27,6 +27,8 @@ func TestPrune(t *testing.T) {
 		}
 	}
 	run(`INSERT INTO metrics_h VALUES('new',99)`)
+	defer func(n int64) { pruneStep["nq_5m"] = n }(pruneStep["nq_5m"])
+	pruneStep["nq_5m"] = 3 // 分几段删，结果一样
 	for tb, want := range map[string]int64{"nq_5m": 4 * 3 * 7, "metrics_h": 4 * 7, "other": 4 * 7} {
 		col := "ts"
 		if tb == "other" {

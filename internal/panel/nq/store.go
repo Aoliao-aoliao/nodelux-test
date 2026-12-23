@@ -100,6 +100,7 @@ type Engine struct {
 	days   httpDays    // 服务状态页用的每天合计
 
 	interval atomic.Int64 // 探测间隔（秒），随 sched.config 更新
+	purging  sync.Mutex   // 同时只有一个在删历史
 
 	OnChange func() // 目标/配置变化时回调（面板据此重新下发任务）
 }
@@ -313,7 +314,7 @@ func boolInt(b bool) int {
 	return 0
 }
 
-// DeleteTarget 删除目标及其历史数据（双栈的配对目标一起删）。
+// DeleteTarget 删除目标（双栈的配对目标一起删）。历史数据在后台慢慢删：节点多时要删几十秒，等它删完的话反向代理会先报超时。
 func (e *Engine) DeleteTarget(id string) error {
 	ids := []string{id}
 	for _, t := range e.Targets() {
@@ -321,23 +322,69 @@ func (e *Engine) DeleteTarget(id string) error {
 			ids = append(ids, t.ID)
 		}
 	}
-	for _, x := range ids {
-		for _, q := range []string{`DELETE FROM nq_targets WHERE id=?`, `DELETE FROM nq_bind WHERE target_id=?`, `DELETE FROM nq_http WHERE tid=?`} {
-			if _, err := e.db.Exec(q, x); err != nil {
-				return err
-			}
-		}
-		for _, g := range []Gran{GranM, Gran5m, GranH, GranD} {
-			if err := store.DeleteBy(e.db, g.Table, x); err != nil {
-				return err
-			}
-		}
-		e.latMu.Lock()
-		delete(e.latest, x)
-		e.latMu.Unlock()
+	tx, err := e.db.Begin()
+	if err != nil {
+		return err
 	}
+	defer tx.Rollback()
+	for _, x := range ids {
+		for _, q := range []string{`DELETE FROM nq_targets WHERE id=?`, `DELETE FROM nq_bind WHERE target_id=?`} {
+			if _, err := tx.Exec(q, x); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(`INSERT INTO nq_kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, purgeKey+x, "1"); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	e.latMu.Lock()
+	for _, x := range ids {
+		delete(e.latest, x)
+	}
+	e.latMu.Unlock()
 	e.changed()
+	go e.purge()
 	return nil
+}
+
+const purgeKey = "purge." // 后面是目标编号：历史还没删完的
+
+// purge 删掉已删除的目标留下的历史。中途重启了，启动后接着删。
+func (e *Engine) purge() {
+	e.purging.Lock()
+	defer e.purging.Unlock()
+	rows, err := e.db.Query(`SELECT k FROM nq_kv WHERE k LIKE ?`, purgeKey+"%")
+	if err != nil {
+		e.log.Warn("nq purge", "err", err)
+		return
+	}
+	var ks []string
+	for rows.Next() {
+		var k string
+		if rows.Scan(&k) == nil {
+			ks = append(ks, k)
+		}
+	}
+	rows.Close()
+	for _, k := range ks {
+		id := strings.TrimPrefix(k, purgeKey)
+		_, err := e.db.Exec(`DELETE FROM nq_http WHERE tid=?`, id)
+		for _, g := range []Gran{GranM, Gran5m, GranH, GranD} {
+			if err == nil {
+				err = store.DeleteBy(e.db, g.Table, id)
+			}
+		}
+		if err == nil {
+			_, err = e.db.Exec(`DELETE FROM nq_kv WHERE k=?`, k)
+		}
+		if err != nil {
+			e.log.Warn("nq purge", "err", err)
+			return
+		}
+	}
 }
 
 // ErrAllNodes 目标由全部节点探测，不能单独增减某个节点。
