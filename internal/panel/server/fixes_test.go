@@ -324,6 +324,29 @@ func TestRespCacheErrors(t *testing.T) {
 	}
 }
 
+// 脚本库自带的几条只放一遍：几个页面同时第一次打开、刚好没读出记录时，都不能重复放。
+func TestSeedScriptsOnce(t *testing.T) {
+	s := fullServer(t)
+	have := func() int { return count(t, s, `SELECT COUNT(*) FROM ssh_scripts`) }
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(s.seedScripts)
+	}
+	wg.Wait()
+	if n := have(); n != len(builtinScripts) {
+		t.Errorf("同时打开：放了 %d 条，应该是 %d 条", n, len(builtinScripts))
+	}
+	for _, q := range []string{`DELETE FROM ssh_scripts`, `ALTER TABLE settings RENAME TO settings2`} {
+		if _, err := s.store.DB.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.seedScripts()
+	if n := have(); n != 0 {
+		t.Errorf("站长删掉了，只是记录没读出来，又放了 %d 条", n)
+	}
+}
+
 func eventCount(t *testing.T, s *Server, phase string) int {
 	return count(t, s, `SELECT COUNT(*) FROM notify_events WHERE phase=?`, phase)
 }
