@@ -2,7 +2,7 @@
 // 1. 同一页在几种时区里同时打开，写出来的时间、日期、天数必须和北京时区的浏览器一样；图表的横轴刻度要和悬停提示对得上；
 //    浏览器不在东八区时，有时间的页面要写明是北京时间。
 // 2. 每个时区里真的填一遍日期时间：保存 → 刷新 → 和接口、数据库里的值对（tz-fill.js）。
-// 用法：node tz.js <面板地址> <密码>（先跑 seed.sh，会停掉面板补一段历史再起来）；环境变量 BROWSER 换浏览器，PART=look 或 fill 只跑一半，ONLY 只看某一页
+// 用法：node tz.js <面板地址> <密码>（先跑 seed.sh，会停掉面板补一段历史再起来）；环境变量 BROWSER 换浏览器，PART=look 或 fill 只跑一半，SHARD=1/3 只看三分之一的页面，ONLY 只看某一页
 const { launch, context, NAME } = require('../../ui-crawl/browser'), fs = require('fs'), { execSync, spawn } = require('child_process');
 const [,, BASE, PASS] = process.argv, D = '/tmp/nlx-ui', PART = process.env.PART || '', ONLY = process.env.ONLY || '';
 const ZONES = [['Asia/Shanghai', 'zh-CN'], ['America/Chicago', 'en-US'], ['Pacific/Auckland', 'zh-CN'], ['Asia/Kolkata', 'zh-CN'], ['Asia/Shanghai', 'en-US']];
@@ -71,8 +71,9 @@ const ACTS = { '/admin/scheduled-tasks': ['执行记录|运行记录', '新建�
 const look = async () => {
   let total = 0; const pages = await Promise.all(C.map((c) => c.newPage()));
   const svc = (JSON.stringify(await (await C[0].request.get(BASE + '/api/service-status')).json()).match(/"public_key":"([^"]+)"/) || [])[1] || 'none';
-  for (const [u0, acts0] of PAGES) {
-    if (ONLY && u0 !== ONLY) continue;
+  const [si, sn] = (process.env.SHARD || '1/1').split('/').map(Number);
+  for (const [i, [u0, acts0]] of PAGES.entries()) {
+    if (ONLY ? u0 !== ONLY : i % sn !== si - 1) continue;
     const u = u0.replace('@sid', SID).replace('@svc', svc), acts = [null, ...acts0, ...(ACTS[u0] || [])];
     await Promise.all(pages.map(async (p) => { await p.goto('about:blank'); await p.goto(BASE + u, { waitUntil: 'load' }).catch((e) => found('打不开', u0, e.message.split('\n')[0])); }));
     await wait(u.includes('orbit') ? 9000 : 5000);
@@ -126,7 +127,7 @@ const look = async () => {
   for (let i = 0; i < 40; i++) { try { if (sh(`curl -s ${BASE}/health`).includes('ok')) break; } catch {} await wait(500); } await wait(12000); // 等探针连回来
   B = await launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] }); console.log(`浏览器 ${NAME} ${B.version()}`);
   C = []; for (const z of ZONES) C.push(await mk(z));
-  if (PART !== 'fill') { require('child_process').spawnSync(process.execPath, [__dirname + '/tz-lint.js'], { stdio: 'inherit' }); await look(); }
+  if (PART !== 'fill') { if (!/^[2-9]/.test(process.env.SHARD || '')) require('child_process').spawnSync(process.execPath, [__dirname + '/tz-lint.js'], { stdio: 'inherit' }); await look(); }
   if (PART !== 'look' && fs.existsSync(__dirname + '/tz-fill.js')) await require('./tz-fill')({ BASE, SID, ZONES, C, found, sh, wait, press, D, order });
   await B.close(); console.log(`结果：发现 ${bad} 条`);
 })().catch((e) => { console.log('FOUND [脚本] ' + e.stack); process.exit(1); });

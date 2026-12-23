@@ -47,7 +47,7 @@ jobs:
       - name: 准备浏览器
         run: |
           chmod +x bin/*; P="${{ matrix.b.pw }}"; P=${P:-1.66.1-noble}
-          docker build -q -t box --build-arg PW=${P%-*} --build-arg OS=${P#*-} scripts/check/browser
+          for i in 1 2 3; do docker build -q -t box --build-arg PW=${P%-*} --build-arg OS=${P#*-} scripts/check/browser && break; sleep 20; done
       - name: 跑
         env: { TASKS: "${{ toJSON(matrix.b.tasks) }}" }
         run: LIMIT_MS=$(( ${{ inputs.limit }} * 60000 )) node scripts/check/browser/run.js
