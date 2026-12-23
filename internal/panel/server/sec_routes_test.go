@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -24,6 +25,10 @@ type secRule struct {
 	anon []int  // 公开模式、没登录时应该返回的状态码
 	url  string // 测试用的地址；不写就按路由自动填
 	body string
+
+	refuse bool           // 返回 200 时，内容里必须写明没成功
+	writes string         // 允许写的表
+	shows  *regexp.Regexp // 允许出现的内容
 }
 
 const secPage, secAsset, secLogin, secSelf, secData = "页面外壳，数据由接口另外取", "静态文件", "登录流程", "接口自己核对凭据", "访客数据"
@@ -42,7 +47,7 @@ var secOpen = map[string]secRule{
 	"GET /media/{name}":                    {why: "站长上传的公开素材", anon: []int{404}},
 	"GET /theme-assets/{id}/{file...}":     {why: "主题自带的文件", anon: []int{404}},
 	"GET /_t/{id}/{digest}/{file...}":      {why: "主题自带的文件", anon: []int{404}},
-	"GET /_theme-sdk/v1.js":                {why: secAsset, anon: []int{302}},
+	"GET /_theme-sdk/v1.js":                {why: secAsset, anon: []int{200}},
 	"GET /_theme-sdk/v1.d.ts":              {why: secAsset, anon: []int{200}},
 	"GET /_plugin/{id}/{digest}/{rest...}": {why: "插件页面的文件，不放数据", anon: []int{404}},
 	"GET /plugin-ui-sdk/v1/{file}":         {why: secAsset, anon: []int{200}, url: "/plugin-ui-sdk/v1/kit.css"},
@@ -66,19 +71,19 @@ var secOpen = map[string]secRule{
 	"GET /go/{sid}":                      {why: "「购买同款」跳转", gate: true, anon: []int{302, 404}},
 
 	// 登录流程
-	"POST /login":                 {why: secLogin, anon: []int{400, 401}, body: `{"password":"wrong"}`},
-	"POST /login/first-code":      {why: secLogin, anon: []int{400, 401, 403, 409}, body: `{"code":"wrong"}`},
-	"POST /verify-2fa":            {why: secLogin, anon: []int{400, 401}, body: `{"code":"000000"}`},
-	"POST /verify-2fa/send":       {why: secLogin, anon: []int{400, 401}, body: `{}`},
+	"POST /login":                 {why: secLogin, anon: []int{200}, body: `{"password":"wrong"}`, refuse: true, writes: "audit_logs"}, // 猜错密码要留记录
+	"POST /login/first-code":      {why: secLogin, anon: []int{200}, body: `{"code":"wrong"}`, refuse: true},
+	"POST /verify-2fa":            {why: secLogin, anon: []int{200}, body: `{"code":"000000"}`, refuse: true},
+	"POST /verify-2fa/send":       {why: secLogin, anon: []int{200}, body: `{}`, refuse: true},
 	"POST /verify-2fa/status":     {why: secLogin, anon: []int{200, 400, 401}, body: `{}`},
 	"GET /status":                 {why: "只回答登录没有", anon: []int{200, 401}},
 	"GET /me":                     {why: "只回答登录没有", anon: []int{200, 401}},
 	"POST /api/auth/refresh":      {why: "只回答登录没有", anon: []int{401}},
 	"POST /logout":                {why: "退出登录", anon: []int{200, 302}},
 	"GET /logout":                 {why: "退出登录", anon: []int{302}},
-	"POST /send-login-path":       {why: "把登录入口发到管理员自己的通知渠道", anon: []int{400, 403, 404, 429}, body: `{}`},
-	"GET /github/login":           {why: secLogin, anon: []int{302, 303, 400, 404}},
-	"GET /github/callback":        {why: secLogin, anon: []int{302, 303, 400, 403}},
+	"POST /send-login-path":       {why: "把登录入口发到管理员自己的通知渠道，发没发都回同一句话", anon: []int{200}, body: `{}`},
+	"GET /github/login":           {why: secLogin, anon: []int{200}, shows: regexp.MustCompile(`^zzleak-gh-client$`)}, // 授权地址里本来就要带 Client ID
+	"GET /github/callback":        {why: secLogin, anon: []int{200}},                                                  // 只有一句「授权未完成」
 	"GET /demo":                   {why: "演示站入口，没开演示时 404", anon: []int{404}},
 	"POST /api/captcha/cap/{act}": {why: "登录页的人机验证", anon: []int{200}, url: "/api/captcha/cap/challenge", body: `{}`},
 	"POST /api/admin/v1/auth/passkey-login/options": {why: secLogin, anon: []int{200, 400, 403, 404, 409}, body: `{}`},
@@ -151,7 +156,10 @@ var secOpen = map[string]secRule{
 
 // secGetWrites 管理员打开时允许写数据的 GET，以及原因。
 var secGetWrites = map[string]string{
-	"GET /logout": "退出登录：删掉自己的会话",
+	"GET /logout":                           "退出登录：删掉自己的会话",
+	"GET /api/admin/audit/export":           "导出要留审计记录",
+	"GET /api/admin/v1/logs/support-bundle": "导出要留审计记录",
+	"GET /api/admin/v1/ssh-scripts":         "第一次打开时放进自带的脚本",
 }
 
 // secSkipAdmin 不以管理员身份实际执行的接口，以及原因（权限照样检查）。

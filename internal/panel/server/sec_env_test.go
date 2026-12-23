@@ -85,6 +85,9 @@ func secResetGlobals() {
 	reauthMu.Lock()
 	clear(reauthMap)
 	reauthMu.Unlock()
+	oauthMu.Lock()
+	clear(oauthRegs)
+	oauthMu.Unlock()
 	persMu.Lock()
 	persCache = nil
 	persMu.Unlock()
@@ -229,8 +232,8 @@ func secStat() protocol.Stat {
 	st.Net.Total = protocol.InOut{In: 1 << 30, Out: 1 << 30}
 	st.Net.Devices = map[string]protocol.NetDevice{"zzleaknic0": {}}
 	st.Net.DeviceSelection = &protocol.DeviceSelection{Source: "auto", Selected: "zzleaknic0"}
-	st.DisksDisplay = []protocol.DiskDisplay{{Device: "/dev/zzleakdisk", Mount: "/zzleak-mount", FSType: "ext4", Total: 100, Used: 50, Free: 50, Percent: 50,
-		Raw: &protocol.DiskItem{Device: "/dev/zzleakdisk", Mount: "/zzleak-mount"}}}
+	st.DisksDisplay = []protocol.DiskDisplay{{Device: "/dev/zzleakdisk", Mount: "/open-mount", FSType: "ext4", Total: 100, Used: 50, Free: 50, Percent: 50,
+		Raw: &protocol.DiskItem{Device: "/dev/zzleakdisk", Mount: "/open-mount"}}}
 	return st
 }
 

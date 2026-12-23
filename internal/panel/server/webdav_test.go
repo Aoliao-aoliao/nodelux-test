@@ -358,9 +358,10 @@ func TestWebdavMoved(t *testing.T) {
 		t.Fatal(davErr, err)
 	}
 	onDav := func() bool { return mm(s.backupList()[0]["storage"])["webdav"] == true }
+	h := verified(t, s, s.saveSettings)
 	save := func(k, v string) {
 		t.Helper()
-		if r := do(s.saveSettings, "POST", "/admin/setting", `{"database_backups_storage.webdav.`+k+`":"`+v+`"}`); r["_status"] != 200 {
+		if r := do(h, "POST", "/admin/setting", `{"database_backups_storage.webdav.`+k+`":"`+v+`"}`); r["_status"] != 200 {
 			t.Fatal(r)
 		}
 	}

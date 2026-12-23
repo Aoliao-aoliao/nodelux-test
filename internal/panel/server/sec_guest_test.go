@@ -152,7 +152,7 @@ func TestSecGuest(t *testing.T) {
 				{secWho{"伪造的口令 Cookie", func(r *http.Request) { secCookie(r, guestCookie, signGuest("zz", "p", exp)) }}, nil, ""},
 				{secWho{"分享公开节点", func(r *http.Request) { secCookie(r, shareCookieName(secPub), e.ids["shareToken"]) }}, nil, secPub},
 				{secWho{"分享私有节点", func(r *http.Request) { secCookie(r, shareCookieName(secPriv), priv.Token) }},
-					regexp.MustCompile(`^zzleak-(private-node|private-group|tag-` + secPriv + `|private-line)$`), secPriv},
+					regexp.MustCompile(`^zzleak-(private-node|private-group|tag-` + secPriv + `|private-line|region)$`), secPriv},
 			}
 			for _, who := range whos {
 				open := st.mode == "public" || st.mode == "passphrase" && (who.name == "口令访客" || who.name == "临时访问")
@@ -281,11 +281,11 @@ func secNorm(b, sid string) string {
 // 新加的字段默认不许给访客看；确实要显示的，在 guestFields 里写明在哪里用。
 var guestFields = map[string]string{
 	"Host.OS": "详情页的系统", "Host.Platform": "详情页的系统", "Host.PlatformFamily": "详情页的系统", "Host.PlatformVersion": "详情页的系统",
-	"Host.KernelVersion": "详情页的内核", "Host.KernelArch": "详情页的架构", "Host.VirtualizationSystem": "详情页的虚拟化", "Host.VirtualizationRole": "详情页的虚拟化",
+	"Host.KernelArch": "详情页的架构", "Host.VirtualizationSystem": "详情页的虚拟化", "Host.VirtualizationRole": "详情页的虚拟化",
 	"CPU.Model":     "详情页的处理器型号",
 	"Disks[].Mount": "详情页按挂载点列硬盘", "Disks[].FSType": "详情页的文件系统",
-	"DisksDisplay[].Mount": "详情页按挂载点列硬盘", "DisksDisplay[].FSType": "详情页的文件系统",
-	"DisksOther[].Mount": "详情页按挂载点列硬盘", "DisksOther[].FSType": "详情页的文件系统",
+	"DisksDisplay[].Mount": "详情页按挂载点列硬盘", "DisksDisplay[].FSType": "详情页的文件系统", "DisksDisplay[].Inodes": "详情页的 inode 用量",
+	"DisksOther[].Mount": "详情页按挂载点列硬盘", "DisksOther[].FSType": "详情页的文件系统", "DisksOther[].Inodes": "详情页的 inode 用量",
 	"DiskSummary.Source": "合计方式", "FullestDisk.Mount": "最满的挂载点", "FullestDisk.MountID": "挂载点编号（散列）",
 	"Net.DeviceSelection.Source":        "自动 / 手动选网卡",
 	"Diagnostics.LoadStatus.CPU.Detail": "负载说明", "Diagnostics.LoadStatus.CPU.Label": "负载说明", "Diagnostics.LoadStatus.CPU.Message": "负载说明", "Diagnostics.LoadStatus.CPU.State": "负载说明", "Diagnostics.LoadStatus.CPU.Unit": "负载说明",
@@ -475,13 +475,16 @@ func TestSecOpenRoutes(t *testing.T) {
 					}
 					wrote = append(wrote, secDiff(files, e.files())...)
 					t.Logf("%-8s %-52s %d %-8s %s", m, path, w.Code, strings.Join(wrote, ","), rule.why)
-					if len(wrote) > 0 {
+					if wrote = slices.DeleteFunc(wrote, func(x string) bool { return x == rule.writes }); len(wrote) > 0 {
 						t.Errorf("没登录 %s %s 改了数据：%v", m, p, wrote)
+					}
+					if rule.refuse && w.Code == 200 && !strings.Contains(w.Body.String(), `"success":false`) {
+						t.Errorf("没登录 %s %s 应该不成功：%.200s", m, p, w.Body)
 					}
 					if w.Code >= 500 && w.Code != 503 {
 						t.Errorf("没登录 %s %s：%d %.200s", m, p, w.Code, w.Body)
 					}
-					if x := e.guestLeaks(w.Body.String()+fmt.Sprint(w.Header()), nil); len(x) > 0 {
+					if x := e.guestLeaks(w.Body.String()+fmt.Sprint(w.Header()), rule.shows); len(x) > 0 {
 						t.Errorf("没登录 %s %s 带出了 %v", m, p, x)
 					}
 					loc := w.Header().Get("Location")

@@ -48,7 +48,7 @@ type oauthGrant struct {
 	CreatedAt   int64           `json:"createdAt"`
 	LastUsedAt  int64           `json:"lastUsedAt"`
 	LastIP      string          `json:"lastIp"`
-	ToolGroups  map[string]bool `json:"toolGroups,omitempty"`  // 自定义权限；没有 = 用默认
+	ToolGroups  map[string]bool `json:"toolGroups"`            // 自定义权限；null = 用默认，空的 {} 是一项都不给，所以不能省略
 	PrevRefresh []string        `json:"prevRefresh,omitempty"` // 轮换掉的旧刷新令牌哈希：再出现就是凭证被重复使用
 }
 
