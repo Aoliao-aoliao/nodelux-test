@@ -1042,7 +1042,54 @@ func (t plugToolRef) schema() map[string]any {
 		props["dryRun"] = map[string]any{"type": "boolean", "description": "true 只预览将要发生什么，不真正写入"}
 		sch["properties"] = props
 	}
+	stdSchema(sch)
 	return sch
+}
+
+// stdSchema 把插件的参数定义换成标准 JSON Schema（就地修改）：nullable 写成类型里多一个 null，color 换成正则。
+// 形状不对的 properties / required / enum 直接去掉：AI 客户端是整张工具列表一起检查的，一个插件写错会让所有工具都看不到。
+func stdSchema(s map[string]any) {
+	if en, _ := s["enum"].([]any); len(en) == 0 {
+		delete(s, "enum")
+	}
+	if t, _ := s["type"].(string); s["nullable"] == true && t != "" {
+		s["type"] = []any{t, "null"}
+		if en, okE := s["enum"].([]any); okE {
+			s["enum"] = append(en, nil)
+		}
+	}
+	delete(s, "nullable")
+	if s["format"] == "color" {
+		delete(s, "format")
+		if s["pattern"] == nil {
+			s["pattern"] = hexColorRe.String()
+		}
+	}
+	props, okP := s["properties"].(map[string]any)
+	if !okP {
+		delete(s, "properties")
+	}
+	for _, v := range props {
+		if m, okM := v.(map[string]any); okM {
+			stdSchema(m)
+		}
+	}
+	if req, okR := s["required"].([]any); okR {
+		keep := []any{}
+		for _, k := range req {
+			if n, okN := k.(string); okN && props[n] != nil {
+				keep = append(keep, n)
+			}
+		}
+		s["required"] = keep
+	} else {
+		delete(s, "required")
+	}
+	for _, k := range []string{"items", "additionalProperties"} {
+		if m, okM := s[k].(map[string]any); okM {
+			stdSchema(m)
+		}
+	}
 }
 
 func (t plugToolRef) title() string {
