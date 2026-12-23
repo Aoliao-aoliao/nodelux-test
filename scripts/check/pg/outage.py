@@ -25,7 +25,7 @@ SID = p.agent(W + "/agent.json", extra=("--allow-exec",))
 check("探针接上", p.online(SID), open(W + "/agent.json.log").read()[-500:] if os.path.exists(W + "/agent.json.log") else "")
 pid = lambda: sh(["pgrep", "-f", f"^[^ ]*nodelux-panel serve --listen {p.listen}"]).split()  # 只要面板自己，不要外面负责重启的脚本
 LEAK = re.compile(r"SQLSTATE|failed to connect|pgconn|dial tcp|syntax error|relation \"|sql:")
-PAGES = [("访客首页", "/", 0), ("首页数据", "/api/allnode_status", 0), ("节点详情页", f"/stats/{SID}", 0), ("登录页", "/login", 0), ("健康检查", "/health", 0),
+PAGES = [("访客首页", "/", 0), ("首页数据", "/api/allnode_status", 0), ("节点详情页", f"/stats/{SID}/", 0), ("登录页", "/login", 0), ("健康检查", "/health", 0),
          ("后台节点页", "/admin/servers", 1), ("后台节点接口", "/api/admin/v1/servers/overview", 1), ("分组接口", "/api/admin/v1/groups", 1)]
 
 
@@ -73,15 +73,15 @@ def logs(since):
 
 
 mark = lambda: os.path.getsize(p.log)
-t = None  # 一直开着的网页终端
+tm = None  # 一直开着的网页终端
 
 if on("restart"):
     print("== 1 数据库重启一下（升级、改配置常见）", flush=True)
     m, before = mark(), pid()
-    p.reauth(); t = Term(p, SID); check("网页终端打开着", t.said, (t.auth, t.err, t.text[-300:]))
+    p.reauth(); tm = Term(p, SID); check("网页终端打开着", tm.said, (tm.auth, tm.err, tm.text[-300:]))
     pg("restart", x="-m fast"); time.sleep(2)
     recovered("重启数据库")
-    check("数据库重启以后，开着的网页终端没断", t.run(5), (t.err, t.text[-200:]))
+    check("数据库重启以后，开着的网页终端没断", tm.run(5), (tm.err, tm.text[-200:]))
     check("面板进程没有跟着退出", pid() == before, (before, pid()))
     note("面板日志：", logs(m)[:8])
 
@@ -113,8 +113,8 @@ if on("down"):
     time.sleep(75)
     note("[停库] 探针日志：", open(W + "/agent.json.log", errors="replace").read()[-600:].replace("\n", " | "))
     pg("start"); recovered("停库 100 秒")
-    if t:
-        check("停库 100 秒以后，开着的网页终端没断", t.run(6), (t.err, t.text[-200:]))
+    if tm:
+        check("停库 100 秒以后，开着的网页终端没断", tm.run(6), (tm.err, tm.text[-200:]))
     check("面板进程没有退出过", pid() == before, (before, pid()))
     pan = [l for l in open(p.log, errors="replace").read()[m:].splitlines() if "panic" in l]
     check("期间没有崩溃（panic）", not pan, pan[:3])
@@ -205,10 +205,11 @@ if on("disk"):
     check("硬盘不够时切换失败，说明原因，继续用 SQLite", "失败" in str(st.get("message")) and (q.get("/admin/postgresql-status").get("data") or q.get("/admin/postgresql-status")).get("currentMode") == "sqlite", (st, q.tail(500))); check("硬盘不够时原因看得懂", "硬盘满" in str(st) and not LEAK.search(str(st)), st)
     r = q.post("/admin/merchants/add", {"name": "还能写", "admin_url": "", "aff_url": ""}); check("失败后还能正常保存", (r.get("data") or r).get("id"), r)
     c = sqlite3.connect(W + "/q/nodelux.db"); c.execute("DELETE FROM audit_logs WHERE event_type='x' AND id%200<>0"); c.commit(); c.close()
+    su("DROP DATABASE smalldb WITH (FORCE)", 5433) or note(su("DROP DATABASE smalldb", 5433)); note(su("CREATE DATABASE smalldb OWNER nlxtest", 5433))  # 腾出空间：没成功的那次写进去的还占着
     if "online" not in sh(f"pg_lsclusters | grep small"):
         note(sh(f"rm -f /mnt/pgsmall/zero; pg_ctlcluster {V} small start"))
     r = q.post("/admin/database-switch", {"targetMode": "postgresql"}); note(json.dumps(r, ensure_ascii=False)[:200])
-    ok = wait(lambda: (lambda x: (x.get("data") or x).get("currentMode"))(q.get("/admin/postgresql-status", timeout=3)) == "postgresql", 120, 1); check("数据变小后能切过去", ok, q.tail(600))
+    ok = wait(lambda: (lambda x: (x.get("data") or x).get("currentMode"))(q.get("/admin/postgresql-status", timeout=3)) == "postgresql", 120, 1); check("腾出空间后能切过去", ok, (q.get("/admin/migration-progress"), q.tail(400)))
     sh("dd if=/dev/zero of=/mnt/pgsmall/zero bs=1M; sync"); note(sh("df -h /mnt/pgsmall | tail -1"))
     m = os.path.getsize(q.log); errs = []
     for i in range(400):

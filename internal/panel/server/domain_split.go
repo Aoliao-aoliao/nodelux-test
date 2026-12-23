@@ -49,7 +49,12 @@ func (s *Server) splitConf() domainSplit {
 		return x.c
 	}
 	var c domainSplit
-	_, _ = s.store.GetSetting(settingDomainSplit, &c)
+	if _, err := s.store.GetSetting(settingDomainSplit, &c); err != nil {
+		if x := splitCache.Load(); x != nil {
+			return x.c // 数据库暂时读不到：按原来的，不能当成没开
+		}
+		return c
+	}
 	splitCache.Store(&splitCached{c, time.Now()})
 	return c
 }

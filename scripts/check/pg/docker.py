@@ -81,12 +81,15 @@ if "install" in WHICH:
         a = q.get("/api/admin/audit/logs?eventType=login_failure"); m = [(x.get("event_data") or {}).get("ip") for x in ((a.get("data") or a).get("logs") or (a.get("data") or a).get("items") or []) if isinstance(x, dict)] or re.findall(r'"ip": "([^"]*)"', json.dumps(a)); return m[0] if m and m[0] else ""
     r = bad("http://203.0.113.1:5601"); check("IPv4 访客直连端口：记录的是真实 IP", last() == "203.0.113.2", (last(), r[:100]))
     r = bad("http://203.0.113.1:5601", "X-Forwarded-For: 9.9.9.9"); check("IPv4 访客伪造来源 IP 没用", last() == "203.0.113.2", last())
-    r = bad("http://[2001:db8:9::1]:5601"); note("IPv6 访客直连端口，记录的 IP：", last()); check("IPv6 访客直连端口：记录的是真实 IP", last() == "2001:db8:9::2", (last(), r[:100]))
-    r = bad("http://[2001:db8:9::1]:5601", "X-Forwarded-For: 9.9.9.9"); check("IPv6 访客伪造来源 IP 没用（登录限速、IP 记录靠它）", last() != "9.9.9.9", last())
+    r = bad("http://[2001:db8:9::1]:5601"); note("IPv6 访客直连端口（Docker 默认网络只有 IPv4，来源会变成网关），记录的 IP：", last())
+    # 来源是网关时，转发头能随便写：换着假地址猜密码，全站合计最多 100 次
+    codes = [json.loads(bad("http://[2001:db8:9::1]:5601", f"X-Forwarded-For: 9.9.{i // 250}.{i % 250 + 1}") or "{}").get("errorCode") for i in range(115)]
+    check("IPv6 访客每次换一个假来源猜密码：100 次以后被拦住", codes[5] == "INVALID_PASSWORD" and set(codes[-10:]) == {"TOO_MANY_ATTEMPTS"}, codes[-12:])
     # 从已发布的旧版本升级（旧数据是直装版攒的，拷过来属于 root）
     old = "0.1.1"; sh(f"mkdir -p {W}/old; curl -fsSL https://github.com/Aoliao-aoliao/nodelux/releases/download/v{old}/nodelux-{old}-linux-amd64.tar.gz | tar xz -C {W}/old", 300); ox = (glob.glob(W + "/old/**/nodelux-panel", recursive=True) + [""])[0]
     if check("下载已发布的旧版本", ox):
         c = W + "/oimg"; sh(f"mkdir -p {c}; cp -r {os.path.dirname(ox)}/. {c}/; cp {SRC}/Dockerfile.release {c}/Dockerfile; cp {SRC}/deploy/entrypoint.sh {c}/; mkdir -p {c}/data; touch {c}/data/.keep"); o = sh(f"docker build -q -t nodelux/nodelux:{old} {c}", 600)
+        note("旧版镜像放到更新源：", sh(f"mkdir -p {W}/rel/{old}; docker save nodelux/nodelux:{old} | gzip -1 > {W}/rel/{old}/nodelux-image-{old}-linux-amd64.tar.gz; cd {W}/rel/{old} && sha256sum nodelux-image-{old}-linux-amd64.tar.gz > nodelux-image-{old}-linux-amd64.tar.gz.sha256; ls -l", 600)[-200:])
         sh("nlx uninstall --purge-data --yes", 200); sh(f"docker load < {W}/rel/{VER}/nodelux-image-{VER}-linux-amd64.tar.gz", 300); o = inst(f"--port=5599 --install-dir={I} --image-tag={old}"); check("装已发布的旧版本", "安装完成" in o, o[-600:]); p = DP(5599); p.first(); sid = p.add("旧版的节点"); note("旧版数据目录：", sh(f"ls -ln {I}/data | head -8"))
         o = sh("nlx update", 600); check("装的时候写了版本号的，nlx update 不会自己换版本", f"设置已生效，版本 {old}" in o, o[-400:])
         o = sh("nlx update --image-tag=stable", 600); p.token(); check("nlx update 从旧版升级：数据、登录都在", f"已升级到 {VER}" in o and sid in json.dumps(p.get("/api/admin/v1/servers/overview")), o[-600:]); check("升级前自动备份了数据库", sh(f"ls {I}/data/backups/protection/"), sh(f"ls -R {I}/data/backups")); check("升级后数据目录都归容器用户", not sh(f"find {I}/data ! -uid 10001 | head -3"), sh(f"find {I}/data ! -uid 10001 | head -3"))

@@ -158,7 +158,11 @@ func clientIP(r *http.Request) string {
 }
 
 func isHTTPS(r *http.Request) bool {
-	return r.TLS != nil || (fromTrustedProxy(r) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"))
+	if r.TLS != nil {
+		return true
+	}
+	p := r.Header.Get("X-Forwarded-Proto")
+	return fromTrustedProxy(r) && (strings.EqualFold(p, "https") || strings.EqualFold(p, "wss")) // Traefik 转发实时连接时写的是 wss
 }
 
 func reqHost(r *http.Request) string {

@@ -33,17 +33,19 @@ func (s *Server) nodeIPLoad() {
 	}
 	nodeIPs.m = map[string]pubIP{}
 	_, _ = s.store.DB.Exec(nodeIPDDL)
-	if rows, err := s.store.DB.Query(`SELECT sid, ipv4, ipv6, updated_at FROM node_public_ip`); err == nil {
-		for rows.Next() {
-			var sid string
-			var v pubIP
-			if rows.Scan(&sid, &v.V4, &v.V6, &v.At) == nil {
-				nodeIPs.m[sid] = v
-			}
-		}
-		rows.Close()
+	rows, err := s.store.DB.Query(`SELECT sid, ipv4, ipv6, updated_at FROM node_public_ip`)
+	if err != nil {
+		return // 数据库暂时读不到，下次再读
 	}
-	nodeIPs.loaded = true
+	defer rows.Close()
+	for rows.Next() {
+		var sid string
+		var v pubIP
+		if rows.Scan(&sid, &v.V4, &v.V6, &v.At) == nil {
+			nodeIPs.m[sid] = v
+		}
+	}
+	nodeIPs.loaded = rows.Err() == nil
 }
 
 // nodePublicIP 记录里的公网地址（没有返回 false）

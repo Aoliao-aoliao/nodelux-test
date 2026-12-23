@@ -197,7 +197,8 @@ if "npm" in WHICH:
             return {"_raw": o[:300]}
     for pw in ("changeme-1", "changeme"):
         tk = tk or wait(lambda: napi("POST", "/tokens", {"identity": "admin@example.com", "secret": pw}).get("token"), 120 if pw == "changeme-1" else 20, 2)
-    check("Nginx Proxy Manager 装好、能登录它的后台", tk, sh("curl -s " + api + "/"))
+    if not check("Nginx Proxy Manager 装好、能登录它的后台", tk, sh("curl -s " + api + "/")):
+        note(host("docker ps -a --format '{{.Names}} {{.Status}}'; docker logs --tail 40 npm 2>&1")[-3000:])
     ct = napi("POST", "/nginx/certificates", {"provider": "other", "nice_name": "t"}); napi("POST", f"/nginx/certificates/{ct.get('id')}/upload", files={"certificate": CERT + "fullchain.pem", "certificate_key": CERT + "privkey.pem"})
     ph = napi("POST", "/nginx/proxy-hosts", {"domain_names": ["status.example.com"], "forward_scheme": "http", "forward_host": "172.17.0.1", "forward_port": 5555, "certificate_id": ct.get("id"), "ssl_forced": True, "http2_support": True, "block_exploits": True, "caching_enabled": True,
               "allow_websocket_upgrade": False, "access_list_id": 0, "hsts_enabled": False, "hsts_subdomains": False, "advanced_config": "", "locations": [], "meta": {}}); note("建代理：", str(ph)[:200])
@@ -276,11 +277,11 @@ console.log('OUT='+JSON.stringify(a));await p.screenshot({path:process.argv[2]})
             continue
         sh("pkill -f inner-proxy"); time.sleep(1)
         if kind == "Nginx":
-            open(W + "/inner-proxy.conf", "w").write("pid " + W + "/inner.pid;\nevents {}\nhttp {\naccess_log " + W + "/inner.log;\nerror_log " + W + "/inner.err;\n" + conf + "\n}\n"); o = sh(f"nginx -t -c {W}/inner-proxy.conf"); check("特殊网络 Nginx 配置能通过检查", "successful" in o, o); subprocess.Popen(["nginx", "-g", "daemon off;", "-c", W + "/inner-proxy.conf"])
+            open(W + "/inner-proxy.conf", "w").write("user www-data;\npid " + W + "/inner.pid;\nevents {}\nhttp {\n" + "".join(f"{k}_temp_path {W}/inner-{k};\n" for k in ("proxy", "client_body", "fastcgi", "uwsgi", "scgi")) + "access_log " + W + "/inner.log;\nerror_log " + W + "/inner.err;\n" + conf + "\n}\n"); o = sh(f"nginx -t -c {W}/inner-proxy.conf"); check("特殊网络 Nginx 配置能通过检查", "successful" in o, o); subprocess.Popen(["nginx", "-g", "daemon off;", "-c", W + "/inner-proxy.conf"])
         else:
             open(W + "/inner-proxy.caddy", "w").write("{\n\tadmin off\n}\n" + conf + "\n"); o = sh(f"caddy validate --config {W}/inner-proxy.caddy --adapter caddyfile 2>&1 | tail -2"); check("特殊网络 Caddy 配置能通过检查", "Valid" in o, o); subprocess.Popen(["caddy", "run", "--config", W + "/inner-proxy.caddy", "--adapter", "caddyfile"], stdout=open(W + "/ic.log", "a"), stderr=subprocess.STDOUT)
         time.sleep(3); o = lan("curl -fsSL http://10.9.0.1:8080/api/version"); check(f"特殊网络 {kind}：内网机器能连通（文档里的检查命令）", "version" in o, o); check(f"特殊网络 {kind}：内网机器自己上不了外网", lan("curl -s -m 5 https://status.example.com/ -o /dev/null -w '%{http_code}'")[:3] in ("000", ""))
-        o = lan(f"curl -fsSL http://10.9.0.1:8080/nodelux/install-nodelux-agent.sh | head -5"); check(f"特殊网络 {kind}：能下载安装脚本", "#!" in o, o[:200]); o = lan(f"curl -fsSL -o {W}/ag-{kind} http://10.9.0.1:8080/nodelux/agent/nodelux-agent-linux-amd64 -w '%{{http_code}} %{{size_download}}'"); check(f"特殊网络 {kind}：能下载探针", os.path.exists(f"{W}/ag-{kind}") and open(f"{W}/ag-{kind}", "rb").read() == open(AGENT, "rb").read(), o)
+        o = lan(f"curl -fsSL http://10.9.0.1:8080/nodelux/install-nodelux-agent.sh | head -5"); check(f"特殊网络 {kind}：能下载安装脚本", "#!" in o, o[:200]); o = lan(f"curl -fsSL -o {W}/ag-{kind} http://10.9.0.1:8080/nodelux/agent/nodelux-agent-linux-amd64 -w '%{{http_code}} %{{size_download}}'"); check(f"特殊网络 {kind}：能下载探针", os.path.exists(f"{W}/ag-{kind}") and open(f"{W}/ag-{kind}", "rb").read() == open(AGENT, "rb").read(), (o, sh(f"tail -3 {W}/inner.err /var/log/nginx/error.log")[-900:]))
         q.login(); tok = q.enroll(); cf = f"{W}/inner-{kind}.json"; o = lan(f"{AGENT} register --panel http://10.9.0.1:8080 --key {tok} --config {cf}"); sid = json.load(open(cf)).get("sid", "") if os.path.exists(cf) else ""
         ag = subprocess.Popen(["ip", "netns", "exec", "lan", AGENT, "run", "--config", cf], stdout=open(cf + ".log", "a"), stderr=subprocess.STDOUT); check(f"特殊网络 {kind}：探针注册、上线", sid and q.online(sid, 40), o + (open(cf + ".log").read()[-300:] if os.path.exists(cf + ".log") else "")); ag.terminate()
     sh("rm -f /etc/nginx/conf.d/nodelux.conf")

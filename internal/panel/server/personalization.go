@@ -91,9 +91,13 @@ func (s *Server) personalization() map[string]any {
 	if persCache == nil {
 		cur := s.persDefaults()
 		var saved map[string]any
-		if okS, _ := s.store.GetSetting("personalization", &saved); okS && saved != nil {
+		_, err := s.store.GetSetting("personalization", &saved)
+		if saved != nil {
 			keepWallpaper(saved)
 			deepMerge(cur, saved)
+		}
+		if err != nil { // 数据库暂时读不到：这次先用默认的，不记住，下次再读
+			return cur
 		}
 		persCache = cur
 		hideGuestTags.Store(!visibleIn(cur, "tagVisibility"))
