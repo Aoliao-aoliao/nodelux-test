@@ -4,6 +4,7 @@
 //                     look、fill 是其中的一半（只看、只填），写法一样
 //   click:webkit  save:firefox  mobile:webkit  front:webkit  func:firefox  data:webkit   逐页点击（写法同 ui-crawl 的 modes），冒号后面是浏览器；
 //                     后面还能接 @时区，例如 save:chromium@America/Chicago；再接 = 只跑挑出来的几组页面，组之间用分号：save:webkit=/admin/servers;/admin/groups,/admin/merchants
+//                     func 后面的 = 是只跑哪几步、跑几遍：func:webkit=TCPing*20
 //   fixes             修过的毛病逐个再试一遍，三种浏览器；同样的步骤在修之前的面板上也跑一次做对照
 //   feat              拖动排序、复制、上传下载、前进后退、断线重连等，三种浏览器各做一遍；feat:webkit 只跑一种
 //   notch             模拟 iPhone 的刘海和底部横条，看每一页有没有东西被挡住
@@ -46,7 +47,7 @@ for (const w0 of (W === 'all' ? ALL : W).split(/\s+/)) {
   } else if (k === 'safari') {
     macs.push(...(b ? [b] : ['safari', 'ios', 'ios-big', 'kit']).map((kind) => ({ kind, os: tz || (kind.startsWith('ios') ? 'macos-26-intel' : 'macos-latest') }))); // 模拟器要 4 核 14 GB 的 Intel 机器，3 核 7 GB 的那种会卡死
   } else if (['click', 'save', 'danger', 'mobile', 'front', 'data', 'func'].includes(k)) {
-    for (const j of list(k, some ? some.replace(/;/g, ' ') : O)) task(`${k} ${b || 'chromium'} ${tz || ''} ${j.view} ${j.as} ${j.pages}`, { ...zone, KIND: ['data', 'func'].includes(j.mode) ? j.mode : 'crawl', MODE: j.mode, VIEW: j.view, AS: j.as, PAGES: j.pages, BROWSER: b || 'chromium', DEBUG: O });
+    for (const j of list(k, k === 'func' ? '' : some ? some.replace(/;/g, ' ') : O)) task(`${k} ${b || 'chromium'} ${tz || ''} ${j.view} ${j.as} ${j.pages}`, { ...zone, ...(k === 'func' ? { STEP: some || '' } : {}), KIND: ['data', 'func'].includes(j.mode) ? j.mode : 'crawl', MODE: j.mode, VIEW: j.view, AS: j.as, PAGES: j.pages, BROWSER: b || 'chromium', DEBUG: O });
   } else { console.error('不认识：' + w0); process.exit(1); }
 }
 // 分到机器上：每台的总分量不超过 PER

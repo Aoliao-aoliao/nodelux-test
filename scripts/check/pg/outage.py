@@ -228,7 +228,8 @@ if on("idle"):
 if on("disk"):
     print("== 8 数据库所在的硬盘写满", flush=True)
     sh(f"pg_dropcluster --stop {V} small; umount /mnt/pgsmall; mkdir -p /mnt/pgsmall; fallocate -l 260M {W}/img; mkfs.ext4 -q {W}/img; mount -o loop {W}/img /mnt/pgsmall; chown postgres /mnt/pgsmall")
-    note(sh(f"pg_createcluster -d /mnt/pgsmall/data -p 5433 {V} small -o max_wal_size=48MB -o min_wal_size=32MB -o fsync=off --start")[-200:])
+    # 预写日志放到大盘上：它写不进去时 PostgreSQL 自己会崩溃退出，说不出「硬盘满了」；先写满的是数据还是日志每次不一样
+    note(sh(f"rm -rf /var/lib/postgresql/{V}/small-wal; pg_createcluster -d /mnt/pgsmall/data -p 5433 {V} small -o fsync=off --start -- --waldir=/var/lib/postgresql/{V}/small-wal")[-200:])
     su("CREATE ROLE nlxtest LOGIN CREATEDB PASSWORD 'nlxtest-pw'", 5433); su("CREATE DATABASE smalldb OWNER nlxtest", 5433)
     q = Panel(18501, W + "/q"); q.start(loop=True); q.first(); q.reauth()
     c = sqlite3.connect(W + "/q/nodelux.db"); c.executemany("INSERT INTO audit_logs(event_type,event_data,created_at) VALUES('x',?,?)", ((json.dumps({"i": i, "p": os.urandom(300).hex()}), i) for i in range(700000 // 2))); c.commit(); n = c.execute("select count(*) from audit_logs").fetchone()[0]; c.close()
