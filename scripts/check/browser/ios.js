@@ -2,8 +2,8 @@
 // 页面每半秒报一次平安，突然没声了、或者自己又重新加载了一遍，就是崩溃了（iPhone 8、iPhone X 最高只能升到 iOS 16，以前在上面整页崩溃过）。
 // iOS 16 上先把样式改回「混色 color-mix 里用 currentColor」开几页做对照：以前就是它让整页崩溃。
 // 用法：UDID=<模拟器> VER=26.5 node ios.js <面板地址>；ONLY 只看几页（空格或逗号分开）；LIMIT_MIN 最多几分钟；页面后面用 | 接按钮文字，就是打开后点那个按钮
-const { execFileSync } = require('child_process'), { start, sleep, log, probe } = require('./ios-remote');
-const VER = process.env.VER || '', LIMIT = Number(process.env.LIMIT_MIN || 14) * 60000, T0 = Date.now(), ONLY = (process.env.ONLY || '').split(/[\s,]+/).filter((x) => x[0] === '/');
+const { execFileSync } = require('child_process'), { start, sleep, log, probe } = require('./ios-remote'), { cut } = require('./cut');
+const VER = process.env.VER || '', LIMIT = Number(process.env.LIMIT_MIN || 20) * 60000, T0 = Date.now(), ONLY = (process.env.ONLY || '').split(/[\s,]+/).filter((x) => x[0] === '/');
 const ADMIN = JSON.parse(execFileSync(process.execPath, [__dirname + '/../../ui-crawl/plan.js'], { env: { ...process.env, MODES: 'click', ONLY: '' }, encoding: 'utf8' })).flatMap((x) => x.pages.split(','));
 const FRONT = ['/', '/login', ...['status', 'ip-info', 'network-quality', 'mtr-monitor', 'terminal', 'manual-diagnosis/tcping', 'manual-diagnosis/iperf3'].map((x) => `/stats/@sid/#${x}`), '/network-quality', '/service-status', '/theme/orbit'];
 const POPS = ['/|菜单', '/admin/dashboard|打开导航菜单', '/admin/servers|速览', '/admin/groups|新增分组', '/admin/merchants|新增商家', '/admin/monitor#monitor-targets|新建监控', '/admin/notification#tasks|通知设置', '/admin/scheduled-tasks|新建任务', '/admin/stats-share-tokens|创建分享链接', '/admin/ssh_scripts|新增脚本'];
@@ -22,7 +22,7 @@ let old = false, bad = 0, done = 0;
       if (btn) { if (!await S.js(press, btn)) say('脚本', '没有这个按钮'); else { let p = null; for (let i = 0; i < 12 && !p; i++) { await sleep(700); p = await S.js(popup); } await sleep(1500); p = p && await S.js(popup); if (!p) say('弹窗', '没弹出来，或者又关上了'); else { pop = `，弹窗 左${p[0]} 上${p[1]} 右${p[2]} 下${p[3]}`; if (p[0] < -2 || p[1] < -2 || p[2] > p[4] + 2 || p[3] > p[5] + 2) say('弹窗位置', `停在${pop.slice(4)}（页面 ${p[4]}×${p[5]}）`); } } }
       r = await S.js(probe); if (r.st) { await sleep(3000); r = await S.js(probe); if (r.st) say('动画没播完', `${r.st} 处`); }
       await S.shot(name); if (at === '/') await S.js(() => localStorage.setItem('nodelux-pwa-snooze', Date.now())); /* 「添加到主屏幕」的提示只在首页看一次，不然每一页都挡着 */ if (died()) { say('崩溃', '看着看着没声了'); return false; }
-      if (S.info.e.length) say('报错', S.info.e.join(' / ')); if (S.info.len < 40) say('页面是空的', S.info.text); if (r.out.length) say('排版', `${r.out.length} 处：${r.out.slice(0, 6).join('；')}`); if (r.zoom !== 1) say('被放大', r.zoom + ' 倍'); if (u.includes('orbit') && r.full === '不能全屏，有按钮') say('用不了', '大屏的全屏按钮');
+      if (S.info.e.length) say('报错', S.info.e.join(' / ')); if (S.info.len < 40) say('页面是空的', S.info.text); if (r.out.length) say('排版', `${r.out.length} 处：${r.out.slice(0, 6).join('；')}`); for (const x of await S.js(cut)) say('字被切掉', x); if (r.zoom !== 1) say('被放大', r.zoom + ' 倍'); if (u.includes('orbit') && r.full === '不能全屏，有按钮') say('用不了', '大屏的全屏按钮');
       log(`  看过 ${name} | 打开 ${ms} 毫秒，字数 ${S.info.len}，页面 ${r.size}，边上让出（上右下左）${r.edge}${pop}`);
     } catch (e) { await S.shot('不对 ' + name); say('脚本', e.message); }
     return true;

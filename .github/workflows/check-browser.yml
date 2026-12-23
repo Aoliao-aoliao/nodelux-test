@@ -71,7 +71,7 @@ jobs:
     name: mac ${{ matrix.m.kind }} ${{ matrix.m.os }}
     continue-on-error: true
     runs-on: ${{ matrix.m.os }}
-    timeout-minutes: 60
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -89,7 +89,7 @@ jobs:
         env: { ONLY: "${{ inputs.only }}" }
       # iPhone 模拟器分几步，看完页面先传一次，不用等全部跑完
       - { name: 模拟器开机, if: "startsWith(matrix.m.kind, 'ios')", timeout-minutes: 22, run: "bash scripts/check/browser/ios.sh ${{ matrix.m.kind }} boot" }
-      - { name: 逐页打开, if: "startsWith(matrix.m.kind, 'ios')", timeout-minutes: 20, run: "bash scripts/check/browser/ios.sh ${{ matrix.m.kind }} look", env: { ONLY: "${{ inputs.only }}" } }
+      - { name: 逐页打开, if: "startsWith(matrix.m.kind, 'ios')", timeout-minutes: 26, run: "bash scripts/check/browser/ios.sh ${{ matrix.m.kind }} look", env: { ONLY: "${{ inputs.only }}" } }
       - if: always() && startsWith(matrix.m.kind, 'ios')
         uses: actions/upload-artifact@v4
         continue-on-error: true
