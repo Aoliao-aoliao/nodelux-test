@@ -16,16 +16,20 @@ require('./lib')(async (t) => {
     const l = await line(); await look(l, 5); t.must(await l.locator('[data-timeline-scroll-toggle]').getAttribute('aria-pressed') === 'true', '关掉明细后时间轴又锁上了，要再点一次「解锁滚动」'); await look(l, 3); await cell(l, 5).click(); await k.dlg(p, '主机掉线明细').waitFor(); await p.keyboard.press('Escape'); await k.dlg(p, '主机掉线明细').waitFor({ state: 'hidden' }); t.must(await l.locator('[data-timeline-scroll-toggle]').getAttribute('aria-pressed') === 'true', '按 Esc 关掉明细后时间轴又锁上了');
   });
 
+  // 按住 Ctrl 滚三下；返回每一下有没有拦住浏览器自己的缩放
+  const zoom = async () => { await p.evaluate(() => { window.__w = []; if (!window.__on) window.addEventListener('wheel', (e) => window.__w.push(e.defaultPrevented)); window.__on = true; }); await p.keyboard.down('Control'); for (let i = 0; i < 3; i++) { await p.mouse.wheel(0, -120); await p.waitForTimeout(200); } await p.keyboard.up('Control'); await p.waitForTimeout(800); const w = await p.evaluate(() => window.__w); t.must(w.length, '滚轮没有传到页面'); return w; };
+  const held = (w, where) => t.must(w.every(Boolean), `${where}滚了 ${w.length} 下，只拦住 ${w.filter(Boolean).length} 下，整个网页会一起变大`);
   await k.step('甲13 按住 Ctrl 滚轮缩放时间轴：只缩放时间轴，浏览器的整页缩放被拦住', async () => {
-    const l = await line(), v = l.locator('.dash-tl-viewport'), info = l.locator('[data-timeline-info]'), before = await flat(info); await p.evaluate(() => { window.__w = []; window.addEventListener('wheel', (e) => window.__w.push(e.defaultPrevented)); });
-    await v.scrollIntoViewIfNeeded(); const b = await v.boundingBox(); await p.mouse.move(b.x + b.width * 0.8, b.y + b.height - 14); await p.keyboard.down('Control'); for (let i = 0; i < 3; i++) { await p.mouse.wheel(0, -120); await p.waitForTimeout(200); } await p.keyboard.up('Control'); await p.waitForTimeout(800);
-    const w = await p.evaluate(() => window.__w); t.must(w.length, '滚轮没有传到页面'); t.must(await flat(info) !== before || await l.locator('[data-timeline-reset]').count(), '时间轴没有缩放：' + before); t.must(w.every(Boolean), `滚了 ${w.length} 下，只拦住 ${w.filter(Boolean).length} 下，整个网页会一起变大`);
+    const l = await line(), b = await l.locator('.dash-tl-viewport').boundingBox(); await p.mouse.move(b.x + b.width * 0.8, b.y + b.height - 14); const w = await zoom(), z = await l.locator('[data-timeline-reset]').count(); held(w, `时间轴${z ? '放大了' : '没有放大'}，`); t.must(z, '时间轴没有放大');
+  });
+  await k.step('新 刚点完「解锁滚动」、鼠标没动就按住 Ctrl 滚：也是只放大时间轴', async () => {
+    const l = await line(), w = await zoom(), z = await l.locator('[data-timeline-reset]').count(); held(w, `时间轴${z ? '放大了' : '没有放大'}，`); t.must(z, '时间轴没有放大');
   });
 
   await k.step('甲13 按住 Ctrl 滚轮缩放节点页的路由地图：只缩放地图，浏览器的整页缩放被拦住', async () => {
     for (const host of ['127.0.0.1', '127.0.0.2']) { const r = await t.api(p, `/api/admin/v1/servers/${t.SID}/mtr/diagnose`, { host, count: 1 }); t.must(r.success, JSON.stringify(r).slice(0, 200)); } const board = async () => JSON.stringify(await t.api(p, `/api/admin/v1/servers/${t.SID}/mtr/snapshots/board?triggerType=manual`)); await k.wait(async () => { const s = await board(); return s.includes('127.0.0.1') && s.includes('127.0.0.2'); }, 60000, board);
-    await k.go(p, `/stats/${t.SID}/#mtr-monitor`); await k.btn(p, '手动快照').click(); await p.locator('.rk-dir-overview').click(); const g = p.locator('svg[aria-label=路由总览地图]'), at = () => g.locator('g').first().getAttribute('transform'); await g.scrollIntoViewIfNeeded(); await p.waitForTimeout(1000); const a = await at(), b = await g.boundingBox(); await p.evaluate(() => { window.__w = []; window.addEventListener('wheel', (e) => window.__w.push(e.defaultPrevented)); });
-    await p.mouse.move(b.x + b.width / 2, b.y + b.height / 2); await p.keyboard.down('Control'); for (let i = 0; i < 3; i++) { await p.mouse.wheel(0, -120); await p.waitForTimeout(200); } await p.keyboard.up('Control'); await p.waitForTimeout(500); const w = await p.evaluate(() => window.__w); t.must(w.length && await at() !== a, '地图没有缩放：' + await at()); t.must(w.every(Boolean), `滚了 ${w.length} 下，只拦住 ${w.filter(Boolean).length} 下，整个网页会一起变大`);
+    await k.go(p, `/stats/${t.SID}/#mtr-monitor`); await k.btn(p, '手动快照').click(); await p.locator('.rk-dir-overview').click(); const g = p.locator('svg[aria-label=路由总览地图]'), at = () => g.locator('g').first().getAttribute('transform'); await g.scrollIntoViewIfNeeded(); await p.waitForTimeout(1000); const a = await at(), b = await g.boundingBox();
+    await p.mouse.move(b.x + b.width / 2, b.y + b.height / 2); const w = await zoom(); t.must(await at() !== a, '地图没有缩放：' + await at()); held(w, '');
   });
 
   await k.step('10 停一台节点：账单报告里这台变成「离线」，「离线」的数字加 1', async () => {
@@ -57,7 +61,7 @@ require('./lib')(async (t) => {
   });
 
   await k.step('甲16 新手引导里填价格那一步：说的是控制台真有的「每月费用和续费日历」', async () => {
-    await k.go(p, '/admin/settings'); await k.btn(p, '重新开启引导').click(); await p.waitForURL(/\/admin\/dashboard/); await k.btn(p, '看看接下来可以做').click(); const m = await t.until(p, /记下到期日和费用，到期前自动提醒，控制台[^ ]+/, 15000); t.must(/会算出每月费用和续费日历/.test(m[0]), '写的是 ' + m[0]); return m[0];
+    await k.go(p, '/admin/settings'); await k.btn(p, '重新开启引导').click(); await p.waitForURL(/\/admin\/dashboard/); const b = k.btn(p, '看看接下来可以做'); await b.waitFor(); await k.wait(async () => { await p.evaluate(() => scrollTo({ top: 0, behavior: 'instant' })); await b.click({ timeout: 3000 }); return true; }); const m = await t.until(p, /记下到期日和费用，到期前自动提醒，控制台[^ ]+/, 15000); t.must(/会算出每月费用和续费日历/.test(m[0]), '写的是 ' + m[0]); return m[0];
   });
 
   await k.step('甲18 商家：「给已有节点补上标签」没有要补的就说没有；有的真的补上', async () => {
