@@ -279,37 +279,37 @@ def both(m, path, body=None):
     return x, y
 
 
-def compare(m, path, body=None):
-    last = None
-    for k in range(4):
-        (c1, t1, _), (c2, t2, _) = both(m, path, body)
-        if c1 != c2:
-            last = {"状态码": (c1, c2, t1[:200].decode("utf-8", "replace"), t2[:300].decode("utf-8", "replace"))}
-            time.sleep(1 + 20 * (k == 1)); continue
-        f1, f2 = flat(parse(t1.replace(b"18401", b"18400"))), flat(parse(t2.replace(b"18401", b"18400")))
-        df = {q: (f1.get(q, "无"), f2.get(q, "无")) for q in list(f1) + [z for z in f2 if z not in f1] if not same(f1.get(q, "无"), f2.get(q, "无")) and not IGN.search(re.sub(r"\[\d+\]", "", q))}
-        if not df:
-            return None, len(t1), c1
-        last = df
-        time.sleep(1 + 20 * (k == 1))  # 访客接口有 20 秒缓存，过了再比一次
-    return last, len(t1), c1
+def once(m, path, body=None):
+    (c1, t1, _), (c2, t2, _) = both(m, path, body)
+    if c1 != c2:
+        return {"状态码": (c1, c2, t1[:200].decode("utf-8", "replace"), t2[:300].decode("utf-8", "replace"))}, c1
+    f1, f2 = flat(parse(t1.replace(b"18401", b"18400"))), flat(parse(t2.replace(b"18401", b"18400")))
+    return {q: (f1.get(q, "无"), f2.get(q, "无")) for q in list(f1) + [z for z in f2 if z not in f1] if not same(f1.get(q, "无"), f2.get(q, "无")) and not IGN.search(re.sub(r"\[\d+\]", "", q))}, c1
 
 
-bad, empty, n4 = {}, [], []
-for path in dict.fromkeys(G):
-    d, size, code = compare("GET", path)
-    if code >= 400:
-        n4.append(f"{code} {path}")
-    if d and path not in KNOWN:
-        bad[path] = d
-    if path in KNOWN:
-        note("数据库相关的接口：", path, json.dumps(d, ensure_ascii=False, default=str)[:700])
-for path, body in P:
-    d, size, code = compare("POST", path, body)
-    if code >= 400:
-        n4.append(f"{code} POST {path}")
-    if d:
-        bad["POST " + path] = d
+def compare(reqs):
+    """全部比一遍，不同的隔一会再比（访客接口有 20 秒缓存，两边不一定同时更新），最后还不同的才算。"""
+    left, res, codes = list(reqs), {}, {}
+    for w in (2, 22, 2, 22, 0):
+        nxt = []
+        for q in left:
+            k = " ".join(q[:2]) if q[0] != "GET" else q[1]
+            d, codes[k] = once(*q)
+            if d:
+                res[k] = d; nxt.append(q)
+            else:
+                res.pop(k, None)
+        left = nxt
+        if not left:
+            break
+        print(f"    还有 {len(left)} 个不同，{w} 秒后再比", flush=True); time.sleep(w)
+    return res, codes
+
+
+bad, codes = compare([("GET", x) for x in dict.fromkeys(G)] + [("POST", x, b) for x, b in P])
+for x in KNOWN:
+    note("数据库相关的接口：", x, json.dumps(bad.pop(x, None), ensure_ascii=False, default=str)[:700])
+n4 = [f"{c} {x}" for x, c in codes.items() if c >= 400]
 check(f"{len(dict.fromkeys(G)) + len(P)} 个请求两边返回一样", not bad, f"{len(bad)} 个不同")
 for k, d in bad.items():
     items = list(d.items())
@@ -320,11 +320,7 @@ pub = [x for x in G if x.startswith(("/api/stats", "/api/network", "/api/monitor
 ja, jp = a.op, p.op
 import urllib.request
 a.op, p.op = urllib.request.build_opener(), urllib.request.build_opener()
-bad = {}
-for path in dict.fromkeys(pub):
-    d, size, code = compare("GET", path)
-    if d:
-        bad[path] = d
+bad, _ = compare([("GET", x) for x in dict.fromkeys(pub)])
 check(f"访客身份 {len(dict.fromkeys(pub))} 个请求两边返回一样", not bad, json.dumps({k: list(v.items())[:3] for k, v in list(bad.items())[:12]}, ensure_ascii=False, default=str)[:4000])
 a.op, p.op = ja, jp
 e1, e2 = a.errors(), p.errors()
@@ -366,9 +362,10 @@ time.sleep(8)
 A, B = pgdb.read_sqlite(W + "/a/nodelux.db"), pgdb.read_pg("cmpb")
 d = fuzzy(A, B, VOL)
 check("改完之后两边每张表还是一样", not d, json.dumps(d, ensure_ascii=False, default=str)[:3000])
-for path in ("/api/admin/v1/groups", "/api/admin/v1/servers/overview", "/api/groups", "/api/allnode_status", "/api/admin/monitor/targets", "/api/admin/monitor/regions"):
-    d, _, _ = compare("GET", path)
-    check(f"改完之后 {path} 顺序和内容一样", not d, json.dumps(list((d or {}).items())[:4], ensure_ascii=False, default=str)[:700])
+LIST = ("/api/admin/v1/groups", "/api/admin/v1/servers/overview", "/api/groups", "/api/allnode_status", "/api/admin/monitor/targets", "/api/admin/monitor/regions")
+bad, _ = compare([("GET", x) for x in LIST])
+for path in LIST:
+    check(f"改完之后 {path} 顺序和内容一样", path not in bad, json.dumps(list(bad.get(path, {}).items())[:4], ensure_ascii=False, default=str)[:700])
 
 # ---------- 切换、备份、恢复 ----------
 print("== 5 来回切换、备份、恢复，数据一条不少", flush=True)
