@@ -42,9 +42,9 @@ const FAULT = [
   "/admin/settings#basic,/admin/settings#tab-storage,/admin/settings#tab-database,/admin/settings#tab-maintenance,/admin/security-settings",
   "/admin/access-control,/admin/stats-share-tokens,/admin/change-password,/admin/personalization,/admin/plugins,/admin/scheduled-tasks,/admin/file-management",
   "/admin/dashboard,/admin/autodiscovery,/admin/groups,/admin/merchants,/admin/log-management,/admin/audit,/admin/analytics,/admin/billing-report,/admin/ssh_scripts",
-  "/,/stats/@sid/,/network-quality,/service-status"
+  "home", "stat" // 前台：首页等 / 节点详情，起点写在 fault-front.js
 ];
-if (M.includes('fault')) { add('fault', O ? some.map((x) => FAULT[x.match(/^g(\d+)$/)?.[1] - 1] || x) : FAULT); if (!O) add('fault', [FAULT.join(',')], 'read'); } // ONLY 写 g3 就是第 3 组
+if (M.includes('fault')) { add('fault', O ? some.map((x) => FAULT[x.match(/^g(\d+)$/)?.[1] - 1] || x) : FAULT); if (!O) add('fault', [FAULT.slice(0, -2).concat('/,/network-quality,/service-status', ['', '#ip-info', '#network-quality', '#mtr-monitor', '#terminal', '#manual-diagnosis/tcping'].map((x) => '/stats/@sid/' + x)).join(',')], 'read'); } // ONLY 写 g3 就是第 3 组
 // fix：fix/ 目录里每个文件一组，各用一个新面板；ONLY 填文件名的开头只跑那几组
 if (M.includes('fix')) for (const f of require('fs').readdirSync(__dirname + '/fix').filter((x) => x.endsWith('.js') && x !== 'lib.js').sort()) if (!O || f.startsWith(O)) out.push({ mode: 'fix', pages: f.slice(0, -3), view: '', as: '' });
 console.log(JSON.stringify(out));

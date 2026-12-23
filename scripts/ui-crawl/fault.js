@@ -134,10 +134,10 @@ const judge = (kind, act, b, a, reqs, more) => {
 const SKIP = /退出|登出|注销|^(关闭|取消|返回|收起|上一步|关闭弹窗|关闭抽屉|继续编辑|放弃修改|打开导航|收起导航)$/;
 const SUBMIT = /保存|创建|添加|新增|新建|确定|确认|应用|提交|更新|生成|发送|测试|检测|检查|导入|安装|启用|停用|验证|解锁|下一步|继续|开始|执行|运行|删除|清空|清除|重置|恢复|切换|绑定|续费|批准|设为|修改|替换|部署|连接|升级|上传|备份|迁移|登录|发布|同步/;
 const SEEDS = /香港机|东京机|离线机|公网机|二号机|上海电信|本机网页|坏线路联通|国内探测|脚本任务|CPU 测试|示例商家|我的脚本|查看负载|测试分享|runner[\w-]*|fv-az[\w-]*/g;
-const norm = (t) => t.replace(SEEDS, '#').replace(/\d+(\.\d+)?/g, '0');
+const norm = (t) => t.replace(SEEDS, '#').replace(/\d+(\.\d+)?/g, '0').replace(/[↑↓]|升序|降序/g, '');
 const keyOf = (x) => x.role + '|' + norm(x.name);
 const sigOf = (s) => s.dialogs + '|' + s.pops + '|' + norm(s.title) + '|' + [...new Set(s.items.map(keyOf))].sort().join(',');
-const label = (path) => path.map((x) => (x.fill ? '填表' : x.name || `(没有名字的 ${x.role})`)).join(' → ') || '整页';
+const label = (path) => path.map((x) => (x.fill ? '填表' : x.set ? '填 ' + (x.to || '勾选') : x.wait ? '等内容出来' : x.re ? String(x.re).replace(/[\^$/]/g, '') : x.name || `(没有名字的 ${x.role})`)).join(' → ') || '整页';
 const found = [], ops = [], miss = [], notes = [], apis = {}, doneKeys = new Set(), seenStates = new Set(); let shots = 0, clicks = 0;
 const FILE = { name: 'test.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64') };
 
@@ -183,7 +183,10 @@ class Win { // 一个窗口：记着正在发的请求，出故障时拦请求
     this.at = [u, label(path)]; await this.open(u);
     for (const x of path) {
       if (x.fill) { await this.arm('abort'); await this.fill(x.fill); await this.disarm(); continue; } // 有的项一改就存，填表时也拦着
-      if (!(await this.run((it) => window.__f.click(it), x))) return false;
+      if (x.wait) { await this.p.waitForFunction((r) => new RegExp(r).test(document.body.innerText), x.wait.source, { timeout: 12000 }).catch(() => {}); continue; }
+      if (x.set) { const e = this.p.locator(x.set).first(); await (x.check ? e.evaluate((n) => n.click()) : e.fill(x.to, { timeout: 5000 })).catch(() => {}); await sleep(200); continue; }
+      let it = x; if (x.re) for (let i = 0; i < 12; i++) { it = (await this.look()).items.find((y) => !y.off && x.re.test(y.name)); if (it) break; await sleep(500); } // 有的按钮要等数据回来才有
+      if (!it || !(await this.run((y) => window.__f.click(y), it))) return false;
       await this.quiet(250); await this.p.waitForFunction(() => !document.documentElement.dataset.dsTabTransition, null, { timeout: 1500 }).catch(() => {});
     }
     return true;
@@ -226,7 +229,7 @@ class Win { // 一个窗口：记着正在发的请求，出故障时拦请求
   }
 }
 
-const shot = async (w, name) => { if (shots >= 60) return ''; const f = `${String(++shots).padStart(3, '0')}-${name}.jpg`; await w.p.screenshot({ path: `${OUT}/${f}`, type: 'jpeg', quality: 45, timeout: 4000 }).catch(() => {}); return f; };
+const shot = async (w, name) => { if (shots >= 60) return ''; const f = `${String(++shots).padStart(3, '0')}-${name}.jpg`; await w.p.screenshot({ path: `${OUT}/${f}`, type: 'jpeg', quality: 45, timeout: 15000 }).catch((e) => notes.push('截图失败 ' + e.message.split('\n')[0])); return f; };
 
 // 让请求按 kind 出故障，做一次动作，回报看到了什么；没有发出会改数据的请求就返回 null
 async function once(w, act, kind, more = {}) {
@@ -237,7 +240,7 @@ async function once(w, act, kind, more = {}) {
     else if (act.d) { const r = w.p.locator('[draggable=true]:visible'); await r.nth(0).dragTo(r.nth(1), { timeout: 4000 }).catch(() => {}); }
     else await w.change(act.f);
     if (kind === 'slow') { await sleep(150); if (act.x) more.again = await w.run(() => window.__f.again()).catch(() => ''); await sleep(700); more.pending = await w.run(() => window.__f.pending()).catch(() => null); }
-    const lazy = !act.x || TOGGLE.test(act.x.role) ? 1100 : 450; let t = Date.now(), idle = 0; // 有些设置等一会儿才发；有些按钮先读再写
+    const lazy = more.lazy || (!act.x || TOGGLE.test(act.x.role) ? 1100 : 450); let t = Date.now(), idle = 0; // 有些设置等一会儿才发；有些按钮先读再写
     while (!w.reqs.length && Date.now() - t < 4000 && !(Date.now() - t > lazy && idle >= 200)) { await sleep(50); idle = w.fly.size ? 0 : idle + 50; }
     if (!w.reqs.length) { const a = await w.run((it) => window.__f.end(it), act.x || null).catch(() => null); return { none: true, b, a }; }
     t = Date.now(); while (w.reqs.some((r) => !r.done) && Date.now() - t < (kind === 'slow' ? SLOW + 2500 : 4000)) await sleep(50);
@@ -283,16 +286,16 @@ const keep = (r, api, page) => {
 };
 
 const queue = [];
-async function visit(w, { u, path }) {
+async function visit(w, { u, path, only, depth, lazy }) {
   if (!(await w.go(u, path))) { notes.push(`${u}：回不到「${label(path)}」`); return; }
   const s = await w.look(), sig = u + '#' + sigOf(s); if (seenStates.has(sig)) return; seenStates.add(sig);
   const area = u.split('#')[0] + '|' + (s.dialogs || s.pops ? norm(s.title) + s.dialogs + s.pops : ''), first = await w.run(() => window.__f.fields()).catch(() => []);
-  const here = new Set(s.items.map(keyOf)), key = (x) => area + '|' + keyOf(x), want = (x) => !x.off && !SKIP.test(x.name) && x.nth < 1 && !doneKeys.has(key(x));
+  const here = new Set(s.items.map(keyOf)), key = (x) => area + '|' + keyOf(x), want = (x) => !x.off && !SKIP.test(x.name) && x.nth < 1 && !doneKeys.has(key(x)) && (!only || only.test(x.name));
   const fresh = (t) => t.dialogs > s.dialogs || t.pops > s.pops || t.items.some((y) => !here.has(keyOf(y)));
-  const push = (p, t) => { if (p.filter((x) => !x.fill).length < 5 && t.url === s.url && fresh(t) && !seenStates.has(u + '#' + sigOf(t))) queue.push({ u, path: p }); };
+  const push = (p, t) => { if ((depth === undefined ? p.filter((x) => !x.fill).length < 5 : depth > 0) && t.url === s.url && fresh(t) && !seenStates.has(u + '#' + sigOf(t))) queue.push({ u, path: p, ...(depth === undefined ? {} : { depth: depth - 1 }) }); };
   let dirty = false; const reset = async (p = path) => { dirty = false; return w.go(u, p); };
   // 一、有输入框的：填好，再点提交类的按钮
-  if (first.some((f) => f.kind !== 'file' && !/搜索|筛选/.test(f.k + f.ph)) && !s.pops) {
+  if (!only && first.some((f) => f.kind !== 'file' && !/搜索|筛选/.test(f.k + f.ph)) && !s.pops) {
     const sent = new Set(), tried = new Map();
     for (const mode of ['one', 'must', 'all']) {
       if (left() < 60000) break;
@@ -324,9 +327,9 @@ async function visit(w, { u, path }) {
     if (left() < 45000) break; if (!want(x0)) continue; doneKeys.add(key(x0));
     if (dirty && !(await reset())) break;
     const x = (await w.look()).items.find((y) => y.role === x0.role && y.name === x0.name && y.nth === x0.nth && !y.off); if (!x) { dirty = true; continue; }
-    w.at = [u, label([...path, x])]; const r = await once(w, { x }, PROBE); if (r.gone) { dirty = true; continue; }
+    w.at = [u, label([...path, x])]; const r = await once(w, { x }, PROBE, lazy ? { lazy } : {}); if (r.gone) { dirty = true; continue; }
     if (r.none) { if (!r.a) { dirty = true; continue; } push([...path, x], r.a.look); dirty = !same(r); if (dirty && r.a.look.url === s.url && (r.a.look.dialogs > s.dialogs || r.a.look.pops > s.pops)) { await w.p.keyboard.press('Escape').catch(() => {}); await sleep(250); if (sigOf(await w.look()) === sigOf(s)) dirty = false; } }
-    else { const last = await runOp(w, u, path, { x }, r, {}); dirty = !same(last); }
+    else { const last = await runOp(w, u, path, { x }, r, lazy ? { lazy } : {}); dirty = !same(last); }
   }
   // 四、能拖动排序的，把第一行拖到第二行
   if (s.order.length > 1 && !doneKeys.has(area + '|拖动') && left() > 45000) {
@@ -362,11 +365,22 @@ async function reads(w, u) {
   const b = await launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] }), w0 = await new Win().init(b), p = w0.p;
   await p.goto(BASE + '/login'); await p.fill('input[type=password]', PASS); await p.click('button[type=submit]', { timeout: 60000 }); await p.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 60000 }); await p.waitForLoadState('load');
   const state = await w0.ctx.storageState(), svc = /@svc/.test(PAGES) ? (JSON.stringify(await (await w0.ctx.request.get(BASE + '/api/service-status')).json()).match(/"public_key":"([^"]+)"/) || [])[1] || 'none' : '';
-  const list = PAGES.replace(/@sid/g, () => JSON.parse(fs.readFileSync('/tmp/nlx-ui/agent.json', 'utf8')).sid).replace(/@svc/g, svc).split(',');
+  const sid = JSON.parse(fs.readFileSync('/tmp/nlx-ui/agent.json', 'utf8')).sid, front = /^(home|stat)$/.test(PAGES) && require('./fault-front'); // 前台两组有专门的起点
+  const list = PAGES.replace(/@sid/g, sid).replace(/@svc/g, svc).split(',');
   const wins = [w0]; while (wins.length < WORKERS) wins.push(await new Win().init(b, state));
   const work = async (fn) => { let busy = 0; await Promise.all(wins.map(async (w) => { while (left() > 45000) { const t = queue.shift(); if (!t) { if (!busy) return; await sleep(200); continue; } busy++; await fn(w, t).catch((e) => notes.push(`脚本出错 ${JSON.stringify(t).slice(0, 200)}：${String(e.stack || e).slice(0, 400)}`)); busy--; } })); };
   if (KINDS.includes('read')) { queue.push(...list); await work(reads); }
-  if (KINDS.some((k) => k !== 'read')) { queue.length = 0; queue.push(...list.map((u) => ({ u, path: [] }))); await work(visit); }
+  if (KINDS.some((k) => k !== 'read')) {
+    queue.length = 0;
+    if (front) {
+      const q = w0.ctx.request, csrf = ((await (await q.get(BASE + '/admin/servers')).text()).match(/"csrfToken":"([0-9a-f]{64})"/) || [])[1];
+      await front.setup(async (method, path, data) => { const r = await q.fetch(BASE + path, { method, headers: { 'X-CSRF-Token': csrf }, data }); if (!r.ok()) notes.push(`准备数据没成功 ${path} ${r.status()} ${(await r.text()).slice(0, 160)}`); }, sid, PAGES);
+      if (PAGES === 'stat') { const w = await new Win().init(b, state); await front.terminal({ __proto__: w, open: (u) => w.open(u.replace('@sid', sid)) }, (k, t) => console.log(`终端 ${k}：${t || '（什么都没显示）'}`)).catch((e) => notes.push('终端检查没跑完 ' + e.message)); await w.ctx.close(); }
+      if (PAGES === 'home') { const g = await new Win().init(b); await visit(g, { u: '/login', path: [], depth: 0 }).catch((e) => notes.push('登录页没查完 ' + e.message)); await g.ctx.close(); } // 登录页要没登录的窗口
+      queue.push(...front[PAGES].map((t) => ({ depth: t.only ? 0 : 1, ...t, u: t.u.replace('@sid', sid) })));
+    } else queue.push(...list.map((u) => ({ u, path: [] })));
+    await work(visit);
+  }
   await b.close();
   if (queue.length) notes.push(`时间到，还剩 ${queue.length} 个界面状态没看：${queue.slice(0, 12).map((t) => (t.u ? t.u + ' ' + label(t.path) : t)).join(' / ')}`);
   const cnt = {}; for (const o of ops) for (const k of Object.keys(o.res)) cnt[k] = (cnt[k] || 0) + 1;
