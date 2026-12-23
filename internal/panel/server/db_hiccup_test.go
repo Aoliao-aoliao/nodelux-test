@@ -141,3 +141,40 @@ func TestRegionOrder(t *testing.T) {
 		t.Errorf("改名以后顺序变了：%s → %s", was, now)
 	}
 }
+
+// 设置只读一次、记在内存里的：那一次没读出来时，不能把默认值当成设好的一直用。
+func TestReadFailNotCached(t *testing.T) {
+	s := fullServer(t)
+	reset := func() {
+		persMu.Lock()
+		persCache = nil
+		persMu.Unlock()
+		splitCache.Store(nil)
+	}
+	reset()
+	t.Cleanup(reset)
+	if _, m := s.savePers(map[string]any{"nodeDetail": map[string]any{"guestVisible": false}}, false); m != "" {
+		t.Fatal(m)
+	}
+	if err := s.saveSplit(domainSplit{Enabled: true, PublicDomain: "a.example.com", AdminDomain: "b.example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	persMu.Lock()
+	persCache = nil // 刚启动，还没读过
+	persMu.Unlock()
+	splitCache.Store(&splitCached{s.splitConf(), time.Now().Add(-time.Minute)}) // 该重新读了
+	rename := func(a, b string) {
+		if _, err := s.store.DB.Exec(`ALTER TABLE ` + a + ` RENAME TO ` + b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rename("settings", "settings2")
+	s.guestVisible("nodeDetail")
+	if !s.splitConf().Enabled {
+		t.Error("读不到时，前后台域名分离不能当成没开")
+	}
+	rename("settings2", "settings")
+	if s.guestVisible("nodeDetail") {
+		t.Error("能读到以后，「访客查看节点详情」应还是关着的")
+	}
+}

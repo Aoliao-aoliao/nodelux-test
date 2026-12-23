@@ -217,7 +217,7 @@ def split(name):
     F, A = "https://front.example.com", "https://admin.example.com"
     ok = wait(lambda: sh(["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", A + "/"]) == "200", 40, 1); check(f"{name}：两个站点都能打开", ok and sh(["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", F + "/"]) == "200", sh(["curl", "-sv", A + "/"])[-500:])
     for d in ("front", "admin"):
-        note(f"http://{d}.example.com →", sh(["curl", "-s", "-o", "/dev/null", "-w", "%{http_code} %{redirect_url}", f"http://{d}.example.com/"]))
+        o = sh(["curl", "-s", "-o", "/dev/null", "-w", "%{http_code} %{redirect_url}", f"http://{d}.example.com/stats/"]); check(f"{name}：http://{d} 自动跳到 https 的同一个页面", re.fullmatch(rf"30[178] https://{d}\.example\.com/stats/", o), o)
     pan = Panel(5555, W + "/p", base=A, listen=":5555"); pan.local = p.local; check(f"{name}：从后台域名登录", pan.login()); pan.reauth()
     d = {"frontendDomain": "front.example.com", "backendDomain": "admin.example.com", "sourceOrigin": "127.0.0.1:5555"}
     r = pan.post("/api/admin/security/domain-split/precheck", d); ck = re.findall(r'"passed": (true|false)', json.dumps(r)); check(f"{name}：预检 5 项全部通过", ck.count("true") == 5 and "false" not in ck, r)
