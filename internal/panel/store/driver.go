@@ -8,10 +8,14 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"net"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 	"modernc.org/sqlite"
 )
@@ -24,9 +28,6 @@ var paused atomic.Bool
 // PauseWrites 暂停 / 恢复所有写入（读不受影响）。
 func PauseWrites(on bool) { paused.Store(on) }
 
-// WritesPaused 当前是否暂停写入。
-func WritesPaused() bool { return paused.Load() }
-
 const (
 	drvSQLite       = "nlx-sqlite"
 	drvPG           = "nlx-pg"
@@ -36,9 +37,24 @@ const (
 
 func init() {
 	sql.Register(drvSQLite, &wrapDriver{inner: &sqlite.Driver{}, gate: true})
-	sql.Register(drvPG, &wrapDriver{inner: stdlib.GetDefaultDriver(), pg: true, gate: true})
+	sql.Register(drvPG, &wrapDriver{inner: pgDriver{}, pg: true, gate: true})
 	sql.Register(drvSQLiteNoGate, &wrapDriver{inner: &sqlite.Driver{}})
-	sql.Register(drvPGNoGate, &wrapDriver{inner: stdlib.GetDefaultDriver(), pg: true})
+	sql.Register(drvPGNoGate, &wrapDriver{inner: pgDriver{}, pg: true})
+}
+
+// pgDriver 和 pgx 自带的一样，多限制一下发出去的数据多久没人应答就断开（sockTimeout）：
+// 中间的防火墙悄悄丢掉旧连接时，系统默认要重试 15 分钟才放弃，面板只有一个连接，这期间会整个卡住。
+type pgDriver struct{}
+
+func (pgDriver) Open(dsn string) (driver.Conn, error) {
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return nil, err
+	}
+	cfg.DialFunc = (&net.Dialer{Timeout: cfg.ConnectTimeout, Control: sockTimeout}).DialContext
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	return stdlib.GetConnector(*cfg).Connect(ctx)
 }
 
 type wrapDriver struct {
@@ -98,11 +114,25 @@ func (c *wrapConn) Begin() (driver.Tx, error) {
 }
 
 func (c *wrapConn) BeginTx(ctx context.Context, o driver.TxOptions) (driver.Tx, error) {
+	var tx driver.Tx
+	var err error
 	if b, ok := c.inner.(driver.ConnBeginTx); ok {
-		return b.BeginTx(ctx, o)
+		tx, err = b.BeginTx(ctx, o)
+	} else {
+		tx, err = c.inner.Begin() //nolint:staticcheck
 	}
-	return c.inner.Begin() //nolint:staticcheck
+	if err != nil {
+		return nil, err
+	}
+	return wrapTx{tx, c.gate}, nil
 }
+
+type wrapTx struct {
+	driver.Tx
+	gate bool
+}
+
+func (t wrapTx) Commit() error { return noteWrite(t.Tx.Commit(), t.gate) }
 
 func (c *wrapConn) ExecContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Result, error) {
 	e, ok := c.inner.(driver.ExecerContext)
@@ -113,7 +143,8 @@ func (c *wrapConn) ExecContext(ctx context.Context, q string, args []driver.Name
 	if err != nil {
 		return nil, err
 	}
-	return e.ExecContext(ctx, q2, args)
+	r, err := e.ExecContext(ctx, q2, args)
+	return r, noteWrite(err, c.gate && !strings.EqualFold(firstWord(q), "VACUUM")) // 压缩要临时占一倍空间，它不够不等于硬盘满了
 }
 
 func (c *wrapConn) QueryContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Rows, error) {
@@ -125,7 +156,21 @@ func (c *wrapConn) QueryContext(ctx context.Context, q string, args []driver.Nam
 	if err != nil {
 		return nil, err
 	}
-	return e.QueryContext(ctx, q2, args)
+	pc := c.pgConn()
+	again := pc != nil && pc.TxStatus() == 'I' && strings.EqualFold(firstWord(q), "SELECT")
+	rows, err := e.QueryContext(ctx, q2, args)
+	if err != nil && again && pc.IsClosed() {
+		return nil, driver.ErrBadConn // 连接断了（数据库重启等）：只是读，换个新连接自动再查一次；写入不行，可能会做两遍
+	}
+	return rows, err
+}
+
+// pgConn 底下的 PostgreSQL 连接，不是 PostgreSQL 返回 nil。
+func (c *wrapConn) pgConn() *pgconn.PgConn {
+	if p, ok := c.inner.(*stdlib.Conn); ok {
+		return p.Conn().PgConn()
+	}
+	return nil
 }
 
 func (c *wrapConn) Ping(ctx context.Context) error {
@@ -201,7 +246,8 @@ func (s *wrapStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (d
 		return nil, ErrPaused
 	}
 	if e, ok := s.inner.(driver.StmtExecContext); ok {
-		return e.ExecContext(ctx, args)
+		r, err := e.ExecContext(ctx, args)
+		return r, noteWrite(err, s.write)
 	}
 	return s.inner.Exec(namedToValues(args)) //nolint:staticcheck
 }

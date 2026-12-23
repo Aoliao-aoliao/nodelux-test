@@ -52,9 +52,8 @@ func withIcon(tpl, logo string) string {
 func (s *Server) renderStatus(w http.ResponseWriter, status int, tpl, title string, boot any, pageData string) {
 	b, _ := json.Marshal(boot)
 	tpl = withIcon(tpl, fmtStr(mm(mm(boot)["site"])["iconUrl"]))
-	out := strings.Replace(tpl, "{{TITLE}}", html.EscapeString(title), 1)
-	out = strings.Replace(out, "{{BOOTSTRAP}}", string(b), 1)
-	out = strings.Replace(out, "{{PAGEDATA}}", pageData, 1)
+	// 一次换完：站点名、节点名里正好带着这几个占位符时，不会被接着替换
+	out := strings.NewReplacer("{{TITLE}}", html.EscapeString(title), "{{BOOTSTRAP}}", string(b), "{{PAGEDATA}}", pageData).Replace(tpl)
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Cache-Control", "no-store")
@@ -102,8 +101,9 @@ func (s *Server) publicBootstrap(r *http.Request) map[string]any {
 	sub(b, "serviceStatus")["siteName"] = site.Name
 	sub(b, "serviceStatus")["standalone"] = s.statusPageSettings().Mode == "standalone"
 	s.applyBootTheme(sub(b, "theme"))
-	if css, on := s.customCSS(); on && css != "" {
-		sub(b, "theme")["customCss"] = css
+	if css, on := s.customCSS(); css != "" && (on || sess != nil) { // 关着的也告诉管理员，外观菜单里才能再打开
+		t := sub(b, "theme")
+		t["customCss"], t["customCssOff"] = css, !on
 	}
 	viewer := map[string]any{"admin": sess != nil, "access": map[string]any{"kind": "public", "sid": nil},
 		"csrfToken": "", "canLogin": !s.adminHidden(r)}
@@ -146,7 +146,9 @@ func (s *Server) pagePublic(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimSuffix(r.URL.Path, "/")
 	switch {
 	case path == "":
-		pd = jsonScript("ds-snapshot", s.buildFrame(s.currentSession(r) != nil, false))
+		if f := s.buildFrame(s.currentSession(r) != nil, false); f != nil {
+			pd = jsonScript("ds-snapshot", f)
+		}
 	case path == "/network-quality":
 		rng := r.URL.Query().Get("range")
 		if _, okR := specFor(rng, time.Now().Unix()); !okR {
@@ -234,7 +236,11 @@ func qs(r *http.Request) string {
 
 // pageAdmin 后台页面：未登录跳登录页；已登录注入后台启动配置和页面首屏数据。
 func (s *Server) pageAdmin(w http.ResponseWriter, r *http.Request) {
-	sess := s.currentSession(r)
+	sess, err := s.session(r)
+	if err != nil {
+		dbDown(w, r)
+		return
+	}
 	if sess == nil {
 		http.Redirect(w, r, "/login?redirect="+url.QueryEscape(r.URL.Path+qs(r)), http.StatusFound)
 		return
@@ -287,7 +293,8 @@ func (s *Server) pageAdmin(w http.ResponseWriter, r *http.Request) {
 	case "change-password":
 		a, _ := s.adminAuth()
 		force := a != nil && (a.ForceChange || a.PasswordHash == "")
-		data = map[string]any{"forceChange": force, "skipCurrentPassword": force, "passkeyAvailable": s.hasPasskeys(), "preferPasskey": s.hasPasskeys()}
+		data = map[string]any{"forceChange": force, "skipCurrentPassword": force, "passkeyAvailable": s.hasPasskeys(), "preferPasskey": s.hasPasskeys(),
+			"mcpCredentials": len(s.mcpTokens()) + len(s.oauthLoad().Grants)}
 	}
 	pd := jsonScript("ds-page-data", map[string]any{"path": r.URL.Path, "page": page, "data": data})
 	s.render(w, s.adminTpl(w, r), meta.Title+" - "+site.Name, b, pd)
@@ -302,6 +309,10 @@ func (s *Server) pageOrbit(w http.ResponseWriter, r *http.Request) {
 	}
 	site := s.site()
 	frame := s.buildFrame(admin, false)
+	if frame == nil {
+		dbDown(w, r)
+		return
+	}
 	stats, _ := json.Marshal(frame["data"])
 	settings, _ := json.Marshal(s.orbitSettings(r))
 	rep := strings.NewReplacer(

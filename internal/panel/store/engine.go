@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -73,6 +74,36 @@ func LoadDBConfig(dir string) DBConfig {
 		c.PG.Port = 5432
 	}
 	return c
+}
+
+var sqliteType = regexp.MustCompile(`"type"\s*:\s*"sqlite"`)
+
+// checkDBConfig 启动前看配置文件读不读得出来：手动改错了、没有权限读时不能悄悄换回 SQLite，
+// 那样打开的是切换以前的旧数据，之后的新数据也会写错地方。
+func checkDBConfig(dir string) error {
+	env := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	switch EnvMode() {
+	case KindSQLite:
+		return nil
+	case KindPG:
+		if env != "" {
+			if _, err := ParsePGURL(env); err != nil {
+				return fmt.Errorf("DATABASE_URL 不对：%w。密码里有 @ : / # %% 这类符号的，要写成 %%40 这样的转义", err)
+			}
+			return nil
+		}
+	}
+	p := filepath.Join(dir, dbConfName)
+	b, err := os.ReadFile(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err == nil {
+		if err = json.Unmarshal(b, &DBConfig{}); err == nil || sqliteType.Match(b) {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s 读不出来，不知道要用哪个数据库：%w。改好以后再启动；数据本来就在 SQLite 里的，删掉这个文件再启动", p, err)
 }
 
 // SaveDBConfig 写配置（权限 600，里面有数据库密码）。
@@ -168,6 +199,9 @@ func (p PGConfig) DSN() string {
 	q.Set("connect_timeout", "5")
 	q.Set("application_name", "nodelux")
 	q.Set("timezone", "UTC")
+	// 库的编码是 SQL_ASCII、或账号改过默认值时也要固定这两项：简单协议在客户端拼参数，要求这样才能用
+	q.Set("client_encoding", "UTF8")
+	q.Set("standard_conforming_strings", "on")
 	u.RawQuery = q.Encode()
 	return u.String()
 }
@@ -221,6 +255,11 @@ func TestPG(p PGConfig) (string, error) {
 	if f := strings.Fields(v); len(f) > 0 {
 		v = f[0]
 	}
+	// 别的编码（LATIN1、EUC_CN 等）存不全中文和表情，切换到一半才报错就晚了
+	var enc string
+	if db.QueryRowContext(ctx, `SHOW server_encoding`).Scan(&enc) == nil && enc != "UTF8" && enc != "SQL_ASCII" {
+		return v, fmt.Errorf("已连上，但这个库的编码是 %s，存不了中文。请新建一个 UTF8 编码的库：CREATE DATABASE 库名 OWNER 用户名 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0", enc)
+	}
 	// 要能建表
 	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS nlx_conn_test(x INTEGER)`); err != nil {
 		return v, fmt.Errorf("已连上，但没有建表权限：%w", friendlyPGErr(err))
@@ -238,15 +277,24 @@ func friendlyPGErr(err error) error {
 		return errors.New("数据库不存在，请先在 PostgreSQL 里创建")
 	case strings.Contains(m, "connection refused"):
 		return errors.New("连接被拒绝：检查主机、端口，以及 PostgreSQL 是否允许这台机器连接")
+	case strings.Contains(m, "too many connections") || strings.Contains(m, "too many clients") || strings.Contains(m, "remaining connection slots"):
+		return errors.New("PostgreSQL 的连接数满了：调大 max_connections 或这个账号的连接数上限，或者关掉别的占着连接的程序")
+	case strings.Contains(m, "No space left on device"):
+		return errors.New("PostgreSQL 所在的硬盘满了")
+	case strings.Contains(m, "terminating connection") || strings.Contains(m, "unexpected EOF") || strings.Contains(m, "connection reset") ||
+		strings.Contains(m, "broken pipe") || strings.Contains(m, "connection timed out") || strings.Contains(m, "conn closed") ||
+		strings.Contains(m, "system is starting up") || strings.Contains(m, "system is shutting down"):
+		return errors.New("和 PostgreSQL 的连接断开了，它可能在重启，请稍后再试")
 	case strings.Contains(m, "timeout") || strings.Contains(m, "i/o timeout"):
 		return errors.New("连接超时：检查主机地址和防火墙")
 	case strings.Contains(m, "no such host"):
 		return errors.New("主机地址解析不了")
+	case strings.Contains(m, "read-only transaction"):
+		return errors.New("这个账号或数据库是只读的，请换一个能写入的")
+	case strings.Contains(m, "permission denied for schema"):
+		return errors.New("用管理员账号执行 ALTER DATABASE 库名 OWNER TO 用户名 后再试")
 	case strings.Contains(m, "no pg_hba.conf entry"):
 		return errors.New("PostgreSQL 不允许这台机器连接（pg_hba.conf）")
 	}
 	return err
 }
-
-// FriendlyPGErr 给网页看的错误。
-func FriendlyPGErr(err error) error { return friendlyPGErr(err) }

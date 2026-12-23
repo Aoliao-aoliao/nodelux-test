@@ -48,7 +48,7 @@ type oauthGrant struct {
 	CreatedAt   int64           `json:"createdAt"`
 	LastUsedAt  int64           `json:"lastUsedAt"`
 	LastIP      string          `json:"lastIp"`
-	ToolGroups  map[string]bool `json:"toolGroups,omitempty"`  // 自定义权限；没有 = 用默认
+	ToolGroups  map[string]bool `json:"toolGroups"`            // 自定义权限；null = 用默认，空的 {} 是一项都不给，所以不能省略
 	PrevRefresh []string        `json:"prevRefresh,omitempty"` // 轮换掉的旧刷新令牌哈希：再出现就是凭证被重复使用
 }
 
@@ -394,17 +394,17 @@ label{display:block;font-size:14px;margin:16px 0 8px}input[type=password]{width:
 			page(w, 400, `<h1>无法授权</h1><p>`+html.EscapeString(msg)+`</p>`)
 			return
 		}
+		sess := s.currentSession(r)
+		if sess == nil { // 任何人都能登记回调地址：没登录时一律先去登录，不替别人往外面的网站跳
+			http.Redirect(w, r, "/login?redirect="+url.QueryEscape(r.URL.RequestURI()), http.StatusFound)
+			return
+		}
 		if qv.Get("response_type") != "code" {
 			redirectWith(w, r, q, url.Values{"error": {"unsupported_response_type"}})
 			return
 		}
 		if q.method != "S256" || len(q.challenge) < 43 || len(q.challenge) > 128 {
 			redirectWith(w, r, q, url.Values{"error": {"invalid_request"}, "error_description": {"需要 PKCE（S256）"}})
-			return
-		}
-		sess := s.currentSession(r)
-		if sess == nil {
-			http.Redirect(w, r, "/login?redirect="+url.QueryEscape(r.URL.RequestURI()), http.StatusFound)
 			return
 		}
 		if sess.Demo {
@@ -474,9 +474,16 @@ label{display:block;font-size:14px;margin:16px 0 8px}input[type=password]{width:
 			oauthErr(w, 400, "invalid_request", "请求格式错误")
 			return
 		}
+		refuse := func(code, desc string) {
+			if s.store.ReadFailed(settingMCP, settingMCPOAuth) { // 数据库暂时读不到：说成授权失效的话，客户端会把它丢掉
+				oauthErr(w, 503, "temporarily_unavailable", dbDownText)
+				return
+			}
+			oauthErr(w, 400, code, desc)
+		}
 		c := s.mcpSettings()
 		if !c.Enabled {
-			oauthErr(w, 400, "invalid_grant", "远程 MCP 未启用")
+			refuse("invalid_grant", "远程 MCP 未启用")
 			return
 		}
 		f := r.PostForm.Get
@@ -546,7 +553,7 @@ label{display:block;font-size:14px;margin:16px 0 8px}input[type=password]{width:
 			}
 			cl, okL := s.oauthLoad().client(clientID)
 			if !okL {
-				oauthErr(w, 400, "invalid_client", "客户端不存在")
+				refuse("invalid_client", "客户端不存在")
 				return
 			}
 			issue(oauthGrant{ID: randHex(10), ClientID: cl.ID, ClientName: cl.Name, CreatedAt: now.UnixMilli()})
@@ -586,7 +593,7 @@ label{display:block;font-size:14px;margin:16px 0 8px}input[type=password]{width:
 					}
 				}
 			}
-			oauthErr(w, 400, "invalid_grant", "刷新令牌无效或已失效，请重新授权")
+			refuse("invalid_grant", "刷新令牌无效或已失效，请重新授权")
 		default:
 			oauthErr(w, 400, "unsupported_grant_type", "只支持 authorization_code 和 refresh_token")
 		}

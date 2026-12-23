@@ -1,16 +1,16 @@
 // 用真浏览器把文档站和官网的每一页都打开一遍。算没过的：脚本报错、文件加载失败、坏链接、图片打不开、
 // 手机上被撑宽、从别的页面点过来时内容和直接打开不一样（网页和脚本里的文字没一起改）。
 // 用法：node pages.js <文档站地址> <官网地址> <页名,页名,…>
-const { chromium } = require('playwright-core');
+const { launch, context } = require('./browser');
 const [DS, WS, LIST] = process.argv.slice(2), pages = LIST.split(',').filter(Boolean);
 const bad = [], say = (p, m) => { bad.push(p); console.log('  问题 ' + p + '：' + m); };
 const norm = s => (s || '').replace(/[\u200b\ufeff]/g, '').replace(/\s+/g, ' ').trim();
 const diff = (a, b) => { let i = 0; while (i < a.length && a[i] === b[i]) i++; return `「${a.slice(Math.max(0, i - 25), i + 50)}」和「${b.slice(Math.max(0, i - 25), i + 50)}」`; };
 const body = () => (document.querySelector('.vp-doc') || document.querySelector('.VPHome') || document.body).textContent;
 (async () => {
-  const b = await chromium.launch({ executablePath: process.env.CHROME || '/usr/bin/google-chrome' });
+  const b = await launch();
   const tab = async (width, height, mobile) => {
-    const c = await b.newContext({ viewport: { width, height }, isMobile: !!mobile, hasTouch: !!mobile, locale: 'zh-CN' }), p = await c.newPage();
+    const c = await context(b, { viewport: { width, height }, isMobile: !!mobile, hasTouch: !!mobile, locale: 'zh-CN' }), p = await c.newPage();
     p.errs = [];
     p.on('pageerror', e => p.errs.push('脚本报错 ' + String(e.message).slice(0, 160)));
     p.on('console', m => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) p.errs.push('控制台报错 ' + m.text().slice(0, 160)); });

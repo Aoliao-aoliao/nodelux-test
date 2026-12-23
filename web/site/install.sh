@@ -379,7 +379,6 @@ mapped() {
   [ "$(docker inspect -f '{{.State.Running}} {{.HostConfig.NetworkMode}}' "$NAME" 2>/dev/null || true)" = "true host" ] || \
     docker port "$NAME" 2>/dev/null | grep -q ":$1\$"
 }
-# 升级后第一次启动会先备份数据库，库大时要多等一会儿
 healthy() {
   local i n
   for i in $(seq 1 "$2"); do
@@ -390,7 +389,12 @@ healthy() {
   done
   return 1
 }
-WAIT=60; [ "$MODE" = update ] && WAIT=300
+WAIT=60
+if [ "$MODE" = update ]; then # 升级后第一次启动会先备份数据库：库越大等得越久，不然慢机器上还没备份完就被当成启动失败、换回旧版本
+  MB="$(du -m "$DIR/data/nodelux.db" 2>/dev/null | cut -f1 || true)"
+  WAIT=$((300 + ${MB:-0} / 4))
+  [ "${MB:-0}" -lt 500 ] || info "数据库有 $MB MB，启动前要先备份一遍，可能要几分钟，不要关掉窗口…"
+fi
 if [ "$UP" = 0 ] || ! healthy "$PORT" "$WAIT"; then
   red "面板没有正常启动，最近日志："; dc logs --tail 30 || true
   [ "$UP" = 1 ] || docker rm -f "$NAME" >/dev/null 2>&1 || true   # 没启动成的空容器删掉（数据在 data 目录），下次重新建

@@ -216,7 +216,7 @@ function MtrBoard({ sid, active, admin = true }) {
           ) : null}
         </div>
       </header>
-      {!f || n.view.view === "skeleton" || (!data && !n.error) ? (
+      {!active || n.view.view === "skeleton" || (!data && !n.error) ? (
         <SkelFill>
           <TabSkeleton tab="tool" />
         </SkelFill>

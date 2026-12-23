@@ -322,6 +322,18 @@ const FAILURE_TEXT = {
   canceled: "探测已取消",
   node_family_lost: "节点没有该类地址的网络",
   target_family_lost: "目标没有该类地址",
+  timeout: "目标无响应",
+  refused: "目标拒绝连接",
+  dns: "域名解析失败",
+  unreachable: "网络不可达",
+  tls: "证书校验失败",
+  status: "HTTP 状态码不符",
+  assertion: "响应内容不符",
+  family: "目标没有该类地址",
+  no_ipv6: "节点没有 IPv6",
+  unsupported: "探针版本不支持此探测",
+  config: "探测配置有误",
+  error: "探测出错",
 };
 function failureReason(t) {
   if (t?.state === "observer_failed") {

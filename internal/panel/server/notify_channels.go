@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/mail"
 	"net/smtp"
+	"net/textproto"
 	"net/url"
 	"regexp"
 	"slices"
@@ -259,9 +261,49 @@ func cutTelegram(s string) string {
 
 var headerSafe = regexp.MustCompile(`[\r\n]`)
 
+// sendEmail 发一封邮件。有的收件人被拒收、其他人收到了的算成功，被拒的写进日志。
 func (s *Server) sendEmail(c emailConfig, to []string, subject, text string) error {
+	refused, err := mailOut(c, to, subject, text)
+	if err == nil && refused != "" {
+		s.log.Warn("有收件人没收到邮件", "source", "notification", "channel", "email", "err", refused)
+	}
+	return err
+}
+
+// mailErr 发信在哪一步没过：常见原因写成看得懂的话，后面附上服务器的原话。
+func mailErr(step string, err error) *sendErr {
+	e := classify(err)
+	if e.code == "TIMEOUT" {
+		return e
+	}
+	code, m := 0, err.Error()
+	var pe *textproto.Error
+	if errors.As(err, &pe) {
+		code = pe.Code
+	}
+	switch {
+	case code == 534 || code == 535:
+		m = "用户名或密码不对，很多邮箱要填授权码，不是登录密码（" + m + "）"
+	case code == 530:
+		m = "服务器要求先登录，请填用户名和密码（" + m + "）"
+	case code/100 == 4:
+		m = "服务器暂时不收，过一会再试（" + m + "）"
+	case code > 0:
+		m = "被服务器拒绝（" + m + "）"
+	case strings.Contains(m, "unencrypted connection"):
+		m = "服务器不支持加密，不能把密码发过去"
+	case strings.Contains(m, "doesn't support AUTH"):
+		m = "这个服务器不支持登录，不用登录的话把用户名清空"
+	default:
+		m = zhNetErr(err)
+	}
+	return &sendErr{code: "PROVIDER_ERROR", text: trimErr(step + "：" + m)}
+}
+
+// mailOut 发一封邮件，refused 是被拒收的收件人和原因；所有人都被拒收才算失败。
+func mailOut(c emailConfig, to []string, subject, text string) (refused string, err error) {
 	if c.Host == "" || c.FromAddress == "" || len(to) == 0 {
-		return &sendErr{code: "EMAIL_NOT_CONFIGURED", text: "邮件未配置"}
+		return "", &sendErr{code: "EMAIL_NOT_CONFIGURED", text: "邮件未配置"}
 	}
 	port := c.Port
 	if port == 0 {
@@ -270,15 +312,18 @@ func (s *Server) sendEmail(c emailConfig, to []string, subject, text string) err
 			port = 465
 		}
 	}
+	secure := c.Secure || port == 465 // 465 只有加密一种用法，忘了开开关时不加密会一直等到超时
 	addr := net.JoinHostPort(c.Host, fmt.Sprint(port))
 	from := mail.Address{Name: c.FromName, Address: c.FromAddress}
 	var msg bytes.Buffer
 	fmt.Fprintf(&msg, "From: %s\r\n", from.String())
-	fmt.Fprintf(&msg, "To: %s\r\n", strings.Join(to, ", "))
+	// 收件人多、标题长时要折行：一行超过 998 个字符，邮件服务器会从中间断开，把地址弄坏
+	fmt.Fprintf(&msg, "To: %s\r\n", strings.Join(to, ",\r\n "))
 	if len(c.DefaultCC) > 0 {
-		fmt.Fprintf(&msg, "Cc: %s\r\n", strings.Join(c.DefaultCC, ", "))
+		fmt.Fprintf(&msg, "Cc: %s\r\n", strings.Join(c.DefaultCC, ",\r\n "))
 	}
-	fmt.Fprintf(&msg, "Subject: =?UTF-8?B?%s?=\r\n", b64(headerSafe.ReplaceAllString(subject, " ")))
+	title := mime.BEncoding.Encode("UTF-8", headerSafe.ReplaceAllString(subject, " "))
+	fmt.Fprintf(&msg, "Subject: %s\r\n", strings.ReplaceAll(title, "?= =?", "?=\r\n =?"))
 	dom := c.FromAddress[strings.LastIndex(c.FromAddress, "@")+1:]
 	fmt.Fprintf(&msg, "Message-ID: <%s@%s>\r\n", randHex(16), dom) // 缺了它容易进垃圾箱
 	fmt.Fprintf(&msg, "Date: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n", time.Now().Format(time.RFC1123Z))
@@ -286,57 +331,76 @@ func (s *Server) sendEmail(c emailConfig, to []string, subject, text string) err
 
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
 	var conn net.Conn
-	var err error
-	if c.Secure {
+	if secure {
 		conn, err = tls.DialWithDialer(dialer, "tcp", addr, &tls.Config{ServerName: c.Host})
 	} else {
 		conn, err = dialer.Dial("tcp", addr)
 	}
 	if err != nil {
-		return classify(err)
+		return "", mailErr("连不上邮箱服务器", err)
 	}
 	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
 	cl, err := smtp.NewClient(conn, c.Host)
 	if err != nil {
 		conn.Close()
-		return classify(err)
+		return "", mailErr("连不上邮箱服务器", err)
 	}
 	defer cl.Close()
-	if !c.Secure {
+	if err := cl.Hello(heloName(conn)); err != nil {
+		return "", mailErr("和邮箱服务器打招呼", err)
+	}
+	if !secure {
 		if okTLS, _ := cl.Extension("STARTTLS"); okTLS {
 			if err := cl.StartTLS(&tls.Config{ServerName: c.Host}); err != nil {
-				return classify(err)
+				return "", mailErr("加密连接失败", err)
 			}
 		}
 	}
 	if c.AuthUser != "" {
 		if err := cl.Auth(smtpAuth(cl, c)); err != nil {
-			if e := classify(err); e.code == "TIMEOUT" {
-				return e
-			}
-			return &sendErr{code: "PROVIDER_ERROR", text: "SMTP 认证失败：" + trimErr(err.Error())}
+			return "", mailErr("SMTP 认证失败", err)
 		}
 	}
 	if err := cl.Mail(c.FromAddress); err != nil {
-		return classify(err)
+		return "", mailErr("发件人 "+c.FromAddress, err)
 	}
-	for _, r := range append(append(append([]string{}, to...), c.DefaultCC...), c.DefaultBCC...) {
-		if err := cl.Rcpt(r); err != nil {
-			return classify(err)
+	var last error
+	sent := 0
+	for _, r := range slices.Concat(to, c.DefaultCC, c.DefaultBCC) { // 有一个地址失效，不能让其他人也收不到
+		if e := cl.Rcpt(r); e != nil {
+			last = mailErr("收件人 "+r, e)
+			refused += "；" + last.Error()
+		} else {
+			sent++
 		}
+	}
+	if sent == 0 {
+		return "", last
 	}
 	wc, err := cl.Data()
 	if err != nil {
-		return classify(err)
+		return "", mailErr("发送内容", err)
 	}
 	if _, err := wc.Write(msg.Bytes()); err != nil {
-		return classify(err)
+		return "", mailErr("发送内容", err)
 	}
 	if err := wc.Close(); err != nil {
-		return classify(err)
+		return "", mailErr("发送内容", err)
 	}
 	_ = cl.Quit() // 邮件已经被收下，告别时出错（有些邮箱会直接断开）不算失败，不然会重复发
-	return nil
+	return strings.TrimPrefix(refused, "；"), nil
+}
+
+// heloName 向邮箱服务器自报的名字：用本机地址的规定写法。默认的 localhost 会被严格的服务器拒绝。
+func heloName(conn net.Conn) string {
+	a, isTCP := conn.LocalAddr().(*net.TCPAddr)
+	switch {
+	case !isTCP:
+		return "[127.0.0.1]"
+	case a.IP.To4() != nil:
+		return "[" + a.IP.To4().String() + "]"
+	}
+	return "[IPv6:" + a.IP.String() + "]"
 }
 
 // smtpAuth 选服务器支持的登录方式：优先 PLAIN，只支持 LOGIN 的用 LOGIN。

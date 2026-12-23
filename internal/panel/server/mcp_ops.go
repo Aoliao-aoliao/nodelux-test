@@ -315,10 +315,6 @@ func (s *Server) mcpRecords(cred, sid string, limit int) []any {
 	return out
 }
 
-func (s *Server) mcpDropRecords(cred string) {
-	_, _ = s.store.DB.Exec(`DELETE FROM mcp_records WHERE cred=?`, cred)
-}
-
 // ---------- 新网段 ----------
 
 const settingMCPNets = "mcp.networks"

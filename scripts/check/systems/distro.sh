@@ -163,7 +163,7 @@ if [[ $R == *安装完成* ]]; then
   fi
   if [[ $D == ubuntu* || $D == debian* || $D == fedora ]]; then # 系统软件源里的 Docker 不带 Compose：脚本能补上就补上，补不上要说清楚怎么办
     G 'docker ps -aq | xargs -r docker rm -f; systemctl stop docker docker.socket containerd; rm -rf /etc/apt/sources.list.d/docker* /etc/yum.repos.d/docker*
-      if command -v apt-get; then export DEBIAN_FRONTEND=noninteractive; apt-get purge -y -qq $(dpkg -l | awk "/^ii +(docker-|containerd)/{print \$2}"); rm -rf /var/lib/docker; apt-get update -qq; apt-get install -y -qq docker.io
+      if command -v apt-get; then export DEBIAN_FRONTEND=noninteractive; apt-get purge -y -qq $(dpkg -l | awk "/^ii +(docker-|containerd)/{print \$2}"); rm -rf /var/lib/docker; apt-get update -qq; apt-get install -y -qq docker.io || apt-get install -y -qq --no-install-recommends docker.io   # Debian 11 的源里顺带要装的 git 已经下载不到了
       else dnf remove -y -q $(rpm -qa | grep -E "^(docker-|containerd)"); rm -rf /var/lib/docker /etc/docker; dnf install -y -q docker; systemctl start docker; fi' >/dev/null
     echo "    系统自带的 Docker：$(G 'docker --version; docker compose version; apt-cache policy docker-compose-v2 docker-compose 2>/dev/null | grep -E "^docker|Candidate"; rpm -q moby-engine 2>/dev/null' | tr '\n' ' ')"
     R=$(dk --ip)

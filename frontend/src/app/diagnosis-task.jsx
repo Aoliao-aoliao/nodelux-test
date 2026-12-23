@@ -276,7 +276,7 @@ function createDiagnosisTask(i, l) {
       m = e;
       y();
       if (m) {
-        h();
+        h(true); // 切走期间没在查：先查一次，别直接按超时算
       }
     },
     async start(e) {

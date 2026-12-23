@@ -256,7 +256,7 @@ EOF
   systemctl restart $SVC
   MANAGER=systemd
 }
-cron_on() { # cron 在不在运行：看 /proc 里的进程名；FreeBSD 没有 /proc，用 pgrep（busybox 的 pgrep -x 连路径一起比，不能只靠它）
+cron_on() { # cron 在不在运行：看 /proc 里的进程名（精简系统不一定有 pgrep）；FreeBSD 没有 /proc，用 pgrep
   grep -qxE 'crond?' /proc/[0-9]*/comm 2>/dev/null || pgrep -x cron >/dev/null 2>&1
 }
 setup_cron() { # 没有服务管理器：后台运行 + 开机 @reboot + 每 5 分钟看一眼，意外退出了就重新拉起（错开 20 秒，免得和开机那次撞上）

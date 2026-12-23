@@ -367,7 +367,9 @@ function useOAuthLogin(e, a) {
     }
     g();
     toast("登录成功，正在跳转", "success");
-    const S = safeReturnTo(location.search, location.origin, y);
+    const back = safeReturnTo(location.search, location.origin); // 从哪个页面跳来登录的，就回哪
+    const S =
+      back === "/" ? safeReturnTo("", location.origin, y) : back;
     if (S === location.pathname + location.search + location.hash) {
       location.reload();
     } else {
@@ -616,12 +618,15 @@ function useLoginFlow(e) {
   const [g, w] = useState(null);
   const [passwordUpdated, k] = useState(false);
   const b = useRef(null);
+  const poll = useRef(null); // 后台查 Telegram 确认结果的请求，不能挡住用户自己点的操作
   const y = useRef(null);
   const f = useRef(false);
   const S = useRef(e);
   S.current = e;
   useEffect(
     () => () => {
+      poll.current?.abort();
+      poll.current = null;
       b.current?.abort();
       b.current = null;
       y.current?.();
@@ -633,6 +638,8 @@ function useLoginFlow(e) {
     if (b.current || y.current || f.current) {
       return null;
     }
+    poll.current?.abort();
+    poll.current = null;
     const abortController = new AbortController();
     b.current = abortController;
     o(n);
@@ -653,6 +660,7 @@ function useLoginFlow(e) {
       b.current?.abort();
       b.current = null;
       H();
+      S.current(); // 人机验证的凭证只能用一次，重新登录要换新的
       o(null);
       toast("已取消登录", "info");
     }
@@ -939,13 +947,13 @@ function useLoginFlow(e) {
       return m;
     });
   const oe = s?.tempToken;
-  const ee = s
-    ? s.method === "telegram"
-      ? "telegram"
-      : s.method === "email" && s.email.auto && s.email.status === "sending"
-        ? "email"
-        : ""
-    : "";
+  // 开了 Telegram 的，不管停在哪种验证方式，在 Telegram 里点「是我」都要能登录进去
+  const ee =
+    s &&
+    (s.methods.includes("telegram") ||
+      (s.email.auto && s.email.status === "sending"))
+      ? "poll"
+      : "";
   useEffect(() => {
     if (!s || !ee) {
       return;
@@ -954,11 +962,18 @@ function useLoginFlow(e) {
     let l = false;
     let c = 0;
     const m = async () => {
-      if (l || document.hidden || b.current || y.current || f.current) {
+      if (
+        l ||
+        document.hidden ||
+        b.current ||
+        poll.current ||
+        y.current ||
+        f.current
+      ) {
         return;
       }
       const abortController = new AbortController();
-      b.current = abortController;
+      poll.current = abortController;
       let N = false;
       try {
         const C = await postAuth("/verify-2fa/status", abortController.signal, {
@@ -966,11 +981,12 @@ function useLoginFlow(e) {
           rememberDevice: n.rememberDevice,
         });
         const T = dataOf(C);
-        if (l) {
+        if (l || poll.current !== abortController) {
           return;
         }
         if (C.status && T?.accessToken) {
           N = true;
+          b.current = abortController;
           await _(
             abortController.signal,
             n.target,
@@ -1031,8 +1047,8 @@ function useLoginFlow(e) {
         }
       } catch {
       } finally {
-        if (!N && b.current === abortController) {
-          b.current = null;
+        if (poll.current === abortController) {
+          poll.current = null;
         }
         if (N && !f.current) {
           b.current = null;
@@ -2428,7 +2444,7 @@ export function LoginContent({ view }) {
             <p className="text-sm text-theme-secondary">
               其他验证方式：
               {(() => {
-                const p = [...r.twoFactor.methods, "backup"]
+                const p = [...new Set([...r.twoFactor.methods, "backup"])]
                   .filter((R) => R !== n)
                   .map((R) => ({
                     key: R,

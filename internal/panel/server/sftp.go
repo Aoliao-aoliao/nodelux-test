@@ -29,7 +29,6 @@ type sftpConn struct {
 	sftp *sftp.Client
 	used time.Time
 	busy int // 正在进行的操作，大文件传输超过 5 分钟也不能断
-	mu   sync.Mutex
 }
 
 var errWebSSHOff = errors.New("网页终端与文件管理已在系统设置里关闭")
@@ -361,6 +360,9 @@ func (s *Server) sftpRoutes(a func(string, http.HandlerFunc)) {
 		if err != nil {
 			return err
 		}
+		if old != nil { // 原文件可能只有属主能看：写完、改好权限之前先不让别人看到
+			_ = f.Chmod(0o600)
+		}
 		if _, err = f.Write(data); err != nil {
 			f.Close()
 			_ = c.Remove(tmp)
@@ -376,12 +378,8 @@ func (s *Server) sftpRoutes(a func(string, http.HandlerFunc)) {
 			}
 			_ = c.Chmod(tmp, old.Mode())
 		}
-		if err := c.PosixRename(tmp, p); err != nil {
-			_ = c.Remove(p)
-			if err2 := c.Rename(tmp, p); err2 != nil {
-				_ = c.Remove(tmp)
-				return err2
-			}
+		if err := putInPlace(c, tmp, p, old != nil); err != nil {
+			return err
 		}
 		s.audit(r, "sftp_upload", map[string]any{"sid": r.PathValue("sid"), "path": p, "size": len(data)})
 		okMsg(w, "已上传", map[string]any{"path": p, "size": len(data)})
@@ -430,4 +428,30 @@ func urlPathEscape(s string) string {
 		}
 	}
 	return b.String()
+}
+
+// putInPlace 把传好的临时文件换到正式位置。服务器不支持直接覆盖时先把旧文件挪开，放不上就挪回来，不会两份都丢。
+func putInPlace(c *sftp.Client, tmp, p string, exists bool) error {
+	err := c.PosixRename(tmp, p)
+	if err == nil {
+		return nil
+	}
+	bak := tmp + ".old"
+	if exists {
+		if err := c.Rename(p, bak); err != nil {
+			_ = c.Remove(tmp)
+			return err
+		}
+	}
+	if err = c.Rename(tmp, p); err != nil {
+		if exists {
+			_ = c.Rename(bak, p)
+		}
+		_ = c.Remove(tmp)
+		return err
+	}
+	if exists {
+		_ = c.Remove(bak)
+	}
+	return nil
 }

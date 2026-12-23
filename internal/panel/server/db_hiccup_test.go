@@ -1,0 +1,343 @@
+package server
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"nodelux/internal/panel/nq"
+	"nodelux/internal/panel/store"
+)
+
+// loseConn 断开面板到 PostgreSQL 的连接，和数据库重启、连接池回收时一样：紧接着的那次查询会失败，再下一次自动用新连接。
+func loseConn(t *testing.T, s *Server) func() {
+	if s.store.Kind != store.KindPG {
+		t.Skip("只有 PostgreSQL 会断开连接")
+	}
+	p, _ := store.ActivePG(s.store.Dir)
+	db, err := store.OpenPGRaw(p, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return func() {
+		if _, err := db.Exec(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid()`); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// 连接断开后紧接着改一台节点的设置：读不到原来的内容时，不能拿空的写回去，把别的节点的冲掉。
+func TestSettingsSurviveConnLoss(t *testing.T) {
+	s := fullServer(t)
+	lose := loseConn(t, s)
+	s.saveMTRSchedules("a", []*mtrSchedule{{ID: "1", TargetHost: "1.1.1.1"}})
+	s.setPassiveListen("a", 1000)
+	s.markSynced("a", true)
+	s.updateExecInfo("a", func(x *execInfo) { x.State = "off" })
+	lose()
+	s.saveMTRSchedules("b", []*mtrSchedule{{ID: "2", TargetHost: "1.1.1.1"}})
+	lose()
+	s.setPassiveListen("b", 2000)
+	lose()
+	s.markSynced("b", true)
+	lose()
+	s.updateExecInfo("b", func(x *execInfo) { x.State = "on" })
+	if len(s.mtrSchedules("a")) != 1 {
+		t.Error("节点 a 的路由检测计划没了")
+	}
+	if s.passiveListen()["a"] != 1000 {
+		t.Error("节点 a 的被动端口没了")
+	}
+	if s.webdavSynced()["a"] == 0 {
+		t.Error("备份 a 的「已同步」没了")
+	}
+	if s.execInfo("a").State != "off" {
+		t.Error("节点 a 的远程命令开关记录没了")
+	}
+}
+
+// 数据库连不上时：不能说成没登录，也不能告诉访客一台节点都没有（开着的首页会一下子清空）。
+func TestDBDownAnswers(t *testing.T) {
+	s := fullServer(t)
+	saveNode(t, s, &store.Server{SID: "a", Status: 1})
+	now := time.Now()
+	if err := s.store.CreateSession(store.Session{ID: "raw", CSRF: "x", CreatedAt: now.Unix(), ExpiresAt: now.Add(time.Hour).Unix()}, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	h := s.requireAdmin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { ok(w, nil) }))
+	admin := func(w http.ResponseWriter, r *http.Request) {
+		r.AddCookie(&http.Cookie{Name: sessionCookie, Value: "raw"})
+		h.ServeHTTP(w, r)
+	}
+	if r := do(admin, "GET", "/x", ""); r["_status"] != 200 {
+		t.Fatalf("登录着应该能用：%v", r)
+	}
+	if r := do(s.apiAllNodeStatus, "GET", "/api/allnode_status", ""); r["_status"] != 200 || len(mm(r["data"])) != 1 {
+		t.Fatalf("应有 1 台节点：%v", r)
+	}
+	s.accessConf() // 访问设置平时一直记在内存里
+	s.store.DB.Close()
+	if r := do(admin, "GET", "/x", ""); r["_status"] != 503 || r["errorCode"] != "AUTH_UNAVAILABLE" {
+		t.Errorf("后台接口：%v", r)
+	}
+	if r := do(s.apiAllNodeStatus, "GET", "/api/allnode_status", ""); r["_status"] != 503 || r["errorCode"] != "DB_READ_FAILED" {
+		t.Errorf("首页数据：%v", r)
+	}
+	if s.buildFrame(false, true) != nil {
+		t.Error("读不到节点时不应推送空的列表")
+	}
+	full := s.Handler()
+	for _, c := range [][3]string{
+		{"GET", "/admin/servers", "后台页面"},
+		{"GET", "/stats/a/", "节点详情页"},
+		{"GET", "/api/stats/a/detail", "节点详情数据"},
+		{"POST", "/api/auth/refresh", "确认登录还在不在"},
+	} {
+		r := httptest.NewRequest(c[0], c[1], nil)
+		r.AddCookie(&http.Cookie{Name: sessionCookie, Value: "raw"})
+		w := httptest.NewRecorder()
+		full.ServeHTTP(w, r)
+		if w.Code != 503 {
+			t.Errorf("%s：%d %s %.200s", c[2], w.Code, w.Header().Get("Location"), w.Body)
+		}
+	}
+	// 站点设成私有时，登录着的站长打开首页也不能跳去登录页
+	accMu.Lock()
+	accCache = &accessConf{Mode: "private", Secret: "x"}
+	accMu.Unlock()
+	r := httptest.NewRequest("GET", "/", nil)
+	r.Header.Set("Accept", "text/html")
+	r.AddCookie(&http.Cookie{Name: sessionCookie, Value: "raw"})
+	w := httptest.NewRecorder()
+	full.ServeHTTP(w, r)
+	if w.Code != 503 || !strings.Contains(w.Body.String(), "正在自动重试") {
+		t.Errorf("私有站点的首页：%d %s", w.Code, w.Header().Get("Location"))
+	}
+}
+
+// 演示站：数据库刚好读不到时，不知道是不是演示访客，不能当成站长放行。
+func TestDemoGateDBDown(t *testing.T) {
+	t.Setenv("NODELUX_DEMO", "1")
+	s := fullServer(t)
+	now := time.Now()
+	if err := s.store.CreateSession(store.Session{ID: "raw", CSRF: "x", CreatedAt: now.Unix(), ExpiresAt: now.Add(time.Hour).Unix(), Demo: true}, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	passed := 0
+	gate := s.demoGate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { passed++; ok(w, nil) }))
+	call := func(method, path string) int {
+		r := httptest.NewRequest(method, path, nil)
+		r.AddCookie(&http.Cookie{Name: sessionCookie, Value: "raw"})
+		w := httptest.NewRecorder()
+		gate.ServeHTTP(w, r)
+		return w.Code
+	}
+	if c := call("POST", "/api/admin/v1/servers"); c != 403 || passed != 0 {
+		t.Fatalf("演示访客不能改东西：%d，放行 %d 次", c, passed)
+	}
+	s.store.DB.Close()
+	for _, m := range []string{"POST", "GET"} {
+		if c := call(m, "/api/admin/v1/servers"); c != 503 || passed != 0 {
+			t.Errorf("数据库读不到时 %s：%d，放行 %d 次", m, c, passed)
+		}
+	}
+	if c := call("GET", "/_nlx/app.js"); c != 200 {
+		t.Errorf("网页自身的文件不受影响：%d", c)
+	}
+}
+
+// 写不进数据库时（硬盘满了、正在切换数据库），撤销、删除要说没成功，不能让人以为分享链接、通行密钥已经没用了。
+func TestWriteFailNotSuccess(t *testing.T) {
+	s := fullServer(t)
+	saveNode(t, s, &store.Server{SID: "a", Status: 1})
+	now := time.Now()
+	for _, id := range []string{"raw", "other"} {
+		if err := s.store.CreateSession(store.Session{ID: id, CSRF: "x", CreatedAt: now.Unix(), ExpiresAt: now.Add(time.Hour).Unix()}, "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := s.Handler()
+	call := func(method, path, body string) map[string]any {
+		return do(func(w http.ResponseWriter, r *http.Request) {
+			r.Header.Set("Origin", "http://"+r.Host)
+			r.Header.Set("X-CSRF-Token", "x")
+			r.AddCookie(&http.Cookie{Name: sessionCookie, Value: "raw"})
+			h.ServeHTTP(w, r)
+		}, method, path, body)
+	}
+	share, msg := s.createShare("a", 3600, "")
+	rule := newRule("x", "metric", "", map[string]any{}, map[string]any{}, map[string]any{}, map[string]any{}, defActions(), true)
+	if err := errors.Join(
+		s.savePasskeys(passkeyStore{UserID: "u", Creds: []passkeyCred{{ID: "pk1", Name: "x"}, {ID: "pk2", Name: "y"}}}),
+		s.inboundSave(&inboundEP{ID: "in1", Name: "x", Kind: "webhook", Source: "json", Enabled: true}),
+		s.saveRule(rule),
+		s.store.SetSetting("billing.history", []histItem{{SID: "x"}, {SID: "y"}}),
+	); err != nil || msg != "" {
+		t.Fatal(err, msg)
+	}
+	s.saveMTRSchedules("a", []*mtrSchedule{{ID: "s1", TargetHost: "1.1.1.1", AddressFamily: "auto", IntervalType: "daily", MtrCount: 10, Enabled: true}})
+	other := ""
+	list, _ := mm(call("GET", "/api/admin/v1/security/sessions", "")["data"])["sessions"].([]any)
+	for _, x := range list {
+		if mm(x)["current"] != true {
+			other = fmt.Sprint(mm(x)["sessionId"])
+		}
+	}
+	defer store.PauseWrites(false)
+	for _, c := range [][3]string{
+		{"POST", "/api/admin/v1/stats-share-tokens/" + share.ID + "/actions/revoke", ""},
+		{"POST", "/api/admin/v1/security/sessions/" + other + "/revoke", ""},
+		{"DELETE", "/api/admin/v1/node-enrollments/x", ""},
+		{"PATCH", "/api/admin/v1/auth/passkeys/pk1", `{"name":"z"}`},
+		{"DELETE", "/api/admin/v1/auth/passkeys/pk1", ""},
+		{"DELETE", "/api/admin/v1/servers/a/ssh-credentials", ""},
+		{"DELETE", "/api/admin/v1/notification/inbound/endpoints/in1", ""},
+		{"DELETE", "/api/admin/v1/notification/alert-rules/" + fmt.Sprint(rule["id"]), ""},
+		{"DELETE", "/api/admin/billing-report/history/x", ""},
+		{"POST", "/api/admin/billing-report/history/clear-deleted", ""},
+		{"POST", "/api/admin/v1/servers/a/mtr/schedules", `{"targetHost":"8.8.8.8","addressFamily":"auto","intervalType":"daily","mtrCount":10}`},
+		{"PUT", "/api/admin/v1/servers/a/mtr/schedules/s1", `{"enabled":false}`},
+		{"PUT", "/api/admin/v1/servers/a/mtr/default-target", `{"targetHost":"1.1.1.1"}`},
+		{"POST", "/api/admin/v1/mtr/schedules/batch", `{"action":"enable","sids":["a"]}`},
+		{"DELETE", "/api/admin/v1/servers/a/mtr/schedules/s1", ""},
+		{"POST", "/api/admin/streaming-unlock/plans", `{"ids":["a"],"plan":{"groups":["ai"],"enabled":true,"cronExpr":"0 3 * * *"}}`},
+		{"PATCH", "/api/admin/streaming-unlock/enabled", `{"ids":["a"],"enabled":false}`},
+		{"PATCH", "/api/admin/streaming-unlock/blacklist", `{"changes":[{"sid":"a","excluded":true}]}`},
+	} {
+		store.PauseWrites(true)
+		r := call(c[0], c[1], c[2])
+		store.PauseWrites(false)
+		if r["_status"] != 500 || r["success"] == true {
+			t.Errorf("没写进去却说成功 %s %s：%v", c[0], c[1], r)
+		}
+		if r := call(c[0], c[1], c[2]); r["_status"] != 200 || r["success"] != true {
+			t.Errorf("能写时应该成功 %s %s：%v", c[0], c[1], r)
+		}
+	}
+}
+
+// 数据库读不到时，远程 MCP 客户端、节点、登录页看到的要是「暂时连不上」，不能是令牌失效、密钥无效、登录码不对：
+// 客户端看到令牌失效会丢掉授权，得有人去浏览器里重新点一遍。
+func TestDBDownCredentials(t *testing.T) {
+	s := fullServer(t)
+	saveNode(t, s, &store.Server{SID: "a", Status: 1})
+	h := s.Handler()
+	now := time.Now().UnixMilli()
+	const tok, oa = mcpTokenPrefix + "t", oauthAccessPre + "t"
+	if err := errors.Join(
+		s.saveAdminAuth(&AdminAuth{PasswordHash: hashPassword("pass-123")}),
+		s.store.SetSetting(settingMCP, mcpSettings{Enabled: true}),
+		s.store.SetSetting(settingMCPTokens, []mcpToken{{ID: "t1", Name: "x", Hash: mcpHash(tok), CreatedAt: now}}),
+		s.oauthSave(oauthData{Grants: []oauthGrant{{ID: "g1", ClientID: "c1", ClientName: "x", AccessHash: mcpHash(oa), AccessExp: now + 3600000, RefreshHash: mcpHash("r0"), CreatedAt: now}}}),
+	); err != nil {
+		t.Fatal(err)
+	}
+	call := func(path, bearer, typ, body string) map[string]any {
+		return do(func(w http.ResponseWriter, r *http.Request) {
+			r.Header.Set("Origin", "http://"+r.Host)
+			r.Header.Set("Content-Type", typ)
+			if bearer != "" {
+				r.Header.Set("Authorization", "Bearer "+bearer)
+			}
+			if path == "" {
+				s.agentWS(w, r)
+				return
+			}
+			h.ServeHTTP(w, r)
+		}, "POST", cmp.Or(path, "/ws"), body)
+	}
+	const js, form, ping = "application/json", "application/x-www-form-urlencoded", `{"jsonrpc":"2.0","id":1,"method":"ping"}`
+	for _, b := range []string{tok, oa} {
+		if r := call("/mcp", b, js, ping); r["_status"] != 200 {
+			t.Fatalf("令牌本来能用：%v", r)
+		}
+	}
+	s.accessConf()
+	s.store.DB.Close()
+	if m := s.loginView()["mode"]; m != "form" {
+		t.Errorf("设过密码，登录页却是 %v", m)
+	}
+	w := httptest.NewRecorder()
+	if h.ServeHTTP(w, httptest.NewRequest("GET", "/my-login", nil)); w.Code != 503 {
+		t.Errorf("自己设的登录入口：%d", w.Code)
+	}
+	for _, c := range []struct{ name, path, bearer, typ, body string }{
+		{"MCP 令牌", "/mcp", tok, js, ping},
+		{"MCP 浏览器授权", "/mcp", oa, js, ping},
+		{"MCP 换新令牌", "/oauth/token", "", form, "grant_type=refresh_token&client_id=c1&refresh_token=r0"},
+		{"节点连接", "", "key-a", js, ""},
+		{"密码登录", "/login", "", js, `{"originalPassword":"pass-123"}`},
+		{"登录码", "/login/first-code", "", js, `{"code":"AAAA-BBBB"}`},
+	} {
+		if r := call(c.path, c.bearer, c.typ, c.body); r["_status"] != 503 || r["error"] == "invalid_grant" {
+			t.Errorf("%s：%v", c.name, r)
+		}
+	}
+}
+
+// 同一秒里建的监控分组，改名以后先后不能变（PostgreSQL 里改过的行会挪到后面）。
+func TestRegionOrder(t *testing.T) {
+	s := fullServer(t)
+	for _, id := range []string{"c", "a", "b"} {
+		if err := s.nq.SaveRegion(&nq.Region{ID: id, Name: id, CreatedAt: 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	names := func() (out string) {
+		for _, r := range s.nq.Regions() {
+			out += r.ID
+		}
+		return
+	}
+	was := names()
+	if err := s.nq.SaveRegion(&nq.Region{ID: was[:1], Name: "改名", CreatedAt: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if now := names(); now != was {
+		t.Errorf("改名以后顺序变了：%s → %s", was, now)
+	}
+}
+
+// 设置只读一次、记在内存里的：那一次没读出来时，不能把默认值当成设好的一直用。
+func TestReadFailNotCached(t *testing.T) {
+	s := fullServer(t)
+	reset := func() {
+		persMu.Lock()
+		persCache = nil
+		persMu.Unlock()
+		splitCache.Store(nil)
+	}
+	reset()
+	t.Cleanup(reset)
+	if err := s.store.SetSetting("personalization", map[string]any{"nodeDetail": map[string]any{"guestVisible": false}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.saveSplit(domainSplit{Enabled: true, PublicDomain: "a.example.com", AdminDomain: "b.example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	persMu.Lock()
+	persCache = nil // 刚启动，还没读过
+	persMu.Unlock()
+	splitCache.Store(&splitCached{s.splitConf(), time.Now().Add(-time.Minute)}) // 该重新读了
+	rename := func(a, b string) {
+		if _, err := s.store.DB.Exec(`ALTER TABLE ` + a + ` RENAME TO ` + b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rename("settings", "settings2")
+	s.guestVisible("nodeDetail")
+	if !s.splitConf().Enabled {
+		t.Error("读不到时，前后台域名分离不能当成没开")
+	}
+	rename("settings2", "settings")
+	if s.guestVisible("nodeDetail") {
+		t.Error("能读到以后，「访客查看节点详情」应还是关着的")
+	}
+}

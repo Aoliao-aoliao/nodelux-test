@@ -91,9 +91,13 @@ func (s *Server) personalization() map[string]any {
 	if persCache == nil {
 		cur := s.persDefaults()
 		var saved map[string]any
-		if okS, _ := s.store.GetSetting("personalization", &saved); okS && saved != nil {
+		_, err := s.store.GetSetting("personalization", &saved)
+		if saved != nil {
 			keepWallpaper(saved)
 			deepMerge(cur, saved)
+		}
+		if err != nil { // 数据库暂时读不到：这次先用默认的，不记住，下次再读
+			return cur
 		}
 		persCache = cur
 		hideGuestTags.Store(!visibleIn(cur, "tagVisibility"))
@@ -200,6 +204,7 @@ func (s *Server) savePers(patch map[string]any, reset bool) (map[string]any, str
 	} else {
 		deepMerge(saved, patch)
 	}
+	keepWallpaper(saved)
 	if err := s.store.SetSetting("personalization", saved); err != nil {
 		return nil, "保存失败"
 	}
@@ -224,21 +229,6 @@ func partOf(v, whole any) bool {
 		}
 	}
 	return false
-}
-
-// persScript 前台模板里的外观数据块（json.Marshal 会转义 < > &，可安全放进 <script>）。
-// themeDefault 前台默认主题（light/dark/system）与是否强制使用默认主题。
-func (s *Server) themeDefault() (string, string) {
-	th, _ := s.personalization()["theme"].(map[string]any)
-	mode, _ := th["defaultMode"].(string)
-	if mode != "light" && mode != "dark" && mode != "system" {
-		mode = "system"
-	}
-	enforce := "false"
-	if b, _ := th["enforceDefault"].(bool); b {
-		enforce = "true"
-	}
-	return mode, enforce
 }
 
 // ---------- 公开素材 ----------
@@ -417,6 +407,9 @@ func (s *Server) mediaRoutes(m *http.ServeMux, a func(string, http.HandlerFunc))
 		meta["settings"] = set
 		meta["siteName"] = s.site().Name
 		meta["adminMenu"] = s.adminMenu()
+		if t, okT := s.themeLoad(s.activeTheme()); okT { // 用着自制主题时，提示下面哪些设置不起作用
+			meta["activeFrontendTheme"] = map[string]any{"id": t.ID, "name": t.Name, "version": t.Version, "hasSettingsSchema": t.SettingsSchema != ""}
+		}
 		// 前台导航「大屏」一项：按大屏主题实际是否开启显示（之前模板里写死未开启）
 		if nm, _ := meta["navigationModel"].(map[string]any); nm != nil {
 			sc := map[string]any{"enabled": false, "label": nil}

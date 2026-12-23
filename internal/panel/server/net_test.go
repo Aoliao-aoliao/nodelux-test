@@ -326,3 +326,30 @@ func TestPersonalizationReset(t *testing.T) {
 		t.Errorf("品牌色要恢复，导航里的权限要保留：%v %v", c["branding"], c["navigation"])
 	}
 }
+
+// 反向代理说访客用的是 HTTPS 时，开着「强制 HTTPS」也不能再跳转；Traefik 转发实时连接时写的是 wss，跳了就连不上。
+func TestForceHTTPSBehindProxy(t *testing.T) {
+	old := httpSecCur.Load()
+	httpSecCur.Store(&httpSec{ForceHTTPS: true})
+	t.Cleanup(func() { httpSecCur.Store(old) })
+	for _, c := range []struct {
+		from, proto string
+		jump        bool
+	}{
+		{"172.18.0.1:5000", "https", false},
+		{"172.18.0.1:5000", "wss", false},
+		{"172.18.0.1:5000", "http", true},
+		{"172.18.0.1:5000", "ws", true},
+		{"172.18.0.1:5000", "", true},
+		{"203.0.113.9:5000", "wss", true}, // 不是反向代理转来的，自己写的头不算
+	} {
+		r := httptest.NewRequest("GET", "/ws/stats", nil)
+		r.RemoteAddr = c.from
+		if c.proto != "" {
+			r.Header.Set("X-Forwarded-Proto", c.proto)
+		}
+		if got := applyHTTPSec(httptest.NewRecorder(), r); got != c.jump {
+			t.Errorf("%s %q：跳转=%v", c.from, c.proto, got)
+		}
+	}
+}

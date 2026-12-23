@@ -142,7 +142,8 @@ type notifier struct {
 	rules   []map[string]any
 	loaded  bool
 
-	pathUnsent bool // 上次发登录入口没发成功，管理员不用等 10 分钟就能再发
+	writeTold  time.Time // 上次提醒「数据存不进去」的时间，只在 RunNotifier 里用
+	pathUnsent bool      // 上次发登录入口没发成功，管理员不用等 10 分钟就能再发
 }
 
 func (s *Server) nt() *notifier {
@@ -159,7 +160,7 @@ func (s *Server) RunNotifier(ctx context.Context) {
 	s.resumeDeliveries()
 	t := time.NewTicker(10 * time.Second)
 	defer t.Stop()
-	n := 0
+	n, last := 0, time.Now()
 	for {
 		select {
 		case <-ctx.Done():
@@ -167,6 +168,11 @@ func (s *Server) RunNotifier(ctx context.Context) {
 		case <-t.C:
 		}
 		n++
+		now := time.Now()
+		if gap := now.Unix() - last.Unix(); gap > 60 || gap < -60 { // 10 秒一轮
+			s.nt().resume(now)
+		}
+		last = now
 		func() {
 			defer func() {
 				if r := recover(); r != nil {
@@ -367,7 +373,7 @@ func (n *notifier) wants(id string, sup map[string]any, met bool, level float64,
 }
 
 func (s *Server) evalOffline(r map[string]any, servers []*store.Server, live map[string]hub.Live, now time.Time) {
-	if now.Sub(s.nt().started) < 90*time.Second { // 刚启动时探针还没连回来
+	if now.Sub(s.nt().since()) < 90*time.Second { // 刚启动时探针还没连回来
 		return
 	}
 	ev := mm(mm(r["condition_json"])["events"])
@@ -389,7 +395,7 @@ func (s *Server) evalOffline(r map[string]any, servers []*store.Server, live map
 		l, has := live[v.SID]
 		online := has && l.Online(now)
 		since, seen := s.nt().watchedSince(v.SID), v.LastOnline
-		if has && l.UpdatedAt > 0 {
+		if has && l.UpdatedAt > 0 && l.UpdatedAt/1000 <= now.Unix()+60 { // 记在将来的，是系统时间跳过以后留下的，不能算
 			since, seen = max(since, l.UpdatedAt/1000), max(seen, l.UpdatedAt/1000)
 		}
 		off := now.Unix() - since // 用来判断：面板自己没在运行的时间不算
@@ -406,14 +412,14 @@ func (s *Server) evalOffline(r map[string]any, servers []*store.Server, live map
 			s.nt().mu.Lock()
 			st.Since = now.Unix() - off
 			s.nt().mu.Unlock()
-			s.emit(r, nEvent{TargetKey: "sid:" + v.SID, SID: v.SID, Phase: phase, Severity: "critical", Category: "availability",
+			s.emit(r, nEvent{TargetKey: "sid:" + v.SID, SID: v.SID, Phase: phase, Live: true, Severity: "critical", Category: "availability",
 				Title: v.Name + " 离线", Body: fmt.Sprintf("服务器「%s」已离线 %s", v.Name, fmtDur(off)), Node: v.Name, Type: "serverOffline", Status: "离线", Vars: map[string]string{"duration": fmtDur(off)}})
 		case "recovered":
-			s.emit(r, nEvent{TargetKey: "sid:" + v.SID, SID: v.SID, Phase: phase, Category: "availability",
+			s.emit(r, nEvent{TargetKey: "sid:" + v.SID, SID: v.SID, Phase: phase, Live: true, Category: "availability",
 				Title: v.Name + " 恢复在线", Body: fmt.Sprintf("服务器「%s」已恢复在线，离线时长 %s", v.Name, fmtDur(lasted)), Node: v.Name, Type: "serverOnline", Status: "在线",
 				Vars: map[string]string{"duration": fmtDur(lasted)}})
 		case "repeated":
-			s.emit(r, nEvent{TargetKey: "sid:" + v.SID, SID: v.SID, Phase: phase, Severity: "critical", Category: "availability",
+			s.emit(r, nEvent{TargetKey: "sid:" + v.SID, SID: v.SID, Phase: phase, Live: true, Severity: "critical", Category: "availability",
 				Title: v.Name + " 仍然离线", Body: fmt.Sprintf("服务器「%s」已离线 %s", v.Name, fmtDur(off)), Node: v.Name, Type: "serverOffline", Status: "离线",
 				Vars: map[string]string{"duration": fmtDur(off)}})
 		}
@@ -584,10 +590,12 @@ func (s *Server) evalStat(r map[string]any, v *store.Server, l *hub.Live, key st
 		body := detail
 		if phase == "recovered" && metric != "combo" {
 			body = fmt.Sprintf("%s 已降到 %s%s，持续 %s", lbl, fmtNum(val), metricUnit[metric], lasted)
+		} else if force != nil && metric == "combo" {
+			body = detail + "，已持续 " + lasted
 		} else if force != nil {
 			body = fmt.Sprintf("%s %s%s，已持续 %s", lbl, fmtNum(val), metricUnit[metric], lasted)
 		}
-		s.emit(r, nEvent{TargetKey: key, SID: v.SID, Phase: phase, Severity: sev, Category: "alert", Title: title, Body: body,
+		s.emit(r, nEvent{TargetKey: key, SID: v.SID, Phase: phase, Live: true, Severity: sev, Category: "alert", Title: title, Body: body,
 			Node: v.Name, Mount: mount, Type: "statsAlert", Status: lbl, ForceChannels: force,
 			Vars:    map[string]string{"metric": lbl, "value": fmtNum(val) + metricUnit[metric], "threshold": fmtNum(st.Level) + metricUnit[metric], "duration": lasted},
 			Payload: map[string]any{"type": "stats-threshold", "metric": metric, "sid": v.SID, "serverName": v.Name, "thresholds": ths, "threshold": st.Level, "value": math.Round(val*10) / 10, "unit": strings.TrimSpace(metricUnit[metric])}})
@@ -852,16 +860,16 @@ func (s *Server) evalService(rules []map[string]any, r map[string]any, now time.
 		phase, st2 := s.step(r2, key, met, 1, 0, okAny, now)
 		switch phase {
 		case "triggered":
-			s.emit(r, nEvent{TargetKey: key, Phase: phase, Severity: "critical", Category: "alert", Node: t.Name,
+			s.emit(r, nEvent{TargetKey: key, Phase: phase, Live: true, Severity: "critical", Category: "alert", Node: t.Name,
 				Title: "服务异常：" + t.Name, Body: fmt.Sprintf("HTTP 服务「%s」已连续 %s 检测失败", t.Name, fmtDur(int64(mins*60))), Type: "serviceDown", Status: "服务告警",
 				Vars: map[string]string{"target": t.Name, "duration": fmtDur(int64(mins * 60))}})
 		case "repeated":
 			lasted := fmtDur(now.Unix() - st2.FiredAt + int64(mins*60))
-			s.emit(r, nEvent{TargetKey: key, Phase: phase, Severity: "critical", Category: "alert", Node: t.Name,
+			s.emit(r, nEvent{TargetKey: key, Phase: phase, Live: true, Severity: "critical", Category: "alert", Node: t.Name,
 				Title: "服务仍异常：" + t.Name, Body: fmt.Sprintf("HTTP 服务「%s」已异常 %s", t.Name, lasted), Type: "serviceDown", Status: "服务告警",
 				Vars: map[string]string{"target": t.Name, "duration": lasted}})
 		case "recovered":
-			s.emit(r, nEvent{TargetKey: key, Phase: phase, Category: "alert", Node: t.Name,
+			s.emit(r, nEvent{TargetKey: key, Phase: phase, Live: true, Category: "alert", Node: t.Name,
 				Title: "服务恢复：" + t.Name, Body: fmt.Sprintf("HTTP 服务「%s」已恢复，异常持续 %s", t.Name, fmtDur(now.Unix()-st2.FiredAt+int64(mins*60))), Type: "serviceUp", Status: "服务告警",
 				Vars: map[string]string{"target": t.Name, "duration": fmtDur(now.Unix() - st2.FiredAt + int64(mins*60))}})
 		}
@@ -914,7 +922,7 @@ func (s *Server) evalMonitor(rules []map[string]any, r map[string]any, servers [
 			desc := fmt.Sprintf("延迟 %s，丢包 %s%%", latency, fmtNum(math.Round(loss)))
 			title := map[string]string{"triggered": v.Name + " → " + t.Name + "：探测异常", "recovered": v.Name + " → " + t.Name + "：探测恢复",
 				"repeated": v.Name + " → " + t.Name + "：探测仍异常", "escalated": v.Name + " → " + t.Name + "：探测异常"}[phase]
-			s.emit(r, nEvent{TargetKey: key, SID: v.SID, Phase: phase, Severity: "warning", Category: "alert", Node: v.Name, Title: title, Body: desc, Type: "monitorAlert", Status: "探测告警",
+			s.emit(r, nEvent{TargetKey: key, SID: v.SID, Phase: phase, Live: true, Severity: "warning", Category: "alert", Node: v.Name, Title: title, Body: desc, Type: "monitorAlert", Status: "探测告警",
 				Vars:    map[string]string{"target": t.Name, "latency": latency, "loss": fmtNum(math.Round(loss)) + "%"},
 				Payload: map[string]any{"type": "monitor", "kind": "tcping", "sid": v.SID, "targetId": tid, "latency": avg, "loss": loss}})
 		}
@@ -934,6 +942,7 @@ func joinMap(a, b map[string]any) map[string]any {
 
 // minuteJobs 每分钟：流量、状态汇总、续费提醒、免打扰结束后补发。
 func (s *Server) minuteJobs(now time.Time) {
+	s.checkWrites(now)
 	rules := s.rulesCached()
 	if servers, err := s.store.Servers(); err == nil {
 		s.autoRenew(servers, now)
@@ -1129,6 +1138,7 @@ type nEvent struct {
 	Payload                    map[string]any
 	At                         int64
 	Test                       bool
+	Live                       bool // 告警状态记在内存里：数据库写不进去也照样发，不会重复
 	ForceChannels              []string
 	ForceChatIDs               []string
 	Slot                       string            // 自定义内容用的阶段，空 = 同 Phase
@@ -1174,7 +1184,9 @@ func (s *Server) emit(r map[string]any, e nEvent) string {
 		e.ID, e.RuleID, e.TargetKey, e.Phase, e.Severity, e.Category, e.Title, e.Body, e.Node, e.Mount, string(pl), e.At)
 	if err != nil {
 		s.log.Error("notify event", "err", err)
-		return ""
+		if !e.Live {
+			return ""
+		}
 	}
 	site, siteURL := s.site2()
 	msg := outMsg{Title: strings.TrimSpace(icon + " " + e.Title), Body: e.Body, Type: e.Type, Server: e.Node, Status: e.Status, Mount: e.Mount, At: now, Site: site, SiteURL: siteURL}
@@ -1298,17 +1310,17 @@ func (s *Server) sendOne(d delivery, msg outMsg) error {
 		if len(privateChats([]string{chat})) == 0 {
 			perMin = 18
 		}
-		waitSendSlot(d.RecipientKey, perMin, push)
+		waitSendSlot(d.RecipientKey, perMin, push, msg.At)
 		return s.sendTelegram(s.tgConf(), chat, text)
 	case "email":
 		c := s.emailConf()
-		waitSendSlot("email", c.RatePerMin, push)
+		waitSendSlot("email", c.RatePerMin, push, msg.At)
 		return s.sendEmail(c, c.DefaultTo, "["+msg.Site+"] "+strings.TrimSpace(msg.Title), text)
 	case "webhook":
 		id := strings.TrimPrefix(d.RecipientKey, "webhook:")
 		for _, w := range s.webhooks() {
 			if w.ID == id {
-				waitSendSlot(d.RecipientKey, w.RateLimit, push)
+				waitSendSlot(d.RecipientKey, w.RateLimit, push, msg.At)
 				_, err := s.sendWebhook(w, webhookVars(msg))
 				return err
 			}
@@ -1355,6 +1367,7 @@ func (s *Server) deliver(d delivery, msg outMsg, also ...delivery) {
 		if e.after > 0 && limited < 10 { // 对方限速：按它要求的时间再发，不占重试次数
 			limited++
 			waits = slices.Insert(waits, i+1, e.after)
+			holdSend(d.RecipientKey, e.after)
 		}
 		if i < len(waits)-1 && e.code != "EMAIL_NOT_CONFIGURED" && e.code != "WEBHOOK_NOT_CONFIGURED" {
 			d.Status = "retrying"

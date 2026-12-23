@@ -1,13 +1,166 @@
 # 手动运行：PostgreSQL 和真实第三方软件
+#
+# what 里空格分开写要跑的项（留空全部），每项可带 @PostgreSQL 版本：
+#   suites@16            现有全部 e2e 测试都用 PostgreSQL 16 跑一遍，并核对哪些 SQL 没跑到
+#   one@16:e2e,e2e-nq    只跑指定的几套
+#   unit@16              单元测试里的数据库换成 PostgreSQL（unit@16:TestXxx 只跑这几个）
+#   compare@16           同一份数据放 SQLite 和 PostgreSQL，对比接口返回、切换、备份恢复
+#   outage@16            数据库重启、断开、改密码、连接占满、磁盘写满时的表现
+#   pgconn@16            各种编码、权限、PgBouncer 等数据库设置
+#   mail                 Postfix + Dovecot          webdav:apache,nginx,rclone,nextcloud
+#   proxy:nginx,caddy,…  反向代理（可选的见 scripts/check/pg/proxy.py）      docker:iperf,install,bind,pg,v6only
 name: check-pg
 on:
   workflow_dispatch:
     inputs:
       what: { description: "只跑哪几项（留空全部）", required: false, default: "" }
-concurrency: { group: "check-pg-${{ github.ref }}-${{ inputs.what }}", cancel-in-progress: true }
+concurrency: { group: "check-pg-${{ github.ref }}-${{ inputs.what }}", cancel-in-progress: false }
+env:
+  GOTOOLCHAIN: local
 jobs:
-  todo:
+  build:
+    if: ${{ !startsWith(inputs.what, 'unit@') }}   # 只跑单元测试时不用编译；和别的项一起跑时把 unit@ 写在后面
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    outputs:
+      suites: ${{ steps.p.outputs.suites }}
+      real: ${{ steps.p.outputs.real }}
+      ok: ${{ steps.ok.outputs.ok }}   # 编译没过时整个任务也可能显示成功，后面的任务看这一项决定跑不跑
+    steps:
+      - uses: actions/checkout@v4
+      - id: p
+        run: python3 scripts/check/pg/plan.py "${{ inputs.what }}" | tee -a "$GITHUB_OUTPUT"
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: build.tgz
+          key: pgbuild-${{ hashFiles('internal/**', 'cmd/**', 'web/**', 'go.sum', 'Makefile', 'website.mk', 'scripts/check/pg/lib/overlay.py', 'scripts/check/pg/lib/zz_pgtest.go.txt') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/setup-go@v5
+        with: { go-version: "1.27", check-latest: true }
+      - name: 编译（正式版 + 会记录 SQL 的测试版）
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          VER=$(sed -n 's/^const AppVersion = "\(.*\)"/\1/p' internal/panel/server/server.go)
+          PUB=$(go run ./cmd/agentsign -gen "$RUNNER_TEMP/agent.key" | tail -1)
+          export NODELUX_AGENT_SIGN_KEY=$(cat "$RUNNER_TEMP/agent.key")
+          make -f Makefile -f website.mk all website AGENT_SIGN_PUB=$PUB
+          make release VERSION=$VER AGENT_SIGN_PUB=$PUB >/dev/null
+          echo "$PUB" > bin/agent-sign.pub
+          python3 scripts/check/pg/lib/overlay.py . "$RUNNER_TEMP/ov"
+          CGO_ENABLED=0 go build -overlay "$RUNNER_TEMP/ov/overlay.json" -trimpath -o bin/nodelux-panel-trace ./cmd/panel
+          tar czf build.tgz bin dist
+      - uses: actions/upload-artifact@v4
+        with: { name: build, path: build.tgz, retention-days: 3 }
+      - id: ok
+        run: echo "ok=1" >> "$GITHUB_OUTPUT"
+
+  suites:
+    needs: build
+    if: needs.build.outputs.ok == '1' && needs.build.outputs.suites != '' && needs.build.outputs.suites != '[]'
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        job: ${{ fromJson(needs.build.outputs.suites) }}
+    name: "suites ${{ matrix.job.db }} ${{ matrix.job.name }}"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.27", check-latest: true }
+      - uses: actions/setup-node@v4
+        with: { node-version: 26 }
+      - uses: actions/download-artifact@v4
+        with: { name: build }
+      - name: 摆好程序
+        run: sudo bash scripts/check/pg/place.sh trace "$GITHUB_WORKSPACE" "$(command -v go)"
+      - name: 装 PostgreSQL ${{ matrix.job.db }}
+        if: matrix.job.db != 'sqlite'
+        run: sudo bash scripts/check/pg/setup-pg.sh ${{ matrix.job.db }}
+      - name: Docker 镜像
+        if: contains(matrix.job.list, 'docker')
+        run: |
+          VER=$(sed -n 's/^const AppVersion = "\(.*\)"/\1/p' internal/panel/server/server.go)
+          sudo bash scripts/build-images.sh $VER /opt/nodelux-site/releases
+          C="$RUNNER_TEMP/img"; mkdir -p "$C"; tar xzf dist/$VER/nodelux-$VER-linux-amd64.tar.gz -C "$C"
+          cp deploy/entrypoint.sh Dockerfile.release "$C/" && mv "$C/Dockerfile.release" "$C/Dockerfile" && mkdir -p "$C/data" && touch "$C/data/.keep"
+          sudo docker build -q -t nodelux:test "$C" >/dev/null
+      - name: 没有 Docker 的机器
+        if: contains(matrix.job.list, 'e2e-agentsys')
+        run: sudo systemctl disable --now docker docker.socket >/dev/null 2>&1 || true
+      - name: 跑测试
+        run: sudo env "PATH=$PATH" OUT="$GITHUB_WORKSPACE/out" bash scripts/check/pg/run-suites.sh ${{ matrix.job.db == 'sqlite' && 'sqlite' || 'pg' }} ${{ matrix.job.list }}
+      - if: always()
+        run: sudo chown -R "$USER" out && mv out "out-${{ matrix.job.db }}-${{ matrix.job.name }}"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: out-${{ matrix.job.db }}-${{ matrix.job.name }}
+          path: out-${{ matrix.job.db }}-${{ matrix.job.name }}
+          retention-days: 5
+
+  unit:
+    if: inputs.what == '' || contains(inputs.what, 'unit@')
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.27", check-latest: true }
+      - name: 单元测试（数据库换成 PostgreSQL）
+        run: sudo env "PATH=$PATH" HOME=/root GOTOOLCHAIN=local RUNNER_TEMP="$RUNNER_TEMP" bash scripts/check/pg/unit.sh "${{ inputs.what }}"
+      - if: always()
+        run: sudo chown -R "$USER" out-*; mkdir -p up; mv out-* up/
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: out-unit, path: up, retention-days: 5 }
+
+  real:
+    needs: build
+    if: needs.build.outputs.ok == '1' && needs.build.outputs.real != '' && needs.build.outputs.real != '[]'
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        job: ${{ fromJson(needs.build.outputs.real) }}
+    name: "real ${{ matrix.job.name }}"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 26 }
+      - uses: actions/download-artifact@v4
+        with: { name: build }
+      - name: 摆好程序
+        run: sudo bash scripts/check/pg/place.sh plain "$GITHUB_WORKSPACE"
+      - name: 跑测试
+        run: sudo env "PATH=$PATH" bash scripts/check/pg/real.sh ${{ matrix.job.kind }} ${{ matrix.job.db }} "${{ matrix.job.arg }}"
+      - name: 收集日志
+        if: always()
+        run: mkdir -p logs; sudo sh -c 'cp /tmp/nlx-*/*.log /tmp/postfix.log /tmp/nlx-*/*.png logs/ 2>/dev/null; ls /tmp/nlx-*/ > logs/ls.txt 2>&1'; sudo chown -R "$USER" logs; find logs -size +20M -delete
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "real-${{ matrix.job.name }}", path: logs, retention-days: 5 }
+
+  report:
+    needs: [build, suites, unit]
+    if: always() && (needs.suites.result != 'skipped' || needs.unit.result != 'skipped')
     continue-on-error: true
     runs-on: ubuntu-latest
     steps:
-      - run: echo todo
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.27", check-latest: true }
+      - uses: actions/download-artifact@v4
+        with: { pattern: "out-*", path: all }
+      - run: |
+          cat all/*/summary.tsv | sort | tee summary.txt; echo; cat all/*/pg-errors.txt | sort -rn | head -80; echo
+          go run scripts/check/pg/lib/sqlsites.go . all | tee report.txt
+      - uses: actions/upload-artifact@v4
+        with: { name: report, path: "*.txt", retention-days: 10 }

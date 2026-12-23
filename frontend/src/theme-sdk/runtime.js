@@ -5356,6 +5356,7 @@ const {
 const CYCLES = {
   monthly: "monthly",
   quarterly: "quarterly",
+  semiannual: "semiannual",
   yearly: "yearly",
   two_yearly: "two-yearly",
   three_yearly: "three-yearly",
@@ -5783,7 +5784,7 @@ function buildNodeView(e, t, r, n = {}) {
   let memory =
     n.memory !== undefined
       ? n.memory
-      : o?.mem?.virtual
+      : o?.mem?.virtual && (s.mem !== null || s.memTotal !== null) // 没上报过的节点也带着空的内存数据
         ? {
             used: s.memUsed,
             total: s.memTotal,
@@ -5837,7 +5838,7 @@ function buildNodeView(e, t, r, n = {}) {
   let R = o?.load ?? C;
   let T = n.groups ? null : new Map(r.groups.map((O) => [O.id, O]));
   let M = n.groups ?? [
-    ...r.groups.filter((O) => s.groupIds.includes(O.id)),
+    ...r.groups.filter((O) => s.groupIds.includes(O.id)).map(({ id, name }) => ({ id, name })),
     ...s.groupIds
       .filter((O) => !T.has(O))
       .map((id) => ({
@@ -5882,14 +5883,14 @@ function buildNodeView(e, t, r, n = {}) {
     groups: U,
     region,
     online: s.online,
-    lastOnlineAt: nonNegative(t.last_online),
+    lastOnlineAt: nonNegative(t.last_online) || null, // 0 是从没上线过
     offlineFor: offlineSince(t.last_online, s.online, r.nowSec),
     health: I,
     os: osName,
     protocol: D === "ipv4" || D === "ipv6" || D === "dual" ? D : null,
     cpu: {
       usage: s.cpu,
-      cores: s.cores,
+      cores: s.cores || null,
       logicalCores: o?.cpu?.cores_logical || (Array.isArray(o?.cpu?.single) ? o.cpu.single.length : null),
       model: o?.cpu?.model?.trim() || null,
       perCore: Array.isArray(o?.cpu?.single)
@@ -8804,6 +8805,8 @@ function cycleLabel(e) {
       return "月度";
     case "quarterly":
       return "季度";
+    case "semiannual":
+      return "半年";
     case "yearly":
       return "年度";
     case "two_yearly":
@@ -14321,6 +14324,8 @@ function cycleName(e) {
       return "月付";
     case "quarterly":
       return "季付";
+    case "semiannual":
+      return "半年付";
     case "yearly":
       return "年付";
     case "two_yearly":
@@ -15051,6 +15056,7 @@ export function createRuntime(e) {
   let t = createResource({
     initial: readyResource(e.store.get()),
     freshFor: 60,
+    interval: 60000, // 有人订阅时每分钟看一次，后台改了设置，开着的页面也会跟着变
     load: (o) => e.refresh(o),
   });
   let configuration = combine(

@@ -985,6 +985,9 @@ function reportFreshnessText(e) {
   if (a !== null && s !== null && a + s === t) {
     return `近 48h 有上报 ${a} 台 · 更早 ${s} 台`;
   }
+  if (e.freshness == null) {
+    return "";
+  }
   if (e.freshness === "stale") {
     return "超过 48 小时未更新";
   }
@@ -1158,7 +1161,7 @@ function onboardingView(e, t = {}) {
           "billing",
           s.billing,
           "填写到期时间与价格",
-          "记下到期日和费用，到期前自动提醒，控制台生成续费日历与持有成本",
+          "记下到期日和费用，到期前自动提醒，控制台会算出每月费用和续费日历",
           "/admin/servers",
           "去填写",
         ),
@@ -2324,10 +2327,7 @@ function CostCalendar({ refreshToken, onOpenDayDrawer }) {
   });
   const f = !i || u.loading;
   const g = useEmerge(f);
-  const y = useMemo(() => {
-    const date = new Date();
-    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
-  }, []);
+  const y = useMemo(() => B.monthKey(Date.now()), []);
   const M = firstWeekdayOffset(y);
   const E = daysInMonth(y);
   const S = u.data ?? null;
@@ -2602,7 +2602,7 @@ function CostCalendar({ refreshToken, onOpenDayDrawer }) {
                       </span>
                       <span className="text-theme-secondary tabular-nums whitespace-nowrap">
                         {M_1.formatMoney(h.amount, h.currency) || "—"}
-                        {h.original_due_sec ? ` · 原到期 ${formatSlashDate(h.original_due_sec)}` : ""}
+                        {h.overdue && h.original_due_sec ? ` · 原到期 ${formatSlashDate(h.original_due_sec)}` : ""}
                       </span>
                     </div>
                   ))}

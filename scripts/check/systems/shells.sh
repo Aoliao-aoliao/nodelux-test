@@ -30,7 +30,7 @@ hide(){ docker exec "nx-$n" sh -c 'rm -rf /nx; mkdir /nx; IFS=:; for d in $PATH;
 I(){ docker exec ${WHO:-} -e PATH=/nx "nx-$n" /nx/bash -c "curl -fsSL $B/nodelux/install-nodelux-agent.sh | ${PRE:-}bash -s -- $*" 2>&1; }
 run(){ I "'$TOK' '${P:-$B}' active-report"; }
 num(){ C 'c=0; for p in /proc/[0-9]*; do case "$({ tr "\000" " " < $p/cmdline; } 2>/dev/null)" in */nodelux-agent\ run*) c=$((c+1)) ;; esac; done; echo $c'; }
-rest(){ C 'find /etc /usr /var/log /home /tmp /small -iname "*nodelux*" -o -name nlxa -o -name "tmp.*" 2>/dev/null; crontab -l 2>/dev/null | grep nodelux; crontab -l -u tu 2>/dev/null | grep nodelux'; }
+rest(){ C 'find /etc /usr /var/log /home /tmp /small -iname "*nodelux*" -o -name nlxa 2>/dev/null; ls -d /tmp/tmp.* /small/* 2>/dev/null; crontab -l 2>/dev/null | grep nodelux; crontab -l -u tu 2>/dev/null | grep nodelux'; }
 clean(){ local o; o=$(I uninstall); sleep 1; [[ $o == *已卸载* && $(num) == 0 && -z $(rest) ]] && ! grep -qE "$NOISE" <<<"$o" && return 0; echo "    卸载后：还有 $(num) 个进程；剩下 $(rest | tr '\n' ' ')；输出 $o"; return 1; }
 one(){ # 名字 镜像 准备命令 启动 cron 的命令
   n=$1; echo "-- $2"; docker rm -f "nx-$n" >/dev/null 2>&1; docker run -d --init --name "nx-$n" --hostname "nx-$n" --network host --tmpfs /small:size=3m "$2" sleep 3600 >/dev/null || { bad "$2 起不来"; return; }

@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"syscall"
@@ -53,6 +54,8 @@ func defaultDataDir() string {
 	return filepath.Join(filepath.Dir(exe), "data")
 }
 
+var errDataInUse = errors.New("数据目录正被另一个面板使用")
+
 func main() {
 	cmd := "serve"
 	args := os.Args[1:]
@@ -67,11 +70,17 @@ func main() {
 	logStore := logs.New(*dataDir)
 	log := slog.New(logs.NewHandler(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: &logs.Level}), logStore))
 	if os.Getenv("GOMEMLIMIT") == "" {
-		debug.SetMemoryLimit(96 << 20) // 软上限 96MB：小内存机器上更积极回收
+		debug.SetMemoryLimit(softMemory(machineMemory("/")))
 	}
 	// 后台"恢复数据库"后会重启进程，在打开数据库前换上新库
 	var rollback func(why string) error
 	if cmd == "serve" {
+		lock, lerr := lockData(*dataDir, 20*time.Second)
+		if lerr != nil {
+			fmt.Fprintf(os.Stderr, "另一个面板正在用这个数据目录（%s），这个没有启动。请先停掉另一个；想同时开两个，给它们各用一个数据目录\n", *dataDir)
+			os.Exit(1)
+		}
+		defer runtime.KeepAlive(lock) // 文件一关锁就放开了，要留到退出
 		rid, rb, rerr := server.ApplyPendingRestore(*dataDir)
 		if rerr != nil {
 			log.Error("数据库恢复失败，继续使用原数据库", "err", rerr, "source", "system")
@@ -102,6 +111,9 @@ func main() {
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "打开数据库失败:", err)
+		if why := store.WhyNot(err); why != "" {
+			fmt.Fprintln(os.Stderr, why)
+		}
 		os.Exit(1)
 	}
 	if cmd == "serve" {
@@ -267,6 +279,7 @@ func main() {
 	go server.KeepRunning(ctx, log, "实时推送", srv.RunPusher)
 	go server.KeepRunning(ctx, log, "通知", srv.RunNotifier)
 	go server.KeepRunning(ctx, log, "被动节点", srv.RunPassive) // 被动模式节点：面板去连探针
+	go server.KeepRunning(ctx, log, "网络质量总览", srv.RunBoards)
 	go server.KeepRunning(ctx, log, "存储", srv.RunStorage)
 	go server.KeepRunning(ctx, log, "定时任务", srv.RunScheduler)
 	go server.KeepRunning(ctx, log, "流媒体检测", srv.RunUnlockScheduler)
@@ -292,6 +305,9 @@ func main() {
 	log.Info("Nodelux panel started", "listen", *listen, "data", *dataDir, "version", server.AppVersion)
 	if err := hs.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Error("listen", "err", err)
+		if errors.Is(err, syscall.EADDRINUSE) {
+			fmt.Fprintf(os.Stderr, "端口被别的程序占用了，面板没有启动：%s\n", *listen)
+		}
 		os.Exit(1)
 	}
 	select { // 等插件收完尾再退出

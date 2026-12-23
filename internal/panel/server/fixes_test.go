@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -206,6 +207,21 @@ func TestRespCache(t *testing.T) {
 	s.resp.clear()
 	if get("/x?a=1&b=2", false) != "4" {
 		t.Error("后台改动后要重新算")
+	}
+	post := func(body string) string {
+		w := httptest.NewRecorder()
+		h(w, httptest.NewRequest("POST", "/p", strings.NewReader(body)))
+		return w.Body.String()
+	}
+	if a, b, c := post(`{"a":1}`), post(`{"a":1}`), post(`{"a":2}`); a != "5" || b != "5" || c != "6" {
+		t.Errorf("POST 要按请求内容分开缓存：%s %s %s", a, b, c)
+	}
+	if err := s.saveAccess(accessConf{Mode: "passphrase", GuestTTL: 60}); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { accCache = nil }()
+	if a, b := post(`{"a":1}`), post(`{"a":1}`); a != "7" || b != "8" {
+		t.Errorf("还没输口令的访客不能用缓存：%s %s", a, b)
 	}
 }
 

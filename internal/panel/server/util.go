@@ -10,6 +10,8 @@ import (
 	"net/netip"
 	"strings"
 	"time"
+
+	"nodelux/internal/panel/store"
 )
 
 // 演示站统一返回格式：成功 {success:true,data}；失败 {success:false,message,errorCode,timestamp}。
@@ -29,11 +31,29 @@ func okMsg(w http.ResponseWriter, msg string, data any) {
 	writeJSON(w, 200, map[string]any{"success": true, "message": msg, "data": data})
 }
 
+// explain 「保存失败」这类提示：是因为硬盘满了、变成只读的，把原因补上。
+func explain(status int, msg string) string {
+	if status == http.StatusInternalServerError {
+		if why := store.WriteProblem(); why != "" && !strings.Contains(msg, why) {
+			return msg + "：" + why
+		}
+	}
+	return msg
+}
+
 func fail(w http.ResponseWriter, status int, code, msg string) {
 	writeJSON(w, status, map[string]any{
-		"success": false, "message": msg, "errorCode": code,
+		"success": false, "message": explain(status, msg), "errorCode": code,
 		"timestamp": time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
 	})
+}
+
+// saveFailed 没写进数据库就告诉页面，返回 true。硬盘满了、正在切换数据库时读得出来、写不进去，不能照样说「已删除」「已撤销」。
+func saveFailed(w http.ResponseWriter, err error) bool {
+	if err != nil {
+		fail(w, 500, "SAVE_FAILED", "保存失败")
+	}
+	return err != nil
 }
 
 // 登录相关接口沿用旧格式：{status:1,data} / {status:0,errorCode,message}。
@@ -42,6 +62,7 @@ func legacyOK(w http.ResponseWriter, data any) {
 }
 
 func legacyFail(w http.ResponseWriter, status int, code, msg string) {
+	msg = explain(status, msg)
 	// data 也放一份文字：旧版登录页直接显示 data
 	writeJSON(w, status, map[string]any{"status": 0, "code": 0, "success": false, "errorCode": code, "message": msg, "data": msg})
 }
@@ -158,7 +179,11 @@ func clientIP(r *http.Request) string {
 }
 
 func isHTTPS(r *http.Request) bool {
-	return r.TLS != nil || (fromTrustedProxy(r) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"))
+	if r.TLS != nil {
+		return true
+	}
+	p := r.Header.Get("X-Forwarded-Proto")
+	return fromTrustedProxy(r) && (strings.EqualFold(p, "https") || strings.EqualFold(p, "wss")) // Traefik 转发实时连接时写的是 wss
 }
 
 func reqHost(r *http.Request) string {

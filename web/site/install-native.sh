@@ -244,7 +244,6 @@ taken() {
   local o; o="$(ss -ltnp "sport = :$P" 2>/dev/null || true)"
   [[ $o == *pid=* && $o != *"pid=$(prop MainPID),"* ]]
 }
-# 升级后第一次启动会先备份数据库，库大时要多等一会儿
 healthy() {
   local i t last="" n=0
   for i in $(seq 1 "$1"); do
@@ -256,7 +255,12 @@ healthy() {
   done
   return 1
 }
-WAIT=30; [ "$MODE" = update ] && WAIT=300
+WAIT=30
+if [ "$MODE" = update ]; then # 升级后第一次启动会先备份数据库：库越大等得越久，不然慢机器上还没备份完就被当成启动失败、换回旧版本
+  MB="$(du -m "$DIR/data/nodelux.db" 2>/dev/null | cut -f1 || true)"
+  WAIT=$((300 + ${MB:-0} / 4))
+  [ "${MB:-0}" -lt 500 ] || info "数据库有 $MB MB，启动前要先备份一遍，可能要几分钟，不要关掉窗口…"
+fi
 if ! healthy "$WAIT"; then
   red "面板没有正常启动，最近日志："; journalctl -u "$SERVICE" -n 20 --no-pager || true
   if taken; then red "端口 $P 已被别的程序占用，换一个再试（加 --port=端口号）"; fi

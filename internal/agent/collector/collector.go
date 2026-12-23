@@ -32,32 +32,28 @@ import (
 )
 
 type Collector struct {
-	cpuModel   string
-	cores      int
-	coresLog   int
-	lastNetAt  time.Time
-	conns      protocol.Connections
-	connsAt    time.Time
-	disk       *protocol.DiskSummary
-	fullest    *protocol.FullestDisk
-	diskList   []protocol.DiskItem
-	diskAt     time.Time
-	lastIO     [2]uint64
-	lastIOAt   time.Time
-	temps      []protocol.TempSensor
-	tempsAt    time.Time
-	hostname   string
-	lastIOOps  uint64
-	lastIOTime uint64
-	ioPrev     map[string]disk.IOCountersStat
-	devPrev    map[string]protocol.InOut
-	retrans    *protocol.TCPRetrans
-	retransAt  time.Time
-	lastSegs   [2]uint64
-	procs      *protocol.TopProcesses
-	procsAt    time.Time
-	procCPU    map[int32]float64
-	procCPUAt  time.Time
+	cpuModel  string
+	cores     int
+	coresLog  int
+	lastNetAt time.Time
+	conns     protocol.Connections
+	connsAt   time.Time
+	disk      *protocol.DiskSummary
+	fullest   *protocol.FullestDisk
+	diskList  []protocol.DiskItem
+	diskAt    time.Time
+	lastIOAt  time.Time
+	temps     []protocol.TempSensor
+	tempsAt   time.Time
+	ioPrev    map[string]disk.IOCountersStat
+	devPrev   map[string]protocol.InOut
+	retrans   *protocol.TCPRetrans
+	retransAt time.Time
+	lastSegs  [2]uint64
+	procs     *protocol.TopProcesses
+	procsAt   time.Time
+	procCPU   map[int32]float64
+	procCPUAt time.Time
 
 	hostInfo host.InfoStat // 系统名、内核等不常变的信息
 	hostAt   time.Time

@@ -1,9 +1,8 @@
 import { useState, useRef, useEffect, useCallback } from "react";
-import { dateFormatter } from "./format";
 import { BusinessTime } from "./business-time";
 import { QUALITY_THRESHOLDS } from "./node-view";
 import "./network-target-isp";
-import { niceAxis } from "./chart-scale";
+import { niceAxis, timeAxisLabel } from "./chart-scale";
 import { useBootstrap, NQ_RANGES, NQ_SORTS, usePageData } from "./app";
 const intOr = (e, o) => {
   if (Number.isInteger(e) && e >= 0) {
@@ -47,19 +46,6 @@ function useTooltipLimit() {
   e.current = useNqChartOptions().tooltipLimit;
   return useCallback(() => e.current, []);
 }
-const clockFormat = () =>
-  dateFormatter({
-    timeZone: BusinessTime.ZONE,
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  });
-const dayFormat = () =>
-  dateFormatter({
-    timeZone: BusinessTime.ZONE,
-    month: "numeric",
-    day: "numeric",
-  });
 function cssVar(e) {
   return getComputedStyle(document.documentElement).getPropertyValue(e).trim();
 }
@@ -186,13 +172,7 @@ function useNqChart(e, o = {}) {
           color: d,
           fontSize: 11,
           hideOverlap: true,
-          formatter: (m) => {
-            const x = clockFormat().format(m);
-            if (x === "00:00") {
-              return dayFormat().format(m);
-            }
-            return x;
-          },
+          ...timeAxisLabel(i, p),
         },
       };
       const b = {
@@ -532,14 +512,6 @@ function useNqDetailChart(e, o) {
           },
         ]);
       }
-      const N = to - from;
-      const formatter = (t) => {
-        const r = clockFormat().format(t);
-        if (N > 2 * 86400000 || r === "00:00") {
-          return dayFormat().format(t);
-        }
-        return r;
-      };
       const e_lines = e.lines;
       h.current = e_lines;
       const $ = e.bandMode ?? "steady";
@@ -620,7 +592,7 @@ function useNqDetailChart(e, o) {
                 color: l,
                 fontSize: 11,
                 hideOverlap: true,
-                formatter,
+                ...timeAxisLabel(from, to),
               },
             },
           ],

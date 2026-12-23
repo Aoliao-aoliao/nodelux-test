@@ -1,8 +1,6 @@
 package server
 
 import (
-	"bytes"
-	"compress/zlib"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -196,10 +194,12 @@ func (s *Server) groupNames() map[string]string {
 }
 
 // buildFrame 汇总全部可见节点。admin=true 时包含私有节点。
+// 数据库暂时读不到时返回 nil：不能当成一台节点都没有，不然开着的首页会一下子清空。
 func (s *Server) buildFrame(admin, ws bool) map[string]any {
 	servers, err := s.store.Servers()
 	if err != nil {
 		s.log.Error("list servers", "err", err)
+		return nil
 	}
 	snap := s.hub.Snapshot()
 	groups := s.groupNames()
@@ -235,7 +235,7 @@ func (s *Server) buildFrame(admin, ws bool) map[string]any {
 // liveNode 单台节点，格式和 buildFrame 里的一样。
 func (s *Server) liveNode(v *store.Server, admin bool) map[string]any {
 	var lp *hub.Live
-	if l, okL := s.hub.Snapshot()[v.SID]; okL {
+	if l, okL := s.hub.Get(v.SID); okL {
 		lp = &l
 	}
 	now := time.Now()
@@ -243,7 +243,12 @@ func (s *Server) liveNode(v *store.Server, admin bool) map[string]any {
 }
 
 func (s *Server) apiAllNodeStatus(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, s.buildFrame(s.currentSession(r) != nil, false))
+	f := s.buildFrame(s.currentSession(r) != nil, false)
+	if f == nil {
+		fail(w, 503, "DB_READ_FAILED", dbDownText)
+		return
+	}
+	writeJSON(w, 200, f)
 }
 
 func (s *Server) apiPublicBootstrap(w http.ResponseWriter, r *http.Request) {
@@ -385,14 +390,6 @@ func (s *Server) wsStillOK(r *http.Request, sess string) bool {
 	return s.mayView(r, s.accessConf())
 }
 
-func deflate(b []byte) []byte {
-	var buf bytes.Buffer
-	zw, _ := zlib.NewWriterLevel(&buf, zlib.BestSpeed)
-	_, _ = zw.Write(b)
-	_ = zw.Close()
-	return buf.Bytes()
-}
-
 // GET /ws/stats?view=home&enc=deflate[&ds_ws_ticket=]
 func (s *Server) wsStats(w http.ResponseWriter, r *http.Request) {
 	// 每个 IP 最多 20 条、全站最多 2000 条长连接，防止被刷连接拖垮
@@ -424,17 +421,19 @@ func (s *Server) wsStats(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	send := func(raw []byte) error {
+	send := func(f *hub.Frame) error {
 		wctx, wc := context.WithTimeout(ctx, 10*time.Second)
 		defer wc()
 		if compress {
-			return c.Write(wctx, websocket.MessageBinary, deflate(raw))
+			return c.Write(wctx, websocket.MessageBinary, f.Deflated())
 		}
-		return c.Write(wctx, websocket.MessageText, raw)
+		return c.Write(wctx, websocket.MessageText, f.Raw)
 	}
-	first, _ := json.Marshal(s.buildFrame(admin, true))
-	if send(first) != nil {
-		return
+	if f := s.buildFrame(admin, true); f != nil {
+		first, _ := json.Marshal(f)
+		if send(&hub.Frame{Raw: first}) != nil {
+			return
+		}
 	}
 	sub := s.hub.Subscribe(admin)
 	defer s.hub.Unsubscribe(sub)
@@ -455,7 +454,7 @@ func (s *Server) wsStats(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case f := <-sub.Events:
-			if send(f) != nil {
+			if send(&hub.Frame{Raw: f}) != nil {
 				return
 			}
 		}
@@ -498,7 +497,7 @@ func (s *Server) wsStatsNode(w http.ResponseWriter, r *http.Request) {
 		wctx, wc := context.WithTimeout(ctx, 10*time.Second)
 		defer wc()
 		if compress {
-			return c.Write(wctx, websocket.MessageBinary, deflate(raw))
+			return c.Write(wctx, websocket.MessageBinary, (&hub.Frame{Raw: raw}).Deflated())
 		}
 		return c.Write(wctx, websocket.MessageText, raw)
 	}
@@ -556,21 +555,21 @@ func (s *Server) RunPusher(ctx context.Context) {
 				t.Reset(time.Duration(ms) * time.Millisecond)
 			}
 			pub, adm := s.hub.HasSubscribers()
-			var pf, af []byte
-			if pub {
-				pf, _ = json.Marshal(s.buildFrame(false, true))
+			frame := func(want, admin bool) (b []byte) {
+				if want {
+					if f := s.buildFrame(admin, true); f != nil {
+						b, _ = json.Marshal(f)
+					}
+				}
+				return
 			}
-			if adm {
-				af, _ = json.Marshal(s.buildFrame(true, true))
-			}
+			pf, af := frame(pub, false), frame(adm, true)
 			if pf != nil || af != nil {
 				s.hub.Broadcast(pf, af)
 			}
 		}
 	}
 }
-
-func trimURL(u string) string { return strings.TrimRight(strings.TrimSpace(u), "/") }
 
 func (s *Server) wsAcquire(ip string) bool {
 	ip = limitKey(ip) // IPv6 按 /64 计
@@ -704,8 +703,8 @@ func redact(n map[string]any, admin bool) map[string]any {
 			d.TopProcesses = nil
 			st.Diagnostics = &d
 		}
-		// 访客看不到主机名、网卡明细与磁盘设备名；统计用的网卡名只留开头两个字符，和页面上显示的一样
-		st.Host.Hostname = ""
+		// 访客看不到主机名、内核版本、探针版本和开着的功能、网卡明细与磁盘设备名；统计用的网卡名只留开头两个字符，和页面上显示的一样
+		st.Host.Hostname, st.Host.KernelVersion, st.Version, st.Capabilities = "", "", "", nil
 		st.Net.Devices = nil
 		if sel := st.Net.DeviceSelection; sel != nil {
 			names := strings.FieldsFunc(sel.Selected, func(c rune) bool { return c == ',' || c == ' ' })

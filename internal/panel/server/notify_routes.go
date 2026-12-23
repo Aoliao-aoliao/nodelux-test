@@ -243,7 +243,9 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 			fail(w, 400, "BUILTIN_RULE", "内置规则不能删除，可以停用")
 			return
 		}
-		_, _ = s.store.DB.Exec(`DELETE FROM notify_rules WHERE id=?`, rule["id"])
+		if _, err := s.store.DB.Exec(`DELETE FROM notify_rules WHERE id=?`, rule["id"]); saveFailed(w, err) {
+			return
+		}
 		s.rulesChanged()
 		s.resetRuleState(fmt.Sprint(rule["id"]))
 		okMsg(w, "规则已删除", nil)
@@ -497,8 +499,13 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 	a("POST "+base+"/email/test", func(w http.ResponseWriter, r *http.Request) {
 		c := s.emailConf()
 		site, _ := s.site2()
-		if err := s.sendEmail(c, c.DefaultTo, "["+site+"] 测试邮件", "这是一封来自 "+site+" 的测试邮件。"); err != nil {
+		refused, err := mailOut(c, c.DefaultTo, "["+site+"] 测试邮件", "这是一封来自 "+site+" 的测试邮件。")
+		if err != nil {
 			fail(w, 424, "SEND_FAILED", "发送失败："+classify(err).text)
+			return
+		}
+		if refused != "" {
+			fail(w, 424, "SEND_FAILED", "其他人已发送，有收件人没收到："+refused)
 			return
 		}
 		okMsg(w, "测试邮件已发送", nil)

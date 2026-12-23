@@ -3,12 +3,12 @@
 //                                                 | task                       新建定时备份，什么都不改直接保存
 //                                                 | webdav <地址> <用户名> <密码>  不动启用开关，填好点「保存并检测」
 //                                                 | storage                    看「数据与存储」页怎么写
-const { chromium } = require('playwright-core');
+const { launch, context } = require('./browser');
 const [B, PASS, MODE, ...ARG] = process.argv.slice(2);
 let bad = 0, page; const must = (ok, name, got) => { if (!ok) bad++; console.log(`  ${ok ? '对' : '不对'} ${name}${ok || got === undefined ? '' : '：' + String(got).replace(/\s+/g, ' ').slice(0, 300)}`); };
 (async () => {
-  const b = await chromium.launch({ executablePath: process.env.CHROME || '/usr/bin/google-chrome' });
-  const p = await (await b.newContext({ viewport: { width: 1440, height: 1000 }, locale: 'zh-CN' })).newPage(); p.setDefaultTimeout(15000); page = p;
+  const b = await launch();
+  const p = await (await context(b, { viewport: { width: 1440, height: 1000 }, locale: 'zh-CN' })).newPage(); p.setDefaultTimeout(15000); page = p;
   const errs = []; p.on('pageerror', (e) => errs.push(e.message));
   await p.goto(B + '/login'); await p.fill('input[type=password]', PASS); await p.click('button[type=submit]'); await p.waitForURL((u) => !u.pathname.startsWith('/login'));
   const seen = async (t, ms = 15000) => p.getByText(t).first().waitFor({ timeout: ms }).then(() => true, () => false);
@@ -34,7 +34,11 @@ let bad = 0, page; const must = (ok, name, got) => { if (!ok) bad++; console.log
     if (!await p.locator('#st-webdav-url').isVisible().catch(() => false)) await p.getByText('WebDAV 连接设置').first().click();
     await p.locator('#st-webdav-url').waitFor(); await p.waitForTimeout(800);
     await p.fill('#st-webdav-url', ARG[0]); await p.fill('#st-webdav-user', ARG[1]); await p.fill('#st-webdav-pass', ARG[2]);
-    await btn('保存并检测').click(); must(await seen('WebDAV 连接正常'), '提示 WebDAV 连接正常', await p.locator('body').innerText());
+    await btn('保存并检测').click();
+    const pw = p.locator('#admin-reauth-password'); await pw.waitFor({ timeout: 10000 }).catch(() => 0);
+    must(await pw.isVisible().catch(() => false), '换备份地址要先再验证身份');
+    if (await pw.isVisible().catch(() => false)) { await pw.fill(PASS); await pw.press('Enter'); }
+    must(await seen('WebDAV 连接正常'), '提示 WebDAV 连接正常', await p.locator('body').innerText());
   } else {
     await tab('数据与存储'); console.log('页面：' + (await p.locator('main').innerText()).replace(/\s+/g, ' ').slice(0, 1500));
   }

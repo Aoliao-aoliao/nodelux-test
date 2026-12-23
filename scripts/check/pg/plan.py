@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+"""把 workflow 的 what 参数拆成各任务要跑的清单（JSON，写给 GitHub Actions 的 matrix 用）。"""
+import json, sys
+
+# 每一组放一台机器依次跑：总时长差不多，用同一个端口的几套分开放
+BINS = {
+    "a": "e2e e2e-nq e2e-oauth e2e-captcha e2e-mtrplan e2e-ssh e2e-mcp",
+    "b": "e2e-notify e2e-split e2e-passkey e2e-demo e2e-2fa",
+    "c": "e2e-options e2e-alertui e2e-ssh-lite e2e-discover",
+    "d": "e2e-docs e2e-site e2e-plugins e2e-plugext e2e-official",
+    "e": "e2e-stop e2e-dash e2e-prefs e2e-upgrade",
+    "f": "e2e-pg e2e-oldbackup",
+    "g": "e2e-inbound e2e-tgconfirm e2e-maint e2e-github e2e-access",
+    "h": "e2e-move e2e-pwa e2e-savedui e2e-theme e2e-mcpops e2e-agentexec e2e-diag",
+    "i": "e2e-passive e2e-agentsys",
+}
+REAL = ("compare", "outage", "pgconn", "mail", "webdav", "proxy", "docker")
+what = sys.argv[1].split() if len(sys.argv) > 1 else []
+suites, real = [], []
+if not what:
+    what = ["suites@14", "suites@16", "suites@18", "compare@16", "outage@16", "pgconn@16", "mail", "webdav:apache,nginx", "webdav:rclone,nextcloud",
+            "proxy:nginx,caddy,split-nginx", "proxy:1panel,split-1panel,baota", "proxy:openresty,traefik,split-caddy", "proxy:npm,inner", "docker:iperf", "docker:install,bind,pg,v6only"]
+for w in what:
+    head, _, names = w.partition(":")
+    kind, _, ver = head.partition("@")
+    ver = ver or "16"
+    if kind == "suites":
+        suites += [{"db": ver, "name": k, "list": v} for k, v in BINS.items() if not names or k in names.split(",")]
+    elif kind == "one":
+        suites.append({"db": ver, "name": "one-" + str(len(suites)), "list": names.replace(",", " ")})
+    elif kind == "unit":  # 见 unit.sh，不用等编译
+        pass
+    elif kind in REAL:
+        real.append({"kind": kind, "db": ver, "arg": names, "name": "-".join(x for x in (kind, ver if kind in REAL[:3] else "", names.replace(",", "-")) if x)})
+    else:
+        sys.exit(f"不认识的项：{w}")
+print("suites=" + json.dumps(suites))
+print("real=" + json.dumps(real))

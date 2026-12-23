@@ -161,6 +161,31 @@ func (n *notifier) watchNodes(servers []*store.Server, now int64) {
 	}
 }
 
+// resume 面板所在的机器休眠过、被暂停过，或者系统时间跳了一大截：和刚启动一样，先等探针连回来再判断掉线，
+// 不然每台都会误报一次。「持续多久」也从头算。
+func (n *notifier) resume(now time.Time) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.started = now
+	for sid := range n.watch {
+		n.watch[sid] = now.Unix()
+	}
+	for _, st := range n.state {
+		st.notAfter(now.Unix())
+		if !st.Firing {
+			st.CondSince, st.Hits = 0, 0
+		}
+	}
+	clear(n.bw)
+}
+
+// since 面板从什么时候开始能判断告警：启动、或者休眠醒来的时间。
+func (n *notifier) since() time.Time {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.started
+}
+
 func (n *notifier) watchedSince(sid string) int64 {
 	n.mu.Lock()
 	defer n.mu.Unlock()

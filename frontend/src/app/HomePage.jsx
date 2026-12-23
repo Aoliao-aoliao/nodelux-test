@@ -13,6 +13,7 @@ import {
 } from "react";
 import { createPortal, flushSync } from "react-dom";
 import {
+  nodeDetailOpen,
   useBootstrap,
   TagIcon,
   readHomeView,
@@ -733,21 +734,14 @@ const STATE_TEXT = {
   refresh_failed: "刷新失败",
 };
 const pad2 = (e) => String(e).padStart(2, "0");
-const hhmm = (e) => `${pad2(e.getHours())}:${pad2(e.getMinutes())}`;
-const monthDay = (e) => `${e.getMonth() + 1}月${e.getDate()}日`;
-function rangeLabel(e, n, a = new Date()) {
-  const s = new Date(e * 1000);
-  const r = new Date(n * 1000);
-  const l =
-    s.getFullYear() === r.getFullYear() &&
-    s.getMonth() === r.getMonth() &&
-    s.getDate() === r.getDate();
-  if (
-    l &&
-    s.getFullYear() === a.getFullYear() &&
-    s.getMonth() === a.getMonth() &&
-    s.getDate() === a.getDate()
-  ) {
+const hhmm = (e) => `${pad2(e.hour)}:${pad2(e.minute)}`;
+const monthDay = (e) => `${e.month0 + 1}月${e.day}日`;
+function rangeLabel(e, n, a = Date.now()) {
+  const s = BusinessTime.parts(e * 1000);
+  const r = BusinessTime.parts(n * 1000);
+  const day = BusinessTime.dateKey(e * 1000);
+  const l = day === BusinessTime.dateKey(n * 1000);
+  if (l && day === BusinessTime.dateKey(a)) {
     return `${hhmm(s)}–${hhmm(r)}`;
   }
   return `${monthDay(s)} ${hhmm(s)}–${l ? hhmm(r) : `${monthDay(r)} ${hhmm(r)}`}`;
@@ -1550,6 +1544,7 @@ function sensorText(node) {
 const CYCLE_NAMES = {
   monthly: "月度",
   quarterly: "季度",
+  semiannual: "半年",
   yearly: "年度",
   "two-yearly": "两年",
   "three-yearly": "三年",
@@ -1558,6 +1553,7 @@ const CYCLE_NAMES = {
 };
 const CYCLE_MONTHS = {
   quarterly: 3,
+  semiannual: 6,
   yearly: 12,
   "two-yearly": 24,
   "three-yearly": 36,
@@ -4362,6 +4358,7 @@ function ListRow({
 }) {
   const u = useHomeState();
   const c = useIsPhone();
+  const canOpen = nodeDetailOpen(useBootstrap());
   const {
     online,
     region,
@@ -4467,18 +4464,24 @@ function ListRow({
                       title=""
                     >
                       <span className="truncate">
-                        <a href={`/stats/${sid}/`} className="card-title-link">
+                        {/* 没有 href 就只是文字：访客打不开详情时不能让他点进去看到报错 */}
+                        <a
+                          href={canOpen ? `/stats/${sid}/` : undefined}
+                          className="card-title-link"
+                        >
                           {node.name}
                         </a>
                       </span>
-                      <a
-                        href={`/stats/${sid}/`}
-                        className="dashboard-card-details-link inline-flex items-center justify-center w-3.5 h-3.5 rounded-full hover-theme-inner text-theme-secondary hover:text-theme-accent theme-transition flex-shrink-0"
-                        data-tooltip="查看详情"
-                        aria-label="查看详情"
-                      >
-                        <Icon name="external-link" size="xs" />
-                      </a>
+                      {canOpen ? (
+                        <a
+                          href={`/stats/${sid}/`}
+                          className="dashboard-card-details-link inline-flex items-center justify-center w-3.5 h-3.5 rounded-full hover-theme-inner text-theme-secondary hover:text-theme-accent theme-transition flex-shrink-0"
+                          data-tooltip="查看详情"
+                          aria-label="查看详情"
+                        >
+                          <Icon name="external-link" size="xs" />
+                        </a>
+                      ) : null}
                       {D ? (
                         <span
                           data-protocol-badge
@@ -6047,6 +6050,7 @@ function ListItem({
   tags,
 }) {
   const d = useHomeState();
+  const canOpen = nodeDetailOpen(useBootstrap());
   const i = trafficInfo(node.traffic);
   const N = protocolBadge(node.protocol);
   const network_1 = network ?? EMPTY_NETWORK;
@@ -6131,7 +6135,10 @@ function ListItem({
         <ListOsIcon platform={f} variant="stack" />
         <div className="ds-list-name">
           <div className="ds-list-title">
-            <a href={`/stats/${sid}/`} data-tooltip={node.name}>
+            <a
+              href={canOpen ? `/stats/${sid}/` : undefined}
+              data-tooltip={node.name}
+            >
               {node.name}
             </a>
             {N ? (
@@ -7106,11 +7113,15 @@ function AssetOverview() {
     const y = () => projectCounter(stats, at, Date.now());
     const w = (S) => {
       i.current = S;
-      if (c.current) {
-        c.current.textContent = k.format(S.remain);
-      }
-      if (m.current) {
-        m.current.textContent = k.format(S.created);
+      // 逐帧调用：显示的位数没变就不碰页面，不然每秒重排 60 次
+      for (const [el, val] of [
+        [c.current, S.remain],
+        [m.current, S.created],
+      ]) {
+        const text = k.format(val);
+        if (el && el.textContent !== text) {
+          el.textContent = text;
+        }
       }
     };
     let T = 0;
@@ -7411,7 +7422,11 @@ function RegionFilter({ regions }) {
       return;
     }
     const f = (k) => {
-      if (!k.target?.closest?.("[data-region], .ov-map")) {
+      if (
+        !k.target?.closest?.(
+          "[data-region], .ov-map, #dashboard-toolbar, #dashboard-dropdown-host",
+        )
+      ) {
         filterActions.toggleRegion(n.region);
       }
     };

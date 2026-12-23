@@ -1036,7 +1036,7 @@ function Dialog({
           header(`${w}-title`)
         ) : (
           <header className="ds-dialog-header">
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <h2 id={`${w}-title`} className="text-lg font-semibold">
                 {title}
               </h2>

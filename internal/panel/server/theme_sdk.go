@@ -13,6 +13,7 @@ package server
 import (
 	"archive/zip"
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -457,7 +458,8 @@ func (s *Server) serveSDKTheme(w http.ResponseWriter, r *http.Request, m themeMe
 	fmt.Fprintf(&inj, `<script data-default-mode="%s" data-theme-preview="%t">%s</script>`, mode, preview, strings.ReplaceAll(string(fp), "</script", `<\/script`))
 	fmt.Fprintf(&inj, `<script type="application/json" id="ds-theme">%s</script>`, tm)
 	fmt.Fprintf(&inj, `<script type="application/json" id="ds-bootstrap">%s</script>`, bb)
-	inj.WriteString(`<script type="module" src="/_theme-sdk/v1.js"></script>`)
+	// 直接写带指纹的地址：SDK 分成几个文件，后面几个按这个地址引用入口，写别的地址入口会被执行两遍
+	inj.WriteString(`<script type="module" src="` + cmp.Or(s.themeSDKEntry(), "/_theme-sdk/v1.js") + `"></script>`)
 	mark := themeInjectMark
 	if !bytes.Contains(eb, []byte(mark)) {
 		mark = themeInjectLegacy
@@ -509,7 +511,8 @@ func (s *Server) themeSDKRoutes(m *http.ServeMux, a func(string, http.HandlerFun
 			http.NotFound(w, r)
 			return
 		}
-		http.Redirect(w, r, entry, http.StatusFound)
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		_, _ = io.WriteString(w, `import "`+entry+`";`+"\n") // 不用跳转：跳转后浏览器会把两个地址当成两份程序
 	})
 	m.HandleFunc("GET /_theme-sdk/v1.d.ts", func(w http.ResponseWriter, r *http.Request) {
 		b, err := fs.ReadFile(s.assets, themeSDKDir+"/theme-contract-v1.d.ts")

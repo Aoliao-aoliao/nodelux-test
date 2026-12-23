@@ -65,6 +65,7 @@ import {
   fetchTcpingAlerts,
   useBootstrap,
   ipInfoAllowed,
+  nodeDetailOpen,
   pluginEnabled,
   STREAMING_PLUGIN,
   isPluginDisabledError,
@@ -87,6 +88,7 @@ import {
 } from "./app";
 import { StateNote, staleText, ErrorState, StateView } from "./State";
 import { readFailureText } from "./http";
+import { copyText } from "./clipboard";
 import {
   useNqChartOptions,
   colorsFor,
@@ -1308,6 +1310,7 @@ function NodeCard({
       },
   );
   const [hover, g] = useState(null);
+  const canOpen = nodeDetailOpen(useBootstrap());
   const y = useNqChartOptions();
   const f = combineCells(node, cellSlots(node), mode, slots);
   const b = cellSlots(node).map((E) => ({
@@ -1367,8 +1370,14 @@ function NodeCard({
         ) : null}
         <div className="nqc-identity">
           <a
-            href={`/stats/${encodeURIComponent(node.id)}`}
-            onClick={(E) => E.stopPropagation()}
+            href={
+              canOpen ? `/stats/${encodeURIComponent(node.id)}` : undefined
+            }
+            onClick={(E) => {
+              if (canOpen) {
+                E.stopPropagation();
+              }
+            }}
             data-tooltip={node.name}
           >
             {node.name}
@@ -2421,6 +2430,7 @@ function LevelBadge({ levels, cur, count, fixed }) {
 }
 function NodeDetail(n) {
   const { node, targets, board, mode, slots } = n;
+  const canOpen = nodeDetailOpen(useBootstrap());
   const c = useCachedRequest(
     n.active ? boardSeriesKey(node.id, board) : null,
     SERIES_CACHE_MS,
@@ -3001,7 +3011,7 @@ function NodeDetail(n) {
       <section className="nqd-sec nqd-net-chart">
         <div className="nqd-sec-head">
           延迟与丢包
-          {B ? (
+          {B && canOpen ? (
             <a
               className="nqd-link"
               href={`/stats/${encodeURIComponent(node.id)}/?target=${encodeURIComponent(B)}&range=${board.range}#network-quality`}
@@ -3920,55 +3930,33 @@ function endpointAvg(n) {
   };
 })();
 const ROUTE_CACHE_MS = 60000;
-function toHopRow(n) {
-  return {
-    hop: n.hop,
-    host: n.host,
-    hopIp: n.hopIp ?? n.host,
-    avgMs: n.avgMs ?? null,
-    lossPercent: n.lossPercent ?? 0,
-    asn: n.asn ?? null,
-    org: n.org ?? null,
-    country: n.country ?? null,
-    city: n.city ?? null,
-    latitude: n.latitude ?? null,
-    longitude: n.longitude ?? null,
-    geoPrecision: n.geoPrecision ?? null,
-    geoPlausible: n.geoPlausible ?? null,
-    netFamily: n.netFamily ?? null,
-    lineTag: n.lineTag ?? null,
-    netLabel: n.netLabel ?? null,
-  };
-}
 function routeSnapshot(n, snapshot) {
   const a =
     n.targets.find(
       (d) => d.targetHost.toLowerCase() === snapshot.targetHost.toLowerCase(),
     ) ?? null;
-  const endpointAvgMs = endpointAvg(snapshot);
-  const r = [...snapshot.hops].reverse().find((d) => d.host && d.host !== "*");
-  const endpointLossPct =
-    typeof r?.lossPercent === "number" ? r.lossPercent : 0;
+  const endpointAvgMs = snapshot.endpointAvgMs ?? endpointAvg(snapshot);
+  const endpointLossPct = snapshot.endpointLossPct ?? 0;
   const n_focus = n.focus;
   const l = !!(n_focus && a && n_focus.targetKey === a.targetKey);
   const focus = {
     targetKey: a?.targetKey ?? `location:${snapshot.targetHost}`,
-    snapshotId: snapshot.id,
+    snapshotId: snapshot.snapshotId,
     createdAt: snapshot.createdAt,
     targetHost: snapshot.targetHost,
-    displayName: a?.displayName ?? snapshot.targetHost,
+    displayName: a?.displayName ?? snapshot.displayName ?? snapshot.targetHost,
     isp: a?.isp ?? "intl",
     triggerType: "schedule",
     carrierTag: snapshot.carrierTag || a?.carrierTag || "unknown",
     endpointAvgMs,
     endpointLossPct,
-    destinationReached: snapshot.endpoint?.destinationReached !== false,
+    destinationReached: snapshot.destinationReached !== false,
     bottleneck: a?.bottleneck ?? null,
     stableSinceAt: a?.stableSinceAt ?? snapshot.createdAt,
     anomalySinceAt: endpointLossPct >= 1 ? snapshot.createdAt : null,
     probeCountInRun: a?.probeCountInRun ?? 1,
     changeCount30d: a?.changeCount30d ?? 0,
-    hops: snapshot.hops.map(toHopRow),
+    hops: snapshot.hops,
     hopTrends: l && n_focus ? n_focus.hopTrends : {},
     ghost: l && n_focus ? n_focus.ghost : null,
     events: l && n_focus ? n_focus.events : [],
@@ -3983,7 +3971,7 @@ function RouteSection({ node, location = null, onDismissLocation }) {
   const r = o === node.id;
   const [s, c] = useState(location?.snapshot?.targetHost ?? "");
   const [l, i] = useState(!!location?.snapshot);
-  const d = location?.snapshot?.id ?? "";
+  const d = location?.snapshot?.snapshotId ?? "";
   const u = location?.snapshot?.targetHost ?? "";
   useEffect(() => {
     c(u);
@@ -4286,14 +4274,13 @@ function NodeDrawer(n) {
       }
     }
   };
-  const L = () => {
+  const L = async () => {
     const P = nqUrl(location.origin, n.node.id, n.model.board.range, G);
-    (navigator.clipboard
-      ? navigator.clipboard.writeText(P)
-      : Promise.reject(new Error("clipboard"))
-    )
-      .then(() => toast("链接已复制，打开即定位到这台", "success"))
-      .catch(() => toast(P, "info"));
+    if (await copyText(P)) {
+      toast("链接已复制，打开即定位到这台", "success");
+    } else {
+      toast(P, "info");
+    }
   };
   const { node, model, mode } = n;
   const model_board = model.board;
@@ -5895,7 +5882,11 @@ export function NetworkQualityPage() {
   const onTarget = (h) => _e(s.targets[h].id);
   const lt = s?.targets.findIndex((h) => h.id === ge) ?? -1;
   const pn = ve && s ? (s.byId.get(ve) ?? null) : null;
-  const Le = s ? pe.map((h) => s.byId.get(h)).filter((h) => !!h) : [];
+  // 每次都给新数组的话，回放时「节点对比」会不停重新请求，曲线一直加载不出来
+  const Le = useMemo(
+    () => (s ? pe.map((h) => s.byId.get(h)).filter((h) => !!h) : []),
+    [s, pe],
+  );
   const Xt = te.cols.filter((h) => h.kind !== "line" || !h.nested).slice(0, 3);
   const sortHint =
     G.key === "score"
