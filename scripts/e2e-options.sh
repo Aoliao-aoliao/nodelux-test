@@ -109,11 +109,11 @@ R=$(isp); check "多条线路自动选最好的" '[[ $R == *auto-best* && $(echo
 
 echo "== 8 数据库下载提醒"
 post -d '{"defaultChannels":["webhook"]}' $N/policy >/dev/null
-R=$(get $B/admin/db/backup-lite); check "太久没验证身份时要重新验证" '[[ $R == *REAUTH_REQUIRED* ]]' "${R:0:200}"
+R=$(get $B/admin/db/backup.gz); check "太久没验证身份时要重新验证" '[[ $R == *REAUTH_REQUIRED* ]]' "${R:0:200}"
 post -d '{"newPassword":"Test-Pass-123"}' $B/admin/change-password >/dev/null
 rm -f $J; curl -s -o /dev/null -c $J -b $J -H "Content-Type: application/json" -d '{"originalPassword":"Test-Pass-123"}' $B/login; CSRF=$(get $B/admin/servers | grep -oE '"csrfToken":"[0-9a-f]{64}"' | cut -d'"' -f4)
 post -d '{"secret":"Test-Pass-123"}' $B/api/admin/v1/auth/reauth >/dev/null
-C=$(get -o $D/dl.gz -w %{http_code} $B/admin/db/backup-lite); check "验证身份后可以下载" '[[ $C == 200 && $(gzip -t $D/dl.gz && echo ok) == ok ]]' "$C"
+C=$(get -o $D/dl.gz -w %{http_code} $B/admin/db/backup.gz); check "验证身份后可以下载" '[[ $C == 200 && $(gzip -t $D/dl.gz && echo ok) == ok ]]' "$C"
 check "下载数据库会发安全通知" 'waitfor 数据库已被下载 15' "$(tail -1 $D/hook.log)"
 
 echo "== 9 金额可见范围"
@@ -130,7 +130,7 @@ ap '{"enabled":false,"guestVisible":true,"premiumGuestVisible":true}'; R=$(guest
 echo "== 10 通知日志设置"
 R=$(get $N/logs/mode); check "默认只记摘要" '[[ $(echo "$R" | J1 "d[\"data\"][\"email\"][\"mode\"]+d[\"data\"][\"webhook\"][\"mode\"]") == summarysummary ]]' "$R"
 R=$(post -d '{"channel":"webhook","mode":"full","ttlSeconds":600}' $N/logs/mode); check "只给 Webhook 开全文" '[[ $(echo "$R" | J1 "d[\"data\"][\"email\"][\"mode\"]+d[\"data\"][\"webhook\"][\"mode\"]") == summaryfull ]]' "$R"
-get -o /dev/null $B/admin/db/backup-lite; for i in $(seq 1 15); do grep -q "通知全文" $D/panel.log && break; sleep 1; done
+get -o /dev/null $B/admin/db/backup.gz; for i in $(seq 1 15); do grep -q "通知全文" $D/panel.log && break; sleep 1; done
 check "全文写进面板日志" 'grep "通知全文" $D/panel.log | grep -q body=' "$(tail -3 $D/panel.log)"
 
 echo "== 11 Agent 能力检测"

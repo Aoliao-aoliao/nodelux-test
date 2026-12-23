@@ -52,6 +52,7 @@ def translate(q, cur, has_args):
             s = s.replace("?", "%s") if has_args else s
             s = re.sub(r"\browid\b", "ctid", s, flags=re.I)
             s = re.sub(r"\blike\b", "ILIKE", s, flags=re.I)
+            s = re.sub(r"\bgroup_concat\(([^()]*)\)", r"string_agg(\1, ',')", s, flags=re.I)
         elif has_args:
             s = s.replace("%", "%%")
         out.append(s)
