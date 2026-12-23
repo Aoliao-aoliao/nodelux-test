@@ -243,7 +243,9 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 			fail(w, 400, "BUILTIN_RULE", "内置规则不能删除，可以停用")
 			return
 		}
-		_, _ = s.store.DB.Exec(`DELETE FROM notify_rules WHERE id=?`, rule["id"])
+		if _, err := s.store.DB.Exec(`DELETE FROM notify_rules WHERE id=?`, rule["id"]); saveFailed(w, err) {
+			return
+		}
 		s.rulesChanged()
 		s.resetRuleState(fmt.Sprint(rule["id"]))
 		okMsg(w, "规则已删除", nil)

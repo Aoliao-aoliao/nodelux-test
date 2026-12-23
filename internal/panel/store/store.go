@@ -77,6 +77,9 @@ func Open(dir string) (*Store, error) {
 		return nil, err
 	}
 	_ = os.Chmod(dir, 0o700)
+	if err := checkDBConfig(dir); err != nil {
+		return nil, err
+	}
 	if Mode(dir) == KindPG {
 		return openPG(dir)
 	}
@@ -109,6 +112,9 @@ func openPG(dir string) (*Store, error) {
 	for i := 0; i < 30; i++ {
 		if perr = db.Ping(); perr == nil {
 			break
+		}
+		if i == 0 { // 马上说明在等什么，不然要干等一分钟才看得到原因
+			fmt.Fprintf(os.Stderr, "连不上 PostgreSQL（%s:%d）：%v。先重试 1 分钟\n", p.Host, p.Port, friendlyPGErr(perr))
 		}
 		time.Sleep(2 * time.Second)
 	}
@@ -281,6 +287,16 @@ func (s *Store) GetSetting(k string, out any) (bool, error) {
 		return false, err
 	}
 	return true, json.Unmarshal([]byte(v), out)
+}
+
+// ReadFailed 这几项设置里有没有刚才没读出来的：那时读到的是空的，不代表真的没有。
+func (s *Store) ReadFailed(keys ...string) bool {
+	for _, k := range keys {
+		if s.unread.Check(k) != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Store) SetSetting(k string, v any) error {

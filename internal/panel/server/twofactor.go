@@ -49,9 +49,14 @@ func (s *Server) twoFactorRoutes(a func(string, http.HandlerFunc)) {
 		}
 		s.authMu.Lock()
 		defer s.authMu.Unlock()
-		au, _ := s.adminAuth()
-		au.TOTPPending = key.Secret()
-		_ = s.saveAdminAuth(au)
+		au, err := s.adminAuth()
+		if err == nil {
+			au.TOTPPending = key.Secret()
+			err = s.saveAdminAuth(au)
+		}
+		if saveFailed(w, err) {
+			return
+		}
 		writeJSON(w, 200, map[string]any{"success": true, "secret": key.Secret(), "qrCode": qr, "qrCodeUrl": qr, "otpauthUrl": key.URL(), "backupCodes": codes})
 	})
 

@@ -175,6 +175,9 @@ func (s *Server) apiNQOverview(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"success": false, "message": "不支持的时间范围", "error": "INVALID_TIME_RANGE"})
 		return
 	}
+	if q.Get("view") != "series" {
+		s.boards.saw(rng, time.Now())
+	}
 	switch q.Get("view") {
 	case "slots":
 		if e, err := strconv.ParseInt(q.Get("end"), 10, 64); err == nil && e > 0 && e <= now {

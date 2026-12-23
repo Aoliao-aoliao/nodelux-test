@@ -1,6 +1,9 @@
 package store
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 // 同一毫秒添加的节点、分组，更新其中一个以后顺序不能变（PostgreSQL 更新一行会换位置）。
 func TestOrderStableAfterUpdate(t *testing.T) {
@@ -86,5 +89,56 @@ func TestSettingReadFailBlocksWrite(t *testing.T) {
 	m = nil
 	if _, err := st.GetSetting("k", &m); err != nil || m["a"] != 1 {
 		t.Errorf("原来的内容要在：%v %v", m, err)
+	}
+}
+
+// 数据库把连接断开（重启、被管理员踢掉）以后，紧接着的查询自动换新连接，不报错；
+// 事务里的不行：前面做的已经没了，要报错让整件事重来。
+func TestReadRetriedAfterConnLoss(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.DB.Close()
+	if st.Kind != KindPG {
+		t.Skip("只有 PostgreSQL 会断开连接")
+	}
+	p, _ := ActivePG(st.Dir)
+	adm, err := OpenPGRaw(p, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer adm.Close()
+	kill := func() {
+		if _, err := adm.Exec(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid()`); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	for i := range 5 {
+		if err := st.SetSetting("k", i); err != nil { // 刚用过的连接，驱动不会先试一下还通不通
+			t.Fatal(err)
+		}
+		kill()
+		n := -1
+		if _, err := st.GetSetting("k", &n); err != nil || n != i {
+			t.Errorf("第 %d 次断开后：%v，读到 %d", i+1, err, n)
+		}
+	}
+	tx, err := st.DB.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(`UPDATE settings SET v='9' WHERE k='k'`); err != nil {
+		t.Fatal(err)
+	}
+	kill()
+	var v string
+	if err := tx.QueryRow(`SELECT v FROM settings WHERE k='k'`).Scan(&v); err == nil {
+		t.Error("事务里断开后不能当没事")
+	}
+	_ = tx.Rollback()
+	if err := st.DB.QueryRow(`SELECT v FROM settings WHERE k='k'`).Scan(&v); err != nil || v != "4" {
+		t.Errorf("事务没做完，应还是原来的：%q %v", v, err)
 	}
 }

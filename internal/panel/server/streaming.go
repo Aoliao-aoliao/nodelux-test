@@ -388,8 +388,11 @@ func (s *Server) streamingRoutes(a func(string, http.HandlerFunc), m *http.Serve
 				delete(plans, id)
 			}
 		}
-		_ = s.store.SetSetting("unlock.plans", plans)
+		err := s.store.SetSetting("unlock.plans", plans)
 		unlockMu.Unlock()
+		if saveFailed(w, err) {
+			return
+		}
 		s.audit(r, "streaming_plan_saved", map[string]any{"ids": b.IDs, "groups": g, "cron": cronExpr})
 		ok(w, out)
 	})
@@ -411,8 +414,11 @@ func (s *Server) streamingRoutes(a func(string, http.HandlerFunc), m *http.Serve
 			p.Enabled, p.SavedAt = *b.Enabled, time.Now().Unix()
 			out = append(out, map[string]any{"sid": id, "success": true})
 		}
-		_ = s.store.SetSetting("unlock.plans", plans)
+		err := s.store.SetSetting("unlock.plans", plans)
 		unlockMu.Unlock()
+		if saveFailed(w, err) {
+			return
+		}
 		ok(w, out)
 	}
 	a("PATCH /api/admin/streaming-unlock/enabled", setEnabled)
@@ -438,9 +444,14 @@ func (s *Server) streamingRoutes(a func(string, http.HandlerFunc), m *http.Serve
 			}
 			out = append(out, map[string]any{"sid": c.SID, "success": true})
 		}
-		_ = s.store.SetSetting("unlock.blacklist", black)
-		_ = s.store.SetSetting("unlock.plans", plans)
+		err := s.store.SetSetting("unlock.blacklist", black)
+		if err == nil {
+			err = s.store.SetSetting("unlock.plans", plans)
+		}
 		unlockMu.Unlock()
+		if saveFailed(w, err) {
+			return
+		}
 		ok(w, out)
 	}
 	a("PATCH /api/admin/streaming-unlock/blacklist", setBlack)

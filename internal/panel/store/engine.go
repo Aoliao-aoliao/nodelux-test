@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -73,6 +74,36 @@ func LoadDBConfig(dir string) DBConfig {
 		c.PG.Port = 5432
 	}
 	return c
+}
+
+var sqliteType = regexp.MustCompile(`"type"\s*:\s*"sqlite"`)
+
+// checkDBConfig 启动前看配置文件读不读得出来：手动改错了、没有权限读时不能悄悄换回 SQLite，
+// 那样打开的是切换以前的旧数据，之后的新数据也会写错地方。
+func checkDBConfig(dir string) error {
+	env := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	switch EnvMode() {
+	case KindSQLite:
+		return nil
+	case KindPG:
+		if env != "" {
+			if _, err := ParsePGURL(env); err != nil {
+				return fmt.Errorf("DATABASE_URL 不对：%w。密码里有 @ : / # %% 这类符号的，要写成 %%40 这样的转义", err)
+			}
+			return nil
+		}
+	}
+	p := filepath.Join(dir, dbConfName)
+	b, err := os.ReadFile(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err == nil {
+		if err = json.Unmarshal(b, &DBConfig{}); err == nil || sqliteType.Match(b) {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s 读不出来，不知道要用哪个数据库：%w。改好以后再启动；数据本来就在 SQLite 里的，删掉这个文件再启动", p, err)
 }
 
 // SaveDBConfig 写配置（权限 600，里面有数据库密码）。

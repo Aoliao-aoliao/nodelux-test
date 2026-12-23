@@ -8,7 +8,8 @@
 //   notch             模拟 iPhone 的刘海和底部横条，看每一页有没有东西被挡住
 //   old               旧版浏览器打开关键页面：能用的不报错，太旧的要看到「请升级」；old:1.32.3-focal 只跑一种（Playwright 镜像的版本）
 //   crash:1.32.3-focal  旧版浏览器一打开就崩溃时，逐样去掉网页里的写法，找是哪一样引起的
-//   safari            三台 mac：真 Safari、iPhone 模拟器里的 Safari、mac 版 WebKit；safari:ios 只跑一种（safari / ios / kit）
+//   safari            三台 mac：真 Safari、iPhone 模拟器里的 Safari、mac 版 WebKit；safari:ios 只跑一种（safari / ios / kit / tap）；
+//                     safari:ios-16.4 用旧系统的 iPhone 模拟器打开每一页，看崩不崩溃
 //   留空 = 发版前那一套：open tz feat notch old safari func:webkit func:firefox；all = 再加上全部逐页点击
 // ONLY 只跑某一页；PER 一台机器同时开几个（默认 4）
 const { execFileSync } = require('child_process');

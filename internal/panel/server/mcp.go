@@ -147,7 +147,7 @@ func (s *Server) mcpRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)) {
 
 	a("GET /api/admin/v1/mcp", func(w http.ResponseWriter, r *http.Request) {
 		v := s.mcpView(r)
-		if sess := s.currentSession(r); sess != nil && sess.Demo { // 演示站的访客看不到站长自己的凭据
+		if sess := s.currentSession(r); sess == nil || sess.Demo { // 演示站的访客看不到站长自己的凭据
 			v["tokens"], v["oauthGrants"] = []any{}, []any{}
 		}
 		ok(w, v)
@@ -308,12 +308,24 @@ func (s *Server) mcpRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)) {
 			return
 		}
 		c := s.mcpSettings()
+		down := func() bool { // 数据库暂时读不到：说成令牌失效的话，客户端会丢掉授权
+			bad := s.store.ReadFailed(settingMCP, settingMCPTokens, settingMCPOAuth)
+			if bad {
+				writeJSON(w, 503, rpcErr(nil, -32003, dbDownText))
+			}
+			return bad
+		}
 		if !c.Enabled {
-			writeJSON(w, 403, rpcErr(nil, -32001, "远程 MCP 未启用：在面板后台「安全与访问 → 远程操作」开启"))
+			if !down() {
+				writeJSON(w, 403, rpcErr(nil, -32001, "远程 MCP 未启用：在面板后台「安全与访问 → 远程操作」开启"))
+			}
 			return
 		}
 		tok, okT := s.mcpAuth(r, c)
 		if !okT {
+			if down() {
+				return
+			}
 			// 告诉客户端去哪里做浏览器授权（MCP 授权规范 / RFC 9728）
 			w.Header().Set("WWW-Authenticate", `Bearer realm="nodelux-mcp", resource_metadata="`+origin(r)+`/.well-known/oauth-protected-resource"`)
 			writeJSON(w, 401, rpcErr(nil, -32001, "MCP Token 无效或已失效"))

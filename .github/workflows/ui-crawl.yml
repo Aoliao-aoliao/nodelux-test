@@ -6,8 +6,9 @@ on:
       only: { description: "只跑哪一页，例如 /admin/servers（留空全部）", required: false, default: "" }
       modes: { description: "click 点遍 save 保存检查 danger 真的删除 mobile 手机宽度 front 前台 data 核对数字 func 前台功能 fix 修过的 BUG", required: false, default: "click save danger mobile front data func fix" }
       cover: { description: "填 1：存下哪些代码跑到过", required: false, default: "" }
+      bin: { description: "用哪个分支的代码编程序：填 main 可以看检查在旧代码上是不是真的会失败（留空用当前分支）", required: false, default: "" }
 env: { COVER: "${{ inputs.cover }}" }
-concurrency: { group: "ui-crawl-${{ github.ref }}-${{ inputs.only }}-${{ inputs.modes }}", cancel-in-progress: true }
+concurrency: { group: "ui-crawl-${{ github.ref }}-${{ inputs.only }}-${{ inputs.modes }}-${{ inputs.bin }}", cancel-in-progress: true }
 jobs:
   build:
     continue-on-error: true
@@ -15,6 +16,7 @@ jobs:
     outputs: { jobs: "${{ steps.plan.outputs.jobs }}" }
     steps:
       - uses: actions/checkout@v4
+        with: { ref: "${{ inputs.bin || github.ref }}" }
       - uses: actions/setup-go@v5
         with: { go-version: "1.27", check-latest: true }
       - run: |
@@ -23,6 +25,7 @@ jobs:
           mv nodelux-agent-linux-amd64 out/ && ls -la out
       - uses: actions/upload-artifact@v4
         with: { name: ui-bin, path: out, retention-days: 1 }
+      - uses: actions/checkout@v4   # 要跑哪些检查，总是按当前分支
       - id: plan
         env: { MODES: "${{ inputs.modes }}", ONLY: "${{ inputs.only }}" }
         run: echo "jobs=$(node scripts/ui-crawl/plan.js)" >> "$GITHUB_OUTPUT"

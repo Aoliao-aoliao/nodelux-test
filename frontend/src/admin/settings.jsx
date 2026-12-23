@@ -3430,7 +3430,7 @@ function MaintenanceDrawer({ open, capabilities, status, history, onAskConfirm, 
         ? undefined
         : {
             title: "按保留策略清理",
-            message: "将删除超出保留时长的数据并压缩数据库，删除后无法恢复。",
+            message: `将删除超出保留时长的数据并压缩数据库，删除后无法恢复。${A ? "压缩时面板会停住、页面打不开，数据库每 1 GB 大约半分钟到两分钟；探针不受影响。" : ""}`,
             confirmLabel: "立即清理",
             tone: "danger",
           },
@@ -3438,7 +3438,7 @@ function MaintenanceDrawer({ open, capabilities, status, history, onAskConfirm, 
   const te = () =>
     P("optimize", "压缩数据库", () => optimizeDatabase(), b, {
       title: "压缩数据库",
-      message: "不删除数据，仅回收已删除数据占用的磁盘空间。数据量大时期间响应可能变慢，并需临时空闲磁盘。",
+      message: "不删除数据，仅回收已删除数据占用的磁盘空间。期间面板会停住、页面打不开，数据库每 1 GB 大约半分钟到两分钟；探针不受影响。需要和数据库差不多大的空闲磁盘。",
       confirmLabel: "开始压缩",
       tone: "primary",
     });

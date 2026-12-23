@@ -90,6 +90,43 @@ func TestBoard(t *testing.T) {
 	}
 }
 
+// 有人在看的时间范围提前算好；没人看的、算得快的不算
+func TestWarmBoards(t *testing.T) {
+	s := fullServer(t)
+	now := time.Now()
+	entry := func(rng string) *boardEntry {
+		spec, _ := specFor(rng, now.Unix())
+		return s.boards.m[boardKey{spec.gran.Name, spec.slotSec, spec.start, spec.end}]
+	}
+	s.boards.saw("24h", now.Add(-30*time.Minute))
+	s.boards.saw("7d", now.Add(-2*time.Hour))
+	s.boards.saw("1h", now)
+	s.warmBoards(now)
+	if e := entry("24h"); e == nil || e.data == nil {
+		t.Error("半小时前有人看过，应该提前算好")
+	}
+	if entry("7d") != nil || entry("30d") != nil || entry("1h") != nil {
+		t.Error("很久没人看的、算得快的不用提前算")
+	}
+
+	// 窗口刚结束：先用现成的；过了 90 秒再算最后一次
+	for _, x := range []struct {
+		ago  int64
+		same bool
+	}{{30, true}, {boardLate + 30, false}} {
+		end := now.Unix() - x.ago
+		spec := boardSpec{3600, 24, nq.Gran5m, 3600, end - 86400, end}
+		s.board(spec)
+		e := s.boards.m[boardKey{spec.gran.Name, spec.slotSec, spec.start, spec.end}]
+		e.at, e.full = now.Add(-time.Minute), false
+		at := e.at
+		s.board(spec)
+		if (e.at == at) != x.same || e.full == x.same {
+			t.Errorf("窗口结束 %d 秒：用现成的 %v，应为 %v", x.ago, e.at == at, x.same)
+		}
+	}
+}
+
 // 按节点概览（公开接口）：节点和目标多时每条曲线合并得粗一点，指标照样按全部数据算。
 func TestLegacyOverview(t *testing.T) {
 	s := fullServer(t)

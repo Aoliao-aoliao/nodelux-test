@@ -6,6 +6,9 @@ const found = new Set(), note = (at, kind, d) => found.add(`[${kind}] ${at} | ${
 const sid = JSON.parse(fs.readFileSync('/tmp/nlx-ui/agent.json', 'utf8')).sid;
 const PAGES = ['/login', '/', `/stats/${sid}/#status`, `/stats/${sid}/#network-quality`, `/stats/${sid}/#terminal`, '/network-quality', '/service-status', '/theme/orbit', '/admin/dashboard', '/admin/servers', `/admin/servers/${sid}`, '/admin/notification', '/admin/personalization', '/admin/settings'];
 const cookies = fs.readFileSync('/tmp/nlx-ui/jar', 'utf8').split('\n').map((l) => l.replace(/^#HttpOnly_/, '').split('\t')).filter((x) => x.length === 7).map((x) => ({ name: x[5], value: x[6], domain: '127.0.0.1', path: '/' }));
+// iOS 16 的 Safari 碰到「混色 color-mix 里用 currentColor」会整页崩溃，样式里不能有
+const dist = __dirname + '/../../../web/dist/_nlx/next';
+for (const f of fs.readdirSync(dist).filter((x) => x.endsWith('.css'))) for (const m of fs.readFileSync(`${dist}/${f}`, 'utf8').matchAll(/([^{}]*)\{[^{}]*color-mix\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*currentcolor/gi)) note(f, '样式', `混色里用了 currentColor：${m[1]}`);
 (async () => {
   for (const n of ['chromium', 'webkit', 'firefox']) {
     let b; try { b = await pw[n].launch(); } catch (e) { note(n, '脚本', '开不了：' + e.message.split('\n')[0]); continue; }

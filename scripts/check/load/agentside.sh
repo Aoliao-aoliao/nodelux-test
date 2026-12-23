@@ -18,7 +18,7 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_GET(s): s.send_response(200); s.end_headers(); s.wfile.write(b'ok')
     def log_message(s,*a): pass
 http.server.ThreadingHTTPServer.request_queue_size=512
-http.server.ThreadingHTTPServer(('127.0.0.1',18220),H).serve_forever()" & sleep 1
+http.server.ThreadingHTTPServer(('127.0.0.1',18220),H).serve_forever()" > /dev/null 2>&1 & sleep 1
   reg "$B"; agent_up; sleep 10; aw "没有几个目标" 60s
   have=1
   for n in 10 30 100 300; do

@@ -112,7 +112,7 @@ const texts = async () => {
 const settle = async (ms = 350) => { // 切换标签页有过渡动画，放完了新内容才在页面上
   await p.waitForTimeout(ms); await p.waitForFunction(() => !document.documentElement.dataset.dsTabTransition, null, { timeout: REAL ? 5000 : 1500 }).catch(() => {}); // 盒子里的 WebKit 画得慢，多等一会
   await p.waitForLoadState('networkidle', { timeout: 1500 }).catch(() => {});
-  if (REAL) await p.waitForFunction(() => !document.getAnimations().some((a) => a.playState === 'running' && a.effect && a.effect.getComputedTiming().endTime !== Infinity), null, { timeout: 2500 }).catch(() => {}); // 抽屉滑到位了再量位置
+  if (REAL) await p.waitForFunction(() => !document.getAnimations().some((a) => a.playState === 'running' && a.effect && a.effect.getComputedTiming().endTime !== Infinity), null, { timeout: 6000 }).catch(() => {}); // 抽屉滑到位了再量位置
 };
 const EMPTY = { dialogs: 0, pops: 0, title: '', items: [] };
 const look = async () => (await p.evaluate(scan).catch(() => null)) || EMPTY;
@@ -298,7 +298,8 @@ async function danger(u) {
   if (!GUEST) {
   await p.goto(BASE + '/login'); await p.fill('input[type=password]', PASS); await p.click('button[type=submit]', { timeout: 60000 }); // 几个盒子同时开时，WebKit 第一页要等很久
   await p.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 60000 });
-  await p.goto(BASE + '/admin/servers'); await p.waitForTimeout(4000); // 登录后第一次进后台才弹的提示，先让它弹掉
+  await p.waitForLoadState('load'); for (let i = 0; i < 4; i++) try { await p.goto(BASE + '/admin/servers'); break; } catch (e) { if (i === 3) throw e; await p.waitForTimeout(2000); } // 上一页还在加载时，火狐会报 ABORTED
+  await p.waitForTimeout(4000); // 登录后第一次进后台才弹的提示，先让它弹掉
   }
   const svc = /@svc/.test(PAGES) ? (JSON.stringify(await (await c.request.get(BASE + '/api/service-status')).json()).match(/"public_key":"([^"]+)"/) || [])[1] || 'none' : '';
   const list = PAGES.replace(/@sid/g, () => JSON.parse(fs.readFileSync('/tmp/nlx-ui/agent.json', 'utf8')).sid).replace(/@svc/g, svc).split(',');

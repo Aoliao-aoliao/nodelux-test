@@ -62,12 +62,15 @@ esac
 check "装好 bash 和 curl" '[[ $(G "command -v bash && command -v curl" | wc -l) -eq 2 ]]' "$R"
 USID=""
 if [[ $D == alpine || $D == freebsd* ]]; then # 先用普通账号装（没有 systemd，靠 cron 开机自启），后面 root 装时应该自动停用它
-  [[ $D != freebsd* ]] || G 'pw useradd tester -m -s /bin/sh; mkdir -p /home/tester/.ssh; cp /root/.ssh/authorized_keys /home/tester/.ssh/; chown -R tester /home/tester/.ssh; chmod 700 /home/tester/.ssh' >/dev/null
+  if [[ $D == freebsd* ]]; then G 'pw useradd tester -m -s /bin/sh; id tester'; U(){ G "cd /; su tester -c $(printf %q "$*")"; }; fi   # 不用 su -l：登录时系统会打印一段小贴士
   R=$(U "$CMD"); echo "$R" | sed 's/^/    | /'; check "普通账号安装完成，写明功能受限" '[[ $R == *安装完成* && $R == *不是\ root* ]]' "$R"
   USID=$(U 'cat ~/.nodelux/agent.json' | J1 "d['sid']" 2>/dev/null); check "普通账号的探针上线" 'wait_online "$USID" 60' "$(U 'tail -5 ~/.nodelux/agent.log')"
   vm_reboot
-  if [[ $R == *重启后要* ]]; then echo "    安装时已写明重启后不会自己起来"; U 'sh ~/.nodelux/service.sh start' >/dev/null
-  else check "重启后普通账号的探针自己起来" 'wait_online "$USID" 120' "$(U 'crontab -l; tail -5 ~/.nodelux/agent.log') $(G 'ps aux | grep -i cron')"; fi
+  if [[ $R == *cron\ 没有运行* ]]; then
+    check "cron 没开：写明重启后不会自己起来，怎么打开" '[[ $R == *rc-update\ add\ crond* && $R != *开机由\ cron* ]]' "$R"; U 'sh ~/.nodelux/service.sh start' >/dev/null; wait_online "$USID" 40
+    G 'rc-update add crond; rc-service crond start' >/dev/null; vm_reboot
+  fi
+  check "重启后普通账号的探针自己起来" 'wait_online "$USID" 120' "$(U 'crontab -l; tail -5 ~/.nodelux/agent.log') $(G 'ps aux | grep -i cron')"
 fi
 R=$(G "$CMD"); echo "$R" | sed 's/^/    | /'; check "安装完成" '[[ $R == *安装完成* ]]' "$R"
 [[ -z $USID ]] || check "自动停用普通账号的探针" '[[ $R == *已停用账号\ tester* && -z $(U "ls -d ~/.nodelux 2>/dev/null; crontab -l 2>/dev/null | grep nodelux") && $(procs | wc -w) -eq 1 ]]' "$(procs) $(U 'ls -d ~/.nodelux; crontab -l')"
@@ -135,8 +138,9 @@ if [[ $D == alpine ]]; then
   echo "== 6 面板"; "$PKG/site-amd64" serve --listen "127.0.0.1:$((18200+IDX))" --site-url "http://10.0.2.2:$((18200+IDX))" --releases "$PKG/releases" >/dev/null 2>&1 & sleep 1; SITE=http://10.0.2.2:$((18200+IDX))
   R=$(G "curl -fsSL $SITE/install-native.sh | bash"); check "直装版：写明需要 systemd" '[[ $R == *需要\ systemd* ]]' "$R"
   R=$(G "curl -fsSL $SITE/install.sh | bash"); echo "    Docker 版（没装 Docker）：$(tail -3 <<<"$R" | tr '\n' ' ')"
-  R=$(G "apk add docker docker-cli-compose >/dev/null && rc-update add docker default && rc-service docker start; sleep 3; curl -fsSL $SITE/install.sh | bash"); check "先装好 Docker：Docker 版能装" '[[ $R == *安装完成* && $R == *登录码* ]]' "$R"
-  R=$(G nlx status); check "nlx status" '[[ $R == *运行正常* ]]' "$R"; vm_reboot; sleep 20; R=$(G nlx status); check "重启后面板自己起来" '[[ $R == *运行正常* ]]' "$R"
+  R=$(G "apk add docker docker-cli-compose >/dev/null && rc-update add docker default && rc-service docker start; sleep 3; echo 127.0.0.1 api.ipify.org >> /etc/hosts; curl -fsSL $SITE/install.sh | bash -s -- --ip"); check "先装好 Docker：Docker 版能装，查不到公网 IP 时也给出登录码" '[[ $R == *安装完成* && $R == *访问地址* && $R == *首次登录码* ]]' "$R"
+  R=$(G nlx status); check "nlx status" '[[ $R == *运行正常* ]]' "$R"
+  R=$(G nlx auto-update on); R2=$(G nlx auto-update); check "没有 systemd 时打开自动更新：写明开不了，面板照常运行" '[[ $R == *没有\ systemd* && $R2 == *关闭* && $(G nlx status) == *运行正常* ]]' "$R ---- $R2"; vm_reboot; sleep 20; R=$(G nlx status); check "重启后面板自己起来" '[[ $R == *运行正常* ]]' "$R"
 fi
 check "面板日志没有报错" '! grep -E "level=ERROR|panic" "$W/panel.log"' "$(grep -E "level=ERROR|panic" "$W/panel.log" | head -5)"
 done_

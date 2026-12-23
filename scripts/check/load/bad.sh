@@ -78,7 +78,7 @@ elif [[ $WHAT == env ]]; then
   want "被杀几次后数据库仍完好" '[[ $(integrity "$D/nodelux.db") == ok ]]'
   start_panel 1G; want "内存够了就恢复" '[[ $(wait_up 60) != 没起来* ]]'; echo "全部连回 $(wait_agents 120) 秒"; want "数据照常写" 'sleep 70; (( $(date +%s) - $(last_ts "$D/nodelux.db" | cut -d"|" -f1) < 130 ))'
 
-  say "同一个数据目录误开第二个面板"; m=$(mark); "$BIN/nodelux-panel" serve --listen :18299 --data "$D" > "$W/second.log" 2>&1 & p2=$!; sleep 8
+  say "同一个数据目录误开第二个面板"; m=$(mark); "$BIN/nodelux-panel" serve --listen :18299 --data "$D" > "$W/second.log" 2>&1 & p2=$!; sleep 25   # 它会先等 20 秒，看前一个是不是正在退出
   if kill -0 $p2 2>/dev/null; then echo "第二个也跑起来了：$(curl -s -m 3 http://127.0.0.1:18299/health)"; pkill -f "load hook"; : > "$W/hook.log"; $LOAD hook --log "$W/hook.log" > /dev/null 2>&1 & sleep 1
     login; api /api/admin/v1/notification/webhook/config '{"name":"本地","enabled":true,"url":"http://127.0.0.1:18211/hook","method":"POST","headers":{},"body_template":"{\"t\":\"{{title}}\"}","timeout":5000}' > /dev/null
     sleep 240; echo "两个一起跑 4 分钟收到的通知（探针都在线，不该有）："; cut -c1-160 "$W/hook.log" | sort | uniq -c | sort -rn | head -5; says "$m" 5

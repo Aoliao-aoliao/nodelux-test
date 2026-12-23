@@ -454,7 +454,9 @@ func (s *Server) mtrPolicyRoutes(a func(string, http.HandlerFunc)) {
 				fail(w, 500, "SAVE_FAILED", "保存失败")
 				return
 			}
-			_ = s.store.SetSetting("mtr.schedules", all)
+			if saveFailed(w, s.store.SetSetting("mtr.schedules", all)) {
+				return
+			}
 			s.audit(r, "mtr_policy_created", map[string]any{"id": p.ID, "name": p.Name, "nodes": matched, "created": st.Created})
 		}
 		out := result(p, servers, st, matched, win, dry)
@@ -497,7 +499,9 @@ func (s *Server) mtrPolicyRoutes(a func(string, http.HandlerFunc)) {
 				fail(w, 500, "SAVE_FAILED", "保存失败")
 				return
 			}
-			_ = s.store.SetSetting("mtr.schedules", all)
+			if saveFailed(w, s.store.SetSetting("mtr.schedules", all)) {
+				return
+			}
 			s.audit(r, "mtr_policy_updated", map[string]any{"id": p.ID, "name": p.Name, "nodes": matched})
 		}
 		out := result(p, servers, st, matched, win, dry)
@@ -534,7 +538,9 @@ func (s *Server) mtrPolicyRoutes(a func(string, http.HandlerFunc)) {
 				fail(w, 500, "SAVE_FAILED", "保存失败")
 				return
 			}
-			_ = s.store.SetSetting("mtr.schedules", all)
+			if saveFailed(w, s.store.SetSetting("mtr.schedules", all)) {
+				return
+			}
 			if !keepHist {
 				for _, x := range ids {
 					sid, id, _ := strings.Cut(x, "|")
@@ -626,8 +632,13 @@ func (s *Server) mtrPolicyRoutes(a func(string, http.HandlerFunc)) {
 			results = append(results, map[string]any{"policyId": id, "ok": true, "becomesFixed": fixed}) // 从动态范围变成了固定名单
 		}
 		if !b.DryRun && updated > 0 {
-			_ = s.saveMTRPolicies(pols)
-			_ = s.store.SetSetting("mtr.schedules", all)
+			err := s.saveMTRPolicies(pols)
+			if err == nil {
+				err = s.store.SetSetting("mtr.schedules", all)
+			}
+			if saveFailed(w, err) {
+				return
+			}
 			s.audit(r, "mtr_policy_bind_nodes", map[string]any{"policies": b.PolicyIDs, "nodes": len(b.SIDs), "mode": b.Mode})
 		}
 		okMsg(w, "已更新方案节点", map[string]any{"updatedPolicies": updated, "nodeCount": len(b.SIDs), "windowsNodeCount": windows, "results": results,
@@ -678,7 +689,9 @@ func (s *Server) mtrPolicyRoutes(a func(string, http.HandlerFunc)) {
 			}
 		}
 		if !b.DryRun {
-			_ = s.store.SetSetting("mtr.schedules", all)
+			if saveFailed(w, s.store.SetSetting("mtr.schedules", all)) {
+				return
+			}
 			s.audit(r, "mtr_schedules_batch", map[string]any{"action": b.Action, "nodes": len(b.SIDs), "updated": upd, "deleted": del})
 		}
 		okMsg(w, "批量操作完成", map[string]any{"updatedCount": upd, "skippedCount": skip, "failedCount": 0, "deletedCount": del, "dryRun": b.DryRun})

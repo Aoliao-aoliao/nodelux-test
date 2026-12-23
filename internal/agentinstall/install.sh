@@ -80,7 +80,9 @@ drop_user_agent() { # 账号 家目录。那里的脚本是用户自己能改的
   local uid c; uid="$(id -u "$1")"
   c="cd /; HOME='$2' XDG_RUNTIME_DIR=/run/user/$uid sh '$2/.nodelux/service.sh' remove"
   if [ "$OSNAME" = Darwin ]; then launchctl bootout "gui/$uid/com.nodelux.agent" >/dev/null 2>&1 || true; fi
-  if have runuser; then runuser -u "$1" -- sh -c "$c"; elif have sudo; then sudo -u "$1" sh -c "$c"; else su -s /bin/sh -c "$c" "$1"; fi </dev/null >/dev/null 2>&1 || true
+  if have runuser; then runuser -u "$1" -- sh -c "$c"; elif have sudo; then sudo -u "$1" sh -c "$c"
+  elif [ "$OSNAME" = FreeBSD ]; then su -m "$1" -c "sh -c \"$c\""   # FreeBSD 的 su 参数不一样（-s 是别的意思）；-m 用的是 root 自己的 shell，可能是 csh，所以再套一层 sh
+  else su -s /bin/sh -c "$c" "$1"; fi </dev/null >/dev/null 2>&1 || true
   stop_pids "$2/.nodelux/nodelux-agent run"
   rm -rf "$2/.nodelux"
 }
@@ -254,6 +256,10 @@ EOF
   systemctl restart $SVC
   MANAGER=systemd
 }
+cron_on() { # cron 在不在运行：按进程名找，没有 pgrep 就翻 /proc
+  if have pgrep; then pgrep -x cron >/dev/null 2>&1 || pgrep -x crond >/dev/null 2>&1
+  else cat /proc/[0-9]*/comm 2>/dev/null | grep -qxE 'crond?'; fi
+}
 setup_cron() { # 没有服务管理器：后台运行 + 开机 @reboot + 每 5 分钟看一眼，意外退出了就重新拉起（错开 20 秒，免得和开机那次撞上）
   local pat="nodelux-agent run --config $CONF_DIR/"
   write_helper cron <<EOF
@@ -263,9 +269,13 @@ setup_cron() { # 没有服务管理器：后台运行 + 开机 @reboot + 每 5 �
   status) [ -n "\$(pids "$pat")" ] ;;
   remove) sh "\$0" stop; (crontab -l 2>/dev/null | grep -v 'nodelux-agent' || true) | crontab - 2>/dev/null; true ;;
 EOF
+  CRON=0
   if have crontab; then
-    ( (crontab -l 2>/dev/null || true) | grep -v 'nodelux-agent'; echo "@reboot sh $HELPER start # nodelux-agent"; echo "*/5 * * * * sleep 20; sh $HELPER start # nodelux-agent" ) | crontab - 2>/dev/null \
-      || warn "写 crontab 失败：重启后要手动运行 sh $HELPER start"
+    if ( (crontab -l 2>/dev/null || true) | grep -v 'nodelux-agent'; echo "@reboot sh $HELPER start # nodelux-agent"; echo "*/5 * * * * sleep 20; sh $HELPER start # nodelux-agent" ) | crontab - 2>/dev/null; then CRON=1
+    else warn "写 crontab 失败：重启后要手动运行 sh $HELPER start"; fi
+    if [ "$CRON" = 1 ] && ! cron_on; then
+      CRON=0; warn "没看到系统的定时服务 cron 在运行：重启后探针不会自己起来，要手动运行 sh ${HELPER} start。用 root 打开 cron 就能自启（Alpine：rc-update add crond && rc-service crond start）"
+    fi
   else
     warn "没有 crontab：重启后要手动运行 sh $HELPER start"
   fi
@@ -501,7 +511,7 @@ case "$MANAGER" in
   synology) say "安装完成，探针已启动；升级 DSM 后会自动恢复" ;;
   launchd) say "安装完成，探针已启动（launchd：com.nodelux.agent）" ;;
   systemd-user) say "安装完成，探针在当前用户下运行（systemctl --user status ${SVC}）" ;;
-  cron) say "安装完成，探针在后台运行，开机由 cron 拉起（日志 ${LOG}）" ;;
+  cron) if [ "$CRON" = 1 ]; then say "安装完成，探针在后台运行，开机由 cron 拉起（日志 ${LOG}）"; else say "安装完成，探针在后台运行（日志 ${LOG}）"; fi ;;
 esac
 [ "$LISTEN" = "0" ] || say "被动模式：探针监听 $LISTEN 端口，面板会来连接。请在防火墙 / 安全组放行该端口（建议只放行面板的 IP）"
 SUDO="sudo "; have sudo || SUDO=""   # OpenWrt、Alpine 这类系统没有 sudo

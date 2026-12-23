@@ -279,6 +279,7 @@ func main() {
 	go server.KeepRunning(ctx, log, "实时推送", srv.RunPusher)
 	go server.KeepRunning(ctx, log, "通知", srv.RunNotifier)
 	go server.KeepRunning(ctx, log, "被动节点", srv.RunPassive) // 被动模式节点：面板去连探针
+	go server.KeepRunning(ctx, log, "网络质量总览", srv.RunBoards)
 	go server.KeepRunning(ctx, log, "存储", srv.RunStorage)
 	go server.KeepRunning(ctx, log, "定时任务", srv.RunScheduler)
 	go server.KeepRunning(ctx, log, "流媒体检测", srv.RunUnlockScheduler)

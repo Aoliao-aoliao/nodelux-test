@@ -127,7 +127,7 @@ jobs:
     timeout-minutes: 40
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 3
       matrix:
         job: ${{ fromJson(needs.build.outputs.real) }}
     name: "real ${{ matrix.job.name }}"

@@ -164,11 +164,19 @@ fi
 for a in "$@"; do case "$a" in --port=*) PORT="${a#*=}" ;; esac; done
 [ -z "$IPACCESS" ] && IPACCESS="${SAVED_IP:-0}"
 [ -z "$WATCHTOWER" ] && WATCHTOWER="${SAVED_WATCHTOWER:-0}"
+if [ "$WATCHTOWER" = 1 ] && [ ! -d /run/systemd/system ]; then   # 自动更新靠 systemd 定时器（Alpine 没有）
+  WATCHTOWER=0; info "这台机器没有 systemd，开不了自动更新，要更新时手动运行 $DSN update"
+fi
 
 # ---------- Docker ----------
+docker_min() { # 官方脚本顺带要装的附加组件，老系统（Ubuntu 20.04、Debian 11）的软件源里已经没有了：只装必需的几个，软件源它已经加好
+  command -v apt-get >/dev/null 2>&1 && [ -f /etc/apt/sources.list.d/docker.list ] || return 1
+  info "改为只装 Docker 必需的部分…"
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends docker-ce docker-ce-cli containerd.io docker-compose-plugin </dev/null >/dev/null
+}
 if ! command -v docker >/dev/null 2>&1; then
   info "没有检测到 Docker，正在安装…"
-  curl -fsSL https://get.docker.com | sh >/dev/null || die "Docker 安装失败，请手动安装后重试（或加 --native 用直装版）"
+  curl -fsSL https://get.docker.com | sh >/dev/null || docker_min || die "Docker 安装失败，请手动安装后重试（或加 --native 用直装版）"
 fi
 if ! docker compose version >/dev/null 2>&1; then
   info "没有检测到 Docker Compose，正在安装…"
@@ -198,7 +206,7 @@ elif [ "$AUTO" = 1 ] && [ -n "$PIN" ]; then
 else
   if [ -n "$ARG_TAG" ]; then CHANNEL="$ARG_TAG"; fi
   PIN=""
-  VER="$(curl -fsSL "$SITE/releases/manifest.json" | tr -d ' \n' | sed -n "s/.*\"$CHANNEL\":\"\([^\"]*\)\".*/\1/p")"
+  VER="$(curl -fsSL "$SITE/releases/manifest.json" | tr -d ' \n' | sed -n "s/.*\"$CHANNEL\":\"\([^\"]*\)\".*/\1/p" || true)"
   [ -n "$VER" ] || die "获取最新版本号失败，稍后再试"
 fi
 case "$VER" in *[!0-9A-Za-z.-]*) die "版本号异常：$VER" ;; esac
@@ -369,7 +377,6 @@ mapped() {
   [ "$(docker inspect -f '{{.State.Running}} {{.HostConfig.NetworkMode}}' "$NAME" 2>/dev/null || true)" = "true host" ] || \
     docker port "$NAME" 2>/dev/null | grep -q ":$1\$"
 }
-# 升级后第一次启动会先备份数据库，库大时要多等一会儿
 healthy() {
   local i n
   for i in $(seq 1 "$2"); do
@@ -380,7 +387,12 @@ healthy() {
   done
   return 1
 }
-WAIT=60; [ "$MODE" = update ] && WAIT=300
+WAIT=60
+if [ "$MODE" = update ]; then # 升级后第一次启动会先备份数据库：库越大等得越久，不然慢机器上还没备份完就被当成启动失败、换回旧版本
+  MB="$(du -m "$DIR/data/nodelux.db" 2>/dev/null | cut -f1 || true)"
+  WAIT=$((300 + ${MB:-0} / 4))
+  [ "${MB:-0}" -lt 500 ] || info "数据库有 $MB MB，启动前要先备份一遍，可能要几分钟，不要关掉窗口…"
+fi
 if [ "$UP" = 0 ] || ! healthy "$PORT" "$WAIT"; then
   red "面板没有正常启动，最近日志："; dc logs --tail 30 || true
   [ "$UP" = 1 ] || docker rm -f "$NAME" >/dev/null 2>&1 || true   # 没启动成的空容器删掉（数据在 data 目录），下次重新建
@@ -411,7 +423,7 @@ else
   green "安装完成（$VER）"
 fi
 if [ "$IPACCESS" = 1 ]; then
-  IP="$(curl -fs -m 5 https://api.ipify.org 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}')"
+  IP="$(curl -fs -m 5 https://api.ipify.org 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}' || true)"   # 都查不到时（Arch、Alpine 没有 hostname -I）也要接着往下走
   info "访问地址：http://${IP:-服务器IP}:$PORT   （记得在防火墙 / 安全组放行 TCP $PORT）"
 else
   info "面板只允许本机访问 127.0.0.1:$PORT，请用 Nginx / Caddy 等反向代理绑定域名；想直接用 IP 访问，运行 $DSN ip on。"

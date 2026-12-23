@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 	"modernc.org/sqlite"
 )
@@ -155,7 +156,21 @@ func (c *wrapConn) QueryContext(ctx context.Context, q string, args []driver.Nam
 	if err != nil {
 		return nil, err
 	}
-	return e.QueryContext(ctx, q2, args)
+	pc := c.pgConn()
+	again := pc != nil && pc.TxStatus() == 'I' && strings.EqualFold(firstWord(q), "SELECT")
+	rows, err := e.QueryContext(ctx, q2, args)
+	if err != nil && again && pc.IsClosed() {
+		return nil, driver.ErrBadConn // 连接断了（数据库重启等）：只是读，换个新连接自动再查一次；写入不行，可能会做两遍
+	}
+	return rows, err
+}
+
+// pgConn 底下的 PostgreSQL 连接，不是 PostgreSQL 返回 nil。
+func (c *wrapConn) pgConn() *pgconn.PgConn {
+	if p, ok := c.inner.(*stdlib.Conn); ok {
+		return p.Conn().PgConn()
+	}
+	return nil
 }
 
 func (c *wrapConn) Ping(ctx context.Context) error {

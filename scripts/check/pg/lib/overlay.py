@@ -40,16 +40,11 @@ func (c *wrapConn) QueryContext""", """	t0 := time.Now()
 }
 
 func (c *wrapConn) QueryContext""", 1),
-    ("""	return e.QueryContext(ctx, q2, args)
-}
-
-func (c *wrapConn) Ping""", """	t0 := time.Now()
+    ("""	rows, err := e.QueryContext(ctx, q2, args)
+""", """	t0 := time.Now()
 	rows, err := e.QueryContext(ctx, q2, args)
 	traceSQL(c.pg, q, q2, args, err, time.Since(t0))
-	return rows, err
-}
-
-func (c *wrapConn) Ping""", 1),
+""", 1),
 ], "driver.go")
 patch(os.path.join(st, "engine.go"), [
     ("""func LoadDBConfig(dir string) DBConfig {
