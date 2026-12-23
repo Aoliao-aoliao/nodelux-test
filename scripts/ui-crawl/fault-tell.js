@@ -96,6 +96,11 @@ module.exports = {
         await inDlg(p, none, '点了重试没恢复'); await p.unrouteAll(); await p.route((u) => [H, B].includes(u.pathname), e500); await p.keyboard.press('Escape'); await wait(async () => !(await p.getByRole('dialog').count()), '窗口没关上'); if (open.source.includes('清理')) { await p.reload({ waitUntil: 'load' }); await btn(p, /^备份管理/).waitFor(); }
       }
     });
+    await step('存储页：清理记录、备份列表没读到、没读完时不说成「暂无」，远程副本不说成「未启用」', async (p) => {
+      const U = ['/api/storage/history', '/api/admin/database-backups'], see = async (w) => { const x = (await text(p)).match(/上次清理：暂无记录|最近备份\s*暂无|备份管理（0）|远程副本（WebDAV）：未启用/); must(!x, `${w}：写成了「${x?.[0]}」`); };
+      await p.route((u) => U.includes(u.pathname), async (r) => { await sleep(3000); await e500(r).catch(() => {}); }); await p.goto(BASE + '/admin/settings#tab-database', { waitUntil: 'load' }); await has(p, /上次清理：读取中/, '还没读完时没有说'); await see('还没读完'); await has(p, /上次清理：没有读取到/, '没读到却没有说'); await sleep(800); await see('没读到');
+      await p.unrouteAll({ behavior: 'ignoreErrors' }); await p.reload({ waitUntil: 'load' }); await has(p, /备份管理（[1-9]/, '恢复后没有写有几份备份');
+    });
     await step('通知规则：监控服务、服务器没读到时写明，不写「0 个」「0 台」', async (p) => {
       await p.route((u) => ['/api/admin/monitor/targets', '/admin/notification/servers'].includes(u.pathname), e500); await p.goto(BASE + '/admin/notification', { waitUntil: 'load' }); await btn(p, /^新建规则$/).waitFor(); await has(p, /CPU 测试/, '规则列表没出来');
       const x = await text(p); must(!/全部服务（0 个|[（ ]0 台/.test(x), '规则列表里写成了「' + (x.match(/.{0,12}(全部服务（0 个|[（ ]0 台).{0,8}/)?.[0] || '') + '」'); await btn(p, /^新建规则$/).click(); await dlg(p).getByRole('button', { name: /^服务状态/ }).click();

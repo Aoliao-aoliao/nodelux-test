@@ -1405,8 +1405,17 @@ function normalizeWebdavRoot(root) {
   }
   return "/";
 }
-function webdavStatus(webdavRuntime, backups) {
-  if (!webdavRuntime || !webdavRuntime.enabled) {
+function webdavStatus(webdavRuntime, backups, failed) {
+  if (!webdavRuntime) {
+    // 和备份列表一起读的：没读到、没读完时不说「未启用」
+    return {
+      key: "unread",
+      tone: failed ? "danger" : "neutral",
+      badgeText: failed ? "读取失败" : "读取中",
+      summary: failed ? "没有读取到" : "读取中",
+    };
+  }
+  if (!webdavRuntime.enabled) {
     return {
       key: "off",
       tone: "neutral",
@@ -2505,7 +2514,10 @@ function BackupDrawer({
   const { saving, run, foldSession } = G;
   const [q, J] = useState(null);
   const [C, F] = useState(false);
-  const H = useMemo(() => webdavStatus(webdavRuntime, backups), [webdavRuntime, backups]);
+  const H = useMemo(
+    () => webdavStatus(webdavRuntime, backups, !!backupsError),
+    [webdavRuntime, backups, backupsError],
+  );
   const fields = useMemo(
     () => [
       {
@@ -3678,7 +3690,10 @@ function StorageSection({
   storageLoading = false,
   thresholds,
   history,
+  historyLoading = false,
+  historyError,
   backups,
+  backupsLoading = false,
   webdavRuntime,
   backupsError,
   backupTask,
@@ -3732,17 +3747,20 @@ function StorageSection({
   const ie = useMemo(() => history.find((y) => y && y.mode !== "dry-run") || null, [history]);
   const K = useMemo(() => {
     if (!ie) {
-      return "上次清理：暂无记录";
+      return `上次清理：${historyError ? "没有读取到" : historyLoading ? "读取中" : "暂无记录"}`;
     }
     const y = Number(ie.freedMb);
     const k = Number.isFinite(y) && y > 0 ? ` · 释放 ${formatSize(y * 1048576)}` : "";
     return `上次${ie.mode === "optimize-only" ? "压缩" : "清理"}：${formatDateTime(ie.timestamp)}${k}`;
-  }, [ie, 1048576]);
+  }, [ie, historyError, historyLoading]);
   const ce = backups[0] || null;
   const D = useMemo(() => backups.filter((y) => y.storage?.local), [backups]);
   const X = useMemo(() => D.reduce((acc, item) => acc + (Number(item.size) || 0), 0), [D]);
   const le = keepCount !== null && D.length > keepCount;
-  const _ = useMemo(() => webdavStatus(webdavRuntime, backups), [webdavRuntime, backups]);
+  const _ = useMemo(
+    () => webdavStatus(webdavRuntime, backups, !!backupsError),
+    [webdavRuntime, backups, backupsError],
+  );
   const R = useMemo(() => {
     if (backupsError || backupTaskError) {
       return {
@@ -3847,7 +3865,9 @@ function StorageSection({
   const g = fe?.totalBytes || 0;
   const ge = fe && g > 0 ? (fe.otherBytes / g) * 100 : 0;
   const w = useEmerge(storageLoading);
-  const W = backupTask === undefined && !backupsError && !backupTaskError && backups.length === 0;
+  const W =
+    backups.length === 0 &&
+    (backupsLoading || (backupTask === undefined && !backupsError && !backupTaskError));
   const ee = useEmerge(W);
   return (
     <div className="flex flex-col gap-6 min-w-0">
@@ -3942,7 +3962,7 @@ function StorageSection({
                       <span
                         className={`text-2xl font-semibold leading-tight text-theme-main tabular-nums${ee ? " ds-value-emerge" : ""}`}
                       >
-                        {ce ? formatDateTime(ce.mtime) : "暂无"}
+                        {ce ? formatDateTime(ce.mtime) : backupsError ? "—" : "暂无"}
                       </span>
                     )}
                     {!W && ce ? (
@@ -4012,7 +4032,7 @@ function StorageSection({
               </div>
               <div className="st-summary-foot justify-end">
                 <Button variant="ghost" size="sm" onClick={() => onOpenBackups(false)}>
-                  备份管理（{backups.length}）
+                  {!ce && (W || backupsError) ? "备份管理" : `备份管理（${backups.length}）`}
                 </Button>
                 <Button size="sm" icon="history" onClick={onStartUploadRestore}>
                   恢复
@@ -6844,7 +6864,10 @@ function SettingsPage({ route }) {
             storageLoading={X.loading && !X.data}
             thresholds={C.data ?? null}
             history={F.data ?? []}
+            historyLoading={F.loading && !F.data}
+            historyError={!!F.error && !F.data}
             backups={backups}
+            backupsLoading={H.loading && !H.data}
             webdavRuntime={webdavRuntime}
             backupsError={backupsError}
             backupTask={backupTask}
