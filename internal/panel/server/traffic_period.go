@@ -109,6 +109,11 @@ func trafficWindow(v *store.Server, now time.Time) trafficWin {
 	a := time.Unix(anchor, 0)
 	w := trafficWin{Kind: cycle}
 	at := func(k int) time.Time { return addMonths(a, k*months) }
+	if t["cycleSource"] == "billing" { // 和账期同一天开始：先把到期日挪几期，再取第二天。拿第二天去挪会差一天（4 月 30 日 → 5 月 1 日 → 2 月 1 日，账期是 1 月 31 日开始）
+		exp := time.Unix(expireSec(v), 0).In(tzCN)
+		day, gap := expireDay(v.Billing(), exp), a.Sub(exp)
+		at = func(k int) time.Time { return shiftMonths(exp, k*months, day).Add(gap) }
+	}
 	k := int(now.Sub(a).Hours() / 24 / 31 / float64(max(months, 1)))
 	if cycle == "custom" {
 		w.Days = int(days)

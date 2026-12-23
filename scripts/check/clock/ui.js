@@ -22,8 +22,8 @@ const DATE = /\d{4}\s*[-/年.]\s*\d{1,2}|\d{1,2}\s*[-/月]\s*\d{1,2}|\d+\s*(天|
     for (const i of document.querySelectorAll('input')) if (i.value && i.checkVisibility()) seen.push('[' + (i.id || i.name) + '=' + i.value + ']');
     return seen;
   });
-  const shot = async (n) => { if (!job.shots) return; const x = (await p.screenshot({ type: 'jpeg', quality: 45 })).toString('base64'); for (let i = 0; i < x.length; i += 6000) out('图', n, i / 6000, x.slice(i, i + 6000)); };
-  for (const [name, path] of job.pages) {
+  const shot = async (n) => { if (!job.shots) return; const x = (await p.screenshot({ type: 'jpeg', quality: 45, fullPage: n === '节点详情' })).toString('base64'); for (let i = 0; i < x.length; i += 6000) out('图', n, i / 6000, x.slice(i, i + 6000)); };
+  for (const [name, path] of job.pages || []) {
     try {
       await p.goto(B + path, { waitUntil: 'load' }); await p.waitForTimeout(3500);
       for (let y = 0; y < 4; y++) { await p.mouse.wheel(0, 900); await p.waitForTimeout(250); }
@@ -37,7 +37,15 @@ const DATE = /\d{4}\s*[-/年.]\s*\d{1,2}|\d{1,2}\s*[-/月]\s*\d{1,2}|\d+\s*(天|
     } catch (e) { errs.push('没打开：' + e.message.split('\n')[0]); }
     for (const e of new Set(errs)) out('错', name, e); errs = [];
   }
-  for (const [name, sid, clicks] of job.renew) {
+  const cell = async (sid, k) => { const l = p.locator(`[id="${sid}_${k}"]`); await l.scrollIntoViewIfNeeded(); await p.waitForTimeout(200); return (await l.innerText()).replace(/\s+/g, ' ').trim(); };
+  if (job.home) { // 首页卡片上的字。at 有几个时刻就看几次，中间不刷新
+    await p.goto(B + '/', { waitUntil: 'load' }); await p.waitForTimeout(2000);
+    for (const at of job.home.at) {
+      await p.waitForTimeout(Math.max(0, at * 1000 - Date.now()));
+      for (const [name, sid, k] of job.home.cells) out('卡', name, k, await cell(sid, k).catch((e) => e.message.split('\n')[0]));
+    }
+  }
+  for (const [name, sid, clicks] of job.renew || []) {
     try {
       await p.goto(B + '/admin/servers/' + sid + '#billing', { waitUntil: 'load' });
       const i = p.locator('#srv-billing-expire-date'), g = p.getByRole('group', { name: '快捷续期' });
@@ -47,8 +55,8 @@ const DATE = /\d{4}\s*[-/年.]\s*\d{1,2}|\d{1,2}\s*[-/月]\s*\d{1,2}|\d+\s*(天|
     } catch (e) { out('错', '编辑 ' + name, e.message.split('\n')[0]); }
     for (const e of new Set(errs)) out('错', '编辑 ' + name, e); errs = [];
   }
-  try { // 加一台新节点，只填价格，不填到期时间
-    await p.goto(B + '/admin/servers/add?mode=manual', { waitUntil: 'load' }); await p.fill('#srv-name', '页面新加');
+  if (job.add) try { // 加一台新节点，只填价格，不填到期时间
+    await p.goto(B + '/admin/servers/add?mode=manual', { waitUntil: 'load' }); await p.fill('#srv-name', '页面新加'); await p.getByRole('switch', { name: '开启仅记录模式' }).click();
     await p.getByText('账单与流量', { exact: true }).first().click(); await p.fill('#srv-billing-price', '10'); await p.waitForTimeout(500);
     out('字', '添加服务器', await p.locator('#srv-billing-expire-date').getAttribute('placeholder'));
     await p.getByRole('button', { name: '添加服务器', exact: true }).last().click(); await p.waitForTimeout(3000);

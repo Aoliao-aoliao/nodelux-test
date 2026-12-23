@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -148,6 +149,55 @@ func TestRenewBy(t *testing.T) {
 	v.SetData("billing", map[string]any{"cycle": "one_time"})
 	if renewBy(v, 1) || renewBy(&store.Server{SID: "b"}, 1) {
 		t.Error("一次性付款、没填到期时间的不能续费")
+	}
+}
+
+// 手动改到期时间：点顺延改的，31 日到期的遇到小月停在月底，以后还回到 31 日；直接填日期的按新日子续。
+func TestKeepRenewDay(t *testing.T) {
+	s := testServer(t)
+	at := func(d string) int64 { return cn(d+" 23:59").Unix() + 59 }
+	for _, c := range []struct {
+		name, from string
+		day        int // 以前记下的
+		to         string
+		sent       int    // 页面带来的
+		next       string // 再续一个月
+	}{
+		{"31 日顺延到 2 月底", "2027-01-31", 0, "2027-02-28", 31, "2027-03-31"},
+		{"30 日顺延到 2 月底", "2027-01-30", 0, "2027-02-28", 30, "2027-03-30"},
+		{"2 月底（原来 31 日）再顺延两个月", "2027-02-28", 31, "2027-04-30", 31, "2027-05-31"},
+		{"闰年 2 月 29 日顺延一年", "2028-02-29", 0, "2029-02-28", 29, "2029-03-29"},
+		{"直接填 2 月 28 日", "2027-01-31", 0, "2027-02-28", 0, "2027-03-28"},
+		{"改成 4 月 30 日，以前记的作废", "2027-02-28", 31, "2027-04-30", 0, "2027-05-30"},
+		{"带来的日子对不上就不认", "2027-02-28", 31, "2027-03-15", 31, "2027-04-15"},
+		{"没改到期时间", "2027-02-28", 31, "2027-02-28", 0, "2027-03-31"},
+	} {
+		v := &store.Server{SID: "a", Status: 1, TrafficReset: 1, ExpireTime: at(c.from)}
+		b := map[string]any{"cycle": "monthly", "price": 1}
+		if c.day > 0 {
+			b["renewDay"] = c.day
+		}
+		v.SetData("billing", b)
+		saveNode(t, s, v)
+		check := func(how string, x *store.Server) {
+			t.Helper()
+			if renewBy(x, 1); x.ExpireTime != at(c.next) {
+				t.Errorf("%s（%s）：再续一个月到 %s，应该是 %s", c.name, how, time.Unix(x.ExpireTime, 0).In(tzCN).Format("2006-01-02"), c.next)
+			}
+		}
+		check("预览", s.previewServer(v, map[string]any{"expire_time": float64(at(c.to)), "renew_day": float64(c.sent), "billing_cycle": "monthly"}))
+		if c.sent == 0 {
+			x := *v
+			if msg := s.applyBulkPatch(&x, map[string]any{"expireDate": c.to}); msg != "" {
+				t.Fatal(msg)
+			}
+			check("批量改", &x)
+		}
+		x, msg := editForm(t, s, "a", fmt.Sprintf(`{"expire_time":%d,"renew_day":%d,"data":{"billing":{"cycle":"monthly","price":1}}}`, at(c.to), c.sent))
+		if msg != "" {
+			t.Fatal(msg)
+		}
+		check("编辑页", x)
 	}
 }
 

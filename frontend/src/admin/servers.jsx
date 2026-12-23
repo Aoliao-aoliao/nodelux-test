@@ -1717,6 +1717,7 @@ function addMonths(year, month0, day, s) {
 const CYCLE_MONTHS = {
   monthly: 1,
   quarterly: 3,
+  semiannual: 6,
   yearly: 12,
   annual: 12,
   two_yearly: 24,
@@ -1752,30 +1753,28 @@ function autoExpireDate(b) {
     nextCycleTs(b.cycle, Math.trunc(Number(b.periodDays) || 30)),
   );
 }
-function renewExpireDate(expireDate, a, n = "monthly", s = 30, o = Date.now()) {
-  const f = parseDate(expireDate) ?? B_1.parts(o);
-  if (a === "cycle") {
-    if (n === "custom") {
-      const h = Math.max(1, Math.trunc(Number(s) || 30));
-      const N = B_1.parts(cnDateUtc(f.year, f.month0, f.day) + h * DAY_MS);
-      return formatDate(N.year, N.month0, N.day);
-    }
-    const b =
-      CYCLE_MONTHS[
-        String(n || "")
-          .trim()
-          .toLowerCase()
-      ] || 1;
-    return addMonths(f.year, f.month0, f.day, b);
+// 从到期日顺延一次；没填到期日就从今天算。31 日到期的遇到小月停在月底，原来是几号记在 renewDay，再顺延到大月还回到 31 日，和自动续期一样
+function renewExpireDate({ expireDate, renewDay, cycle, periodDays }, a) {
+  const f = parseDate(expireDate) ?? B_1.parts(Date.now());
+  if (a === "cycle" && cycle === "custom") {
+    const h = Math.max(1, Math.trunc(Number(periodDays) || 30));
+    const N = B_1.parts(cnDateUtc(f.year, f.month0, f.day) + h * DAY_MS);
+    return { expireDate: formatDate(N.year, N.month0, N.day), renewDay: 0 };
   }
-  const c = {
+  const day =
+    f.day < daysInMonth(f.year, f.month0) ? f.day : Math.max(f.day, renewDay);
+  const months = {
+    cycle: CYCLE_MONTHS[cycle] || 1,
     "1m": 1,
     "3m": 3,
     "1y": 12,
     "2y": 24,
     "3y": 36,
   }[a];
-  return addMonths(f.year, f.month0, f.day, c);
+  return {
+    expireDate: addMonths(f.year, f.month0, day, months),
+    renewDay: day,
+  };
 }
 function expireStatus(expireDate, a = Date.now()) {
   const n = parseDate(expireDate);
@@ -4187,6 +4186,7 @@ function BillingFields({
       const Ce = dateToTs(values.expireDate, true);
       if (Ce) {
         X.expire_time = Ce;
+        X.renew_day = values.renewDay;
       }
     } else {
       X.expire_time = 0;
@@ -4225,6 +4225,7 @@ function BillingFields({
     Ge,
     values.cycle,
     values.expireDate,
+    values.renewDay,
     values.periodDays,
     values.trafficAnchorDate,
     values.trafficCalibrationGb,
@@ -5435,6 +5436,7 @@ function BillingFields({
                       onChange={(m) =>
                         onChange({
                           expireDate: m,
+                          renewDay: 0,
                         })
                       }
                     />
@@ -5448,14 +5450,7 @@ function BillingFields({
                           size="sm"
                           className="srv-chip-strong"
                           onClick={() =>
-                            onChange({
-                              expireDate: renewExpireDate(
-                                values.expireDate,
-                                "cycle",
-                                values.cycle,
-                                Number(values.periodDays) || 30,
-                              ),
-                            })
+                            onChange(renewExpireDate(values, "cycle"))
                           }
                         >
                           +1 期
@@ -5465,12 +5460,7 @@ function BillingFields({
                         <Button
                           size="sm"
                           onClick={() =>
-                            onChange({
-                              expireDate: renewExpireDate(
-                                values.expireDate,
-                                m.delta,
-                              ),
-                            })
+                            onChange(renewExpireDate(values, m.delta))
                           }
                           key={m.delta}
                         >
@@ -10449,6 +10439,7 @@ function emptyServerForm(reportServer = "", ctx = null) {
       periodDays: "",
       startDate: "",
       expireDate: "",
+      renewDay: 0,
       autoRenew: false,
       graceDays: "3",
       offlineAsNoRenew: false,
@@ -10672,6 +10663,7 @@ function serverToForm(t) {
       periodDays: c.periodDays != null ? String(c.periodDays) : "",
       startDate: dateKeyOf(Number(c.startTime || 0) || null),
       expireDate: dateKeyOf(t_server.expire_time ?? null),
+      renewDay: Number(c.renewDay) || 0,
       autoRenew: c.autoRenew === true,
       graceDays: c.graceDays != null ? String(c.graceDays) : "3",
       offlineAsNoRenew: c.offlineAsNoRenew === true,
@@ -11736,6 +11728,7 @@ function ServerFormPage({ mode, sid = "" }) {
       // 编辑时没改过的到期日、排序不提交：页面开着期间自动续期、拖动排序的结果不会被旧值盖回去；清空到期日传 0
       if (!isEdit || l.billing.expireDate !== K?.billing.expireDate) {
         _r.expire_time = wt ?? 0;
+        _r.renew_day = l.billing.renewDay;
       }
       if (isEdit && l.top === K?.top) {
         delete _r.top;

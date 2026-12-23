@@ -322,5 +322,6 @@ class Panel:
         return [tuple(int(x) if re.fullmatch(r"-?\d+", x) else x for x in l.split("\x1f")) for l in r.stdout.splitlines() if "\x1f" in l or l.strip()]
 
     def told(self, since=0):
+        """收到的通知：时刻、标题（去掉前面的图标）、正文。"""
         with Hook.lock:
-            return [(t, a, b) for n, t, a, b in Hook.got if n == self.name and t >= since]
+            return [(t, re.sub(r"^\W+", "", a), b) for n, t, a, b in Hook.got if n == self.name and t >= since]

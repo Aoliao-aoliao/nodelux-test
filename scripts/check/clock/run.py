@@ -5,7 +5,7 @@ SQLite 和 PostgreSQL 各起一个面板，一起跨。每次把系统时间拨�
 所有期望的日期都是照着日历另外数好、写死在下面表里的，没有用面板的算法。
 用法（要 root；会改系统时间和时区，只能在专门的测试机上跑，跑完改回来）：run.py year|feb|leap
 """
-import collections, os, secrets, shutil, subprocess, sys, time
+import collections, os, secrets, shutil, subprocess, sys, threading, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lib
@@ -110,7 +110,8 @@ PLAN = {
                {DAILY: "2027-01-05", WEEKLY: "2027-01-11", FIRST: "2027-02-01", D31: "2027-01-31", NEWYEAR: "2028-01-01", LEAP: "2028-02-29"}],
         buttons=[("月付31", [("+1 期", "2027-02-28"), ("+1 期", "2027-03-31")]), ("季付31", [("+1 期", "2027-06-30"), ("+1 期", "2027-09-30")]),
                  ("年付31", [("+1 期", "2028-12-31")]), ("每45天", [("+1 期", "2027-03-31")]), ("提醒1月7日", [("+1 月", "2027-02-07"), ("+3 月", "2027-05-07"), ("+1 年", "2028-05-07")])],
-        forecast=(80, 1020), added="2027-02-01", ui=1),
+        forecast=(80, 1020), added="2027-02-01", ui=1,
+        open=dict(expire={"月付31": ("今日到期", "30天"), "提醒1月7日": ("7天", "6天")}, reset="重置1")),
     "feb": dict(
         zone="Etc/UTC",
         days=["2027-01-31", "2027-02-01", "2027-02-28", "2027-03-01"],
@@ -182,7 +183,8 @@ PLAN = {
                {DAILY: "2027-03-02", WEEKLY: "2027-03-08", FIRST: "2027-04-01", D31: "2027-03-31", NEWYEAR: "2028-01-01", LEAP: "2028-02-29"}],
         buttons=[("月付31", [("+1 期", "2027-03-31"), ("+1 期", "2027-04-30"), ("+1 期", "2027-05-31")]), ("月付30", [("+1 月", "2027-03-30")]), ("月付28", [("+1 期", "2027-03-28")]),
                  ("年付2月29起", [("+1 期", "2028-02-29")]), ("半年付8月31起", [("+1 期", "2027-08-31")])],
-        forecast=(500, 4850), added="2027-03-28", ui=2),
+        forecast=(500, 4850), added="2027-03-28", ui=2,
+        open=dict(expire={"月付31": ("1天", "今日到期"), "提醒3月7日": ("8天", "7天")}, reset="重置28")),
     "leap": dict(
         zone="Pacific/Kiritimati",  # UTC+14，比北京时间早 6 小时换日
         days=["2027-05-01", "2028-02-29", "2028-03-01"],
@@ -238,10 +240,13 @@ PLAN = {
                {DAILY: "2028-03-02", WEEKLY: "2028-03-06", FIRST: "2028-04-01", D31: "2028-03-31", NEWYEAR: "2029-01-01", LEAP: "2032-02-29"}],
         buttons=[("年付29", [("+1 年", "2029-02-28"), ("+1 年", "2030-02-28"), ("+1 年", "2031-02-28"), ("+1 年", "2032-02-29")]), ("月付31", [("+1 期", "2028-03-31")]),
                  ("月付29", [("+1 期", "2028-03-29")]), ("季付29", [("+1 期", "2028-05-29")]), ("月付28", [("+1 期", "2028-04-28")])],
-        forecast=(170, 810), added="2028-03-29", ui=1),
+        forecast=(170, 810), added="2028-03-29", ui=1,
+        open=dict(expire={"月付28": ("今日到期", "28天"), "提醒3月7日": ("8天", "7天")}, reset="按年2月29起")),
 }[SEG]
 r31 = next(x for x in PLAN["traffic"] if x["name"] == "重置31")  # 按量付费、没填到期时间的：账期跟着流量重置日走
 PLAN["traffic"].append(dict(r31, name="按量付费31", paygo=True))
+r1 = next(x for x in PLAN["traffic"] if x["name"] == "重置1")  # 开跑前把本期用量校准成 500 MB 的：只管这一期，清零以后从 0 算
+PLAN["traffic"].append(dict(r1, name="校准过", calib=500 * MB))
 DAYS = PLAN["days"]
 SPECS = PLAN["traffic"] + PLAN["renew"] + PLAN["quota"]
 SEED_FROM = ts("2026-01-01 12:00")
@@ -250,6 +255,13 @@ SEED_FROM = ts("2026-01-01 12:00")
 def seeded(day_ts):
     """补进去的历史流量：每天中午一笔，数字按天递增，算错一天就对不上。"""
     return ((day_ts - SEED_FROM) // 86400 + 1) * MB
+
+
+def before(x, a, z):
+    """[a, z) 里开跑以前就有的用量。"""
+    if "calib" in x:
+        return x["calib"] if a < ts(DAYS[0]) - 86400 else 0
+    return sum(seeded(d) for d in range(SEED_FROM, ts(DAYS[0]) - 86400, 86400) if a <= d < z)
 
 
 # ---------- 准备 ----------
@@ -298,6 +310,8 @@ def prepare(p, fleet):
         if x.get("first"):
             form["expire_time"] = last(x["first"])
         sid = p.sid[x["name"]] = p.post("/admin/servers/add", form)["data"]["sid"]
+        if x.get("calib"):
+            p.post(f"/admin/servers/{sid}/edit", {"traffic_calibration_value": x["calib"], "calibration_mode": "override"})
         if x.get("edit"):
             day, orig = x["edit"]
             p.post(f"/admin/servers/{sid}/edit", {"expire_time": last(day), "renew_day": orig, "data": {"billing": data["billing"]}})
@@ -308,7 +322,7 @@ def prepare(p, fleet):
         elif x.get("online", True):
             n = p.sims[x["name"]] = Node(p.port, sid, key, x["name"])
             n.full = 700_000 if "per" in x else 0  # 每次上报涨多少
-        if "per" in x:
+        if "per" in x and "calib" not in x:
             first = ts(DAYS[0]) - 86400
             rows += [(sid, d * 1000, seeded(d)) for d in range(SEED_FROM, first, 86400)]
     for i in range(0, len(rows), 400):
@@ -327,6 +341,8 @@ def prepare(p, fleet):
     r = p.post(INBOUND, {"name": "每晚心跳", "kind": "heartbeat", "sid": None, "schedule": {"type": "daily", "time": "00:00"}, "graceSec": 900})["data"]
     p.beat = r["id"]
     p.beat_url = p.get(f"{INBOUND}/{p.beat}")["data"]["address"].split("/api/", 1)[1]
+    if SEG == "year":
+        report_on(p)
     say(f"  {p.name}：{len(SPECS)} 台节点、{len(p.task)} 个脚本任务准备好了，用了 {time.monotonic() - p.up:.0f} 秒")
 
 
@@ -349,7 +365,7 @@ def starts(p, i, when):
         title = f"{p.name} {x['name']}：{'过零点前' if when == 0 else '过零点后'}本期从 {want or '一开始'} 算起"
         if not same(title, cn(s["period_start"]), cn(got)):
             continue
-        base = sum(seeded(d) for d in range(SEED_FROM, ts(DAYS[0]) - 86400, 86400) if d >= got)
+        base = before(x, got, now)
         exp = base + p.sims[x["name"]].moved(got, now + 1)
         used = s["used"]
         if x.get("paygo"):
@@ -377,9 +393,9 @@ def history(p, i):
         for b, a, z in ((ds[-2], d0, d1), (ds[-1], d1, now + 1)):
             if abs(b["in"] - sim.moved(a, z)) > NEAR:
                 bad.append(f"{cn(a, '%m-%d')} 这天 {b['in'] / MB:.1f} MB，报上去的是 {sim.moved(a, z) / MB:.1f} MB")
-        if "reset" in x and x["per"][i][0] != x["per"][i][1]:
+        if "reset" in x and "calib" not in x and x["per"][i][0] != x["per"][i][1]:
             a, z = ts(x["per"][i][0]), ts(x["per"][i][1])
-            want = sum(seeded(d) for d in range(SEED_FROM, ts(DAYS[0]) - 86400, 86400) if a <= d < z) + sim.moved(a, z)
+            want = before(x, a, z) + sim.moved(a, z)
             b = ms[-2]
             if b["start"] != a * 1000 or b["end"] != z * 1000 or abs(b["in"] - want) > NEAR:
                 bad.append(f"上一期 {cn(b['start'] / 1000)}～{cn(b['end'] / 1000)} {b['in'] / MB:.1f} MB，应该是 {x['per'][i][0]}～{x['per'][i][1]} {want / MB:.1f} MB")
@@ -437,7 +453,7 @@ def forecast(p):
 
 def rolled(p):
     """网络质量按天汇总：跨月、跨年都接得上，一天不少。"""
-    want = sorted({cn(ts(d) - k * 86400, "%Y-%m-%d") for d in DAYS for k in (0, 1)} - {DAYS[-1]})
+    want = sorted({cn(ts(d) - k * 86400, "%Y-%m-%d") for d in DAYS for k in (0, 1) if ts(DAYS[-1]) - ts(d) < 89 * 86400} - {DAYS[-1]})  # 只留 90 天
     same(f"{p.name} 网络质量按天汇总了哪些天", [cn(r[0], "%Y-%m-%d") for r in p.sql("SELECT DISTINCT ts FROM nq_d ORDER BY ts")], want)
 
 
@@ -521,6 +537,7 @@ def cross(clock, fleet, panels, i):
             if n:
                 n.rate = n.full
                 n.extra = x.get("bursts", {}).get(i, 0) * MB
+    look = opened(panels[SEG != "leap"], ts(day)) if i == PLAN["ui"] and os.path.exists(ROOT + "/node_modules/playwright-core") else None
     time.sleep(6)
     seen = {}
     for p in panels:
@@ -532,6 +549,7 @@ def cross(clock, fleet, panels, i):
     for p in panels:
         seen[p.name] = {r["id"] for r in p.get("/api/admin/scheduled-tasks?runLimit=200")["data"]["runs"]}
     wait_until(ts(day) + AFTER)
+    look and look()
     for p in panels:
         say(f"-- {p.name} 过了零点，现在 {cn(time.time(), '%Y-%m-%d %H:%M:%S')}")
         starts(p, i, 1)
@@ -544,11 +562,37 @@ def cross(clock, fleet, panels, i):
         links(p, i, True)
         n = sum(1 for t, a, b in p.told(ts(day)) if a == "状态汇总")
         same(f"{p.name} 状态汇总：零点发一次", n, 1)
+        check(f"{p.name} 真探针：时间跳过以后照常在线", p.real in (f := frame(p)) and time.time() - f[p.real]["last_online"] < 60, f.get(p.real, {}).get("last_online"))
 
 
 PAGES = [("首页", "/"), ("网络质量", "/network-quality"), ("服务状态", "/service-status"), ("控制台", "/admin/dashboard"), ("服务器列表", "/admin/servers"),
          ("账单报告", "/admin/billing-report"), ("定时任务", "/admin/scheduled-tasks"), ("日志", "/admin/log-management"), ("审计", "/admin/audit"),
          ("通知", "/admin/notification#events"), ("数据与存储", "/admin/settings#tab-storage")]
+
+
+def drive(p, **job):
+    """开浏览器照着 job 走一遍，返回打印出来的各行。"""
+    f = ROOT + "/job.json"
+    lib.json.dump(dict(job, shots=bool(os.environ.get("SHOTS"))), open(f, "w"))
+    r = subprocess.run(["node", HERE + "/ui.js", p.base, p.PW, f], capture_output=True, text=True, env=dict(os.environ, NODE_PATH=ROOT + "/node_modules"), timeout=400)
+    return r, [l.split("\t") for l in r.stdout.splitlines()]
+
+
+def opened(p, day):
+    """首页从零点前一直开到零点后，不刷新。返回一个函数：等它看完，核对剩余天数和本期流量有没有跟着变。"""
+    o, out = PLAN["open"], []
+    cells = [[n, p.sid[n], "EXPIRE_TIME"] for n in o["expire"]] + [[o["reset"], p.sid[o["reset"]], "TRAFFIC"]]
+    t = threading.Thread(target=lambda: out.append(drive(p, home={"at": [day - 8, day + AFTER], "cells": cells})))
+    t.start()
+
+    def done():
+        t.join(120)
+        rows = [x[1:] for x in out[0][1] if x[0] == "卡"] if out else []
+        got = {n: tuple(x[2] for x in rows if x[0] == n) for n in list(o["expire"]) + [o["reset"]]}
+        same(f"{p.name} 首页开着过零点：剩余天数跟着变", {n: got[n] for n in o["expire"]}, o["expire"])
+        use = [float(m[1]) * 1024 ** " KMGT".index(m[2] or " ") for m in (lib.re.search(r"([\d.]+)\s*([KMGT]?)", x) for x in got[o["reset"]]) if m]
+        check(f"{p.name} 首页开着过零点：{o['reset']} 的本期流量清零", len(use) == 2 and use[0] > 5 * use[1], got[o["reset"]])
+    return done
 
 
 def browser(p, i):
@@ -557,12 +601,9 @@ def browser(p, i):
     if not os.path.exists(ROOT + "/node_modules/playwright-core"):
         say("  跳过：这台机器没有 Chrome 或装不上 playwright-core")
         return
-    job = ROOT + "/job.json"
     pages = [list(x) for x in PAGES] + [["节点详情", "/stats/" + p.sid["重置1"]], ["到期节点详情", "/stats/" + p.sid["月付31"]]]
     renew = [[n, p.sid[n], [c for c, _ in w]] for n, w in PLAN["buttons"]]
-    lib.json.dump({"pages": pages, "renew": renew, "shots": bool(os.environ.get("SHOTS"))}, open(job, "w"))
-    r = subprocess.run(["node", HERE + "/ui.js", p.base, p.PW, job], capture_output=True, text=True, env=dict(os.environ, NODE_PATH=ROOT + "/node_modules"), timeout=400)
-    rows = [l.split("\t") for l in r.stdout.splitlines()]
+    r, rows = drive(p, pages=pages, renew=renew, add=True)
     for x in rows:
         if x[0] in ("时间", "字", "页", "图", "数"):
             say("   ", "\t".join(x))
@@ -575,6 +616,29 @@ def browser(p, i):
     got = {x[1]: (x[2], x[3]) for x in rows if x[0] == "续"}
     for n, w in PLAN["buttons"]:
         same(f"{p.name} 编辑页 {n}：依次点 {'、'.join(c for c, _ in w)}", got.get(n, ("", ""))[1], " ".join(d for _, d in w))
+
+
+WEEKLY_ID = "nodelux-weekly-report"
+
+
+def report_on(p):
+    """装上随附的「运行周报」，每周一零点发。"""
+    pk = "/api/admin/plugins/" + WEEKLY_ID
+    g = [x["grants"] for x in p.get("/api/admin/packages/market")["data"]["packages"] if x["id"] == WEEKLY_ID][0]
+    p.api("PUT", pk + "/approve", {"grants": g, "pending": True}, must=True)
+    p.post("/api/admin/packages/install", {"bundled": WEEKLY_ID})
+    for _ in range(40):
+        if p.api("GET", f"/api/plugins/{WEEKLY_ID}/overview").get("success"):
+            break
+        time.sleep(0.5)
+    p.api("PUT", pk + "/settings", {"settings": {"frequency": "每周", "weekday": "周一", "hour": 0}, "expectedRevision": 0}, must=True)
+
+
+def reported(p):
+    """周报：1 月 4 日（周一）零点那一期，只发一份，统计的是上周一到这周一。"""
+    got = [b for t, a, b in p.told() if "运行周报" in a]
+    want = ["统计范围：2026-12-28 ~ 2027-01-04（北京时间）", "· 提醒1月4日：今天到期（2027-01-04）", "· 离线算没续：已过期 4 天（2026-12-31）", "· 提醒1月7日：3 天后到期（2027-01-07）"]
+    check(f"{p.name} 运行周报：只发一份，跨年的统计范围和到期天数", len(got) == 1 and all(w in got[0] for w in want), got)
 
 
 def cleanup(panels):
@@ -594,15 +658,22 @@ def cleanup(panels):
             f = f"{p.dir}/data/logs/system-{cn(now - age * D, '%Y-%m-%d')}.log"
             open(f, "a").write('{"timestamp":1,"level":"INFO","source":"system","message":"old"}\n')
             os.utime(f, (now - age * D,) * 2)
+        p.sql("UPDATE servers SET last_online=? WHERE sid=?", ts("2026-11-20 03:12"), p.sid["离线"])
         p.stop()
         p.start()
     wait_until(time.time() + 135)
+    p = panels[0]
+    if os.path.exists(ROOT + "/node_modules/playwright-core"):
+        p.login()
+        r, rows = drive(p, home={"at": [0], "cells": [["离线", p.sid["离线"], "LAST_ONLINE"]]})
+        same("首页：去年就离线的节点，日期带年份", [x[3] for x in rows if x[0] == "卡"], ["2026/11/20 03:12"])
     for p in panels:
         for t, col, k, keep in rows:
             who = {"audit_logs": "event_type='old'", "notify_deliveries": f"created_at<{now - 50 * D}"}.get(t, "sid='old'")
             got = [round((now - r[0] / k) / D) for r in p.sql(f"SELECT {col} FROM {t} WHERE {who} ORDER BY {col}")]
             same(f"{p.name} {t} 保留 {keep} 天：{keep + 1} 天前的删掉、{keep - 1} 天前的留着", got, [keep - 1])
         logs = os.listdir(p.dir + "/data/logs")
+        reported(p)
         same(f"{p.name} 日志保留 14 天", [f"system-{cn(now - a * D, '%Y-%m-%d')}.log" in logs for a in (15, 13)], [False, True])
 
 
