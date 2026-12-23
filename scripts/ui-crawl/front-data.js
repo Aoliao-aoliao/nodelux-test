@@ -30,9 +30,16 @@ const near = (a, b, pct) => Math.abs(a - b) <= Math.max(Math.abs(b) * pct / 100,
   t = await T('system-hostname'); check('主机名', t === os.hostname(), `页面「${t}」 实际「${os.hostname()}」`);
   t = await T('uptime-display'); const up = os.uptime(), sec = [...t.matchAll(/(\d+)\s*(天|小时|时|分钟|分|秒|d|h|m|s)/g)].reduce((a, x) => a + x[1] * ({ 天: 86400, d: 86400, 小时: 3600, 时: 3600, h: 3600, 分钟: 60, 分: 60, m: 60 }[x[2]] || 1), 0); check('运行时间', Math.abs(sec - up) < 130, `页面「${t}」 实际 ${Math.round(up)} 秒`);
   const l = JSON.parse(await p.evaluate(async (s) => (await fetch(`/api/stats/${s}/detail`)).text(), SID)), node = JSON.stringify(l).slice(0, 0);
-  // 流量：数据库里这一期的累计
-  const [rx, tx] = db(`select coalesce(sum(rx),0), coalesce(sum(tx),0) from traffic_hourly where sid='${SID}'`).split('|').map(Number);
-  t = await T('monthly-used-overview'); check('本期已用流量', [rx + tx, rx, tx, Math.max(rx, tx)].some((x) => near(size(t), x, 25)) || size(t) < 5 * U.M, `页面「${t}」 数据库 收 ${(rx / U.M).toFixed(1)}M 发 ${(tx / U.M).toFixed(1)}M`);
+  // 流量：下载 30MB，页面多出来的要和系统网卡多出来的一样；数据库每分钟才写一次，等它写完再和页面比
+  const nic = () => fs.readdirSync('/sys/class/net').filter((i) => fs.existsSync(`/sys/class/net/${i}/device`) && !fs.existsSync(`/sys/class/net/${i}/master`))
+    .flatMap((i) => ['rx', 'tx'].map((k) => Number(fs.readFileSync(`/sys/class/net/${i}/statistics/${k}_bytes`, 'utf8')))).reduce((x, y) => x + y, 0);
+  const used = async () => { await p.reload(); await p.waitForTimeout(6000); return size(await T('monthly-used-overview')); };
+  const u0 = await used(), n0 = nic(); sh('curl -s -o /dev/null --max-time 90 "https://speed.cloudflare.com/__down?bytes=30000000" || true'); await p.waitForTimeout(5000);
+  const u1 = await used(), real = nic() - n0, seen = u1 - u0;
+  check('下载 30MB 后，本期已用流量跟着涨', real > 25e6 && Math.abs(seen - real) <= Math.max(real * 0.1, 3 * U.M), `页面多了 ${(seen / U.M).toFixed(1)}M 网卡多了 ${(real / U.M).toFixed(1)}M`);
+  let u = u1, rx = 0, tx = 0;
+  for (let i = 0; i < 8; i++) { [rx, tx] = db(`select coalesce(sum(rx),0), coalesce(sum(tx),0) from traffic_hourly where sid='${SID}'`).split('|').map(Number); if (near(u, rx + tx, 10)) break; await p.waitForTimeout(9000); u = await used(); }
+  check('本期已用流量和数据库一致', near(u, rx + tx, 10), `页面 ${(u / U.M).toFixed(1)}M 数据库 收 ${(rx / U.M).toFixed(1)}M 发 ${(tx / U.M).toFixed(1)}M`);
   t = await T('monthly-limit-overview'); check('流量上限 1TB', near(size(t), 1e12, 2) || near(num(t), 1000, 1), `页面「${t}」 设的 ${(1e12 / U.G).toFixed(2)}G`);
   // 剩余价值：12 美元 / 月，按到期时间折算
   t = await T('remain-value-display'); const days = (1803340799 - Date.now() / 1000) / 86400, want = 12 / 30.44 * days; console.log(`  看 剩余价值：页面「${t}」 按 12 美元/月、剩 ${days.toFixed(1)} 天约 ${want.toFixed(2)} 美元${node}`);
