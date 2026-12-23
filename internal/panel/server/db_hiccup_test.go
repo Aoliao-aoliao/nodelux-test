@@ -12,10 +12,10 @@ import (
 
 // loseConn 断开面板到 PostgreSQL 的连接，和数据库重启、连接池回收时一样：紧接着的那次查询会失败，再下一次自动用新连接。
 func loseConn(t *testing.T, s *Server) func() {
-	p, isPG := store.ActivePG(s.store.Dir)
-	if !isPG {
+	if s.store.Kind != store.KindPG {
 		t.Skip("只有 PostgreSQL 会断开连接")
 	}
+	p, _ := store.ActivePG(s.store.Dir)
 	db, err := store.OpenPGRaw(p, false)
 	if err != nil {
 		t.Fatal(err)
