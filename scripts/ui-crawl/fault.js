@@ -363,15 +363,16 @@ async function reads(w, u) {
     if (left() < 30000) return; w.at = [u, '打开页面时' + CN[kind]];
     await w.p.goto('about:blank').catch(() => {}); await w.arm(kind, true);
     await w.p.goto(BASE + u, { waitUntil: 'load', timeout: 20000 }).catch(() => {}); await w.quiet(5000, 4000);
-    const get = () => w.run(() => { const m = document.querySelector('main') || document.body, vis = (e) => e.checkVisibility() && e.getClientRects().length > 0; return { url: location.pathname, text: m.innerText.replace(/\s+/g, ' '), all: document.body.innerText.split('\n').map((t) => t.trim()).filter(Boolean), retry: [...document.querySelectorAll('button')].filter((e) => vis(e) && /重试|重新加载|刷新/.test(e.innerText || e.getAttribute('aria-label') || '')).length, spin: [...document.querySelectorAll('.animate-spin,[aria-busy=true],[class*=skel]')].filter(vis).length }; }).catch(() => null);
-    const a = await get(); const file = await shot(w, 'read-' + kind); await w.disarm();
+    const get = () => w.run(() => { const m = document.querySelector('main') || document.body, vis = (e) => e.checkVisibility() && e.getClientRects().length > 0; return { url: location.pathname, text: m.innerText.replace(/\s+/g, ' '), all: document.body.innerText.split('\n').map((t) => t.trim()).filter(Boolean), retry: [...document.querySelectorAll('button')].filter((e) => vis(e) && /重试|重新加载|刷新/.test(e.innerText || e.getAttribute('aria-label') || '')).length, ...((s) => ({ spin: s.length, where: [...new Set(s.map((x) => x.closest('section,[class*=card],[class*=strip],tr')?.innerText?.split('\n')[0]?.slice(0, 20) || String(x.className).slice(0, 40)))].slice(0, 4) }))([...document.querySelectorAll('.animate-spin,[aria-busy=true],[class*=skel]')].filter(vis)) }; }).catch(() => null);
+    let a = await get(); for (let i = 0; i < 12 && a?.spin; i++) { await sleep(1000); a = await get(); } // 自己会再试几次的，等它试完
+    const file = await shot(w, 'read-' + kind); await w.disarm();
     const add = (k, d) => found.push({ page: u, path: '打开页面', kind: k, fault: kind, detail: d, shot: file });
     if (!a) { add('页面没了', w.p.url()); continue; }
     const said = [...new Set(a.all.filter((t) => FAIL.test(t) && t.length < 200))], raw = a.all.filter((t) => RAW.test(t) && t.length < 300);
     if (a.url !== '/login') {
       if (!a.text.trim() || (a.text.length < 20 && !said.length)) add('白屏', a.text); if (raw.length) add('看不懂的提示', raw.slice(0, 2).join('；'));
       if (!said.length && a.text.length < good * 0.9) add('没说读取失败', `正常 ${good} 字，现在 ${a.text.length} 字，少了：${rows.filter((t) => !a.all.includes(t)).slice(0, 8).join('／')}；多了：${a.all.filter((t) => !rows.includes(t)).slice(0, 6).join('／')}`);
-      if (said.length && !a.retry) add('没有重试', said.slice(0, 2).join('；')); if (a.spin > 0) add('一直转圈', `${a.spin} 处`);
+      if (said.length && !a.retry) add('没有重试', said.slice(0, 2).join('；')); if (a.spin > 0) add('一直转圈', `${a.spin} 处：${a.where.join('／')}`);
     }
     let back = ''; if (a.retry && a.url !== '/login') { for (let i = 0; i < 6; i++) { const n = await w.run(() => { const b = [...document.querySelectorAll('button')].find((e) => e.checkVisibility() && /重试|重新加载/.test(e.innerText)); if (b) b.click(); return !!b; }).catch(() => false); if (!n) break; await w.quiet(900, 2500); } const z = await get(), rest = z ? z.all.filter((t) => FAIL.test(t) && !/可重试/.test(t) && said.includes(t)) : []; back = z ? `重试后 ${z.text.length} 字` : '重试后页面没了'; if (rest.length && z.retry) add('重试了还是失败', rest.slice(0, 2).join('；')); }
     ops.push({ page: u, path: '打开页面', api: 'GET', res: { [kind]: { said: said.slice(0, 4), reqs: 0, login: a.url === '/login', len: `${good} → ${a.text.length}`, retry: a.retry, back, shot: file, bad: [] } } });
@@ -380,7 +381,7 @@ async function reads(w, u) {
 
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
-  const b = await launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] }), w0 = await new Win().init(b), p = w0.p;
+  const b = await launch({ args: ['--disable-gpu-compositing', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] }), w0 = await new Win().init(b), p = w0.p;
   await p.goto(BASE + '/login'); await p.fill('input[type=password]', PASS); await p.click('button[type=submit]', { timeout: 60000 }); await p.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 60000 }); await p.waitForLoadState('load');
   const state = await w0.ctx.storageState(), svc = /@svc/.test(PAGES) ? (JSON.stringify(await (await w0.ctx.request.get(BASE + '/api/service-status')).json()).match(/"public_key":"([^"]+)"/) || [])[1] || 'none' : '';
   const sid = JSON.parse(fs.readFileSync('/tmp/nlx-ui/agent.json', 'utf8')).sid, front = /^(home|stat|admin\d)$/.test(PAGES) && require(PAGES.startsWith('admin') ? './fault-admin' : './fault-front'); // 这几组有专门的起点
@@ -402,6 +403,7 @@ async function reads(w, u) {
     } else queue.push(...list.map((u) => ({ u, path: [] })));
     await work((w, t) => one(w, t));
   }
+  if (PROBE !== 'read') fs.writeFileSync('/tmp/nlx-ui/cookie.json', JSON.stringify(Object.fromEntries((await w0.ctx.cookies()).map((c) => [c.name, c.value])))); // 给 fault-api.js：开了两步验证、改了登录地址后它自己登录不了
   await b.close();
   const rest = [...queue, ...later]; if (rest.length) notes.push(`时间到，还剩 ${rest.length} 个界面状态没看（${later.length} 个是筛选、排序、详情这类）：${rest.slice(0, 14).map((t) => (t.u ? t.u + ' ' + label(t.path) : t)).join(' / ')}`);
   const cnt = {}; for (const o of ops) for (const k of Object.keys(o.res)) cnt[k] = (cnt[k] || 0) + 1;

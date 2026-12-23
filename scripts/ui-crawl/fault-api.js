@@ -16,7 +16,9 @@ const good = (r) => (r.j && typeof r.j === 'object' ? r.j.success === true || r.
 const said = (r) => String(r.j?.message || r.j?.msg || r.j?.error || (typeof r.j?.data === 'string' ? r.j.data : '') || r.t).replace(/\s+/g, ' ').slice(0, 160);
 (async () => {
   const list = JSON.parse(fs.readFileSync(FILE, 'utf8')).filter((x) => !NOPE.test(x.path)).sort((a, b) => LAST.test(a.path) - LAST.test(b.path));
-  await call('POST', '/login', JSON.stringify({ originalPassword: PASS })); csrf = ((await call('GET', '/admin/servers')).t.match(/"csrfToken":"([0-9a-f]{64})"/) || [])[1]; if (!csrf) throw new Error('没登录上');
+  const page = async () => (csrf = ((await call('GET', '/admin/servers')).t.match(/"csrfToken":"([0-9a-f]{64})"/) || [])[1] || '');
+  await call('POST', '/login', JSON.stringify({ originalPassword: PASS }));
+  if (!(await page())) { jar = JSON.parse(fs.readFileSync('/tmp/nlx-ui/cookie.json', 'utf8')); if (!(await page())) throw new Error('没登录上'); } // 开了两步验证的，接着用 fault.js 登录好的
   const re = await call('POST', '/api/admin/v1/auth/reauth', JSON.stringify({ secret: PASS })); if (!good(re)) console.log('NOTE 再次验证身份没过：' + said(re));
   const tables = sql("select name from sqlite_master where type='table' and name not like 'sqlite_%' and sql not like 'CREATE VIRTUAL%'").split(/\r?\n/).filter(Boolean);
   const hooks = (fn) => { sql("select 'drop trigger if exists \"'||name||'\";' from sqlite_master where type='trigger' and name like 'zz_%'").split(/\r?\n/).filter(Boolean).forEach((q) => sql(q)); if (fn) sql('BEGIN;' + tables.flatMap((t, i) => ['INSERT', 'UPDATE', 'DELETE'].map((op) => fn(t, op, `zz_${i}_${op}`))).join('') + 'COMMIT;'); };

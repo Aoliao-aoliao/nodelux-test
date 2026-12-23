@@ -206,7 +206,7 @@ func (s *Server) savePers(patch map[string]any, reset bool) (map[string]any, str
 	}
 	keepWallpaper(saved)
 	if err := s.store.SetSetting("personalization", saved); err != nil {
-		return nil, "保存失败"
+		return nil, saveText("保存失败")
 	}
 	cur := def
 	deepMerge(cur, saved)
@@ -339,7 +339,7 @@ func (s *Server) mediaRoutes(m *http.ServeMux, a func(string, http.HandlerFunc))
 	a("POST /api/admin/public-files/upload", func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, 100<<20+1<<20)
 		if err := r.ParseMultipartForm(8 << 20); err != nil {
-			fail(w, 400, "FILE_TOO_LARGE", "文件不能超过 100 MB")
+			uploadFail(w, err, "FILE_TOO_LARGE", "文件不能超过 100 MB")
 			return
 		}
 		f, hd, err := r.FormFile("file")
@@ -361,7 +361,7 @@ func (s *Server) mediaRoutes(m *http.ServeMux, a func(string, http.HandlerFunc))
 			return
 		}
 		if err := os.MkdirAll(s.mediaDir(), 0o755); err != nil {
-			fail(w, 500, "SAVE_FAILED", "保存失败")
+			fail(w, 500, "SAVE_FAILED", saveText("保存失败", err))
 			return
 		}
 		dst := filepath.Join(s.mediaDir(), name)
@@ -371,14 +371,19 @@ func (s *Server) mediaRoutes(m *http.ServeMux, a func(string, http.HandlerFunc))
 		}
 		tmp, err := os.CreateTemp(s.mediaDir(), ".up-*")
 		if err != nil {
-			fail(w, 500, "SAVE_FAILED", "保存失败")
+			fail(w, 500, "SAVE_FAILED", saveText("保存失败", err))
 			return
 		}
 		_, err = io.Copy(tmp, f)
-		tmp.Close()
-		if err != nil || os.Rename(tmp.Name(), dst) != nil {
+		if cerr := tmp.Close(); err == nil {
+			err = cerr
+		}
+		if err == nil {
+			err = os.Rename(tmp.Name(), dst)
+		}
+		if err != nil {
 			os.Remove(tmp.Name())
-			fail(w, 500, "SAVE_FAILED", "保存失败")
+			fail(w, 500, "SAVE_FAILED", saveText("保存失败", err))
 			return
 		}
 		s.audit(r, "public_file_uploaded", map[string]any{"name": name, "size": hd.Size})
@@ -469,6 +474,7 @@ func (s *Server) mediaRoutes(m *http.ServeMux, a func(string, http.HandlerFunc))
 
 // saveMediaSettings 系统设置里的公开素材访问配置（/admin/setting）。
 func (s *Server) saveMediaSettings(b map[string]any) string {
+	defer editing("media.config")()
 	c := s.mediaConf()
 	changed := false
 	if v, has := b["public_files_url_prefix"]; has {
@@ -488,7 +494,7 @@ func (s *Server) saveMediaSettings(b map[string]any) string {
 	}
 	if changed {
 		if err := s.store.SetSetting("media.config", c); err != nil {
-			return "保存失败，请重试"
+			return saveText("保存失败，请重试")
 		}
 	}
 	return ""

@@ -262,9 +262,10 @@ func (s *Server) keepBillingHistory(v *store.Server) {
 			mname = m.Name
 		}
 	}
-	h := s.billingHistory()
-	h = append(h, histItem{SID: v.SID, Name: v.Name, IsDeleted: true, DeletedAt: time.Now().Unix(), ExpireTime: v.ExpireTime, MerchantName: mname,
-		Billing: b, BillingSummary: mm(s.billingSummary(v)["summary"]), Data: map[string]any{"billing": b}})
+	it := histItem{SID: v.SID, Name: v.Name, IsDeleted: true, DeletedAt: time.Now().Unix(), ExpireTime: v.ExpireTime, MerchantName: mname,
+		Billing: b, BillingSummary: mm(s.billingSummary(v)["summary"]), Data: map[string]any{"billing": b}}
+	defer editing("billing.history")()
+	h := append(s.billingHistory(), it)
 	if len(h) > 500 {
 		h = h[len(h)-500:]
 	}
@@ -434,6 +435,7 @@ func (s *Server) billingReportRoutes(m *http.ServeMux) {
 		legacyOK(w, map[string]any{"items": h})
 	})
 	a("DELETE /api/admin/billing-report/history/{sid}", func(w http.ResponseWriter, r *http.Request) {
+		defer editing("billing.history")()
 		h := s.billingHistory()
 		out := []histItem{}
 		for _, x := range h {
@@ -451,6 +453,7 @@ func (s *Server) billingReportRoutes(m *http.ServeMux) {
 		legacyOK(w, "已删除")
 	})
 	a("POST /api/admin/billing-report/history/clear-deleted", func(w http.ResponseWriter, r *http.Request) {
+		defer editing("billing.history")()
 		if saveFailed(w, s.store.SetSetting("billing.history", []histItem{})) {
 			return
 		}

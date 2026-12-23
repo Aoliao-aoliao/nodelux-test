@@ -115,7 +115,12 @@ module.exports = {
       await api('PUT', `/api/admin/servers/${sid}/isp-targets`, { targets: {} });
     }
     if (group === 'admin3') { await api('PUT', '/api/admin/packages/dev-mode', { enabled: true }); for (let i = 0; i < 8; i++) { await api('POST', '/api/admin/database-backups', {}); await sleep(2500); } }
-    if (group === 'admin4') { await api('PUT', '/api/admin/v1/mcp/settings', { enabled: true }); await api('POST', '/api/admin/v1/mcp/tokens', { name: '另一个客户端' }); await api('POST', '/admin/login-path/config', { allowRandomize: true }); }
+    if (group === 'admin4') {
+      await api('PUT', '/api/admin/v1/mcp/settings', { enabled: true }); await api('POST', '/api/admin/v1/mcp/tokens', { name: '另一个客户端' });
+      require('http').createServer((q, r) => { q.resume(); r.setHeader('Content-Type', 'application/json'); r.end('{"ok":true,"result":{"message_id":1}}'); }).listen(18096, '127.0.0.1').unref(); // 假的 Telegram：新的登录地址要先发得出去才会生效
+      await api('POST', '/api/admin/v1/notification/telegram/config', { enabled: true, token: '123456:TEST', chatIds: ['10001'], webhook: false, baseApiUrl: 'http://127.0.0.1:18096' });
+      await api('POST', '/admin/login-path/config', { allowRandomize: true });
+    }
     if (group === 'admin5') {
       const g = await api('POST', '/api/admin/2fa/generate', {}); await api('POST', '/api/admin/2fa/enable', { secret: g.secret, token: totp(g.secret), backupCodes: g.backupCodes });
       await api('POST', '/api/admin/v1/access-control/passphrase', { passphrase: WORD, enable: true });

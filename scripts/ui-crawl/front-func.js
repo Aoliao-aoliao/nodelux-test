@@ -13,7 +13,7 @@ const must = (c, m) => { if (!c) throw new Error(m); };
 const tab = async (hash, re) => { await p.goto('about:blank'); await p.goto(`${BASE}/stats/${SID}/#${hash}`); await until(re, 20000); };
 const painted = () => p.evaluate(() => [...document.querySelectorAll('canvas')].filter((c) => c.checkVisibility() && c.width > 100).map((c) => { const t = document.createElement('canvas'); t.width = 60; t.height = 40; const g = t.getContext('2d'); g.drawImage(c, 0, 0, 60, 40); return g.getImageData(0, 0, 60, 40).data.some((v, i) => i % 4 === 3 && v > 0); }));
 (async () => {
-  const b = await launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
+  const b = await launch({ args: ['--disable-gpu-compositing', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
   const c = await context(b, { ...(MOBILE ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } : { viewport: { width: 1440, height: 1000 } }), locale: 'zh-CN', timezoneId: 'Asia/Shanghai' });
   p = await c.newPage(); p.setDefaultTimeout(10000); await jscov.attach(p);
   p.on('pageerror', (e) => errs.push(e.message)); p.on('console', (m) => { if (m.type() === 'error' && !/Failed to load|net::ERR|while the page was loading|establish a connection to the server at ws/.test(m.text())) /* 后两句是火狐换页时掐断长连接的提示 */ errs.push(m.text().slice(0, 300)); });

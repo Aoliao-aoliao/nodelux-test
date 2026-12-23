@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 真探针自己：连不上面板时、换证书时、目标很多时的占用和表现。用法：agentside.sh offline|cert|targets [分钟]
+# 真探针自己：连不上面板时、换证书时、目标很多时、很多目标都连不上时的占用和表现。用法：agentside.sh offline|cert|targets|dead [分钟]
 set -u; source "$(dirname "$0")/lib.sh"
 WHAT=${1:-targets}; MINS=${2:-40}
 AG=nlx-agent
@@ -8,23 +8,42 @@ agent_up() { # [systemd-run 的其它参数]：1 核 128MB，和小机器上的�
 }
 aw() { $LOAD watch --unit $AG --data "$D" --pprof "" --label "$1" --dur "$2" --every 2s ${3:+--csv "$W/$3.csv"}; }
 reg() { local tok; tok=$(api /api/admin/v1/node-enrollments '{"validityMinutes":600}' | grep -oE '"token":"[^"]+"' | cut -d'"' -f4); "$BIN/nodelux-agent" register --panel "$1" --key "$tok" --config "$W/agent.json" || true; }
-fresh; "$BIN/load" seed --data "$D" --nodes 1 --targets 1 --http 0 --out "$W/nodes.json"; start_panel 1G; wait_up 60 > /dev/null; login || exit 1
+fresh; "$BIN/load" seed --data "$D" --nodes 1 --targets 1 --http 0 --out "$W/nodes.json"
+sqlite3 "$D/nodelux.db" "UPDATE nq_targets SET host='127.0.3.9', port=18220" # 造节点时带的那个目标也换成能连上的
+start_panel 1G; wait_up 60 > /dev/null; login || exit 1
 
-if [[ $WHAT == targets ]]; then
-  # 本机开一个只接受连接的服务当目标
+add() { # 名称 地址 端口：加一个 TCP 目标
+  api /api/admin/monitor/targets "{\"name\":\"$1\",\"host\":\"$2\",\"port\":$3,\"test_type\":\"tcping\",\"address_family\":\"auto\",\"mode\":\"all\",\"auto_assign\":\"all\",\"node_ids\":[],\"isp\":\"telecom\"}" | grep -q true || echo "$1 没建成"
+}
+listener() { # 本机开一个只接受连接的服务当目标（目标地址是 127.0.0.x，所以要在全部本机地址上监听）
   python3 -c "
 import http.server
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(s): s.send_response(200); s.end_headers(); s.wfile.write(b'ok')
     def log_message(s,*a): pass
 http.server.ThreadingHTTPServer.request_queue_size=512
-http.server.ThreadingHTTPServer(('127.0.0.1',18220),H).serve_forever()" > /dev/null 2>&1 & sleep 1
+http.server.ThreadingHTTPServer(('0.0.0.0',18220),H).serve_forever()" > /dev/null 2>&1 & sleep 1
+}
+
+if [[ $WHAT == dead ]]; then
+  # 连不上的目标每个要等 8 次超时（约 41 秒），一次最多同时测 15 个：多了以后一轮就超过一分钟
+  listener; iptables -I INPUT -p tcp --dport 18221 -j DROP; reg "$B"; agent_up; have=0
+  for i in $(seq 1 9); do add "能连$i" "127.0.0.$((i + 9))" 18220; done
+  for n in 10 20 40; do
+    while ((have < n)); do have=$((have + 1)); add "连不上$have" "127.0.1.$have" 18221; done
+    say "10 个能连上的 + $n 个连不上的目标"; sleep 150; from=$(($(date +%s) / 60 * 60)); aw "探针" 480s "agent-dead-$n"; sleep 140
+    sqlite3 "$D/nodelux.db" "SELECT '8 分钟里有数据的分钟数：能连上的 '||count(DISTINCT CASE WHEN t.port=18220 THEN m.ts END)||'，连不上的 '||count(DISTINCT CASE WHEN t.port=18221 THEN m.ts END) FROM nq_m m JOIN nq_targets t ON t.id=m.tid WHERE m.ts>=$from AND m.ts<$from+480"
+  done
+  iptables -D INPUT -p tcp --dport 18221 -j DROP
+elif [[ $WHAT == targets ]]; then
+  listener
   reg "$B"; agent_up; sleep 10; aw "没有几个目标" 60s
   have=1
   for n in 10 30 100 300; do
-    while ((have < n)); do have=$((have + 1)); api /api/admin/monitor/targets "{\"name\":\"目标$have\",\"host\":\"127.0.$((have / 250)).$((have % 250 + 1))\",\"port\":18220,\"test_type\":\"tcping\",\"address_family\":\"auto\",\"mode\":\"all\",\"auto_assign\":\"all\",\"node_ids\":[],\"isp\":\"telecom\"}" | grep -q true || { echo "第 $have 个目标没建成"; break; }; done
+    while ((have < n)); do have=$((have + 1)); add "目标$have" "127.0.$((have / 250)).$((have % 250 + 1))" 18220; done
     sleep 65; say "$n 个 TCP 目标"; aw "探针" 125s "agent-$n"
-    sqlite3 "$D/nodelux.db" "SELECT '一轮有结果的目标 '||count(DISTINCT tid)||' 个，平均丢包 '||round(avg(loss),2)||'%' FROM nq_m WHERE ts=(SELECT max(ts)-60 FROM nq_m)"
+    sqlite3 "$D/nodelux.db" "SELECT strftime('%H:%M',ts,'unixepoch')||' 有结果的目标 '||count(DISTINCT tid)||' 个，平均丢包 '||round(avg(loss),1)||'%，延迟 '||round(avg(avg),2)||'ms' FROM nq_m GROUP BY ts ORDER BY ts DESC LIMIT 3"
+    want "$n 个目标每分钟都有结果，没有丢包" "[[ '$(sqlite3 "$D/nodelux.db" "SELECT count(DISTINCT tid)||'|'||(avg(loss)<1) FROM nq_m WHERE ts=(SELECT DISTINCT ts FROM nq_m ORDER BY ts DESC LIMIT 1 OFFSET 1)")' == '$n|1' ]]"
   done
 elif [[ $WHAT == offline ]]; then
   reg "$B"; agent_up; sleep 30; aw "连着的时候" 60s

@@ -165,7 +165,7 @@ func stageCopy(src, dst string, j *prepJob) error {
 		err = cerr
 	}
 	if err != nil {
-		return errors.New("读取备份失败：" + err.Error())
+		return errors.New("读取备份失败：" + whyText(err))
 	}
 	if written > room {
 		return fmt.Errorf("硬盘剩余空间不够：解压出来超过了 %s，先清理一些空间再恢复", mb(room))
@@ -410,7 +410,7 @@ func (s *Server) restoreRoutes(a func(string, http.HandlerFunc), m *http.ServeMu
 			return
 		}
 		if err := os.MkdirAll(s.restoreDir(), 0o700); err != nil {
-			writeJSON(w, 200, map[string]any{"success": false, "error": "创建目录失败"})
+			writeJSON(w, 200, map[string]any{"success": false, "error": saveText("创建目录失败", err)})
 			return
 		}
 		u := &uploadSess{ID: randHex(12), Name: name, Size: body.Size, UpdatedAt: time.Now(),
@@ -468,7 +468,7 @@ func (s *Server) restoreRoutes(a func(string, http.HandlerFunc), m *http.ServeMu
 			}
 		}
 		if err != nil {
-			writeJSON(w, 500, map[string]any{"success": false, "error": "写入失败"})
+			writeJSON(w, 500, map[string]any{"success": false, "error": saveText("写入失败", err)})
 			return
 		}
 		rsMu.Lock()
@@ -500,7 +500,7 @@ func (s *Server) restoreRoutes(a func(string, http.HandlerFunc), m *http.ServeMu
 		}
 		_ = readJSON(r, &body)
 		if err := os.MkdirAll(s.restoreDir(), 0o700); err != nil {
-			writeJSON(w, 200, map[string]any{"success": false, "error": "创建目录失败"})
+			writeJSON(w, 200, map[string]any{"success": false, "error": saveText("创建目录失败", err)})
 			return
 		}
 		var src, name string
@@ -624,7 +624,7 @@ func (s *Server) restoreRoutes(a func(string, http.HandlerFunc), m *http.ServeMu
 			p := pendingRestore{RestoreID: rid, File: filepath.Base(job.Path), PreOpBackup: true, At: time.Now().Unix()}
 			b, _ := json.Marshal(p)
 			if err := os.WriteFile(filepath.Join(s.restoreDir(), restorePend), b, 0o600); err != nil {
-				set("failed", "", "写入恢复标记失败")
+				set("failed", "", saveText("写入恢复标记失败", err))
 				return
 			}
 			set("done", "数据库已准备好，服务正在重启", "") // 准备文件留给启动时换库

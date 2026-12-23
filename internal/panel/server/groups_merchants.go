@@ -382,7 +382,7 @@ func (s *Server) backfillMerchantTags() map[string]any {
 			continue
 		}
 		if err := s.store.SaveServer(v); err != nil {
-			errs = append(errs, map[string]any{"sid": v.SID, "message": "保存失败"})
+			errs = append(errs, map[string]any{"sid": v.SID, "message": saveText("保存失败")})
 			continue
 		}
 		updated++

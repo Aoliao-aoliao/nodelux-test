@@ -1,12 +1,16 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -311,13 +315,25 @@ func TestClockSkew(t *testing.T) {
 	}
 }
 
+// 查不到 IP 归属地时说中文原因，不带网址（里面有节点的 IP）。
+func TestIPLookupErr(t *testing.T) {
+	for _, in := range []error{context.DeadlineExceeded, &net.DNSError{Name: "ipwho.is", Err: "no such host", IsNotFound: true}, syscall.ECONNREFUSED, io.EOF} {
+		got := ipLookupErr(&url.Error{Op: "Get", URL: "https://ipwho.is/203.0.113.9", Err: in}).Error()
+		if left := strings.ReplaceAll(got, "ipwho.is", ""); strings.Contains(got, "203.0.113") || strings.ContainsAny(left, "abcdefghijklmnopqrstuvwxyz") {
+			t.Errorf("%v 说成了 %q", in, got)
+		}
+	}
+}
+
 // 数据库自己的英文报错不直接给人看，其他原因原样保留。
 func TestExplainRawDB(t *testing.T) {
 	for in, want := range map[string]string{
-		"database or disk is full (13)":                              "保存失败",
-		"保存失败：attempt to write a readonly database (8)":              "保存失败",
-		"清理失败：constraint failed: UNIQUE constraint failed: a (1555)": "清理失败",
-		"升级失败：write /usr/local/bin/x: no space left on device":       "升级失败：write /usr/local/bin/x: no space left on device",
+		"database or disk is full (13)":                                                              "保存失败",
+		"保存失败：attempt to write a readonly database (8)":                                              "保存失败",
+		"清理失败：constraint failed: UNIQUE constraint failed: a (1555)":                                 "清理失败",
+		`清理失败：ERROR: duplicate key value violates unique constraint "a_pkey" (SQLSTATE 23505)`:       "清理失败",
+		"FATAL: terminating connection due to administrator command, database down (SQLSTATE 57P01)": "保存失败",
+		"升级失败：write /usr/local/bin/x: no space left on device":                                       "升级失败：write /usr/local/bin/x: no space left on device",
 		"节点不在线": "节点不在线",
 	} {
 		got := explain(409, in)

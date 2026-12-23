@@ -99,7 +99,27 @@ function isStaleChunkError(e) {
   }
   return false;
 }
+// 正在离开这个页面时，没下完的脚本会被浏览器掐断，和「更新后旧脚本没了」分不出来；
+// 这时重新打开当前网址，会把人拉回刚点走的页面
+let leavingAt = 0;
+if (typeof window !== "undefined") {
+  window.addEventListener("beforeunload", () => {
+    leavingAt = Date.now();
+  });
+  window.addEventListener("pagehide", () => {
+    leavingAt = Infinity;
+  });
+  window.addEventListener("pageshow", () => {
+    leavingAt = 0;
+  });
+}
+function pageLeaving() {
+  return leavingAt > 0 && Date.now() - leavingAt < 15000; // 点的是下载链接时页面还在，过一会照常
+}
 function reloadForStaleChunk(e = {}) {
+  if (pageLeaving()) {
+    return false;
+  }
   if (typeof location === "undefined" && !e.targetUrl) {
     return false;
   }

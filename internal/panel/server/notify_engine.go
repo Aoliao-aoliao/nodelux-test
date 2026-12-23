@@ -696,6 +696,9 @@ func (s *Server) evalTraffic(rules []map[string]any, servers []*store.Server, no
 		return
 	}
 	period, recent := s.metrics.UsageAll(starts), s.metrics.UsageAll(ago)
+	if period == nil || recent == nil { // 没读出来就下一分钟再判断：按 0 算会退回没提醒过，下次又提醒一遍
+		return
+	}
 	marks, mute := map[string]trafficMark{}, s.mutedNodes(now)
 	_, _ = s.store.GetSetting("notify.traffic_marks", &marks)
 	changed := false

@@ -772,6 +772,8 @@ var contentAliases = []string{"content", "message", "msg", "text", "body", "desc
 
 var baotaWarn = regexp.MustCompile(`失败|异常|告警|到期|警告|错误|宕机|离线|不足|过高`)
 
+var inboundMsgMu sync.Mutex
+
 func (s *Server) inboundWebhook(e *inboundEP, r *http.Request, body []byte, now time.Time) (int, string, string) {
 	sample := cutUTF8(string(body), 8<<10)
 	fields := map[string]any{}
@@ -863,6 +865,8 @@ func (s *Server) inboundWebhook(e *inboundEP, r *http.Request, body []byte, now 
 	} else {
 		body2 += "\n" + src
 	}
+	inboundMsgMu.Lock() // 两条一样的消息同时到，只能有一条去发通知
+	defer inboundMsgMu.Unlock()
 	switch {
 	case key == "":
 		var n int

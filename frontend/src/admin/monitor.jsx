@@ -8114,7 +8114,7 @@ function TargetsTab({
                         }}
                       >
                         <Checkbox
-                          aria-label="全选当前目标"
+                          ariaLabel="全选当前目标"
                           checked={z.length > 0 && z.every((n) => ke.has(n.id))}
                           onChange={(n) => {
                             Me(n ? new Set(z.map((l) => l.id)) : new Set());
@@ -8178,7 +8178,7 @@ function TargetsTab({
                         >
                           <td>
                             <Checkbox
-                              aria-label={`选择 ${n.name}`}
+                              ariaLabel={`选择 ${n.name}`}
                               checked={ke.has(n.id)}
                               onChange={(f) => {
                                 Me((L) => {
@@ -11238,6 +11238,15 @@ function NodeMtrDrawer({
   const [U, D] = useState(null);
   const ve = useAsyncAction();
   const H = useAsyncAction();
+  const [working, setWorking] = useState(""); // 正在改哪条计划的哪个按钮
+  const track = (key, fn) => async () => {
+    setWorking(key);
+    try {
+      await fn();
+    } finally {
+      setWorking("");
+    }
+  };
   const ee = useQuery(
     async (p) => {
       const [$, j] = await Promise.all([getMtrSchedules(node_sid, p), getDefaultDisplayTarget(node_sid, p)]);
@@ -11620,7 +11629,13 @@ function NodeMtrDrawer({
           </div>
           <div className="inline-flex items-center gap-1.5">
             {j ? null : (
-              <Button size="sm" variant="ghost" onClick={() => void Me(p)}>
+              <Button
+                size="sm"
+                variant="ghost"
+                loading={working === `default:${p.id}`}
+                disabled={!!working}
+                onClick={track(`default:${p.id}`, () => Me(p))}
+              >
                 设为默认
               </Button>
             )}
@@ -11637,7 +11652,13 @@ function NodeMtrDrawer({
                 <Button size="sm" variant="ghost" onClick={() => se(p)}>
                   编辑
                 </Button>
-                <Button size="sm" variant="ghost" onClick={() => void W(p)}>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  loading={working === `toggle:${p.id}`}
+                  disabled={!!working}
+                  onClick={track(`toggle:${p.id}`, () => W(p))}
+                >
                   {p.enabled ? "暂停" : "恢复"}
                 </Button>
                 <IconButton

@@ -7441,11 +7441,15 @@ function RegionFilter({ regions }) {
       return;
     }
     const f = (k) => {
-      if (
-        !k.target?.closest?.(
-          "[data-region], .ov-map, #dashboard-toolbar, #dashboard-dropdown-host",
-        )
-      ) {
+      // 有的图标点了就换样子，被点的线条这时已经不在页面上，所以按点下去那一刻的层级找
+      const inside = k
+        .composedPath()
+        .some((el) =>
+          el.matches?.(
+            "[data-region], .ov-map, #dashboard-toolbar, #dashboard-dropdown-host",
+          ),
+        );
+      if (!inside) {
         filterActions.toggleRegion(n.region);
       }
     };

@@ -113,6 +113,8 @@ def free():
     o = host("ss -ltnpH '( sport = :80 or sport = :443 )'; ss -tBnpH '( sport = :80 or sport = :443 )' 2>&1")
     if o.strip():
         note("80 / 443 还被占着：", o[:900])
+    if "LISTEN" in o:  # 测试机自带的程序占着，不能去停它
+        check("这台测试机的 80 / 443 被别的程序占着，测不了，换一台重跑", False, o[:300]); done()
 
 
 CERT = "/etc/ssl/status.example.com/"
