@@ -434,13 +434,15 @@ func davDo(ctx context.Context, cfg webdavConfig, method, u string, body io.Read
 	case c2 == 403:
 		return bad("没有写入权限")
 	case c2 == 404, c2 == 409:
-		return bad("远程目录不存在，也建不了，请核对地址和根目录")
+		return bad("远程目录不存在，也建不了（或者没有写入权限），请核对地址和根目录")
 	case c2 == 405:
 		return bad("这个地址不能上传文件，请核对是不是 WebDAV 地址，或者看看远程空间是不是满了")
 	case c2 == 413:
 		return bad("备份超过了服务器允许上传的大小，请把 WebDAV 服务（或它前面的 Nginx）的上传上限调大")
 	case c2 == 429:
 		return bad("登录失败次数太多，服务器暂时不让登录，过一阵再试")
+	case c2 == 500:
+		return bad("对方服务器出错，多半是目录没有写入权限或者空间满了")
 	case c2 == 507:
 		return bad("远程空间不够")
 	}
@@ -465,7 +467,31 @@ func davPut(ctx context.Context, cfg webdavConfig, name string, body io.Reader, 
 	if c, d := davCode(err), davCode(dirErr); (c == 404 || c == 409) && (d == 403 || d == 507) {
 		return dirErr // 目录没建成，真正的原因在建目录那一步
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return davStored(ctx, cfg, davURL(cfg, name), size)
+}
+
+// davStored 对方说上传成功以后再看一眼远程的文件：地址打错时，有的网站对什么都回「成功」加一个网页，其实什么都没存。
+// 只有确实能看出不对才算失败；查不了的（跳转到网盘直链、不支持查询）当作传好了。
+func davStored(ctx context.Context, cfg webdavConfig, u string, size int64) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, u, nil)
+	if err != nil {
+		return nil
+	}
+	req.SetBasicAuth(cfg.Username, cfg.Password)
+	c := &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := c.Do(req)
+	if err != nil {
+		return nil
+	}
+	resp.Body.Close()
+	page := strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html")
+	if resp.StatusCode != http.StatusOK || !page && (resp.ContentLength < 0 || resp.ContentLength == size) {
+		return nil
+	}
+	return errors.New("对方说上传成功，但文件并没有存好，请核对是不是 WebDAV 地址")
 }
 
 // webdavCheck 真的连一次：在远程目录里写一个小文件再删掉。

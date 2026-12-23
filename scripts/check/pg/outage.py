@@ -4,7 +4,7 @@
 用法（root）：outage.py <PostgreSQL 版本> [只跑哪几节，逗号分开]"""
 import json, os, re, signal, sqlite3, subprocess, sys, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)) + "/lib")
-import pgdb
+import pgdb, websocket
 from panel import Panel, check, done, note, sh, wait, PW
 
 V = sys.argv[1] if len(sys.argv) > 1 else "16"
@@ -22,7 +22,7 @@ check("面板启动", p.start(loop=True), p.tail())
 check("登录", p.first())
 SID = p.agent(W + "/agent.json", extra=("--allow-exec",))
 check("探针接上", p.online(SID), open(W + "/agent.json.log").read()[-500:] if os.path.exists(W + "/agent.json.log") else "")
-pid = lambda: sh(f"pgrep -f 'nodelux-panel serve --listen {p.listen}' | head -5").split()
+pid = lambda: sh(["pgrep", "-f", f"^[^ ]*nodelux-panel serve --listen {p.listen}"]).split()  # 只要面板自己，不要外面负责重启的脚本
 LEAK = re.compile(r"SQLSTATE|failed to connect|pgconn|dial tcp|syntax error|relation \"|sql:")
 PAGES = [("访客首页", "/", 0), ("首页数据", "/api/allnode_status", 0), ("节点详情页", f"/stats/{SID}", 0), ("登录页", "/login", 0), ("健康检查", "/health", 0),
          ("后台节点页", "/admin/servers", 1), ("后台节点接口", "/api/admin/v1/servers/overview", 1), ("分组接口", "/api/admin/v1/groups", 1)]
@@ -86,12 +86,21 @@ if on("down"):
     m, before = mark(), pid()
     tr0 = pgdb.admin("select coalesce(sum(rx+tx),0) from traffic_hourly", "outdb")[0][0]
     pg("stop", x="-m fast"); time.sleep(3)
+    ws = websocket.create_connection(f"ws://{p.listen}/ws/stats?view=home", timeout=5); empty, end = 0, time.time() + 8
+    while time.time() < end:
+        try:
+            f = json.loads(ws.recv()); empty += f.get("type") == "stats" and not f.get("order")
+        except Exception:
+            break
+    check("停库时开着的首页不会收到空的节点列表", empty == 0, f"8 秒里收到 {empty} 次空列表")
     bad, slow, res = look("停库")
     check("页面没有露出英文数据库报错", not bad, bad)
     check("页面 12 秒内都有回应", not slow, slow)
     sess = [r for r in res if "后台" in r]
     c, t, h = p.raw("GET", "/admin/servers", timeout=40)
-    check("停库时管理员没有被当成没登录踢去登录页", "/login" not in str(h.get("Location", "")) and b'name="password"' not in t and c != 401, (c, h.get("Location"), t[:200]))
+    check("停库时打开后台页面没有被当成没登录踢去登录页", b'"page":"login"' not in t, (c, t[:200]))
+    c, t, h = p.raw("GET", "/api/admin/v1/servers/overview", timeout=40); check("停库时后台接口不说成「没登录」", c == 503 and b"AUTH_UNAVAILABLE" in t, (c, t[:200]))
+    c, t, h = p.raw("GET", "/api/allnode_status", timeout=40); check("停库时首页数据不说成「一台节点都没有」", c == 503, (c, t[:200]))
     r = p.post("/login", {"originalPassword": PW}, headers={"Cookie": ""}); note("[停库] 登录接口返回：", json.dumps(r, ensure_ascii=False)[:300])
     check("停库时登录不会说「密码错误」", "密码" not in json.dumps(r, ensure_ascii=False) or "数据库" in json.dumps(r, ensure_ascii=False), r)
     r = p.post("/admin/merchants/add", {"name": "x", "admin_url": "", "aff_url": ""}); note("[停库] 保存返回：", json.dumps(r, ensure_ascii=False)[:300])
@@ -183,7 +192,7 @@ if on("disk"):
     q = Panel(18501, W + "/q"); q.start(loop=True); q.first(); q.reauth()
     c = sqlite3.connect(W + "/q/nodelux.db"); c.executemany("INSERT INTO audit_logs(event_type,event_data,created_at) VALUES('x',?,?)", ((json.dumps({"i": i, "p": os.urandom(300).hex()}), i) for i in range(700000 // 2))); c.commit(); n = c.execute("select count(*) from audit_logs").fetchone()[0]; c.close()
     note("造了", n, "行大数据，SQLite 文件", os.path.getsize(W + "/q/nodelux.db") >> 20, "MB")
-    q.post("/admin/postgresql-config", pgdb.conf("smalldb", port=5433)); r = q.post("/admin/database-switch", {"targetMode": "postgresql"})
+    r1 = q.post("/admin/postgresql-config", pgdb.conf("smalldb", port=5433)); q.reauth(); r = q.post("/admin/database-switch", {"targetMode": "postgresql"}); note("开始切换：", json.dumps([r1, r], ensure_ascii=False)[:500])
     st = wait(lambda: (lambda x: x if not x.get("isSwitching") and x.get("message") else None)((lambda y: y.get("data") or y)(q.get("/admin/migration-progress", timeout=5))), 300, 2) or {}
     note("切换到装不下的数据库：", json.dumps(st, ensure_ascii=False)[:400])
     check("硬盘不够时切换失败，说明原因，继续用 SQLite", "失败" in str(st.get("message")) and (q.get("/admin/postgresql-status").get("data") or q.get("/admin/postgresql-status")).get("currentMode") == "sqlite", (st, q.tail(500)))
@@ -196,7 +205,7 @@ if on("disk"):
     sh("dd if=/dev/zero of=/mnt/pgsmall/zero bs=1M; sync"); note(sh("df -h /mnt/pgsmall | tail -1"))
     m = os.path.getsize(q.log); errs = []
     for i in range(400):
-        r = q.post("/admin/merchants/add", {"name": "写满%d" % i, "admin_url": "https://e.com/" + "x" * 800, "aff_url": ""}, timeout=20)
+        r = q.post("/admin/ssh_scripts/add", {"id": "", "name": "写满%d" % i, "category": "x", "tags": "", "content": os.urandom(20000).hex(), "variables": [], "examples": []}, timeout=20)
         if r.get("success") is not True:
             errs.append(json.dumps(r, ensure_ascii=False)[:200])
             if len(errs) > 5:

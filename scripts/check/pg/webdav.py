@@ -102,7 +102,7 @@ for s, url in SRV.items():
     small = {"apache": SRV["apache"] + "/small", "nginx": SRV["nginx"] + "/small", "rclone": "http://127.0.0.1:8113", "nextcloud": url + "2"}[s]
     e, t = conf(small, "/nodelux", user="dav2" if s == "nextcloud" else "dav"); note("小盘检测：", repr(e))
     c = sqlite3.connect(W + "/p/nodelux.db"); c.execute("create table if not exists junk(b blob)"); c.execute("insert into junk values(randomblob(6000000))"); c.commit(); c.close()
-    v = runtask(tid); note(f"{s} 空间不够：", v.get("error")); check(f"{s}：空间不够时说清楚" + ("（nginx 只回 500，看不出原因）" if s == "nginx" else ""), v.get("status") == "failed" and ("空间" in str(v.get("error")) or s == "nginx" and "HTTP 500" in str(v.get("error"))), v.get("error"))
+    v = runtask(tid); note(f"{s} 空间不够：", v.get("error")); check(f"{s}：空间不够时说清楚" + ("（nginx 只回 500，看不出原因）" if s == "nginx" else ""), v.get("status") == "failed" and "空间" in str(v.get("error")), v.get("error"))
     left = {"apache": "ls -la /srv/dav/apache-small/nodelux", "nginx": "ls -la /srv/dav/nginx-small/nodelux", "rclone": "ls -la /srv/dav/rclone-small/nodelux"}.get(s)
     if left:
         note("远程剩下的半截文件：", sh(left))
@@ -170,9 +170,9 @@ if not ONLY or "sync" in ONLY:
         if small:
             if s == "nextcloud":
                 sh("docker exec -u www-data nc php occ user:setting dav2 files quota '3 MB'"); sh("docker exec -u www-data nc php occ security:bruteforce:reset 172.17.0.1")
-            conf(small, "/x", user="dav2" if s == "nextcloud" else user); c, b, _ = sync(name); note(f"{s} 空间不够：", c, why(b)); check(f"{s}：空间不够时说清楚" + ("（nginx 只回 500）" if s == "nginx" else ""), c == 424 and ("空间" in why(b) or s == "nginx" and "500" in why(b)), (c, why(b)))
+            conf(small, "/x", user="dav2" if s == "nextcloud" else user); c, b, _ = sync(name); note(f"{s} 空间不够：", c, why(b)); check(f"{s}：空间不够时说清楚" + ("（nginx 只回 500）" if s == "nginx" else ""), c == 424 and "空间" in why(b), (c, why(b)))
         if s in ("apache", "nginx"):
-            sh(f"mkdir -p /srv/dav/{s}/ro; chown root:root /srv/dav/{s}/ro; chmod 555 /srv/dav/{s}/ro"); e, _ = conf(url + "/ro", "/"); c, b, _ = sync(name); note(f"{s} 目录没有写入权限：检测 {e!r}，同步", c, why(b)); check(f"{s}：目录没有写入权限时说清楚", c == 424 and re.search("权限|不能上传", why(b)), (c, why(b)))
+            sh(f"mkdir -p /srv/dav/{s}/ro; chown root:root /srv/dav/{s}/ro; chmod 555 /srv/dav/{s}/ro"); e, _ = conf(url + "/ro", "/"); c, b, _ = sync(name); note(f"{s} 目录没有写入权限：检测 {e!r}，同步", c, why(b)); check(f"{s}：目录没有写入权限时说清楚", c == 424 and "权限" in why(b), (c, why(b)))
         if s in STOP:
             conf(url, root, user=user); sh(STOP[s]); time.sleep(1); c, b, _ = sync(name); check(f"{s}：服务器停着时说清楚", c == 424 and "连接被拒绝" in why(b), (c, why(b))); sh(START[s]); up(s)
         check(f"{s}：没传上去也不影响本机的备份", os.path.getsize(f"{W}/p/backups/{name}") == size)
@@ -193,11 +193,12 @@ if "slow" in ONLY:
     t0 = time.time(); ja = p.post("/api/admin/database-backups").get("data", {}).get("jobId"); jb = old.post("/api/admin/database-backups").get("data", {}).get("jobId"); res = {}
 
     def one(k, pan, j):
-        v = pan.job("/api/admin/database-backups/jobs/" + j, 1500); res[k] = (time.time() - t0, (v.get("data") or {}).get("backup") or v)
+        v = pan.job("/api/admin/database-backups/jobs/" + j, 1500); d = f"/srv/dav/nginx/{'slow' if k == '新版' else 'slow-old'}"
+        res[k] = (time.time() - t0, v.get("data") or v, {x: os.path.getsize(f"{pan.data}/backups/{x}") for x in os.listdir(pan.data + "/backups")}, {x: os.path.getsize(f"{d}/{x}") for x in os.listdir(d)} if os.path.isdir(d) else {})
     th = [threading.Thread(target=one, args=a) for a in (("新版", p, ja), ("旧版", old, jb))]; [x.start() for x in th]; [x.join() for x in th]; sh("iptables -F OUTPUT")
-    for k, (sec, b) in res.items():
-        note(f"{k}：{sec:.0f} 秒，", b)
-    check("传 10 分钟以上也能传完", res["新版"][0] > 600 and not res["新版"][1].get("webdavError"), res); old.stop()
+    for k, (sec, b, loc, rem) in res.items():
+        note(f"{k}：{sec:.0f} 秒，", json.dumps(b, ensure_ascii=False)[:400], "本机：", loc, "远程：", rem)
+    check("传 10 分钟以上也能传完，远程和本机一样大", res["新版"][0] > 600 and res["新版"][2] == res["新版"][3], res["新版"]); old.stop()
 check("面板日志没有崩溃", not [l for l in p.errors() if "panic" in l], p.errors()[:3])
 p.stop()
 done()

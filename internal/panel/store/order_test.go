@@ -54,3 +54,37 @@ func TestOrderStableAfterUpdate(t *testing.T) {
 		}
 	}
 }
+
+// 刚读失败过的设置，马上写回去的多半是拿空的改出来的：不让写，过一会再试。
+func TestSettingReadFailBlocksWrite(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.DB.Close()
+	exec := func(q string) {
+		if _, err := st.DB.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.SetSetting("k", map[string]int{"a": 1}); err != nil {
+		t.Fatal(err)
+	}
+	exec(`ALTER TABLE settings RENAME TO settings2`)
+	m := map[string]int{}
+	if _, err := st.GetSetting("k", &m); err == nil {
+		t.Fatal("应该读不到")
+	}
+	exec(`ALTER TABLE settings2 RENAME TO settings`)
+	m["b"] = 2
+	if st.SetSetting("k", m) == nil {
+		t.Error("刚才没读到，不能写回去")
+	}
+	if err := st.SetSetting("other", 1); err != nil {
+		t.Errorf("别的设置不受影响：%v", err)
+	}
+	m = nil
+	if _, err := st.GetSetting("k", &m); err != nil || m["a"] != 1 {
+		t.Errorf("原来的内容要在：%v %v", m, err)
+	}
+}

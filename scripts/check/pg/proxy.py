@@ -85,11 +85,11 @@ def basic(name, base="https://status.example.com", h2=None, body_limit=128, redi
     if redirect:
         o = sh(["curl", "-s", "-o", "/dev/null", "-w", "%{http_code} %{redirect_url}", f"http://{dom}/stats/abc?x=1"]); check(f"{name}：http 自动跳到 https 的同一个页面", re.match(r"30[178] ", o) and f"{base}/stats/abc?x=1" in o, o)
     pan = Panel(5555, W + "/p", base=base, listen=":5555"); pan.local = p.local
-    check(f"{name}：能登录后台", pan.login(), pan.raw("POST", "/login", {"originalPassword": PW})[1][:300])
+    check(f"{name}：能登录后台", pan.login(), p.tail(300))
     ck = [c for c in pan.cj if "sess" in c.name.lower() or c.has_nonstandard_attr("HttpOnly")]
     check(f"{name}：登录 Cookie 带 Secure、HttpOnly", ck and all(c.secure and c.has_nonstandard_attr("HttpOnly") for c in ck), [(c.name, c.secure, c._rest) for c in pan.cj])
     a = pan.get("/api/admin/audit/logs?eventType=login_success"); rows = (a.get("data") or {}).get("logs") or (a.get("data") or {}).get("items") or a.get("logs") or []
-    ips = [x.get("ip_address") or x.get("ip") for x in rows if isinstance(x, dict)]; check(f"{name}：登录记录里是访客的真实 IP", ips and ips[0] == "203.0.113.2", (ips[:3], str(a)[:300]))
+    ips = [(x.get("event_data") or {}).get("ip") for x in rows if isinstance(x, dict)]; check(f"{name}：登录记录里是访客的真实 IP", ips and ips[0] == "203.0.113.2", (ips[:3], str(a)[:300]))
     r = sh(["curl", "-s", "-H", "X-Forwarded-For: 9.9.9.9", "-H", "X-Real-IP: 9.9.9.9", "-H", "Content-Type: application/json", "-d", '{"originalPassword":"nope"}', base + "/login"])
     a = pan.get("/api/admin/audit/logs?eventType=login_failure"); s0 = json.dumps(a)[:1500]; check(f"{name}：访客伪造来源 IP 没用", "9.9.9.9" not in s0 and "203.0.113.2" in s0, s0[:400])
     r = pan.post("/admin/setting", {"debug": False}); check(f"{name}：后台能保存设置（没被当成跨站请求）", r.get("success") is True, r)
@@ -109,7 +109,7 @@ def basic(name, base="https://status.example.com", h2=None, body_limit=128, redi
     if body_limit < 100:
         c, b, dt = upload(pan, "/api/admin/public-files/upload", "file", f"big-{int(time.time())}.png", 95 << 20); note(f"{name}：上传 95 MB 素材 → {c} {b[:120]!r}")
     c, b, dt = upload(pan, "/api/admin/frontend-theme/upload", "package", "t.zip", 45 << 20); check(f"{name}：45 MB 主题包能传到面板（随机内容，应提示不是有效的包）", c == 400 and "THEME_INVALID" in b, (c, b))
-    pan.reauth(); blob = os.urandom(40 << 20); up = pan.post("/admin/db/restore/upload/init", {"filename": "x.db.gz", "size": len(blob)}); cs = up.get("chunkSize") or 1
+    pan.reauth(); blob = os.urandom(40 << 20); up = pan.post("/admin/db/restore/upload/init", {"filename": "x.db.gz", "size": len(blob)}); cs = up.get("chunkSize") or len(blob)
     bad = [i for i in range(0, len(blob), cs) if pan.req("POST", f"/admin/db/restore/upload/chunk?uploadId={up.get('uploadId')}&index={i // cs}", raw=blob[i:i + cs], ctype="application/octet-stream").get("success") is not True]
     check(f"{name}：40 MB 备份分片上传（每片 {cs >> 20} MB）", not bad and up.get("uploadId"), (up, len(bad))); pan.post("/admin/db/restore/upload/abort", {"uploadId": up.get("uploadId")})
     # 通行密钥

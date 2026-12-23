@@ -92,6 +92,7 @@ d = pgdb.diff(src, pgdb.read_pg("cmpb"))
 check("两边数据一样", not d, d)
 p.cj = a.cj  # 会话也在库里，两边共用同一个登录
 p.op, p.csrf = a.op, a.csrf
+T0 = time.time() - 1  # 两边从这一刻起各自产生的通知编号不同，不比
 with cf.ThreadPoolExecutor(2) as ex:
     r1, r2 = ex.submit(a.start), ex.submit(p.start)
     check("两边都启动", r1.result() and r2.result(), a.tail() + p.tail())
@@ -101,9 +102,29 @@ TS = 10  # 汇总后的表对比
 A, B = pgdb.read_sqlite(W + "/a/nodelux.db"), pgdb.read_pg("cmpb")
 
 
+def clean(d):
+    """去掉两边本来就会不同、和数据库无关的：「最后存活」时间、每天记的库大小、启动后各自新产生的通知、
+    测试里特意新加的商家、刚好满 3 天正要清理的分钟数据。"""
+    out = {}
+    for t, (c, rs) in d.items():
+        i = c.index
+        if t == "node_events":
+            rs = [r for r in rs if "alive" not in r]
+        elif t == "settings":
+            rs = [r for r in rs if r[i("k")] != "storage.size_hist"]
+        elif t == "merchants":
+            rs = [r for r in rs if not str(r[i("name")]).endswith("新加")]
+        elif t in ("notify_events", "notify_deliveries"):
+            rs = [r for r in rs if r[i("created_at")] < T0]
+        elif t == "metrics_m":
+            rs = [r for r in rs if r[i("ts")] > (time.time() - 72 * 3600 + 1800) * 1000]
+        out[t] = (c, rs)
+    return out
+
+
 def fuzzy(a, b, skip=()):
     """浮点数允许最后几位不同，其余必须一样。"""
-    out = {}
+    a, b = clean(a), clean(b)
     rnd = lambda r: tuple(float("%.9g" % v) if isinstance(v, float) else v for v in r)
     A2 = {t: (c, [rnd(r) for r in rs]) for t, (c, rs) in a.items()}
     B2 = {t: (c, [rnd(r) for r in rs]) for t, (c, rs) in b.items()}
@@ -226,7 +247,7 @@ P = [("/api/stats/batch-traffic", {"serverIds": sids}), ("/api/stats/batch-traff
      ("/api/monitor/batch-network-summary", {"nodeIds": sids}), ("/admin/servers/orphan-stats", {"includeBilling": True}), ("/admin/ssh_scripts/get", {}), ("/admin/ssh_scripts/get", {"id": 1}), (f"/admin/servers/{S0}/stats", {}),
      (f"/admin/servers/{S0}/traffic-preview", {"traffic_reset_day": 3, "cycle": "monthly"})]
 # 本来就该不同的：数据库类型、大小、耗时、随机票据、最近会话等
-IGN = re.compile(r"(^|\.)(asOf|generatedAt|serverTime|now|timestamp|ts_ms|csrfToken|ticket|nonce|uptime|elapsedMs|durationMs|ageSec|ageSeconds|lastSeenAt|last_seen|expiresIn|remainingMs|sizeBytes|dbSize|updatedAgo)$")
+IGN = re.compile(r"(^|\.)(asOf|generatedAt|serverTime|now|timestamp|ts_ms|csrfToken|ticket|nonce|uptime|elapsedMs|durationMs|ageSec|ageSeconds|lastSeenAt|last_seen|expiresIn|remainingMs|sizeBytes|dbSize|updatedAgo|jobId|modified|totalSize)$")
 KNOWN = {  # 两种数据库说明本来就不一样的接口，不逐字对比，下面单独看
     "/api/storage/status", "/api/storage/history", "/api/system/capabilities", "/admin/postgresql-status", "/api/admin/db/export-preflight"}
 
@@ -279,12 +300,36 @@ def both(m, path, body=None):
     return x, y
 
 
+def canon(v, p=""):
+    """去掉不比的内容，列表里的对象按内容排好：排好以后一样，说明只是先后不同。"""
+    if isinstance(v, dict):
+        return {k: canon(x, p + "." + k) for k, x in v.items() if not IGN.search(p + "." + k)}
+    if isinstance(v, list):
+        new = lambda x: isinstance(x, dict) and any(isinstance(x.get(k), (int, float)) and T0 <= x[k] / (1000 if x[k] > 1e11 else 1) for k in ("created_at", "createdAt", "startedAt", "event_created_at"))
+        xs = [canon(x, p) for x in v if not new(x)]
+        return sorted(xs, key=lambda x: json.dumps(x, sort_keys=True, ensure_ascii=False, default=str)) if any(isinstance(x, (dict, list)) for x in xs) else xs
+    return float("%.7g" % v) if isinstance(v, float) else v
+
+
+ORDER = {}  # 内容一样、只是先后不同的请求 → 第一处不同
+
+
 def once(m, path, body=None):
     (c1, t1, _), (c2, t2, _) = both(m, path, body)
     if c1 != c2:
         return {"状态码": (c1, c2, t1[:200].decode("utf-8", "replace"), t2[:300].decode("utf-8", "replace"))}, c1
-    f1, f2 = flat(parse(t1.replace(b"18401", b"18400"))), flat(parse(t2.replace(b"18401", b"18400")))
-    return {q: (f1.get(q, "无"), f2.get(q, "无")) for q in list(f1) + [z for z in f2 if z not in f1] if not same(f1.get(q, "无"), f2.get(q, "无")) and not IGN.search(re.sub(r"\[\d+\]", "", q))}, c1
+    v1, v2 = parse(t1.replace(b"18401", b"18400")), parse(t2.replace(b"18401", b"18400"))
+
+    def cmp(x, y):
+        f1, f2 = flat(x), flat(y)
+        return {q: (f1.get(q, "无"), f2.get(q, "无")) for q in list(f1) + [z for z in f2 if z not in f1] if not same(f1.get(q, "无"), f2.get(q, "无")) and not IGN.search(re.sub(r"\[\d+\]", "", q))}
+    d = cmp(v1, v2); ORDER.pop(path, None)
+    if d:
+        d2 = cmp(canon(v1), canon(v2))
+        if not d2:
+            ORDER[path] = next(iter(d.items()))
+        d = d2
+    return d, c1
 
 
 def compare(reqs):
@@ -310,6 +355,7 @@ bad, codes = compare([("GET", x) for x in dict.fromkeys(G)] + [("POST", x, b) fo
 for x in KNOWN:
     note("数据库相关的接口：", x, json.dumps(bad.pop(x, None), ensure_ascii=False, default=str)[:700])
 n4 = [f"{c} {x}" for x, c in codes.items() if c >= 400]
+note(f"内容一样、只是先后不同的 {len(ORDER)} 个：", json.dumps({re.sub(r"[a-z0-9]{10,}", "…", k): str(v)[:120] for k, v in ORDER.items()}, ensure_ascii=False)[:3500])
 check(f"{len(dict.fromkeys(G)) + len(P)} 个请求两边返回一样", not bad, f"{len(bad)} 个不同")
 for k, d in bad.items():
     items = list(d.items())
@@ -334,7 +380,7 @@ print("== 4 两边做同样的修改，结果是否一样", flush=True)
 
 def act(name, m, path, body=None):
     (c1, t1, _), (c2, t2, _) = both(m, path, body)
-    x, y = parse(t1), parse(t2)
+    x, y = parse(t1), parse(t2.replace(b"18401", b"18400"))
     f1, f2 = flat(x), flat(y)
     df = {q: (f1.get(q), f2.get(q)) for q in set(f1) | set(f2) if not same(f1.get(q), f2.get(q)) and not IGN.search(q) and not re.search(r"\.(id|token|createdAt|updatedAt|created_at|updated_at)$", q)}
     check(f"{name}：两边返回一样", c1 == c2 and not df, (c1, c2, str(list(df.items())[:3])[:500]))
@@ -385,7 +431,7 @@ GROW = {"sessions", "audit_logs", "settings", "nq_kv", "nq_5m", "nq_h", "nq_d", 
 
 
 def kept(name, x, y):
-    x, y = AUD(x), AUD(y)
+    x, y = AUD(clean(x)), AUD(clean(y))
     d = pgdb.diff(x, y, GROW)
     lost = {}
     for t in GROW - {"settings", "sessions", "nq_kv"}:

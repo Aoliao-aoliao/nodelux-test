@@ -78,6 +78,8 @@ if command -v docker >/dev/null; then
   docker exec ol mkdir -p /opt/openlist/data/files || docker logs ol 2>&1 | tail -20
   TK=$(jq -n --arg p "$PASS" '{username:"admin",password:$p}' | curl -s -H 'Content-Type: application/json' -d @- http://127.0.0.1:8105/api/auth/login | jq -r .data.token)
   jq -n '{mount_path:"/local",driver:"Local",webdav_policy:"native_proxy",order_by:"name",order_direction:"asc",addition:({root_folder_path:"/opt/openlist/data/files",show_hidden:true,mkdir_perm:"777",recycle_bin_path:"delete permanently"}|tostring)}' | curl -s -H "Authorization: $TK" -H 'Content-Type: application/json' -d @- http://127.0.0.1:8105/api/admin/storage/create; echo
+  # 管理员默认只能读，要打开「WebDAV 管理」权限才能写
+  curl -s -H "Authorization: $TK" 'http://127.0.0.1:8105/api/admin/user/get?id=1' | jq -c '.data | .permission = 65535 | .password = ""' | curl -s -H "Authorization: $TK" -H 'Content-Type: application/json' -d @- http://127.0.0.1:8105/api/admin/user/update; echo
 fi
 apache2 -v | head -1; nginx -v
 for u in 8101 8102 8103; do curl -s -o /dev/null -w "$u %{http_code}\n" -u "dav:$PASS" -T /etc/hostname http://127.0.0.1:$u/t.txt; curl -s -o /dev/null -X DELETE -u "dav:$PASS" http://127.0.0.1:$u/t.txt; done

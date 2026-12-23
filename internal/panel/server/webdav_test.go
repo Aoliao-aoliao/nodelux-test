@@ -384,3 +384,32 @@ func TestPruneRemote(t *testing.T) {
 		}
 	}
 }
+
+// 地址打错时，有的网站对什么都回 200 加一个网页：不能当成传好了，不然备份其实哪儿都没存。
+func TestWebdavFakeSuccess(t *testing.T) {
+	_, _, cfg := davServer(t)
+	head := func(w http.ResponseWriter) {}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, _ = io.Copy(io.Discard, r.Body); r.Method == http.MethodHead {
+			head(w)
+		}
+	}))
+	defer ts.Close()
+	cfg.BaseURL = ts.URL
+	for _, c := range []struct {
+		name string
+		head func(w http.ResponseWriter)
+		ok   bool
+	}{
+		{"网页", func(w http.ResponseWriter) { w.Header().Set("Content-Type", "text/html; charset=utf-8") }, false},
+		{"大小不对", func(w http.ResponseWriter) { w.Header().Set("Content-Length", "3") }, false},
+		{"大小对", func(w http.ResponseWriter) { w.Header().Set("Content-Length", "7") }, true},
+		{"跳转到网盘直链", func(w http.ResponseWriter) { w.Header().Set("Location", "http://127.0.0.1:1/"); w.WriteHeader(302) }, true},
+		{"不支持查询", func(w http.ResponseWriter) { w.WriteHeader(405) }, true},
+	} {
+		head = c.head
+		if err := webdavCheck(cfg); (err == nil) != c.ok {
+			t.Errorf("%s：%v", c.name, err)
+		}
+	}
+}

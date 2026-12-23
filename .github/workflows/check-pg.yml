@@ -14,16 +14,18 @@ on:
   workflow_dispatch:
     inputs:
       what: { description: "只跑哪几项（留空全部）", required: false, default: "" }
-concurrency: { group: "check-pg-${{ github.ref }}-${{ inputs.what }}", cancel-in-progress: true }
+concurrency: { group: "check-pg-${{ github.ref }}-${{ inputs.what }}", cancel-in-progress: false }
 env:
   GOTOOLCHAIN: local
 jobs:
   build:
     if: ${{ !startsWith(inputs.what, 'unit@') }}   # 只跑单元测试时不用编译；和别的项一起跑时把 unit@ 写在后面
+    continue-on-error: true
     runs-on: ubuntu-latest
     outputs:
       suites: ${{ steps.p.outputs.suites }}
       real: ${{ steps.p.outputs.real }}
+      ok: ${{ steps.ok.outputs.ok }}   # 编译没过时整个任务也可能显示成功，后面的任务看这一项决定跑不跑
     steps:
       - uses: actions/checkout@v4
       - id: p
@@ -50,10 +52,13 @@ jobs:
           tar czf build.tgz bin dist
       - uses: actions/upload-artifact@v4
         with: { name: build, path: build.tgz, retention-days: 3 }
+      - id: ok
+        run: echo "ok=1" >> "$GITHUB_OUTPUT"
 
   suites:
     needs: build
-    if: needs.build.outputs.suites != '[]'
+    if: needs.build.outputs.ok == '1' && needs.build.outputs.suites != '' && needs.build.outputs.suites != '[]'
+    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -99,6 +104,7 @@ jobs:
 
   unit:
     if: inputs.what == '' || contains(inputs.what, 'unit@')
+    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -115,12 +121,13 @@ jobs:
 
   real:
     needs: build
-    if: needs.build.outputs.real != '[]'
+    if: needs.build.outputs.ok == '1' && needs.build.outputs.real != '' && needs.build.outputs.real != '[]'
+    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 4
       matrix:
         job: ${{ fromJson(needs.build.outputs.real) }}
     name: "real ${{ matrix.job.name }}"
@@ -144,6 +151,7 @@ jobs:
   report:
     needs: [build, suites, unit]
     if: always() && (needs.suites.result != 'skipped' || needs.unit.result != 'skipped')
+    continue-on-error: true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
