@@ -102,10 +102,10 @@ func (s *Server) entryOK(r *http.Request) bool {
 	return err == nil && hmac.Equal([]byte(c.Value), []byte(entryToken(e)))
 }
 
-// requireEntry 包住登录相关接口。
+// requireEntry 包住登录相关接口。已经登录的管理员不用再走入口（后台的「测试 GitHub 登录」也用这些接口）；演示站人人都算登录过，不放行。
 func (s *Server) requireEntry(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.entryOK(r) {
+		if !s.entryOK(r) && (demoEnabled() || s.currentSession(r) == nil) {
 			legacyFail(w, 403, "LOGIN_ENTRY_REQUIRED", "请使用正确的管理员登录入口")
 			return
 		}
@@ -116,6 +116,10 @@ func (s *Server) requireEntry(h http.HandlerFunc) http.HandlerFunc {
 // pageEntry 处理 /{p}：命中当前登录入口时下发入口凭证并显示登录页，否则 404。
 func (s *Server) pageEntry(w http.ResponseWriter, r *http.Request) {
 	e := GetLoginEntry(s.store)
+	if s.store.ReadFailed("login_entry") { // 数据库暂时读不到，不知道这是不是登录入口：不能说页面不存在
+		dbDown(w, r)
+		return
+	}
 	if !e.Enabled || e.Path == "" || r.URL.Path != e.Path {
 		s.notFound(w, r)
 		return

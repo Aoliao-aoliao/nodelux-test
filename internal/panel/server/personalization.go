@@ -47,7 +47,7 @@ func deepMerge(dst, patch map[string]any) {
 	}
 }
 
-// persMeta 默认外观（演示站同款）+ 当前前台模板里的外观，作为"恢复默认"的基准。
+// persMeta 默认外观 + 当前前台模板里的外观，作为"恢复默认"的基准。
 func (s *Server) persMeta() map[string]any {
 	var meta map[string]any
 	_ = json.Unmarshal(s.persDefaultsRaw, &meta)
@@ -91,9 +91,13 @@ func (s *Server) personalization() map[string]any {
 	if persCache == nil {
 		cur := s.persDefaults()
 		var saved map[string]any
-		if okS, _ := s.store.GetSetting("personalization", &saved); okS && saved != nil {
+		_, err := s.store.GetSetting("personalization", &saved)
+		if saved != nil {
 			keepWallpaper(saved)
 			deepMerge(cur, saved)
+		}
+		if err != nil { // 数据库暂时读不到：这次先用默认的，不记住，下次再读
+			return cur
 		}
 		persCache = cur
 		hideGuestTags.Store(!visibleIn(cur, "tagVisibility"))
@@ -200,8 +204,9 @@ func (s *Server) savePers(patch map[string]any, reset bool) (map[string]any, str
 	} else {
 		deepMerge(saved, patch)
 	}
+	keepWallpaper(saved)
 	if err := s.store.SetSetting("personalization", saved); err != nil {
-		return nil, "保存失败"
+		return nil, saveText("保存失败")
 	}
 	cur := def
 	deepMerge(cur, saved)
@@ -224,21 +229,6 @@ func partOf(v, whole any) bool {
 		}
 	}
 	return false
-}
-
-// persScript 前台模板里的外观数据块（json.Marshal 会转义 < > &，可安全放进 <script>）。
-// themeDefault 前台默认主题（light/dark/system）与是否强制使用默认主题。
-func (s *Server) themeDefault() (string, string) {
-	th, _ := s.personalization()["theme"].(map[string]any)
-	mode, _ := th["defaultMode"].(string)
-	if mode != "light" && mode != "dark" && mode != "system" {
-		mode = "system"
-	}
-	enforce := "false"
-	if b, _ := th["enforceDefault"].(bool); b {
-		enforce = "true"
-	}
-	return mode, enforce
 }
 
 // ---------- 公开素材 ----------
@@ -349,7 +339,7 @@ func (s *Server) mediaRoutes(m *http.ServeMux, a func(string, http.HandlerFunc))
 	a("POST /api/admin/public-files/upload", func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, 100<<20+1<<20)
 		if err := r.ParseMultipartForm(8 << 20); err != nil {
-			fail(w, 400, "FILE_TOO_LARGE", "文件不能超过 100 MB")
+			uploadFail(w, err, "FILE_TOO_LARGE", "文件不能超过 100 MB")
 			return
 		}
 		f, hd, err := r.FormFile("file")
@@ -371,7 +361,7 @@ func (s *Server) mediaRoutes(m *http.ServeMux, a func(string, http.HandlerFunc))
 			return
 		}
 		if err := os.MkdirAll(s.mediaDir(), 0o755); err != nil {
-			fail(w, 500, "SAVE_FAILED", "保存失败")
+			fail(w, 500, "SAVE_FAILED", saveText("保存失败", err))
 			return
 		}
 		dst := filepath.Join(s.mediaDir(), name)
@@ -381,14 +371,19 @@ func (s *Server) mediaRoutes(m *http.ServeMux, a func(string, http.HandlerFunc))
 		}
 		tmp, err := os.CreateTemp(s.mediaDir(), ".up-*")
 		if err != nil {
-			fail(w, 500, "SAVE_FAILED", "保存失败")
+			fail(w, 500, "SAVE_FAILED", saveText("保存失败", err))
 			return
 		}
 		_, err = io.Copy(tmp, f)
-		tmp.Close()
-		if err != nil || os.Rename(tmp.Name(), dst) != nil {
+		if cerr := tmp.Close(); err == nil {
+			err = cerr
+		}
+		if err == nil {
+			err = os.Rename(tmp.Name(), dst)
+		}
+		if err != nil {
 			os.Remove(tmp.Name())
-			fail(w, 500, "SAVE_FAILED", "保存失败")
+			fail(w, 500, "SAVE_FAILED", saveText("保存失败", err))
 			return
 		}
 		s.audit(r, "public_file_uploaded", map[string]any{"name": name, "size": hd.Size})
@@ -417,7 +412,10 @@ func (s *Server) mediaRoutes(m *http.ServeMux, a func(string, http.HandlerFunc))
 		meta["settings"] = set
 		meta["siteName"] = s.site().Name
 		meta["adminMenu"] = s.adminMenu()
-		// 前台导航「大屏」一项：按大屏主题实际是否开启显示（之前模板里写死未开启）
+		if t, okT := s.themeLoad(s.activeTheme()); okT { // 用着自制主题时，提示下面哪些设置不起作用
+			meta["activeFrontendTheme"] = map[string]any{"id": t.ID, "name": t.Name, "version": t.Version, "hasSettingsSchema": t.SettingsSchema != ""}
+		}
+		// 前台导航「大屏」一项：按大屏主题实际是否开启显示
 		if nm, _ := meta["navigationModel"].(map[string]any); nm != nil {
 			sc := map[string]any{"enabled": false, "label": nil}
 			if s.screenTheme() == "orbit" {
@@ -461,6 +459,7 @@ func (s *Server) mediaRoutes(m *http.ServeMux, a func(string, http.HandlerFunc))
 		}
 		cur, msg := s.savePers(b.Personalization, false)
 		if msg != "" {
+			msg = explain(400, msg)
 			writeJSON(w, 400, map[string]any{"code": 0, "success": false, "msg": msg, "message": msg})
 			return
 		}
@@ -475,6 +474,7 @@ func (s *Server) mediaRoutes(m *http.ServeMux, a func(string, http.HandlerFunc))
 
 // saveMediaSettings 系统设置里的公开素材访问配置（/admin/setting）。
 func (s *Server) saveMediaSettings(b map[string]any) string {
+	defer editing("media.config")()
 	c := s.mediaConf()
 	changed := false
 	if v, has := b["public_files_url_prefix"]; has {
@@ -494,7 +494,7 @@ func (s *Server) saveMediaSettings(b map[string]any) string {
 	}
 	if changed {
 		if err := s.store.SetSetting("media.config", c); err != nil {
-			return "保存失败，请重试"
+			return saveText("保存失败，请重试")
 		}
 	}
 	return ""
@@ -740,7 +740,7 @@ func (s *Server) applyBootHome(home, site map[string]any, admin bool) {
 	home["fields"] = map[string]any{"latency": on(fv, "latency"), "packetLoss": on(fv, "packetLoss"), "expireTime": on(fv, "expireTime"),
 		"uptime": on(fv, "uptime"), "resourceValues": is(fv, "resourceValues")}
 
-	// 页脚：按后台「页脚」设置；Nodelux / GitHub 链接默认显示（和后台默认一致），不再有致谢行
+	// 页脚：按后台「页脚」设置；Nodelux / GitHub 链接默认显示（和后台默认一致）
 	ft := sub(site, "footer")
 	// 后台「页脚」存在 footer 里（老数据可能在 footerView）
 	fw := sec("footer")

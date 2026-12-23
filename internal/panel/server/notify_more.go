@@ -386,6 +386,22 @@ func (s *Server) systemRule(event string) map[string]any {
 	return nil
 }
 
+// checkWrites 数据存不进去（硬盘满了、变成只读）时提醒，一天最多一次。这时候什么都存不了，发没发过只能记在内存里。
+func (s *Server) checkWrites(why string, now time.Time) {
+	n := s.nt()
+	if why == "" || now.Sub(n.writeTold) < 24*time.Hour {
+		return
+	}
+	if r := s.systemRule("storageCapacity"); r != nil {
+		if s.inDND(now) || inQuiet(mm(mm(r["suppression_json"])["quietHours"]), now) || !s.reachable(r) {
+			return // 现在发不出去；先记着也存不进数据库，等能发了再发
+		}
+		n.writeTold = now
+		s.emit(r, nEvent{TargetKey: "system:write", Phase: "notice", Severity: "critical", Category: "other", Live: true, Type: "storageCapacity",
+			Title: "面板存不进数据", Body: why + "。这段时间的监控曲线、设置都没有记下来"})
+	}
+}
+
 // checkStorage 数据库超过预警线、或增长太快时提醒；每天最多一次，恢复后重新计。
 func (s *Server) checkStorage(now time.Time) {
 	marks := map[string]string{}
@@ -410,7 +426,7 @@ func (s *Server) checkStorage(now time.Time) {
 	}
 	size, limit := float64(s.dbBytes())/(1<<20), fnum(th["warningThresholdMb"], 500)
 	one("storageCapacity", size >= limit, "数据库容量超过预警线",
-		fmt.Sprintf("数据库已有 %s MB，预警线 %s MB。可以在「系统设置 → 存储」清理旧数据，或把预警线调高", fmtNum(math.Round(size)), fmtNum(limit)))
+		fmt.Sprintf("数据库已有 %s MB，预警线 %s MB。可以在「数据与存储」清理旧数据，或把预警线调高", fmtNum(math.Round(size)), fmtNum(limit)))
 	if g, ok := s.growthPerDay().(float64); ok {
 		lim := fnum(th["growthWarningMbPerDay"], 50)
 		one("storageGrowth", g >= lim, "数据库增长过快", fmt.Sprintf("最近平均每天增长 %s MB，预警线每天 %s MB", fmtNum(math.Round(g*10)/10), fmtNum(lim)))

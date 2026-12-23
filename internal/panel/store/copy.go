@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -101,12 +102,12 @@ type CopyProgress func(done, total int64, table string)
 // CopyAll 把 src 的全部数据复制到 dst（dst 先建好全部表，同名表原有数据清空）。返回复制的行数。
 func CopyAll(ctx context.Context, src *sql.DB, srcKind string, dst *sql.DB, dstKind string, prog CopyProgress) (int64, error) {
 	if err := InitSchema(dst); err != nil {
-		return 0, fmt.Errorf("在目标库建表失败：%w", err)
+		return 0, fmt.Errorf("在目标库建表失败：%w", friendlyPGErr(err))
 	}
 	ResetPKCache()
 	tables, err := Tables(src, srcKind)
 	if err != nil {
-		return 0, fmt.Errorf("读取源库表失败：%w", err)
+		return 0, fmt.Errorf("读取源库表失败：%w", friendlyPGErr(err))
 	}
 	dstTables, err := Tables(dst, dstKind)
 	if err != nil {
@@ -133,7 +134,7 @@ func CopyAll(ctx context.Context, src *sql.DB, srcKind string, dst *sql.DB, dstK
 		}
 		sc, err := columns(src, t)
 		if err != nil {
-			return 0, fmt.Errorf("读取表 %s 失败：%w", t, err)
+			return 0, fmt.Errorf("读取表 %s 失败：%w", t, friendlyPGErr(err))
 		}
 		dc, err := columns(dst, t)
 		if err != nil {
@@ -155,6 +156,16 @@ func CopyAll(ctx context.Context, src *sql.DB, srcKind string, dst *sql.DB, dstK
 		n := count(src, t)
 		plans = append(plans, plan{t, cols, n})
 		total += n
+	}
+	if dstKind == KindSQLite {
+		// 用 WAL 的话整库要先写一份 -wal 再并进主文件，占两倍硬盘；合并时硬盘满了，事务却已经算提交成功，留下的主文件是残缺的
+		var mode string
+		if err := dst.QueryRowContext(ctx, `PRAGMA journal_mode=DELETE`).Scan(&mode); err != nil {
+			return 0, err
+		}
+		if mode == "wal" {
+			return 0, errors.New("目标库正被别的程序打开")
+		}
 	}
 	// 整个复制在一个事务里：中途失败目标库不变
 	tx, err := dst.BeginTx(ctx, nil)
@@ -187,7 +198,7 @@ func CopyAll(ctx context.Context, src *sql.DB, srcKind string, dst *sql.DB, dstK
 			}
 		})
 		if err != nil {
-			return done, fmt.Errorf("复制表 %s 失败：%w", p.name, err)
+			return done, fmt.Errorf("复制表 %s 失败：%w", p.name, friendlyPGErr(err))
 		}
 		done += n
 	}
@@ -197,7 +208,7 @@ func CopyAll(ctx context.Context, src *sql.DB, srcKind string, dst *sql.DB, dstK
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return done, err
+		return done, friendlyPGErr(err)
 	}
 	if prog != nil {
 		prog(total, total, "")
@@ -320,14 +331,11 @@ func (s *Store) ExportSQLite(ctx context.Context, path string) error {
 		return err
 	}
 	_, err = CopyAll(ctx, src, s.Kind, dst, KindSQLite, nil)
-	if err == nil {
-		_, _ = dst.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
-	}
 	dst.Close()
-	_ = os.Remove(path + "-wal")
-	_ = os.Remove(path + "-shm")
 	if err != nil {
-		_ = os.Remove(path)
+		for _, suf := range []string{"", "-wal", "-shm", "-journal"} {
+			_ = os.Remove(path + suf)
+		}
 		return err
 	}
 	return os.Chmod(path, 0o600)

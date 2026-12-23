@@ -271,7 +271,7 @@ func (s *Server) unlockDue(now time.Time) []string {
 			continue
 		}
 		from := max(last[sid], p.SavedAt)
-		if from == 0 {
+		if from == 0 || from > now.Unix()+60 { // 记在将来的，是系统时间跳过以后又改回来了：照它算要等到那一天才会再测
 			from = now.Add(-time.Minute).Unix()
 		}
 		if n := c.next(time.Unix(from, 0)); !n.IsZero() && !n.After(now) {
@@ -388,8 +388,11 @@ func (s *Server) streamingRoutes(a func(string, http.HandlerFunc), m *http.Serve
 				delete(plans, id)
 			}
 		}
-		_ = s.store.SetSetting("unlock.plans", plans)
+		err := s.store.SetSetting("unlock.plans", plans)
 		unlockMu.Unlock()
+		if saveFailed(w, err) {
+			return
+		}
 		s.audit(r, "streaming_plan_saved", map[string]any{"ids": b.IDs, "groups": g, "cron": cronExpr})
 		ok(w, out)
 	})
@@ -411,8 +414,11 @@ func (s *Server) streamingRoutes(a func(string, http.HandlerFunc), m *http.Serve
 			p.Enabled, p.SavedAt = *b.Enabled, time.Now().Unix()
 			out = append(out, map[string]any{"sid": id, "success": true})
 		}
-		_ = s.store.SetSetting("unlock.plans", plans)
+		err := s.store.SetSetting("unlock.plans", plans)
 		unlockMu.Unlock()
+		if saveFailed(w, err) {
+			return
+		}
 		ok(w, out)
 	}
 	a("PATCH /api/admin/streaming-unlock/enabled", setEnabled)
@@ -438,9 +444,14 @@ func (s *Server) streamingRoutes(a func(string, http.HandlerFunc), m *http.Serve
 			}
 			out = append(out, map[string]any{"sid": c.SID, "success": true})
 		}
-		_ = s.store.SetSetting("unlock.blacklist", black)
-		_ = s.store.SetSetting("unlock.plans", plans)
+		err := s.store.SetSetting("unlock.blacklist", black)
+		if err == nil {
+			err = s.store.SetSetting("unlock.plans", plans)
+		}
 		unlockMu.Unlock()
+		if saveFailed(w, err) {
+			return
+		}
 		ok(w, out)
 	}
 	a("PATCH /api/admin/streaming-unlock/blacklist", setBlack)
@@ -471,7 +482,7 @@ func (s *Server) streamingRoutes(a func(string, http.HandlerFunc), m *http.Serve
 		out := []map[string]any{}
 		for _, id := range b.IDs {
 			if err := runOne(id); err != nil {
-				out = append(out, map[string]any{"sid": id, "success": false, "error": err.Error()})
+				out = append(out, map[string]any{"sid": id, "success": false, "error": explain(409, err.Error())})
 			} else {
 				out = append(out, map[string]any{"sid": id, "success": true})
 			}
@@ -480,9 +491,9 @@ func (s *Server) streamingRoutes(a func(string, http.HandlerFunc), m *http.Serve
 	})
 	// 公开：节点详情里的 IP 档案
 	m.HandleFunc("GET /api/servers/{sid}/streaming-unlock", func(w http.ResponseWriter, r *http.Request) {
-		v, okV := s.statVisible(r, r.PathValue("sid"))
-		if !okV {
-			fail(w, 404, "NOT_FOUND", "节点不存在")
+		v, err := s.visibleNode(r, r.PathValue("sid"))
+		if err != nil {
+			nodeErr(w, err)
 			return
 		}
 		hist := s.unlockReports(v.SID, "ipv4", 7)

@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +23,21 @@ type Store struct {
 	DB   *sql.DB
 	Kind string // sqlite / postgresql
 	Dir  string
+
+	unread Unread
+}
+
+// Unread 记住刚才没读出来的设置，短时间内不让写。很多地方是「读出来、改一点、写回去」；PostgreSQL 重启、连接断开时，
+// 当时那一次查询会失败，紧接着写回来的是拿空的改的，会把原来的内容冲掉。
+type Unread struct{ m sync.Map }
+
+func (u *Unread) Mark(k string) { u.m.Store(k, time.Now()) }
+
+func (u *Unread) Check(k string) error {
+	if at, ok := u.m.Load(k); ok && time.Since(at.(time.Time)) < 5*time.Second {
+		return errors.New("数据库刚才断开过，这次没有保存，请稍后再试")
+	}
+	return nil
 }
 
 // IsPG 当前是否用 PostgreSQL。
@@ -62,6 +79,9 @@ func Open(dir string) (*Store, error) {
 		return nil, err
 	}
 	_ = os.Chmod(dir, 0o700)
+	if err := checkDBConfig(dir); err != nil {
+		return nil, err
+	}
 	if Mode(dir) == KindPG {
 		return openPG(dir)
 	}
@@ -94,6 +114,9 @@ func openPG(dir string) (*Store, error) {
 	for i := 0; i < 30; i++ {
 		if perr = db.Ping(); perr == nil {
 			break
+		}
+		if i == 0 { // 马上说明在等什么，不然要干等一分钟才看得到原因
+			fmt.Fprintf(os.Stderr, "连不上 PostgreSQL（%s:%d）：%v。先重试 1 分钟\n", p.Host, p.Port, friendlyPGErr(perr))
 		}
 		time.Sleep(2 * time.Second)
 	}
@@ -262,18 +285,60 @@ func (s *Store) GetSetting(k string, out any) (bool, error) {
 		return false, nil
 	}
 	if err != nil {
+		s.unread.Mark(k)
 		return false, err
 	}
 	return true, json.Unmarshal([]byte(v), out)
 }
 
+// ReadFailed 这几项设置里有没有刚才没读出来的：那时读到的是空的，不代表真的没有。
+func (s *Store) ReadFailed(keys ...string) bool {
+	for _, k := range keys {
+		if s.unread.Check(k) != nil {
+			return true
+		}
+	}
+	return false
+}
+
+const setSetting = `INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`
+
 func (s *Store) SetSetting(k string, v any) error {
+	if err := s.unread.Check(k); err != nil {
+		return err
+	}
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	_, err = s.DB.Exec(`INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, string(b))
+	_, err = s.DB.Exec(setSetting, k, string(b))
 	return err
+}
+
+// SetSettings 一次存几项：要么都存上，要么都不变。
+func (s *Store) SetSettings(kv map[string]any) error {
+	text := map[string]string{}
+	for k, v := range kv {
+		b, err := json.Marshal(v)
+		if err == nil {
+			err = s.unread.Check(k)
+		}
+		if err != nil {
+			return err
+		}
+		text[k] = string(b)
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, k := range slices.Sorted(maps.Keys(text)) { // 顺序固定，PostgreSQL 上两边同时存也不会互相等
+		if _, err := tx.Exec(setSetting, k, text[k]); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) DeleteSetting(k string) error {
@@ -291,7 +356,7 @@ type Group struct {
 }
 
 func (s *Store) Groups() ([]Group, error) {
-	rows, err := s.DB.Query(`SELECT id,name,top,is_default FROM groups ORDER BY is_default DESC, top DESC, created_at ASC, rowid ASC`)
+	rows, err := s.DB.Query(`SELECT id,name,top,is_default FROM groups ORDER BY is_default DESC, top DESC, created_at ASC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -374,9 +439,9 @@ func scanServer(sc interface{ Scan(...any) error }) (*Server, error) {
 	return &v, nil
 }
 
-// Servers 按前台默认顺序：置顶值大的在前，然后按添加时间。
+// Servers 按前台默认顺序：置顶值大的在前，然后按添加时间；同一时刻添加的按 sid（PostgreSQL 没有固定的行号，更新一次就变）。
 func (s *Store) Servers() ([]*Server, error) {
-	rows, err := s.DB.Query(`SELECT ` + serverCols + ` FROM servers ORDER BY top DESC, created_at ASC, rowid ASC`)
+	rows, err := s.DB.Query(`SELECT ` + serverCols + ` FROM servers ORDER BY top DESC, created_at ASC, sid ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -527,7 +592,7 @@ func (s *Store) Session(raw string) (*Session, error) {
 func (s *Store) SessionOK(id string) bool {
 	var n int
 	err := s.DB.QueryRow(`SELECT count(*) FROM sessions WHERE id=? AND expires_at>=?`, id, time.Now().Unix()).Scan(&n)
-	return err == nil && n > 0
+	return err != nil || n > 0 // 数据库暂时读不到时先当还在，几秒后会再查
 }
 
 func (s *Store) DeleteSession(id string) error {
@@ -592,6 +657,18 @@ func (s *Store) EnrollmentByToken(tok string) (*Enrollment, error) {
 
 func (s *Store) DeleteEnrollment(id string) error {
 	_, err := s.DB.Exec(`DELETE FROM enrollments WHERE id=? OR token=?`, id, id)
+	return err
+}
+
+// OpenEnrollment 最近一条还能用的一键安装授权（没有指定节点的）的编号，没有时为空。
+func (s *Store) OpenEnrollment(now int64) (id string) {
+	_ = s.DB.QueryRow(`SELECT id FROM enrollments WHERE target_sid='' AND (expires_at=0 OR expires_at>?) ORDER BY created_at DESC, id LIMIT 1`, now).Scan(&id)
+	return
+}
+
+// DropOpenEnrollments 作废所有一键安装授权，keep 这条除外；给某台节点单独生成的不动。
+func (s *Store) DropOpenEnrollments(keep string) error {
+	_, err := s.DB.Exec(`DELETE FROM enrollments WHERE target_sid='' AND id<>?`, keep)
 	return err
 }
 

@@ -293,7 +293,9 @@ func (s *Server) doTask(t schedTask, run *schedRun) (map[string]any, error) {
 	case "agent_script":
 		var ar map[string]any
 		ar, err = s.runAgentScript(t.Params)
+		schedMu.Lock() // 「立即执行」和查进度的请求可能正在读这条记录
 		run.AgentRun = ar
+		schedMu.Unlock()
 		if code, okC := ar["exitCode"].(int); okC {
 			res["exitCode"] = code
 		}
@@ -394,6 +396,21 @@ func (s *Server) planDue(tasks []*schedTask, now time.Time) (due []schedTask, ch
 	return
 }
 
+// replan 系统时间跳到过将来、又改回来了：下次执行排到了很久以后，重新排。
+func replan(tasks []*schedTask, now time.Time) (moved bool) {
+	for _, t := range tasks {
+		if t.NextRunAt == nil {
+			continue
+		}
+		if c, err := parseCron(t.CronExpr); err == nil {
+			if n := c.next(now); !n.IsZero() && *t.NextRunAt > n.Unix() {
+				t.NextRunAt, moved = i64p(n.Unix()), true
+			}
+		}
+	}
+	return
+}
+
 // closeLostRuns 面板在脚本执行中途重启过：把停在「执行中」的任务记成失败。
 func (s *Server) closeLostRuns() {
 	schedMu.Lock()
@@ -464,19 +481,25 @@ func (s *Server) RunScheduler(ctx context.Context) {
 			return
 		case <-tk.C:
 		}
-		now := time.Now()
-		schedMu.Lock()
-		schedLastTik = now.Unix()
-		tasks := s.loadTasks()
-		due, changed := s.planDue(tasks, now)
-		if changed {
-			_ = s.saveTasks(tasks)
-		}
-		schedMu.Unlock()
-		for _, t := range due {
+		for _, t := range s.dueTasks(time.Now()) {
 			_, _ = s.startRun(t, "schedule")
 		}
 	}
+}
+
+// dueTasks 现在到点该跑的任务，并记下它们的下一次。
+func (s *Server) dueTasks(now time.Time) []schedTask {
+	schedMu.Lock()
+	defer schedMu.Unlock()
+	back := schedLastTik == 0 || now.Unix() < schedLastTik-300
+	schedLastTik = now.Unix()
+	tasks := s.loadTasks()
+	moved := back && replan(tasks, now)
+	due, changed := s.planDue(tasks, now)
+	if (changed || moved) && s.saveTasks(tasks) != nil {
+		return nil // 下一次记不下来（硬盘满了）：先不跑，不然每半分钟都会再跑一遍；存得进去了马上补上
+	}
+	return due
 }
 
 // ---------- 路由 ----------

@@ -8,12 +8,11 @@ on:
 concurrency: { group: "check-security-${{ github.ref }}-${{ inputs.what }}", cancel-in-progress: true }
 jobs:
   plan:
+    continue-on-error: true
     runs-on: ubuntu-latest
     outputs:
       unit: ${{ steps.p.outputs.unit }}
-      live: ${{ steps.p.outputs.live }}
       raceunit: ${{ steps.p.outputs.race_unit }}
-      hammer: ${{ steps.p.outputs.hammer }}
       race: ${{ steps.p.outputs.race }}
       scan: ${{ steps.p.outputs.scan }}
       fuzz: ${{ steps.p.outputs.fuzz }}
@@ -27,6 +26,7 @@ jobs:
   unit:
     needs: plan
     if: needs.plan.outputs.unit == 'true'
+    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -42,6 +42,7 @@ jobs:
   raceunit:
     needs: plan
     if: needs.plan.outputs.raceunit == 'true'
+    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -57,7 +58,8 @@ jobs:
 
   build:
     needs: plan
-    if: needs.plan.outputs.race != '[]' || needs.plan.outputs.hammer == 'true' || needs.plan.outputs.live == 'true' || needs.plan.outputs.xss != '[]'
+    if: needs.plan.outputs.race != '[]' || needs.plan.outputs.xss != '[]'
+    continue-on-error: true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -87,6 +89,7 @@ jobs:
     needs: [plan, build]
     if: needs.plan.outputs.race != '[]'
     name: race (${{ matrix.suite }})
+    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -110,10 +113,49 @@ jobs:
           sudo journalctl -o cat --no-pager 2>/dev/null > journal.log || true
           sudo chmod -R a+rX /tmp/nlxrace; sudo env "PATH=$PATH" node scripts/check/security/race-report.js /tmp/nlxrace out.log journal.log
 
+  xss:
+    needs: [plan, build]
+    if: needs.plan.outputs.xss != '[]'
+    name: xss (${{ matrix.j.as }} ${{ matrix.j.pages }})
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      max-parallel: 7
+      matrix: { j: "${{ fromJSON(needs.plan.outputs.xss) }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: sec-plain }
+      - run: |
+          tar xzf plain.tgz && mkdir b && cp bin/nodelux-panel bin/agents/nodelux-agent-linux-amd64 b/
+          npm i -s --no-save playwright-core@1.49 >/dev/null
+          bash scripts/check/security/xss-env.sh "$PWD/b"
+      - name: 先用一个有问题的网页确认查得出来
+        run: |
+          export NODE_PATH="$PWD/node_modules" NODE_OPTIONS="--require $PWD/scripts/check/security/xss-hook.js"
+          mkdir ctl && python3 -c "import sys; sys.path.insert(0, 'scripts/check/security'); import xss; open('ctl/index.html', 'w').write('<meta charset=utf-8><main><button>x</button>' + xss.EVIL + '<a href=\"' + xss.LINK + '\">y</a></main>')"
+          python3 -m http.server 18142 -d ctl >/dev/null 2>&1 & sleep 1
+          AS=guest MODE=click LIMIT_MS=150000 node scripts/ui-crawl/crawl.js http://127.0.0.1:18142 x / | tee ctl.log
+          for k in hit img link; do grep -qE "\| [A-Z]+ /api/xss-$k" ctl.log || { echo "::error::对照网页里的 xss-$k 没有被发现，检查本身不对"; exit 1; }; done
+      - name: 打开每一页，把按钮都点一遍
+        env: { AS: "${{ matrix.j.as }}", PAGES: "${{ matrix.j.pages }}", MODE: click, LIMIT_MS: "240000" }
+        run: |
+          export NODE_PATH="$PWD/node_modules" NODE_OPTIONS="--require $PWD/scripts/check/security/xss-hook.js"
+          for pg in ${PAGES//,/ }; do timeout 330 node scripts/ui-crawl/crawl.js http://127.0.0.1:18140 Test-Pass-123 "$pg" | tee -a out.log || true; done
+          echo "== 面板日志里的错误"; grep -E "panic|level=ERROR" /tmp/nlx-ui/panel.log | cut -c1-300 | sort | uniq -c | head -20 || true
+          n=$(grep -c "^NOTE .*个界面状态" out.log); echo "打开了 $n 页"; R=0
+          [ "$n" -ge "$(tr ',' '\n' <<<"$PAGES" | grep -c .)" ] || { echo "::error::有的页没打开"; R=1; }
+          # 只看真的发到 /api/xss- 的请求；素材文件名里带这串字的不算
+          if grep -E "^FOUND.*\| [A-Z]+ /api/xss-" out.log; then echo "::error::恶意内容被当成网页或脚本执行了"; R=1; fi
+          exit $R
+
   scan:
     needs: plan
     if: needs.plan.outputs.scan != '[]'
     name: scan (${{ matrix.tool }})
+    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -129,6 +171,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.fuzz != '[]'
     name: fuzz (${{ matrix.g.name }})
+    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:

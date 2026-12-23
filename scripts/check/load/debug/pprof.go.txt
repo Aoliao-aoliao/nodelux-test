@@ -1,0 +1,25 @@
+package main
+
+// 只在压测时用 go build -overlay 编进面板：多开一个本机调试口，看协程数、内存和 CPU 花在哪。
+import (
+	"fmt"
+	"net/http"
+	_ "net/http/pprof"
+	"os"
+	"runtime"
+)
+
+func init() {
+	// 只要几个数字：完整的堆信息有几 MB，隔几秒取一次本身就要占不少 CPU
+	http.HandleFunc("/debug/mem", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("gc") != "" {
+			runtime.GC()
+		}
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		fmt.Fprintf(w, "# HeapAlloc = %d\n# Sys = %d\n# NumGC = %d\n# Goroutines = %d\n", m.HeapAlloc, m.Sys, m.NumGC, runtime.NumGoroutine())
+	})
+	if a := os.Getenv("NODELUX_TEST_PPROF"); a != "" {
+		go func() { _ = http.ListenAndServe(a, nil) }()
+	}
+}

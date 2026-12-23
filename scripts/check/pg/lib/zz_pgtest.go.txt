@@ -1,0 +1,177 @@
+package store
+
+// 只编进测试版（见 overlay.py）：自动改用 PostgreSQL、记录执行过的 SQL。
+
+import (
+	"database/sql"
+	"database/sql/driver"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	pgTestAdmin = "/etc/nodelux-pgtest" // 一行：管理员连接串，如 postgresql://postgres:x@127.0.0.1:5432/postgres
+	pgTraceDir  = "/var/tmp/nlx-trace"
+)
+
+var pgTestMu sync.Mutex
+
+// pgTestPrepare 数据目录里还没有数据库时，新建一个 PostgreSQL 库并写好 database.json。
+func pgTestPrepare(dir string) {
+	b, err := os.ReadFile(pgTestAdmin)
+	if err != nil || EnvMode() != "" {
+		return
+	}
+	pgTestMu.Lock()
+	defer pgTestMu.Unlock()
+	for _, f := range []string{dbConfName, "nodelux.db"} {
+		if _, err := os.Stat(filepath.Join(dir, f)); err == nil {
+			return
+		}
+	}
+	p, err := ParsePGURL(strings.TrimSpace(string(b)))
+	if err != nil {
+		return
+	}
+	name := fmt.Sprintf("nlx_%d_%d", os.Getpid(), time.Now().UnixNano())
+	db, err := sql.Open(drvPGNoGate, p.DSN())
+	if err != nil {
+		return
+	}
+	defer db.Close()
+	for i := 0; ; i++ {
+		if _, err = db.Exec(`CREATE DATABASE ` + name); err == nil {
+			break
+		}
+		if i > 10 {
+			fmt.Fprintln(os.Stderr, "测试版：建 PostgreSQL 库失败：", err)
+			return
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	p.Enabled, p.Database = true, name
+	c, _ := json.MarshalIndent(DBConfig{Type: KindPG, PG: p}, "", "  ")
+	_ = os.MkdirAll(dir, 0o700)
+	_ = os.WriteFile(filepath.Join(dir, dbConfName), c, 0o600)
+	traceLine(map[string]any{"k": "db", "dir": dir, "db": name})
+}
+
+var (
+	trMu   sync.Mutex
+	trFile *os.File
+	trSeen = map[string]int{}
+)
+
+func traceLine(m map[string]any) {
+	if _, err := os.Stat(pgTraceDir); err != nil {
+		return
+	}
+	trMu.Lock()
+	defer trMu.Unlock()
+	if trFile == nil {
+		f, err := os.OpenFile(filepath.Join(pgTraceDir, fmt.Sprintf("%d-%d.jsonl", os.Getpid(), time.Now().UnixNano())), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o666)
+		if err != nil {
+			return
+		}
+		trFile = f
+	}
+	m["at"] = time.Now().Format("15:04:05.000")
+	b, _ := json.Marshal(m)
+	_, _ = trFile.Write(append(b, '\n'))
+}
+
+// trSite 发起这次数据库操作的代码位置（跳过 database/sql 和驱动包装）。
+func trSite() (site, fn string) {
+	pcs := make([]uintptr, 60)
+	fr := runtime.CallersFrames(pcs[:runtime.Callers(3, pcs)])
+	for {
+		f, more := fr.Next()
+		if !strings.HasPrefix(f.Function, "database/sql.") && !strings.Contains(f.Function, "/store.(*wrap") && !strings.HasPrefix(f.Function, "runtime.") &&
+			!strings.HasSuffix(f.File, "zz_pgtest.go") && f.Function != "" {
+			file := f.File
+			if i := strings.LastIndex(file, "internal/panel/"); i >= 0 {
+				file = file[i:]
+			} else if i := strings.LastIndex(file, "cmd/"); i >= 0 {
+				file = file[i:]
+			}
+			return fmt.Sprintf("%s:%d", file, f.Line), f.Function
+		}
+		if !more {
+			return "?", "?"
+		}
+	}
+}
+
+// trFirst 同样的内容只记前 n 次。
+func trFirst(key string, n int) bool {
+	trMu.Lock()
+	defer trMu.Unlock()
+	trSeen[key]++
+	return trSeen[key] <= n
+}
+
+func traceSQL(pg bool, q, q2 string, args []driver.NamedValue, err error, d time.Duration) {
+	kind := "sqlite"
+	if pg {
+		kind = "pg"
+	}
+	site, fn := trSite()
+	base := func(k string) map[string]any {
+		return map[string]any{"k": k, "db": kind, "site": site, "fn": fn, "q": q}
+	}
+	if trFirst(kind+site+q, 1) {
+		m := base("sql")
+		if q2 != q {
+			m["q2"] = q2
+		}
+		traceLine(m)
+	}
+	for i, a := range args {
+		switch a.Value.(type) {
+		case nil, string, int64, float64, bool, int, int32, uint64, uint32, uint16, uint8, float32:
+		default:
+			if t := fmt.Sprintf("%T", a.Value); trFirst(kind+site+q+t, 1) {
+				m := base("arg")
+				m["i"], m["type"] = i+1, t
+				traceLine(m)
+			}
+		}
+	}
+	if err != nil && trFirst(kind+site+q+err.Error(), 3) {
+		m := base("err")
+		m["err"] = err.Error()
+		if q2 != q {
+			m["q2"] = q2
+		}
+		vals := []string{}
+		for _, a := range args {
+			s := fmt.Sprint(a.Value)
+			if len(s) > 60 {
+				s = s[:60] + "…"
+			}
+			vals = append(vals, s)
+		}
+		m["args"] = vals
+		traceLine(m)
+	}
+	if d > time.Second && trFirst(kind+site+q+"slow", 3) {
+		m := base("slow")
+		m["ms"] = d.Milliseconds()
+		traceLine(m)
+	}
+}
+
+func init() {
+	sql.ScanFailed = func(err error) {
+		site, fn := trSite()
+		if trFirst("scan"+site+err.Error(), 3) {
+			traceLine(map[string]any{"k": "scan", "site": site, "fn": fn, "err": err.Error()})
+		}
+	}
+}

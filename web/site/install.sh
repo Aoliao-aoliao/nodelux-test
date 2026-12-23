@@ -50,7 +50,6 @@ for a in "$@"; do
     --keep-version)  KEEP=1 ;;
     --port=*)        PORT="${a#*=}" ;;
     --install-dir=*) DIR="${a#*=}"; DIRSET=1 ;;
-    --license-key=*) ;;  # 已全部免费，不再需要许可证；兼容老命令
     --update)        MODE=update ;;
     --uninstall)     MODE=uninstall ;;
     --purge-data)    PURGE=1 ;;
@@ -117,6 +116,7 @@ if [ "$MODE" = uninstall ]; then
   fi
   systemctl disable --now nodelux-update.timer >/dev/null 2>&1 || true
   grep -q "管理命令（直装版" "$DS" 2>/dev/null || rm -f "$DS"
+  [ ! -L "/usr/bin/$DSN" ] || [ -e "/usr/bin/$DSN" ] || rm -f "/usr/bin/$DSN"   # 链到上面那个命令的：断了就删
   rm -f "$TIMER.service" "$TIMER.timer"
   systemctl daemon-reload >/dev/null 2>&1 || true
   if [ "$PURGE" = 1 ]; then
@@ -161,29 +161,56 @@ if [ -f "$CONF" ]; then
   PIN="${SAVED_PIN:-}"
 fi
 for a in "$@"; do case "$a" in --port=*) PORT="${a#*=}" ;; esac; done
+ASKIP="$IPACCESS"   # 这次命令里写了 --ip 才是 1
 [ -z "$IPACCESS" ] && IPACCESS="${SAVED_IP:-0}"
 [ -z "$WATCHTOWER" ] && WATCHTOWER="${SAVED_WATCHTOWER:-0}"
+if [ "$WATCHTOWER" = 1 ] && [ ! -d /run/systemd/system ]; then   # 自动更新靠 systemd 定时器（Alpine 没有）
+  WATCHTOWER=0; info "这台机器没有 systemd，开不了自动更新，要更新时手动运行 $DSN update"
+fi
 
 # ---------- Docker ----------
+docker_min() { # 官方脚本顺带要装的附加组件，老系统（Ubuntu 20.04、Debian 11）的软件源里已经没有了：只装必需的几个，软件源它已经加好
+  command -v apt-get >/dev/null 2>&1 && [ -f /etc/apt/sources.list.d/docker.list ] || return 1
+  info "改为只装 Docker 必需的部分…"
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends docker-ce docker-ce-cli containerd.io docker-compose-plugin </dev/null >/dev/null
+}
+docker_el() { # 官方脚本不认识、软件包和 RHEL 通用的系统（openEuler、龙蜥、OpenCloudOS、Alibaba Cloud Linux 等）：用 Docker 官方给 RHEL 的安装包，按 glibc 新旧挑 8 还是 9
+  command -v dnf >/dev/null 2>&1 && ! grep -q '^ID=fedora' /etc/os-release || return 1
+  local v m; v="$(ldd --version 2>/dev/null | sed -n '1s/.*2\.\([0-9]*\).*/\1/p')"
+  if [ "${v:-0}" -ge 34 ]; then v=9; else v=8; fi
+  for m in download.docker.com mirrors.aliyun.com/docker-ce; do   # Docker 官方的地址在国内常连不上，再试阿里云的镜像
+    info "改从 $m 安装 Docker（RHEL $v 的版本）…"
+    curl -fsSL --connect-timeout 10 "https://$m/linux/rhel/docker-ce.repo" | sed "s/\$releasever/$v/g" > /etc/yum.repos.d/docker-ce.repo && \
+      dnf install -y -q --setopt=install_weak_deps=False docker-ce docker-ce-cli containerd.io docker-compose-plugin </dev/null >/dev/null && return 0
+  done
+  rm -f /etc/yum.repos.d/docker-ce.repo; return 1   # 没装成就把软件源去掉，免得影响系统更新
+}
+# 装不上 Docker 时怎么办：能用直装版的给出完整命令（带上这次写的参数）
+HELP="先自己装好 Docker 和 Docker Compose（运行 docker compose version 能看到版本号），再运行一次安装命令"
+[ ! -d /run/systemd/system ] || HELP="可以不用 Docker，改装直装版，运行这条命令：
+  curl -fsSL $SITE/install-native.sh | bash${*:+ -s -- $*}
+一定要用 Docker 的，$HELP"
 if ! command -v docker >/dev/null 2>&1; then
   info "没有检测到 Docker，正在安装…"
-  curl -fsSL https://get.docker.com | sh >/dev/null || die "Docker 安装失败，请手动安装后重试（或加 --native 用直装版）"
+  curl -fsSL https://get.docker.com | sh >/dev/null || docker_min || docker_el || die "Docker 安装失败。$HELP"
 fi
 if ! docker compose version >/dev/null 2>&1; then
   info "没有检测到 Docker Compose，正在安装…"
   if command -v apt-get >/dev/null 2>&1; then
-    apt-get update -qq >/dev/null 2>&1 || true
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq docker-compose-plugin >/dev/null 2>&1 || \
-      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq docker-compose >/dev/null 2>&1 || true
-  elif command -v dnf >/dev/null 2>&1; then dnf install -y -q docker-compose-plugin >/dev/null 2>&1 || true
-  elif command -v yum >/dev/null 2>&1; then yum install -y -q docker-compose-plugin >/dev/null 2>&1 || true
+    apt-get update -qq </dev/null >/dev/null 2>&1 || true
+    for p in docker-compose-plugin docker-compose-v2 docker-compose; do   # 名字不一样：Docker 官方源、Ubuntu、Debian 13
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "$p" </dev/null >/dev/null 2>&1 || continue
+      if docker compose version >/dev/null 2>&1; then break; fi
+    done
+  elif command -v dnf >/dev/null 2>&1; then dnf install -y -q docker-compose-plugin </dev/null >/dev/null 2>&1 || dnf install -y -q docker-compose </dev/null >/dev/null 2>&1 || true   # 后一个是 Fedora 的名字
+  elif command -v yum >/dev/null 2>&1; then yum install -y -q docker-compose-plugin </dev/null >/dev/null 2>&1 || true
   fi
-  docker compose version >/dev/null 2>&1 || die "Docker Compose 安装失败，请手动安装 docker-compose-plugin 后重试"
+  docker compose version >/dev/null 2>&1 || die "Docker Compose 没有装上，系统软件源里没有的，要按 docs.docker.com 换成官方版 Docker。$HELP"
 fi
 if ! docker info >/dev/null 2>&1; then
   systemctl enable --now docker >/dev/null 2>&1 || service docker start >/dev/null 2>&1 || true
   for i in $(seq 1 20); do docker info >/dev/null 2>&1 && break; sleep 1; done
-  docker info >/dev/null 2>&1 || die "Docker 没有运行，请先启动 Docker"
+  docker info >/dev/null 2>&1 || die "Docker 没有运行，请先启动 Docker。刚装好就启动不了的，重启这台机器，再运行一次安装命令"
 fi
 
 # ---------- 镜像 ----------
@@ -197,7 +224,7 @@ elif [ "$AUTO" = 1 ] && [ -n "$PIN" ]; then
 else
   if [ -n "$ARG_TAG" ]; then CHANNEL="$ARG_TAG"; fi
   PIN=""
-  VER="$(curl -fsSL "$SITE/releases/manifest.json" | tr -d ' \n' | sed -n "s/.*\"$CHANNEL\":\"\([^\"]*\)\".*/\1/p")"
+  VER="$(curl -fsSL "$SITE/releases/manifest.json" | tr -d ' \n' | sed -n "s/.*\"$CHANNEL\":\"\([^\"]*\)\".*/\1/p" || true)"
   [ -n "$VER" ] || die "获取最新版本号失败，稍后再试"
 fi
 case "$VER" in *[!0-9A-Za-z.-]*) die "版本号异常：$VER" ;; esac
@@ -210,10 +237,10 @@ if ! docker image inspect "$REPO:$VER" >/dev/null 2>&1; then
   TMP="$(mktemp -d)"
   trap 'rm -rf "$TMP"' EXIT
   info "下载镜像 $VER（$ARCH）…"
-  curl -fSL --progress-bar -o "$TMP/$FILE" "$SITE/releases/$VER/$FILE" || die "下载失败"
+  curl -fSL --progress-bar -o "$TMP/$FILE" "$SITE/releases/$VER/$FILE" || die "下载失败（网络不通，或者磁盘空间不足）"
   curl -fsSL -o "$TMP/$FILE.sha256" "$SITE/releases/$VER/$FILE.sha256" || die "下载校验文件失败"
-  ( cd "$TMP" && echo "$(cut -d' ' -f1 "$FILE.sha256")  $FILE" | sha256sum -c --quiet - ) || die "文件校验不通过，可能下载不完整，请重试"
-  gunzip -c "$TMP/$FILE" | docker load >/dev/null || die "导入镜像失败"
+  ( cd "$TMP" && echo "$(cut -d' ' -f1 "$FILE.sha256")  $FILE" | sha256sum -c - >/dev/null 2>&1 ) || die "文件校验不通过，可能下载不完整，请重试"   # 不用 --quiet：Alpine 自带的 sha256sum 不认
+  gunzip -c "$TMP/$FILE" | docker load >/dev/null || die "导入镜像失败，可能是磁盘空间不足"
   rm -rf "$TMP"; trap - EXIT
   docker image inspect "$REPO:$VER" >/dev/null 2>&1 || die "镜像内容不对"
 fi
@@ -247,7 +274,7 @@ docker network inspect 1panel-network >/dev/null 2>&1 && NET=1
   echo "    ports:"
   echo "      - \"$BIND$PORT:8080\""
   echo "    volumes:"
-  echo "      - ./data:/data"
+  echo "      - ./data:/data:z"   # z：系统和 Docker 都开着 SELinux 时，不加这个容器写不了数据目录；没开时不起作用
   echo "    environment:"
   echo "      TZ: Asia/Shanghai"
   echo "    logging:"
@@ -328,6 +355,8 @@ H
 esac
 EOF
 chmod 755 "$DS.new"; mv -f "$DS.new" "$DS"   # 换名，不直接覆盖：运行 nlx update 时它自己还在执行
+# CentOS、Rocky 这类系统的 sudo 不认 /usr/local/bin：再链一份到 /usr/bin，sudo nlx 才能用
+if [ ! -e "/usr/bin/$DSN" ] && command -v sudo >/dev/null 2>&1 && ! sudo -n sh -c "command -v $DSN" >/dev/null 2>&1 </dev/null; then ln -sf "$DS" "/usr/bin/$DSN" 2>/dev/null || true; fi
 
 # 自动更新（镜像从官网下载，用 systemd 定时器每天检查一次）
 if [ "$WATCHTOWER" = 1 ]; then
@@ -366,18 +395,23 @@ mapped() {
   [ "$(docker inspect -f '{{.State.Running}} {{.HostConfig.NetworkMode}}' "$NAME" 2>/dev/null || true)" = "true host" ] || \
     docker port "$NAME" 2>/dev/null | grep -q ":$1\$"
 }
-# 升级后第一次启动会先备份数据库，库大时要多等一会儿
 healthy() {
   local i n
   for i in $(seq 1 "$2"); do
     mapped "$1" && curl -fs -m 2 "http://127.0.0.1:$1/health" >/dev/null 2>&1 && return 0
     n="$(docker inspect -f '{{.RestartCount}}' "$NAME" 2>/dev/null || true)"
     [ "${n:-0}" -ge 4 ] 2>/dev/null && return 1   # 一直启动失败，不用等满
+    [ "$i" != 30 ] || [ "$2" -le 90 ] || info "面板还没启动好，最多再等 $((($2 + 29) / 60)) 分钟，不要关掉窗口…"
     sleep 1
   done
   return 1
 }
-WAIT=60; [ "$MODE" = update ] && WAIT=300
+WAIT=60
+if [ "$MODE" = update ]; then # 升级后第一次启动会先备份数据库：库越大等得越久，不然慢机器上还没备份完就被当成启动失败、换回旧版本
+  MB="$(du -m "$DIR/data/nodelux.db" 2>/dev/null | cut -f1 || true)"
+  WAIT=$((300 + ${MB:-0} / 4))
+  [ "${MB:-0}" -lt 500 ] || info "数据库有 $MB MB，启动前要先备份一遍，可能要几分钟，不要关掉窗口…"
+fi
 if [ "$UP" = 0 ] || ! healthy "$PORT" "$WAIT"; then
   red "面板没有正常启动，最近日志："; dc logs --tail 30 || true
   [ "$UP" = 1 ] || docker rm -f "$NAME" >/dev/null 2>&1 || true   # 没启动成的空容器删掉（数据在 data 目录），下次重新建
@@ -397,19 +431,21 @@ rm -f "$COMPOSE_FILE.prev" "$CONF.prev"
 # 清掉旧版本镜像
 { docker images "$REPO" --format '{{.Tag}}' 2>/dev/null | grep -vx "$VER" | while read -r t; do docker rmi "$REPO:$t" >/dev/null 2>&1 || true; done; } || true
 
+addr() {
+  IP="$(curl -fs -m 5 https://api.ipify.org 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}' || true)"   # 都查不到时（Arch、Alpine 没有 hostname -I）也要接着往下走
+  info "访问地址：http://${IP:-服务器IP}:$PORT   （记得在防火墙 / 安全组放行 TCP $PORT）"
+}
 if [ "$MODE" = update ]; then
   if [ "$CUR" = "$VER" ]; then green "设置已生效，版本 $VER，数据保留。"; else green "已升级到 $VER，数据保留。"; fi
   # 还没设过管理员密码（第一次没装成、改好后重跑的）：照样给出访问地址和登录码
   case "$AUTO:$(dc exec -T "$NAME" /app/entrypoint.sh rescue status < /dev/null 2>/dev/null || true)" in
     0:*管理员密码：未设置*) ;;
-    *) exit 0 ;;
+    *) [ "$ASKIP" != 1 ] || addr; exit 0 ;;   # nlx ip on：写明用哪个地址打开、要放行端口
   esac
 else
   green "安装完成（$VER）"
 fi
-if [ "$IPACCESS" = 1 ]; then
-  IP="$(curl -fs -m 5 https://api.ipify.org 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}')"
-  info "访问地址：http://${IP:-服务器IP}:$PORT   （记得在防火墙 / 安全组放行 TCP $PORT）"
+if [ "$IPACCESS" = 1 ]; then addr
 else
   info "面板只允许本机访问 127.0.0.1:$PORT，请用 Nginx / Caddy 等反向代理绑定域名；想直接用 IP 访问，运行 $DSN ip on。"
 fi

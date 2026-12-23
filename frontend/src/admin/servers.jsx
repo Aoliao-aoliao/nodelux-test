@@ -105,6 +105,7 @@ import { DateInput, TimeInput } from "./AdminDateTimeInput";
 import { nodeNumbers as n_3, trafficUsage as h_5 } from "../app/node-numbers";
 import { BusinessTime as B_1 } from "../app/business-time";
 import { copyText as c_4 } from "../app/clipboard";
+import { saveBlob } from "../app/save-blob";
 import { useReauthDialog } from "./AdminReauthDialog";
 import { createStatsSocket as c_5 } from "../app/stats-socket";
 import {
@@ -1716,6 +1717,7 @@ function addMonths(year, month0, day, s) {
 const CYCLE_MONTHS = {
   monthly: 1,
   quarterly: 3,
+  semiannual: 6,
   yearly: 12,
   annual: 12,
   two_yearly: 24,
@@ -1723,20 +1725,6 @@ const CYCLE_MONTHS = {
   three_yearly: 36,
   "3y": 36,
 };
-function nextCycleTs(cycle, a = 30, n = Math.floor(Date.now() / 1000)) {
-  const s = String(cycle || "")
-    .trim()
-    .toLowerCase();
-  if (s === "one_time") {
-    return null;
-  }
-  const o = CYCLE_MONTHS[s] || 0;
-  if (o > 0) {
-    return Math.floor(B_1.addMonths(n * 1000, o) / 1000);
-  }
-  const f = s === "custom" && Number(a) > 0 ? Math.trunc(Number(a)) : 30;
-  return n + Math.max(1, f) * 86400;
-}
 // 新加的节点填了价格没填到期时间：保存时会自动填成一个周期后。返回要填的日期，不用填返回空
 function autoExpireDate(b) {
   if (
@@ -1747,34 +1735,30 @@ function autoExpireDate(b) {
   ) {
     return "";
   }
-  return dateKeyOf(
-    nextCycleTs(b.cycle, Math.trunc(Number(b.periodDays) || 30)),
-  );
+  return renewExpireDate(b, "cycle").expireDate;
 }
-function renewExpireDate(expireDate, a, n = "monthly", s = 30, o = Date.now()) {
-  const f = parseDate(expireDate) ?? B_1.parts(o);
-  if (a === "cycle") {
-    if (n === "custom") {
-      const h = Math.max(1, Math.trunc(Number(s) || 30));
-      const N = B_1.parts(cnDateUtc(f.year, f.month0, f.day) + h * DAY_MS);
-      return formatDate(N.year, N.month0, N.day);
-    }
-    const b =
-      CYCLE_MONTHS[
-        String(n || "")
-          .trim()
-          .toLowerCase()
-      ] || 1;
-    return addMonths(f.year, f.month0, f.day, b);
+// 从到期日顺延一次；没填到期日就从今天算。31 日到期的遇到小月停在月底，原来是几号记在 renewDay，再顺延到大月还回到 31 日，和自动续期一样
+function renewExpireDate({ expireDate, renewDay, cycle, periodDays }, a) {
+  const f = parseDate(expireDate) ?? B_1.parts(Date.now());
+  if (a === "cycle" && cycle === "custom") {
+    const h = Math.max(1, Math.trunc(Number(periodDays) || 30));
+    const N = B_1.parts(cnDateUtc(f.year, f.month0, f.day) + h * DAY_MS);
+    return { expireDate: formatDate(N.year, N.month0, N.day), renewDay: 0 };
   }
-  const c = {
+  const day =
+    f.day < daysInMonth(f.year, f.month0) ? f.day : Math.max(f.day, renewDay);
+  const months = {
+    cycle: CYCLE_MONTHS[cycle] || 1,
     "1m": 1,
     "3m": 3,
     "1y": 12,
     "2y": 24,
     "3y": 36,
   }[a];
-  return addMonths(f.year, f.month0, f.day, c);
+  return {
+    expireDate: addMonths(f.year, f.month0, day, months),
+    renewDay: day,
+  };
 }
 function expireStatus(expireDate, a = Date.now()) {
   const n = parseDate(expireDate);
@@ -1863,12 +1847,11 @@ const cycleShortLabel = (cycle, periodDays) => {
   }
   return CYCLE_SHORT_LABELS[cycle] || "月";
 };
-function formatMonthDay(t) {
-  if (!t || !Number.isFinite(t) || t <= 0) {
-    return "—";
-  }
-  const a = B_1.parts(t * 1000);
-  return `${pad2(a.month0 + 1)}-${pad2(a.day)}`;
+// 「月-日 – 月-日」；两头不在同一年的写上年份，不然年付的看着是同一天
+function formatPeriod(start, end) {
+  const days = [start, end].map((t) => B_1.dateKey(t * 1000));
+  const sameYear = days[0].slice(0, 4) === days[1].slice(0, 4);
+  return days.map((d) => (sameYear ? d.slice(5) : d)).join(" – ");
 }
 function pollQueueStatus(t, a = Date.now()) {
   const n = Number(t.queueCount) || 0;
@@ -3684,7 +3667,10 @@ function exportVault() {
   return readVault()?.raw ?? null;
 }
 function importVault(t) {
-  const a = JSON.parse(t);
+  let a = null;
+  try {
+    a = JSON.parse(t);
+  } catch {}
   const n =
     a &&
     a.version === 1 &&
@@ -4004,6 +3990,7 @@ function BillingFields({
   savedTrafficUnitBase,
   autoRenewRuntime = null,
   onChange,
+  onServerChanged,
 }) {
   const M = mode === "edit";
   const B = useRef(values.trafficUnitBase);
@@ -4182,6 +4169,7 @@ function BillingFields({
       const Ce = dateToTs(values.expireDate, true);
       if (Ce) {
         X.expire_time = Ce;
+        X.renew_day = values.renewDay;
       }
     } else {
       X.expire_time = 0;
@@ -4220,6 +4208,7 @@ function BillingFields({
     Ge,
     values.cycle,
     values.expireDate,
+    values.renewDay,
     values.periodDays,
     values.trafficAnchorDate,
     values.trafficCalibrationGb,
@@ -4348,7 +4337,7 @@ function BillingFields({
       pt.current = window.setTimeout(() => {
         fetchTrafficPreview(sid, bn())
           .then(ne)
-          .catch(() => {});
+          .catch(() => ne((old) => (old ? { ...old, preview: null } : old))); // 没算出来就不显示「保存后」，免得还是按旧设置算的
       }, 350);
       return () => {
         if (pt.current !== null) {
@@ -4391,6 +4380,7 @@ function BillingFields({
             trafficCalibrationGb: "",
           });
           await ve();
+          onServerChanged?.();
         }
       } finally {
         F(false);
@@ -4424,6 +4414,7 @@ function BillingFields({
             trafficCalibrationGb: "",
           });
           await ve();
+          onServerChanged?.();
         }
       } finally {
         Ae(false);
@@ -4578,6 +4569,8 @@ function BillingFields({
               "账单调整已写入，但因币种或参数不匹配未计入本期摘要",
               "warning",
             );
+          } else if (Zt?.summary?.total_fee_cents == null) {
+            n_2("已记入，填写价格后才会算进合计", "success");
           } else if (
             at &&
             ((Fn &&
@@ -4857,7 +4850,7 @@ function BillingFields({
     if (ie?.periodType === "one_time") {
       m = "流量周期：累计（不重置）";
     } else if (ie && ie.periodStart > 0 && ie.periodEnd > 0) {
-      m = `流量周期 ${formatMonthDay(ie.periodStart)} – ${formatMonthDay(ie.periodEnd)}`;
+      m = `流量周期 ${formatPeriod(ie.periodStart, ie.periodEnd)}`;
     }
     if (!ie) {
       return {
@@ -4984,7 +4977,7 @@ function BillingFields({
       We.periodType === "one_time"
         ? "累计（不重置）"
         : We.periodStart > 0 && We.periodEnd > 0
-          ? `${formatMonthDay(We.periodStart)} – ${formatMonthDay(We.periodEnd)}`
+          ? formatPeriod(We.periodStart, We.periodEnd)
           : "—";
     const Oe = We.limit > 0 && We.used > We.limit ? "，超出上限" : "";
     return `保存后：已用 ${formatBytes(We.used, values.trafficUnitBase)}${Ce}${X} · 流量周期 ${ce}${Oe}`;
@@ -5426,6 +5419,7 @@ function BillingFields({
                       onChange={(m) =>
                         onChange({
                           expireDate: m,
+                          renewDay: 0,
                         })
                       }
                     />
@@ -5439,14 +5433,7 @@ function BillingFields({
                           size="sm"
                           className="srv-chip-strong"
                           onClick={() =>
-                            onChange({
-                              expireDate: renewExpireDate(
-                                values.expireDate,
-                                "cycle",
-                                values.cycle,
-                                Number(values.periodDays) || 30,
-                              ),
-                            })
+                            onChange(renewExpireDate(values, "cycle"))
                           }
                         >
                           +1 期
@@ -5456,12 +5443,7 @@ function BillingFields({
                         <Button
                           size="sm"
                           onClick={() =>
-                            onChange({
-                              expireDate: renewExpireDate(
-                                values.expireDate,
-                                m.delta,
-                              ),
-                            })
+                            onChange(renewExpireDate(values, m.delta))
                           }
                           key={m.delta}
                         >
@@ -7229,7 +7211,7 @@ function DeleteServersDialog({
                   ))}
                   <li>
                     历史账单与费用记录：
-                    {o ? "保留在费用报表中" : "随节点一并永久删除"}
+                    {o ? "保留在账单报告里" : "随节点一并永久删除"}
                   </li>
                   <li>通知记录：保留，到期后自动清理</li>
                 </ul>
@@ -7755,7 +7737,7 @@ function CapabilityDialog({
   onRecheck,
 }) {
   const b = error
-    ? `Agent 检测失败：${error}`
+    ? error
     : result
       ? capabilityReport(result)
       : "";
@@ -9152,7 +9134,8 @@ function SshSection({
     ) {
       return "口令错误或本地保险箱数据已损坏";
     }
-    if (Y instanceof Error && Y.message && !("status" in Y)) {
+    // TypeError 是浏览器连不上面板时抛的，自带的说明是英文
+    if (Y instanceof Error && !(Y instanceof TypeError) && Y.message && !("status" in Y)) {
       return Y.message;
     }
     return (
@@ -9223,7 +9206,14 @@ function SshSection({
       } else if (de === "migrate" && sid) {
         const ie = await withReauth("导出服务器已保存的 SSH 凭据", () =>
           exportSshCredentials(sid),
-        );
+        ).catch((error) => {
+          // 这一步只是读出来，没成功就什么都没动
+          const why = d_2(error, "读取服务器保存的 SSH 凭据", {
+            read: true,
+            object: "服务器保存的 SSH 凭据",
+          }).message;
+          throw new Error(why || "读取服务器保存的 SSH 凭据失败");
+        });
         if (!ie.ok) {
           return;
         }
@@ -9242,7 +9232,21 @@ function SshSection({
         if (!(await deleteVaultEntry(sid, ct || undefined, Ue))) {
           throw new Error("本地保险箱写入校验失败，未清除服务器保存认证");
         }
-        await clearSshCredentials(sid);
+        try {
+          await clearSshCredentials(sid);
+        } catch (error) {
+          // 本地已经存好了，只差清掉面板上的那份：说清楚停在哪一步
+          const why = d_2(error, "清除服务器保存的认证", {
+            method: "DELETE",
+          }).message;
+          I(vaultState());
+          O();
+          n_2(
+            `已存到本地保险箱，但服务器上的那份还没清掉（${why || "清除失败"}），请点「清除已保存认证」再试`,
+            "warning",
+          );
+          return;
+        }
         onChange({
           password: "",
           privateKey: "",
@@ -9266,16 +9270,12 @@ function SshSection({
       n_2("当前浏览器暂无本地保险箱数据", "info");
       return;
     }
-    const Se = URL.createObjectURL(
+    saveBlob(
       new Blob([Y], {
         type: "application/json",
       }),
+      `nodelux-ssh-vault-${B_1.dateKey(Date.now())}.json`,
     );
-    const aElement = document.createElement("a");
-    aElement.href = Se;
-    aElement.download = `nodelux-ssh-vault-${new Date().toISOString().slice(0, 10)}.json`;
-    aElement.click();
-    URL.revokeObjectURL(Se);
     n_2("已导出本地保险箱备份", "success");
   };
   const Pt = (Y) => {
@@ -9385,6 +9385,8 @@ function SshSection({
           <FormField label="用户名" htmlFor="srv-ssh-username">
             <Input
               id="srv-ssh-username"
+              autoCapitalize="none"
+              autoCorrect="off"
               value={values.username}
               placeholder="root"
               onChange={(Y) =>
@@ -9485,9 +9487,11 @@ function SshSection({
                 ref={Pe}
                 id="srv-ssh-key-upload"
                 type="file"
-                accept=".pem,.key,.ppk"
                 hidden
-                onChange={(Y) => bn(Y.target.files?.[0])}
+                onChange={(Y) => {
+                  bn(Y.target.files?.[0]);
+                  Y.target.value = ""; // 再选同一个文件也要有反应
+                }}
               />
               <Button
                 size="sm"
@@ -9963,6 +9967,15 @@ function TagsDrawer({ server = null, batchServers = [], onClose, onChanged }) {
               message: "已新增",
             });
           } catch (error) {
+            if (hasErrorCode(error, "TAG_EXISTS")) {
+              $.push({
+                sid: T.sid,
+                name: T.name,
+                status: "exists",
+                message: "已存在同名标签",
+              });
+              continue;
+            }
             const y = d_2(error, "添加标签", {
               method: "POST",
               overrides: {
@@ -9985,7 +9998,9 @@ function TagsDrawer({ server = null, batchServers = [], onClose, onChanged }) {
           tagName: J,
           items: $,
         });
-        S("");
+        if ($.every((T) => T.status === "added" || T.status === "exists")) {
+          S(""); // 有没加上的就留着名称，再点一次就能补上
+        }
         const F = $.filter((T) => T.status === "added").length;
         const ge = $.filter((T) => T.status === "exists").length;
         const Ae = $.filter((T) => T.status === "failed").length;
@@ -10109,7 +10124,7 @@ function TagsDrawer({ server = null, batchServers = [], onClose, onChanged }) {
         >
           <Input
             value={N}
-            maxLength={32}
+            maxLength={20}
             placeholder="输入标签名称（区分大小写）"
             aria-label="标签名称"
             onChange={(A) => S(A.target.value)}
@@ -10433,6 +10448,7 @@ function emptyServerForm(reportServer = "", ctx = null) {
       periodDays: "",
       startDate: "",
       expireDate: "",
+      renewDay: 0,
       autoRenew: false,
       graceDays: "3",
       offlineAsNoRenew: false,
@@ -10656,6 +10672,7 @@ function serverToForm(t) {
       periodDays: c.periodDays != null ? String(c.periodDays) : "",
       startDate: dateKeyOf(Number(c.startTime || 0) || null),
       expireDate: dateKeyOf(t_server.expire_time ?? null),
+      renewDay: Number(c.renewDay) || 0,
       autoRenew: c.autoRenew === true,
       graceDays: c.graceDays != null ? String(c.graceDays) : "3",
       offlineAsNoRenew: c.offlineAsNoRenew === true,
@@ -10809,9 +10826,12 @@ function ServerFormPage({ mode, sid = "" }) {
   const Se = useRef(null);
   const [Ee, ct] = useState("");
   const [yn, ie] = useState(null);
+  const [silenceRead, setSilenceRead] = useState("loading"); // 静默状态读到了没有
   const [We, ft] = useState(null);
   const [Sn, En] = useState("");
   const [dn, nn] = useState(false);
+  const [muting, setMuting] = useState(false);
+  const [rotating, setRotating] = useState(false);
   const [qn, Da] = useState("");
   const [wn, Dt] = useState(false);
   const [Wt, Un] = useState(false);
@@ -11029,6 +11049,7 @@ function ServerFormPage({ mode, sid = "" }) {
     const d = ++sa.current;
     const u = ++Fa.current;
     const w = ++Xa.current;
+    setSilenceRead("loading");
     Ha.current.clear();
     Yt(null);
     fn.current = "";
@@ -11147,9 +11168,14 @@ function ServerFormPage({ mode, sid = "" }) {
           .then((L) => {
             if (et.current && u === Fa.current && w === Xa.current) {
               ie(L);
+              setSilenceRead("ready");
             }
           })
-          .catch(() => {});
+          .catch(() => {
+            if (et.current && u === Fa.current && w === Xa.current) {
+              setSilenceRead("failed");
+            }
+          });
         fetchNotifyRules()
           .then((L) => {
             if (et.current && u === Fa.current) {
@@ -11701,25 +11727,14 @@ function ServerFormPage({ mode, sid = "" }) {
       ),
     };
     {
-      let wt = l.billing.expireDate
-        ? dateToTs(l.billing.expireDate, true)
-        : null;
-      if (
-        !isEdit &&
-        wt === null &&
-        (l.billing.billingMode === "fixed" ||
-          l.billing.billingMode === "overage") &&
-        Number(l.billing.price) > 0 &&
-        l.billing.cycle !== "one_time"
-      ) {
-        wt = nextCycleTs(
-          l.billing.cycle,
-          Math.trunc(Number(l.billing.periodDays) || 30),
-        );
-      }
+      const { expireDate, renewDay } =
+        !isEdit && autoExpireDate(l.billing)
+          ? renewExpireDate(l.billing, "cycle")
+          : l.billing;
       // 编辑时没改过的到期日、排序不提交：页面开着期间自动续期、拖动排序的结果不会被旧值盖回去；清空到期日传 0
       if (!isEdit || l.billing.expireDate !== K?.billing.expireDate) {
-        _r.expire_time = wt ?? 0;
+        _r.expire_time = dateToTs(expireDate, true) ?? 0;
+        _r.renew_day = renewDay;
       }
       if (isEdit && l.top === K?.top) {
         delete _r.top;
@@ -11753,6 +11768,15 @@ function ServerFormPage({ mode, sid = "" }) {
       );
     } catch {}
   }, []);
+  // 保存、清除校准以后重新取一次详情，页面上「本期已校准」「适用的通知规则」才是新的
+  const reloadSaved = useCallback(async () => {
+    try {
+      const d = await fetchServerDetail(sid);
+      if (et.current && d?.server?.sid === sid) {
+        ke(d);
+      }
+    } catch {}
+  }, [sid]);
   const Sa = useCallback(
     (i, d) => {
       sa.current += 1;
@@ -11859,8 +11883,11 @@ function ServerFormPage({ mode, sid = "" }) {
         mode: "edit",
         sid: d,
       });
+      if (isEdit) {
+        void reloadSaved();
+      }
     },
-    [Ga, isEdit, localVaultEnabled],
+    [Ga, isEdit, localVaultEnabled, reloadSaved],
   );
   const Ar = useCallback(() => {
     const savedDesiredMode =
@@ -13304,10 +13331,12 @@ function ServerFormPage({ mode, sid = "" }) {
     if (!isEdit) {
       return;
     }
+    setRotating(true);
     const i = await runWithToast(() => rotateApiKey(sid), {
       action: "轮换通信密钥",
       method: "POST",
     });
+    setRotating(false);
     if (i.ok) {
       Le({
         apiKey: i.value,
@@ -13544,6 +13573,7 @@ function ServerFormPage({ mode, sid = "" }) {
               log: C,
             });
             n_2(tt.message, "success");
+            void refreshAgentVersion();
           } else {
             const Be = C
               ? `${C}
@@ -13901,7 +13931,22 @@ ${tt.message}`
           return;
         }
         const d = await upgradeAgent(sid);
-        n_2(d.message, d.ok ? "success" : "warning");
+        const w = upgradeResultText(d);
+        if (d.log) {
+          Ba(null);
+          yt({
+            title: "升级 Agent",
+            subtitle: l.name || sid,
+            phase: d.ok ? "success" : d.resultUnknown ? "warning" : "error",
+            badgeLabel: d.resultUnknown ? "结果未知" : undefined,
+            statusText: w,
+            log: d.log,
+          });
+        }
+        n_2(w, d.ok ? "success" : "warning");
+        if (d.ok) {
+          void refreshAgentVersion();
+        }
       } catch (error) {
         const d = d_2(error, "升级 Agent", {
           method: "POST",
@@ -13945,7 +13990,7 @@ ${tt.message}`
   const Ne = () => {
     if (!(He.hasSavedPassword || He.hasSavedPrivateKey)) {
       n_2(
-        "卸载 Agent 仅支持通过服务器已保存的 SSH 凭据执行；该节点未在服务器保存 SSH 凭据，请先保存凭据后再卸载，或使用手动卸载命令",
+        "这里卸载要用保存在面板上的 SSH 认证，这台还没有。请先保存 SSH，或到服务器列表的「更多」里复制卸载命令",
         "warning",
       );
       return;
@@ -13953,9 +13998,10 @@ ${tt.message}`
     za(true);
   };
   const ue = async (i) => {
-    if (!isEdit) {
+    if (!isEdit || muting) {
       return;
     }
+    setMuting(true);
     const d = await runWithToast(() => updateNotifySilence(sid, i), {
       action: "更新静默设置",
       method: "PUT",
@@ -13965,12 +14011,12 @@ ${tt.message}`
           ? "已设为一直静默"
           : "已更新静默设置",
     });
+    setMuting(false);
     if (d.ok) {
       Xa.current += 1;
       ie(d.value);
-      if (!i.mute_minutes) {
-        nn(false);
-      }
+      setSilenceRead("ready");
+      nn(false); // 没存上时自定义那一栏留着，填的分钟数不丢
     }
   };
   const Re = async () => {
@@ -13982,7 +14028,6 @@ ${tt.message}`
     await ue({
       mute_minutes: i,
     });
-    nn(false);
   };
   const xe = async () => {
     if (!(!isEdit || !sid)) {
@@ -14318,6 +14363,11 @@ ${tt.message}`
       window.clearInterval(i);
     };
   }, [waitingNode, sid]);
+  // 每次都传新数组的话，页面一刷新，删除弹窗里填到一半的内容就没了
+  const deleteTargets = useMemo(
+    () => (Zt && isEdit ? [{ sid, name: l.name || sid }] : []),
+    [Zt, isEdit, sid, l.name],
+  );
   const rs = useMemo(() => {
     if (!isEdit) {
       return "";
@@ -14361,6 +14411,15 @@ ${tt.message}`
     return `${u}${w}${length > 0 ? `；其中 ${length} 条单独指定了这台` : ""}${lack}`;
   }, [isEdit, We, Sn, sid, H?.server]);
   const zs = useMemo(() => {
+    if (silenceRead !== "ready") {
+      return {
+        activeMode: "",
+        statusText:
+          silenceRead === "failed"
+            ? "当前：没有读取到，刷新页面再试"
+            : "当前：正在读取…",
+      };
+    }
     const i = Math.floor(Date.now() / 1000);
     const d = Number(yn?.mute_until || 0);
     if (yn?.muteForever) {
@@ -14379,7 +14438,7 @@ ${tt.message}`
       activeMode: "clear",
       statusText: "当前：未静默",
     };
-  }, [yn]);
+  }, [yn, silenceRead]);
   const No = useMemo(() => {
     const i = pe.trim().toLowerCase();
     if (i) {
@@ -15326,6 +15385,7 @@ ${tt.message}`
                               size="sm"
                               icon="rotate-key"
                               data-tooltip="生成新的通信密钥"
+                              loading={rotating}
                               onClick={() => void Bs()}
                             >
                               轮换
@@ -15810,6 +15870,7 @@ ${tt.message}`
                     : 1024
                 }
                 autoRenewRuntime={H?.server?.data?.billing ?? null}
+                onServerChanged={reloadSaved}
                 onChange={(i) =>
                   Ve((d) => ({
                     ...d,
@@ -15863,8 +15924,8 @@ ${tt.message}`
                             <button
                               type="button"
                               aria-pressed={!dn && zs.activeMode === "clear"}
+                              disabled={muting}
                               onClick={() => {
-                                nn(false);
                                 ue({
                                   clear_mute: true,
                                 });
@@ -15875,8 +15936,8 @@ ${tt.message}`
                             <button
                               type="button"
                               aria-pressed={false}
+                              disabled={muting}
                               onClick={() => {
-                                nn(false);
                                 ue({
                                   mute_minutes: 60,
                                 });
@@ -15887,8 +15948,8 @@ ${tt.message}`
                             <button
                               type="button"
                               aria-pressed={false}
+                              disabled={muting}
                               onClick={() => {
-                                nn(false);
                                 ue({
                                   mute_minutes: 1440,
                                 });
@@ -15899,8 +15960,8 @@ ${tt.message}`
                             <button
                               type="button"
                               aria-pressed={!dn && zs.activeMode === "forever"}
+                              disabled={muting}
                               onClick={() => {
-                                nn(false);
                                 ue({
                                   muteForever: true,
                                 });
@@ -15933,6 +15994,7 @@ ${tt.message}`
                             <Button
                               variant="primary"
                               size="sm"
+                              loading={muting}
                               onClick={() => void Re()}
                             >
                               应用静默
@@ -16555,16 +16617,7 @@ ${tt.message}`
         </D_2>
       ) : null}
       <DeleteServersDialog
-        targets={
-          Zt && isEdit
-            ? [
-                {
-                  sid,
-                  name: l.name || sid,
-                },
-              ]
-            : []
-        }
+        targets={deleteTargets}
         requireNameConfirm
         onClose={() => ha(false)}
         onDeleted={Ot}
@@ -17306,7 +17359,7 @@ function ActiveProbesTab({ onMutated, onRowsLoaded }) {
                     (ae) =>
                       ae && {
                         ...ae,
-                        reportInterval: Number(E.target.value) || 1,
+                        reportInterval: E.target.value,
                       },
                   )
                 }
@@ -17574,8 +17627,11 @@ function BatchUpgradeDrawer({
         let skipReason;
         if (server.status === 0) {
           skipReason = "disabled";
-        } else if (server.installProfile?.platform === "windows") {
-          skipReason = "windows";
+        } else if (
+          server.installProfile?.platform === "windows" &&
+          (!ye || compareVersions(currentVersion, "0.3.5") === -1)
+        ) {
+          skipReason = "windows"; // 离线的、0.3.5 以前装的，要到那台机器上重装
         } else if (!ye && !Ve) {
           skipReason = "offline";
         } else if (!currentVersion) {
@@ -17702,13 +17758,21 @@ function BatchUpgradeDrawer({
           if (J_current !== J.current) {
             return;
           }
-          const de = upgradeStepText(
-            upgradeMethodText(ee),
-            ee.message,
-            normalizeVersion(ee.details?.currentVersion) || P.currentVersion,
-            normalizeVersion(ee.details?.targetVersion) || P.targetVersion,
-            ee.details?.verification?.confirmedVersion,
-          );
+          const de = ee.resultUnknown // 可能还在升级，不能说失败
+            ? {
+                stage: "queued",
+                badgeText: ee.ok ? "等待重新连上" : "结果未知",
+                detail: ee.message || "稍后刷新查看版本",
+                needsManualCmd: false,
+              }
+            : upgradeStepText(
+                upgradeMethodText(ee),
+                ee.message,
+                normalizeVersion(ee.details?.currentVersion) ||
+                  P.currentVersion,
+                normalizeVersion(ee.details?.targetVersion) || P.targetVersion,
+                ee.details?.verification?.confirmedVersion,
+              );
           Z((H) =>
             H.map((ke) => {
               if (ke.sid === I) {
@@ -17730,13 +17794,21 @@ function BatchUpgradeDrawer({
           Z((H) =>
             H.map((ke) => {
               if (ke.sid === I) {
-                return {
-                  ...ke,
-                  stage: "failed",
-                  badgeText: "失败",
-                  detail: de.message || "升级失败",
-                  needsManualCmd: true,
-                };
+                return de.kind === "unknown"
+                  ? {
+                      ...ke,
+                      stage: "queued",
+                      badgeText: "结果未知",
+                      detail: de.message || "稍后刷新查看版本",
+                      needsManualCmd: false,
+                    }
+                  : {
+                      ...ke,
+                      stage: "failed",
+                      badgeText: "失败",
+                      detail: de.message || "升级失败",
+                      needsManualCmd: true,
+                    };
               }
               return ke;
             }),
@@ -17893,8 +17965,8 @@ function BatchUpgradeDrawer({
                 </Badge>
               </div>
               <p className="srv-muted-note">
-                系统将按节点是否最近领任务与 SSH 能力选择队列下发或 SSH
-                升级；无可用 SSH 的节点会在结果页提供手动更新命令。
+                在线的直接升级，离线的用保存的 SSH
+                重装；两样都不行的，结果里会给出手动升级命令。
               </p>
             </div>
             {R.length > 0 ? (
@@ -17981,7 +18053,7 @@ function BatchUpgradeDrawer({
             <div className="flex flex-wrap items-center gap-2">
               {ge.queued > 0 ? (
                 <Badge tone="info">
-                  {"等待入队 "}
+                  {"等待确认 "}
                   {ge.queued}
                   {" 台"}
                 </Badge>
@@ -18183,7 +18255,7 @@ function BulkEditDrawer({ open, targets, groups, onClose, onSaved }) {
     } else if (c.currency) {
       y.push(`币种 → ${c.currency}`);
     }
-    if (c.manualRate.trim()) {
+    if (c.currency && c.currency !== "CNY" && c.manualRate.trim()) {
       y.push(`手动汇率 → ${c.manualRate.trim()} CNY`);
     }
     if (c.cycle) {
@@ -18272,7 +18344,7 @@ function BulkEditDrawer({ open, targets, groups, onClose, onSaved }) {
         y.currency = c.currency;
       }
     }
-    if (c.manualRate.trim()) {
+    if (c.currency && c.currency !== "CNY" && c.manualRate.trim()) {
       const ye = Number(c.manualRate);
       if (!Number.isFinite(ye) || ye <= 0) {
         return void P("手动汇率需大于 0");
@@ -18437,13 +18509,13 @@ function BulkEditDrawer({ open, targets, groups, onClose, onSaved }) {
             `配置成功 ${H.config.successCount} / 失败 ${H.config.failedCount}`,
           );
         } else if (H.configError) {
-          Pe.push(`配置失败：${H.configError}`);
+          Pe.push(H.configError);
         }
         if (H.notify) {
           Pe.push(
             H.notify.ok
               ? "通知静默已应用"
-              : `通知静默失败：${H.notify.message}`,
+              : H.notify.message,
           );
         }
         n_2(Pe.join("；"), "warning");
@@ -19100,10 +19172,13 @@ function ServerManageDrawer({
   const [H, ke] = useState(false);
   const [He, ye] = useState(null);
   const [l, Ve] = useState(null);
+  const [routeState, setRouteState] = useState("loading");
   const K = useRef(null);
   const { confirm, dialog } = useConfirm();
   const { resolveSshAuth, dialogs } = useSshAuthPrompt(ne);
   useEffect(() => {
+    F(""); // 重新打开时以列表里的分组为准，别的地方可能改过
+    J([]);
     _e(null);
     T({
       open: false,
@@ -19112,6 +19187,7 @@ function ServerManageDrawer({
     });
     Ae("");
     Ve(null);
+    setRouteState("loading");
     if (!server?.sid) {
       return;
     }
@@ -19129,8 +19205,13 @@ function ServerManageDrawer({
         }
         const De = ve.items.find((lt) => lt.sid === server.sid) ?? null;
         Ve(De);
+        setRouteState("ready");
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!abortController.signal.aborted) {
+          setRouteState("failed");
+        }
+      });
     return () => abortController.abort();
   }, [server?.sid]);
   useEffect(() => {
@@ -19268,7 +19349,6 @@ function ServerManageDrawer({
         waitForOnline(sid, {
           desiredMode: gt,
           reportAddress: server.reportServer || defaultReportServer,
-          apiPort: 9999,
           disabled: server.status === 0,
           isAborted: () => ee.current !== ve || !de.current,
         }).then((Pt) => {
@@ -19857,7 +19937,13 @@ ${Pt.message}`
               ) : null}
               {(!l?.policies || l.policies.length === 0) &&
               !(l?.standaloneScheduleCount ?? 0) ? (
-                <span className="srv-muted-note">尚未配置路由检测</span>
+                <span className="srv-muted-note">
+                  {routeState === "ready"
+                    ? "尚未配置路由检测"
+                    : routeState === "failed"
+                      ? "路由检测没有读取到，重新打开再试"
+                      : "正在读取…"}
+                </span>
               ) : null}
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -20073,6 +20159,7 @@ function ServersListPage() {
   const S = h && !c;
   const M = useEmerge(S);
   const [B, R] = useState(null);
+  const [staleError, setStaleError] = useState(null); // 自动刷新没读到，列表里还是上一次的
   const [D, ne] = useState("");
   const [U, j] = useState(false);
   const [A, J] = useState([]);
@@ -20312,6 +20399,7 @@ function ServersListPage() {
       }
       if (!p) {
         N(true);
+        setStaleError(null);
       }
       try {
         const G = await fetchServersOverview();
@@ -20319,12 +20407,26 @@ function ServersListPage() {
           return null;
         }
         const Ne = za(G, An_current);
-        b(Ne);
+        setStaleError(null);
+        b((old) => ({ ...old, ...Ne })); // 刷新只返回节点和分组，面板地址这些留着
         Rt.current = Ne.servers ?? [];
         return Ne;
       } catch (error) {
         if (!(!Mt.current || _ !== an.current || p)) {
           R(error);
+          if (Rt.current.length > 0) {
+            n_2(
+              d_2(error, "刷新服务器列表", {
+                read: true,
+                object: "服务器列表",
+              }).message || "刷新失败",
+              "error",
+            );
+          }
+        }
+        // 没读到就在列表上面写一行，别让人把旧数据当成现在的；每 15 秒的自动刷新只写这一行，不弹窗
+        if (Mt.current && _ === an.current) {
+          setStaleError(error);
         }
         return null;
       } finally {
@@ -21575,19 +21677,21 @@ function ServersListPage() {
     ht(true);
     let W = 0;
     let G = 0;
+    const why = new Set();
     try {
       for (const ue of targets) {
         try {
           await setServerStatus(ue, _);
           W += 1;
-        } catch {
+        } catch (error) {
           G += 1;
+          why.add(d_2(error, mode === "disable" ? "停用节点" : "启用节点", { method: "POST" }).message);
         }
       }
       const Ne =
         mode === "disable" ? "停用" : _ === 2 ? "恢复为私有" : "恢复为公开";
       n_2(
-        G > 0 ? `已${Ne} ${W} 个节点，${G} 个失败` : `已${Ne} ${W} 个节点`,
+        G > 0 ? `已${Ne} ${W} 个节点，${G} 个没成功：${[...why].join("；")}` : `已${Ne} ${W} 个节点`,
         G > 0 ? "warning" : "success",
       );
       je(null);
@@ -23327,6 +23431,23 @@ function ServersListPage() {
                   当前处于筛选状态：可直接修改全局序号调序；如需拖动排序，请先清空筛选条件。
                 </Banner>
               ) : null}
+              {staleError && c && !S ? (
+                <Banner
+                  tone="warning"
+                  actions={
+                    <Button size="sm" icon="retry" onClick={() => void mn(true)}>
+                      重试
+                    </Button>
+                  }
+                >
+                  {`刷新失败，当前显示上次结果：${
+                    d_2(staleError, "刷新服务器列表", {
+                      read: true,
+                      object: "服务器列表",
+                    }).message || "请稍后重试"
+                  }`}
+                </Banner>
+              ) : null}
             </div>
             {!S && B && !c ? (
               <div className="p-4">
@@ -24079,7 +24200,7 @@ function ServersListPage() {
                     role="menuitem"
                     onClick={() => {
                       He(false);
-                      navigate("/admin/ssh-scripts");
+                      navigate("/admin/ssh_scripts");
                     }}
                   >
                     <I_2 name="terminal" size="sm" />

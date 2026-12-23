@@ -3818,8 +3818,9 @@ const readyResource = (e, t = Date.now() / 1000) => ({
   error: null,
   receivedAt: t,
 });
+// 只看面板自己写明的原因。HTTP_404 这类是没有原因的网页（面板重启时反向代理给的、防护页），过一会就好，不能当成没有权限、以后都不再读
 function featureAvailability(code) {
-  if (code === "FEATURE_NOT_IN_PLAN" || code === "UNSUPPORTED") {
+  if (code === "FEATURE_LOCKED" || code === "UNSUPPORTED") {
     return "unsupported";
   }
   if (
@@ -3827,10 +3828,7 @@ function featureAvailability(code) {
     code === "NAV_ACCESS_DENIED" ||
     code === "NAV_ADMIN_ONLY" ||
     code === "NOT_FOUND" ||
-    code === "DENIED" ||
-    code === "HTTP_404" ||
-    code === "HTTP_403" ||
-    code === "HTTP_401"
+    code === "DENIED"
   ) {
     return "denied";
   }
@@ -5356,6 +5354,7 @@ const {
 const CYCLES = {
   monthly: "monthly",
   quarterly: "quarterly",
+  semiannual: "semiannual",
   yearly: "yearly",
   two_yearly: "two-yearly",
   three_yearly: "three-yearly",
@@ -5783,7 +5782,7 @@ function buildNodeView(e, t, r, n = {}) {
   let memory =
     n.memory !== undefined
       ? n.memory
-      : o?.mem?.virtual
+      : o?.mem?.virtual && (s.mem !== null || s.memTotal !== null) // 没上报过的节点也带着空的内存数据
         ? {
             used: s.memUsed,
             total: s.memTotal,
@@ -5837,7 +5836,7 @@ function buildNodeView(e, t, r, n = {}) {
   let R = o?.load ?? C;
   let T = n.groups ? null : new Map(r.groups.map((O) => [O.id, O]));
   let M = n.groups ?? [
-    ...r.groups.filter((O) => s.groupIds.includes(O.id)),
+    ...r.groups.filter((O) => s.groupIds.includes(O.id)).map(({ id, name }) => ({ id, name })),
     ...s.groupIds
       .filter((O) => !T.has(O))
       .map((id) => ({
@@ -5882,14 +5881,14 @@ function buildNodeView(e, t, r, n = {}) {
     groups: U,
     region,
     online: s.online,
-    lastOnlineAt: nonNegative(t.last_online),
+    lastOnlineAt: nonNegative(t.last_online) || null, // 0 是从没上线过
     offlineFor: offlineSince(t.last_online, s.online, r.nowSec),
     health: I,
     os: osName,
     protocol: D === "ipv4" || D === "ipv6" || D === "dual" ? D : null,
     cpu: {
       usage: s.cpu,
-      cores: s.cores,
+      cores: s.cores || null,
       logicalCores: o?.cpu?.cores_logical || (Array.isArray(o?.cpu?.single) ? o.cpu.single.length : null),
       model: o?.cpu?.model?.trim() || null,
       perCore: Array.isArray(o?.cpu?.single)
@@ -8804,6 +8803,8 @@ function cycleLabel(e) {
       return "月度";
     case "quarterly":
       return "季度";
+    case "semiannual":
+      return "半年";
     case "yearly":
       return "年度";
     case "two_yearly":
@@ -12022,9 +12023,9 @@ function createNodeStore(node_id, config) {
         return flattenTests(f, false);
       } catch (error) {
         let h = toSdkError(error);
-        if (["NOT_FOUND", "DENIED", "NAV_ADMIN_ONLY", "FEATURE_NOT_IN_PLAN"].includes(h.code)) {
+        if (["NOT_FOUND", "DENIED", "NAV_ADMIN_ONLY", "FEATURE_LOCKED"].includes(h.code)) {
           o.set({
-            availability: h.code === "FEATURE_NOT_IN_PLAN" ? "unsupported" : "denied",
+            availability: h.code === "FEATURE_LOCKED" ? "unsupported" : "denied",
             code: h.code,
           });
         }
@@ -13165,9 +13166,9 @@ function createNetworkQuality(config) {
         ...n.get(),
         [L]: _.code,
       });
-    } else if (["NAV_ADMIN_ONLY", "DENIED", "FEATURE_NOT_IN_PLAN"].includes(_.code)) {
+    } else if (["NAV_ADMIN_ONLY", "DENIED", "FEATURE_LOCKED"].includes(_.code)) {
       o.set({
-        availability: _.code === "FEATURE_NOT_IN_PLAN" ? "unsupported" : "denied",
+        availability: _.code === "FEATURE_LOCKED" ? "unsupported" : "denied",
         reason: _.code,
       });
     }
@@ -14321,6 +14322,8 @@ function cycleName(e) {
       return "月付";
     case "quarterly":
       return "季付";
+    case "semiannual":
+      return "半年付";
     case "yearly":
       return "年付";
     case "two_yearly":
@@ -14865,7 +14868,7 @@ function createFormat(get) {
     availability: (i, a) => {
       let l = {
         NAV_ADMIN_ONLY: "仅管理员可见",
-        FEATURE_NOT_IN_PLAN: "当前版本未开放此功能",
+        FEATURE_LOCKED: "当前版本未开放此功能",
         BOARD_WINDOW_UNSUPPORTED: "该历史窗口暂不可用",
         PEAK_UNSUPPORTED: "当前档位暂不支持峰值视图",
       };
@@ -14877,7 +14880,7 @@ function createFormat(get) {
           ok: "可用",
           disabled: "已关闭",
           denied: "无权查看",
-          locked: "当前权益不可用",
+          locked: "暂未开放",
           unsupported: "当前主控不支持",
         }[i],
       );
@@ -15051,6 +15054,7 @@ export function createRuntime(e) {
   let t = createResource({
     initial: readyResource(e.store.get()),
     freshFor: 60,
+    interval: 60000, // 有人订阅时每分钟看一次，后台改了设置，开着的页面也会跟着变
     load: (o) => e.refresh(o),
   });
   let configuration = combine(

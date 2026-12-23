@@ -351,7 +351,16 @@ async function markScriptUsed(t) {
     return false;
   }
 }
-function ScriptDetailDrawer({ script, categoryNames, onCopy, onEdit, onRequestDelete, onClose }) {
+function ScriptDetailDrawer({
+  script,
+  categoryNames,
+  reading,
+  copying,
+  onCopy,
+  onEdit,
+  onRequestDelete,
+  onClose,
+}) {
   const g = script ? script.variables.filter((m) => m.name && m.name.trim()) : [];
   const footer = script ? (
     <div className="ssh-drawer-footer">
@@ -367,13 +376,19 @@ function ScriptDetailDrawer({ script, categoryNames, onCopy, onEdit, onRequestDe
       <button type="button" className="ds-button" onClick={onClose}>
         关闭
       </button>
-      <button type="button" className="ds-button" onClick={() => onEdit(script)}>
-        <I_1 name="edit" size="sm" />
-        <span>编辑</span>
+      <button type="button" className="ds-button" disabled={reading} onClick={() => onEdit(script)}>
+        <I_1 name={reading ? "loading" : "edit"} spin={reading} size="sm" />
+        <span>{reading ? "读取中" : "编辑"}</span>
       </button>
-      <button type="button" className="ds-button" data-variant="primary" onClick={() => onCopy(script)}>
-        <I_1 name="copy" size="sm" />
-        <span>复制脚本</span>
+      <button
+        type="button"
+        className="ds-button"
+        data-variant="primary"
+        disabled={copying}
+        onClick={() => onCopy(script)}
+      >
+        <I_1 name={copying ? "loading" : "copy"} spin={copying} size="sm" />
+        <span>{copying ? "读取中" : "复制脚本"}</span>
       </button>
     </div>
   ) : null;
@@ -410,6 +425,7 @@ function ScriptDetailDrawer({ script, categoryNames, onCopy, onEdit, onRequestDe
                 className="ds-button"
                 data-size="sm"
                 data-variant="ghost"
+                disabled={copying}
                 onClick={() => onCopy(script)}
               >
                 <I_1 name="copy" size="sm" />
@@ -719,6 +735,8 @@ function ScriptEditDrawer({ open, script, categoryNames, saving, onSave, onReque
               id="ssh-script-content-input"
               rows={10}
               spellCheck={false}
+              autoCapitalize="none"
+              autoCorrect="off"
               className="ssh-textarea"
               placeholder="#!/bin/bash"
               value={d.content}
@@ -926,6 +944,8 @@ function SshScriptsPage(t) {
   const [saving, ee] = useState(false);
   const [P, I] = useState(null);
   const [i, p] = useState(false);
+  const [reading, setReading] = useState(""); // 正在读取内容的动作：open:编号 或 edit:编号
+  const [copying, setCopying] = useState(""); // 正在复制的脚本编号
   const l = useRef(true);
   const E = useRef(0);
   const S = useRef(0);
@@ -936,6 +956,7 @@ function SshScriptsPage(t) {
     S.current += 1;
     N.current?.abort();
     N.current = null;
+    setReading("");
   }, []);
   const O = useCallback(async (a = {}) => {
     const r = ++E.current;
@@ -1079,6 +1100,7 @@ function SshScriptsPage(t) {
       N.current?.abort();
       const abortController = new AbortController();
       N.current = abortController;
+      setReading(`open:${a.id}`);
       try {
         const b = await fetchScript(a.id, abortController.signal);
         if (!l.current || r !== S.current || abortController.signal.aborted) {
@@ -1098,6 +1120,10 @@ function SshScriptsPage(t) {
         if (u.kind !== "canceled") {
           n_1(u.message || "读取脚本详情失败", u.kind === "unknown" ? "warning" : "error");
         }
+      } finally {
+        if (l.current && r === S.current) {
+          setReading("");
+        }
       }
     },
     [V],
@@ -1108,6 +1134,7 @@ function SshScriptsPage(t) {
       N.current?.abort();
       const abortController = new AbortController();
       N.current = abortController;
+      setReading(`edit:${a.id}`);
       try {
         const b = await fetchScript(a.id, abortController.signal);
         if (!l.current || r !== S.current || abortController.signal.aborted) {
@@ -1129,6 +1156,10 @@ function SshScriptsPage(t) {
         if (u.kind !== "canceled") {
           n_1(u.message || "读取脚本失败", u.kind === "unknown" ? "warning" : "error");
         }
+      } finally {
+        if (l.current && r === S.current) {
+          setReading("");
+        }
       }
     },
     [V],
@@ -1139,6 +1170,7 @@ function SshScriptsPage(t) {
       ce.current?.abort();
       const abortController = new AbortController();
       ce.current = abortController;
+      setCopying(a.id);
       try {
         const b = await fetchScript(a.id, abortController.signal);
         if (!l.current || r !== R.current || abortController.signal.aborted) {
@@ -1154,6 +1186,7 @@ function SshScriptsPage(t) {
           return;
         }
         n_1("已复制脚本内容", "success");
+        setCopying("");
         if ((await markScriptUsed(b.id)) && l.current) {
           f((H) => ({
             ...H,
@@ -1188,6 +1221,10 @@ function SshScriptsPage(t) {
         });
         if (u.kind !== "canceled") {
           n_1(u.message || "读取脚本失败", u.kind === "unknown" ? "warning" : "error");
+        }
+      } finally {
+        if (l.current && r === R.current) {
+          setCopying("");
         }
       }
     },
@@ -1440,6 +1477,7 @@ function SshScriptsPage(t) {
                     return (
                       <article
                         className="ssh-script-card"
+                        aria-busy={reading === `open:${a.id}` || undefined}
                         tabIndex={0}
                         onClick={(u) => {
                           if (!(
@@ -1475,9 +1513,14 @@ function SshScriptsPage(t) {
                               data-shape="square"
                               aria-label="复制脚本"
                               data-tooltip="复制脚本"
+                              disabled={copying === a.id}
                               onClick={() => void ue(a)}
                             >
-                              <I_1 name="copy" size="sm" />
+                              <I_1
+                                name={copying === a.id ? "loading" : "copy"}
+                                spin={copying === a.id}
+                                size="sm"
+                              />
                             </button>
                             <button
                               type="button"
@@ -1487,9 +1530,14 @@ function SshScriptsPage(t) {
                               data-shape="square"
                               aria-label="编辑"
                               data-tooltip="编辑"
+                              disabled={reading === `edit:${a.id}`}
                               onClick={() => void de(a)}
                             >
-                              <I_1 name="edit" size="sm" />
+                              <I_1
+                                name={reading === `edit:${a.id}` ? "loading" : "edit"}
+                                spin={reading === `edit:${a.id}`}
+                                size="sm"
+                              />
                             </button>
                             <button
                               type="button"
@@ -1664,27 +1712,30 @@ function SshScriptsPage(t) {
                                 className="ds-button"
                                 data-size="sm"
                                 data-variant="ghost"
+                                disabled={reading === `open:${a.id}`}
                                 onClick={() => void U(a)}
                               >
-                                查看
+                                {reading === `open:${a.id}` ? "读取中" : "查看"}
                               </button>
                               <button
                                 type="button"
                                 className="ds-button"
                                 data-size="sm"
                                 data-variant="ghost"
+                                disabled={copying === a.id}
                                 onClick={() => void ue(a)}
                               >
-                                复制
+                                {copying === a.id ? "读取中" : "复制"}
                               </button>
                               <button
                                 type="button"
                                 className="ds-button"
                                 data-size="sm"
                                 data-variant="ghost"
+                                disabled={reading === `edit:${a.id}`}
                                 onClick={() => void de(a)}
                               >
-                                编辑
+                                {reading === `edit:${a.id}` ? "读取中" : "编辑"}
                               </button>
                               <button
                                 type="button"
@@ -1711,6 +1762,8 @@ function SshScriptsPage(t) {
       <ScriptDetailDrawer
         script={j}
         categoryNames={h.categoryNames}
+        reading={!!j && reading === `edit:${j.id}`}
+        copying={!!j && copying === j.id}
         onCopy={(a) => void ue(a)}
         onEdit={(a) => void de(a)}
         onRequestDelete={(a) => I(a)}

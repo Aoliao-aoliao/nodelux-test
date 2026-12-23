@@ -247,7 +247,7 @@ const PARAM_LABELS = {
     hint: SERVICE_DOWN_HINT,
   },
   times: {
-    label: "每日发送时间（HH:MM，逗号分隔，最多 10 个）",
+    label: "每日发送时间（UTC+8，HH:MM，逗号分隔，最多 10 个）",
     name: "每日发送时间",
     unit: "",
     scale: 1,
@@ -1002,6 +1002,9 @@ function ruleScopeText(e, servers, groups, httpTargets, rules, l) {
     if (!S.length) {
       return "未选服务";
     }
+    if (l?.monitorTargetsLoaded === false) {
+      return `服务：${S.length} 个（名称暂不可用）`;
+    }
     const U = S.map((_) => httpTargets.find((A) => A.id === _)?.name || _)
       .slice(0, 2)
       .join("、");
@@ -1012,6 +1015,9 @@ function ruleScopeText(e, servers, groups, httpTargets, rules, l) {
   }
   if (o?.scopeSubject === "service") {
     const S = uniqueStrings(c.excludeTargetIds);
+    if (l?.monitorTargetsLoaded === false) {
+      return S.length ? `全部服务（排除 ${S.length} 个）` : "全部服务";
+    }
     const C = new Set(S);
     const U = new Set(
       (rules || [])
@@ -1467,6 +1473,16 @@ function coverageHint(e, n, servers, monitorTargets, httpTargets, monitorTargets
   }
   if (e.uiType === "service-status") {
     const c = uniqueStrings(e.scope.sids);
+    if (monitorTargetsLoaded === false) {
+      return {
+        tone: "info",
+        headline: "规则仅监听已有监控，不会自动新增探测任务",
+        detail: "HTTP 监控服务暂不可用，保存前请确认服务已在「网络监控」中添加。",
+        recommendedSids: null,
+        actionHref: "/admin/monitor#monitor-targets",
+        actionLabel: "查看网络监控",
+      };
+    }
     if (httpTargets.length === 0) {
       return {
         tone: "warning",
@@ -2706,25 +2722,33 @@ function draftSummary(e, metadata, s = []) {
   }
   const o = e.uiType === "service-status" || i?.scopeSubject === "service";
   const length = e.scope.excludeSids.length;
+  // 没读到服务器列表时不写台数，不然会写成「全部 0 台」
+  const unread = metadata.serversLoaded === false;
+  const allServers = unread
+    ? `全部服务器${length ? `（排除 ${length} 台）` : ""}`
+    : `全部 ${metadata.servers.length} 台服务器`;
   let u = "";
   if (o) {
     u = i
       ? length
         ? `全部服务（排除 ${length} 个）`
-        : `全部 ${metadata.httpTargets.length} 个服务`
+        : metadata.monitorTargetsLoaded === false
+          ? "全部服务"
+          : `全部 ${metadata.httpTargets.length} 个服务`
       : e.scope.sids.length
         ? `指定 ${e.scope.sids.length} 个服务`
         : "未选服务";
   } else if (i) {
     u = i.scope
-      ? length
+      ? length && !unread
         ? `覆盖 ${Math.max(0, metadata.servers.length - length)} 台（排除 ${length} 台）`
-        : `全部 ${metadata.servers.length} 台服务器`
+        : allServers
       : "全局生效";
   } else if (e.scope.mode === "all") {
-    u = length
-      ? `全部 ${Math.max(0, metadata.servers.length - length)} 台（排除 ${length} 台）`
-      : `全部 ${metadata.servers.length} 台服务器`;
+    u =
+      length && !unread
+        ? `全部 ${Math.max(0, metadata.servers.length - length)} 台（排除 ${length} 台）`
+        : allServers;
   } else if (e.scope.mode === "groups") {
     const r = e.scope.groupIds.map((h) => metadata.groups.find((S) => S.id === h)?.name || h);
     u = r.length ? `分组：${r.join("、")}${length ? `（排除 ${length} 台）` : ""}` : "未选分组";
@@ -4218,7 +4242,7 @@ function webhookFieldErrors(e, draft_presetKey) {
   }
   return null;
 }
-function ChannelPicker({ selected, availability, disableUnavailable = false, onToggle }) {
+function ChannelPicker({ selected, availability, problems, disableUnavailable = false, onToggle }) {
   return (
     <div className="flex flex-wrap gap-2">
       {CHANNEL_KEYS.map((a) => {
@@ -4228,7 +4252,13 @@ function ChannelPicker({ selected, availability, disableUnavailable = false, onT
         return (
           <span
             className="inline-flex"
-            data-tooltip={l ? undefined : `请先在通知渠道中配置${CHANNEL_LABELS[a]}`}
+            data-tooltip={
+              l
+                ? undefined
+                : problems?.[a] === "未启用"
+                  ? `${CHANNEL_LABELS[a]}已填好，还没打开「启用」`
+                  : `请先在通知渠道中配置${CHANNEL_LABELS[a]}`
+            }
             key={a}
           >
             <Checkbox
@@ -4239,7 +4269,7 @@ function ChannelPicker({ selected, availability, disableUnavailable = false, onT
               label={
                 <>
                   <span>{CHANNEL_LABELS[a]}</span>
-                  {l ? null : <span className="notif-chip-note">未配置</span>}
+                  {l ? null : <span className="notif-chip-note">{problems?.[a] || "未配置"}</span>}
                 </>
               }
             />
@@ -4255,6 +4285,7 @@ function ChannelsPanel({
   incidents,
   incidentsLoading = false,
   onOpenDrawer,
+  onReload,
 }) {
   const [l, o] = useState(null);
   const c = useRef(null);
@@ -4361,9 +4392,16 @@ function ChannelsPanel({
         ) : undefined
       }
       actions={
-        <Button size="sm" icon="settings" onClick={() => onOpenDrawer("policy")}>
-          通知设置
-        </Button>
+        <>
+          {onReload && CHANNEL_CARDS.some((k) => slotError(overview, k.slot)) ? (
+            <Button size="sm" icon="retry" loading={!!overviewLoading} onClick={onReload}>
+              重试
+            </Button>
+          ) : null}
+          <Button size="sm" icon="settings" onClick={() => onOpenDrawer("policy")}>
+            通知设置
+          </Button>
+        </>
       }
     >
       {noChannel ? (
@@ -4597,6 +4635,7 @@ function PolicyDrawer({ open, overview, sourceSite, onClose, onSaved, onSlotLoad
             <ChannelPicker
               selected={draft.defaultChannels}
               availability={overview.availability}
+              problems={channelProblems(overview)}
               onToggle={(_) =>
                 setField(
                   "defaultChannels",
@@ -5487,7 +5526,7 @@ function WebhookDrawer({ open, overview, siteName, onClose, onSaved, onSlotLoade
                   values={{
                     method: draft.method,
                     timeout: draft.timeout,
-                    retryCount: draft.retryCount || 2,
+                    retryCount: draft.retryCount === "" ? "" : draft.retryCount || 2,
                   }}
                   errors={A}
                   onChange={(T, Q) =>
@@ -5498,7 +5537,7 @@ function WebhookDrawer({ open, overview, siteName, onClose, onSaved, onSlotLoade
                           }
                         : T === "retryCount"
                           ? {
-                              retryCount: Number(Q) || 0,
+                              retryCount: Q === "" ? "" : Number(Q) || 0,
                             }
                           : {
                               timeout: String(Q),
@@ -6861,6 +6900,7 @@ const INBOUND_KINDS = {
 };
 const INBOUND_SKIP_REASONS = {
   ...SKIP_REASONS,
+  duplicate: "1 分钟内重复，已合并",
   incident_open: "同一 key 告警仍在进行，已合并",
   no_open_incident: "无对应告警，恢复未发送",
   resolved_before_delivery: "告警发出前已恢复",
@@ -7012,6 +7052,9 @@ function nextDeadlineText(e, n, s) {
     }
     return "当前暂停超时判定";
   }
+  if (e.status === "missed") {
+    return "已超时，收到下一次上报后重新计算截止时间";
+  }
   if (e.dueAt) {
     return `下一次截止：${s}`;
   }
@@ -7130,7 +7173,7 @@ function HeartbeatFields({ idPrefix, value, serverOptions, dueAt, onChange }) {
           />
         </FormField>
         {value.mode === "daily" ? (
-          <FormField label="截止时间" htmlFor={`${idPrefix}-sched-time`}>
+          <FormField label="截止时间（UTC+8）" htmlFor={`${idPrefix}-sched-time`}>
             <TimeInput
               id={`${idPrefix}-sched-time`}
               ariaLabel="截止时间"
@@ -7483,7 +7526,7 @@ function InboundTab({ active, servers, serversLoaded }) {
     });
     if (x.ok) {
       invalidateResources(cacheKey);
-      tt(x.value);
+      A(x.value); // 只换地址，还没保存的改动留着
     }
   };
   const Q = async (f) => {
@@ -8019,7 +8062,7 @@ function InboundTab({ active, servers, serversLoaded }) {
                           {nextDeadlineText(detail, x?.name || null, y)}
                         </span>
                       </div>
-                      {!N && detail.enabled && detail.dueAt ? (
+                      {!N && detail.enabled && detail.dueAt && detail.status !== "missed" ? (
                         <span className="notif-muted-text">
                           {"下次截止 "}
                           {y}
@@ -9084,7 +9127,11 @@ function RuleDrawer({
       return "";
     }
     if (K) {
-      return `生效 ${x ? metadata.httpTargets.filter((z) => !r.scope.excludeSids.includes(z.id)).length : r.scope.sids.length} 个，${x ? "新加的服务自动包含" : "所选服务只按本规则判断，「服务异常」不再重复通知"}`;
+      const count =
+        x && metadata.monitorTargetsLoaded === false
+          ? ""
+          : `生效 ${x ? metadata.httpTargets.filter((z) => !r.scope.excludeSids.includes(z.id)).length : r.scope.sids.length} 个，`;
+      return `${count}${x ? "新加的服务自动包含" : "所选服务只按本规则判断，「服务异常」不再重复通知"}`;
     }
     const d = y?.name || N?.label || "同类";
     const needs = RULE_NEEDS[N?.apiType];
@@ -9912,7 +9959,9 @@ function RuleDrawer({
               : null}
             {K ? (
               <FormField label={x ? "排除 HTTP 服务" : "生效 HTTP 服务"} required={!x} hint={hint}>
-                {metadata.httpTargets.length === 0 ? (
+                {metadata.monitorTargetsLoaded === false ? (
+                  <span className="notif-muted-text">HTTP 监控服务没有读取到，刷新页面再试</span>
+                ) : metadata.httpTargets.length === 0 ? (
                   <div className="notif-row-box">
                     <span className="notif-muted-text">暂无 HTTP 监控服务</span>
                     <a
@@ -10008,7 +10057,11 @@ function RuleDrawer({
                         return (
                           <div className="flex flex-wrap gap-2">
                             {v.length === 0 ? (
-                              <span className="notif-muted-text">暂无分组</span>
+                              <span className="notif-muted-text">
+                                {metadata.groupsLoaded === false
+                                  ? "分组没有读取到，刷新页面再试"
+                                  : "暂无分组"}
+                              </span>
                             ) : (
                               v.map((E) => (
                                 <Checkbox
@@ -10076,6 +10129,8 @@ function RuleDrawer({
                         ) : null}
                       </div>
                     )
+                  ) : metadata.serversLoaded === false && (x || r.scope.mode === "sids") ? (
+                    <span className="notif-muted-text">服务器没有读取到，刷新页面再试</span>
                   ) : null}
                 </div>
               </FormField>
@@ -10131,6 +10186,7 @@ function RuleDrawer({
                   <ChannelPicker
                     selected={r.delivery.channels}
                     availability={overview.availability}
+                    problems={channelProblems(overview)}
                     disableUnavailable
                     onToggle={(d) =>
                       Ae({
@@ -10701,6 +10757,7 @@ function RuleDrawer({
                               <ChannelPicker
                                 selected={d.channels}
                                 availability={overview.availability}
+                                problems={channelProblems(overview)}
                                 disableUnavailable
                                 onToggle={(E) => {
                                   const levels = [...r.levels];
@@ -10952,6 +11009,7 @@ function coverageSids(rule) {
 function RulesTab({
   overview,
   overviewLoading = false,
+  onReloadOverview,
   incidents,
   incidentsLoading = false,
   rules,
@@ -11007,8 +11065,9 @@ function RulesTab({
     () => ({
       serversLoaded: metadata.serversLoaded,
       groupsLoaded: metadata.groupsLoaded,
+      monitorTargetsLoaded: metadata.monitorTargetsLoaded,
     }),
-    [metadata.serversLoaded, metadata.groupsLoaded],
+    [metadata.serversLoaded, metadata.groupsLoaded, metadata.monitorTargetsLoaded],
   );
   const H = useMemo(() => {
     const y = {
@@ -11502,6 +11561,7 @@ function RulesTab({
         incidents={incidents}
         incidentsLoading={incidentsLoading}
         onOpenDrawer={onOpenChannelDrawer}
+        onReload={onReloadOverview}
       />
       <Card
         title="通知规则"
@@ -11669,7 +11729,11 @@ function RulesTab({
       {de ? (
         <D_2
           title={de.kind === "preview" ? "选择预览目标服务器" : "选择测试目标服务器"}
-          description="该规则覆盖多个服务器，可指定单台服务器，或留空按全部目标执行。"
+          description={
+            de.kind === "preview"
+              ? "该规则覆盖多个服务器，可指定单台服务器，或留空按全部目标执行。"
+              : "可以指定一台服务器；留空只发一条通用的测试消息。"
+          }
           onClose={() => _e(null)}
           footer={
             <div className="admin-dialog-actions">
@@ -12207,6 +12271,7 @@ function NotificationPage(e) {
           <RulesTab
             overview={overview}
             overviewLoading={overviewLoading}
+            onReloadOverview={() => void re()}
             incidents={Ae}
             incidentsLoading={N}
             rules={rules}

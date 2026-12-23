@@ -15,23 +15,23 @@ code() { curl -s -o /dev/null -w "%{http_code}" "$@"; }
 J1()   { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
 
 echo "== 1 文档站"
-check "首页、干净地址的页面能打开" '[[ $(code $DS/) == 200 && $(code $DS/quick-start) == 200 && $(code $DS/changelog) == 200 && $(curl -s $DS/changelog) == *0.1.0* && $(curl -s $DS/changelog) == *0.1.2（* && $(curl -s $DS/agent-changelog) == *0.3.5（* && $(curl -s $DS/system-settings) != *网页更新* && $(code $DS/changelog-2026-10) == 404 && $(curl -s $DS/quick-start) == *安装面板* ]]' ""
+check "首页、干净地址的页面能打开" '[[ $(code $DS/) == 200 && $(code $DS/quick-start) == 200 && $(code $DS/changelog) == 200 && $(curl -s $DS/changelog) == *0.1.0* && $(curl -s $DS/changelog) == *0.1.3（* && $(curl -s $DS/agent-changelog) == *0.3.5（* && $(curl -s $DS/system-settings) != *网页更新* && $(code $DS/changelog-2026-10) == 404 && $(curl -s $DS/quick-start) == *安装面板* ]]' ""
 check "xxx.html 跳到干净地址" '[[ $(curl -s -o /dev/null -w "%{http_code} %{redirect_url}" $DS/ai.html) == "301 $DS/ai" ]]' ""
 check "探针安全说明页：原则、签名公钥、验证命令、本机切被动" '[[ $(curl -s $DS/agent-allow-exec) == *探针安全说明* && $(curl -s $DS/agent-allow-exec) == *oaA7treK1forEroBngsB* && $(curl -s $DS/agent-allow-exec) == *pkeyutl* && $(curl -s $DS/agent-nlxa) == *"nlxa mode passive"* ]]' ""
 check "官网和文档顶栏都有 GitHub 入口" '[[ $(curl -s $DS/quick-start | grep -c "VPSocialLink no-icon.*github.com/Aoliao-aoliao/nodelux") -ge 1 && $(curl -s -A Mozilla/5.0 $WS/) == *"#ni-github"* ]]' ""
 check "探针安全说明写明被动模式不加密" '[[ $(curl -s $DS/agent-allow-exec) == *被动模式的数据不加密* ]]' ""
 check "不存在的页面 404" '[[ $(code $DS/no-such-page) == 404 ]]' ""
 check "顶栏有 Logo，点标题回文档首页" '[[ $(curl -s $DS/quick-start) == *'"'"'<img class="VPImage logo" src="/favicon.svg"'"'"'* && $(curl -s $DS/quick-start) == *'"'"'\"logo\":\"/favicon.svg\"'"'"'* && $(code $DS/favicon.svg) == 200 ]]' ""
-check "脚本、样式、图片、搜索索引都在" '[[ $(code $DS/assets/chunks/theme.BmokNdm7n16.js) == 200 && $(code "$DS/assets/chunks/@localSearchIndexroot.pUuxYCjMn16.js") == 200 && $(code $DS/assets/style.De6JlFw4n16.css) == 200 && $(code $DS/access-control-modes-v3.webp) == 200 ]]' ""
-check "带哈希的文件长期缓存，页面不缓存" '[[ $(curl -sI $DS/assets/app.CV8UmmOAn16.js) == *immutable* && $(curl -sI $DS/quick-start) == *no-cache* ]]' ""
-check "全部免费：授权、托管展示页两页已删，首页和安装指南不提许可证" '[[ $(curl -s -o /dev/null -w "%{http_code}" $DS/license-management) == 404 && $(curl -s -o /dev/null -w "%{http_code}" $DS/showcase) == 404 && $(curl -s $DS/) == *节点数不限* && $(curl -s $DS/quick-start) != *已有许可证* && $(curl -s $DS/quick-start) != *license-management* && $(code $DS/theme-sdk-publish) == 200 && $(curl -s $DS/theme-sdk-publish) != *投稿* && $(curl -s $DS/theme-sdk-publish) == *主题打包与安装* ]]' "$(curl -s -o /dev/null -w "%{http_code}" $DS/license-management)"
+check "脚本、样式、图片、搜索索引都在" '[[ $(code $DS/assets/chunks/theme.BmokNdm7n17.js) == 200 && $(code "$DS/assets/chunks/@localSearchIndexroot.pUuxYCjMn17.js") == 200 && $(code $DS/assets/style.De6JlFw4n17.css) == 200 && $(code $DS/access-control-modes-v3.webp) == 200 ]]' ""
+check "带哈希的文件长期缓存，页面不缓存" '[[ $(curl -sI $DS/assets/app.CV8UmmOAn17.js) == *immutable* && $(curl -sI $DS/quick-start) == *no-cache* ]]' ""
+check "已经下线的页面打不开，首页和安装指南里没有过时的说法" '[[ $(curl -s -o /dev/null -w "%{http_code}" $DS/license-management) == 404 && $(curl -s -o /dev/null -w "%{http_code}" $DS/showcase) == 404 && $(curl -s $DS/) == *节点数不限* && $(curl -s $DS/quick-start) != *已有许可证* && $(curl -s $DS/quick-start) != *license-management* && $(code $DS/theme-sdk-publish) == 200 && $(curl -s $DS/theme-sdk-publish) != *投稿* && $(curl -s $DS/theme-sdk-publish) == *主题打包与安装* ]]' "$(curl -s -o /dev/null -w "%{http_code}" $DS/license-management)"
 LEFT=""
 for f in $(curl -s $DS/ | grep -oE "href=\"/[a-z0-9-]+\"" | cut -d'"' -f2 | sort -u) /changelog-2026-03 /changelog-2026-10 /1panel /synology; do
   n=$(curl -s $DS$f | grep -cE "//nodelux\.sh|docs\.nodelux\.sh|nodelux-agent_linux")
   [ "$n" -gt 0 ] && LEFT="$LEFT $f"
 done
 check "所有页面里的默认下载地址都换掉了" '[[ -z $LEFT ]]' "$LEFT"
-N=0; for f in $(curl -s $DS/ | grep -oE "/assets/[A-Za-z0-9_.@-]+\.js" | sort -u) "/assets/chunks/@localSearchIndexroot.pUuxYCjMn16.js" /assets/quick-start.md._QaK-JGVn16.js /assets/troubleshooting.md.Boy3Qbgxn16.js; do
+N=0; for f in $(curl -s $DS/ | grep -oE "/assets/[A-Za-z0-9_.@-]+\.js" | sort -u) "/assets/chunks/@localSearchIndexroot.pUuxYCjMn17.js" /assets/quick-start.md._QaK-JGVn17.js /assets/troubleshooting.md.Boy3Qbgxn17.js; do
   N=$((N + $(curl -s "$DS$f" | grep -cE "//nodelux\.sh")))
 done
 check "页面脚本和搜索索引里也换掉了" '[[ $N == 0 ]]' "$N"
@@ -85,17 +85,21 @@ check "密码少于 8 位：拒绝" '[[ $R == *至少\ 8\ 位* ]]' "$R"
 R=$(rp "1\nNew-Pass-456\nOther-Pass\n" --install-dir $D/inst)
 check "两次输入不一致：拒绝" '[[ $R == *两次输入不一致* ]]' "$R"
 R=$(rp "1\nNew-Pass-456\nNew-Pass-456\n继续\n" --install-dir $D/inst)
-check "1 重置密码：先备份数据库，再改" '[[ $R == *已备份数据库* && $R == *已重置管理员密码* && -n $(ls $D/inst/data | grep nodelux.db.rescue-) ]]' "$R"
+SQ=1; [ -f $D/inst/data/nodelux.db ] || SQ=0   # 用 PostgreSQL 跑时没有这个文件，下面几项备份的检查不适用
+[ $SQ = 0 ] || check "1 重置密码：先备份数据库，再改" '[[ $R == *已备份数据库* && $R == *已重置管理员密码* && -n $(ls $D/inst/data | grep nodelux.db.rescue-) ]]' "$R"
+[ $SQ = 1 ] || check "1 重置密码：写明 PostgreSQL 不做文件备份，再改" '[[ $R == *使用\ PostgreSQL* && $R != *已备份数据库* && $R == *已重置管理员密码* ]]' "$R"
 check "新密码能用（还在随机入口、还要 2FA），旧密码不行" '[[ $(login New-Pass-456 $ENTRY) == *requireTwoFactor\":true* && $(login Old-Pass-123 $ENTRY) != *requireTwoFactor\":true* ]]' "$(login New-Pass-456 $ENTRY)"
 # 没装 sqlite3 时主库和 -wal 一起拷；备份不了就停下，不改数据
 nosql(){ ( command(){ [ "${2:-}" = sqlite3 ] && return 1; builtin command "$@"; }; export -f command; rp "$@" ); }
 pwhash(){ python3 -c "import sqlite3,json,sys; print(json.loads(sqlite3.connect(sys.argv[1]).execute(\"select v from settings where k='admin.auth'\").fetchone()[0])['passwordHash'])" $1; }
+if [ $SQ = 1 ]; then
 rm -f $D/inst/data/*.rescue-*; H=$(pwhash $D/inst/data/nodelux.db)
 R=$(nosql "1\nNew-Pass-456\nNew-Pass-456\n继续\n" --install-dir $D/inst); BK=$(ls $D/inst/data/nodelux.db.rescue-* | grep -v -- -wal)
 check "没有 sqlite3：备份里是改之前的最新数据" '[[ -n $H && $R == *已备份数据库* && $(pwhash $BK) == $H && $(pwhash $D/inst/data/nodelux.db) != $H ]]' "$R"
 H=$(pwhash $D/inst/data/nodelux.db)
 R=$(cp(){ return 1; }; export -f cp; nosql "1\nOther-Pass-1\nOther-Pass-1\n继续\n" --install-dir $D/inst)
 check "备份失败：停下来，不改数据" '[[ $R == *数据库备份失败* && $(pwhash $D/inst/data/nodelux.db) == $H ]]' "$R"
+fi
 R=$(rp "5\n继续\n" --install-dir $D/inst)
 R2=$(rp "4\n" --install-dir $D/inst)
 check "5 关闭 2FA：动态码关、备用码和记住的浏览器清空" '[[ $R == *已关闭全部两步验证* && $R2 == *动态码\ 关闭* && $R2 == *备用码\ 0\ 个* && $R2 == *记住的浏览器\ 0\ 个* ]]' "$R2"
@@ -111,6 +115,10 @@ R=$(rp "6\n继续\n" --install-dir $D/inst); sleep 3.5
 check "6 关闭强制 HTTPS：几秒后 http 地址又能打开" '[[ $R == *已关闭强制\ HTTPS* && $(hc) == 200 ]]' "$R $(hc)"
 R=$(rp "3\n继续\n" --install-dir $D/inst)
 check "3 恢复 /login：随机入口关掉，/login 能登录" '[[ $R == *恢复为\ /login* && $(login New-Pass-456) == *'"'"'"success":true'"'"'* ]]' "$R $(login New-Pass-456)"
+if [ $SQ = 1 ]; then
+for i in 0 1; do echo keep > $D/inst/data/nodelux.db.rescue-$(date -d "+$i sec" +%Y%m%d%H%M%S); done; R=$(rp "3\n继续\n" --install-dir $D/inst)
+check "备份的位置已经有文件：换个名字，原来的文件不动" '[[ $R == *已备份数据库* && $(grep -lax keep $D/inst/data/nodelux.db.rescue-* | wc -l) == 2 ]]' "$R"
+fi
 $D/inst/nodelux-panel login-path --data $D/inst/data random >/dev/null
 R=$(rp "2\n\n继续\n" --install-dir $D/inst)
 TMPPW=$(echo "$R" | grep -oE "临时密码：[A-Za-z0-9]+" | sed 's/临时密码：//')

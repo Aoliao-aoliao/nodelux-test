@@ -33,6 +33,7 @@ func scriptOK(w http.ResponseWriter, data any) {
 	writeJSON(w, 200, map[string]any{"status": true, "success": true, "data": data})
 }
 func scriptFail(w http.ResponseWriter, code int, msg string) {
+	msg = explain(code, msg)
 	writeJSON(w, code, map[string]any{"status": false, "success": false, "data": msg, "message": msg})
 }
 
@@ -83,8 +84,9 @@ var builtinScripts = []sshScript{
 
 // seedScripts 第一次使用时放几条常用脚本，用户删掉后不再补。
 func (s *Server) seedScripts() {
+	defer editing("ssh_scripts.seeded")() // 两个页面同时第一次打开，也只放一遍
 	var done bool
-	if found, _ := s.store.GetSetting("ssh_scripts.seeded", &done); found && done {
+	if _, err := s.store.GetSetting("ssh_scripts.seeded", &done); err != nil || done { // 没读出来不能当成没放过
 		return
 	}
 	now := time.Now().Unix()

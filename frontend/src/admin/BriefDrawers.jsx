@@ -472,7 +472,7 @@ export function BriefDrawers({
       title: "节点到期",
       description: "未来 30 天到期节点 · 按原计费周期展示",
       footerHref: "/admin/billing-report",
-      footerLabel: "查看费用报表",
+      footerLabel: "查看账单报告",
       loadMore:
         t > 0
           ? {
@@ -485,7 +485,7 @@ export function BriefDrawers({
             }
           : undefined,
       loading: cost.loading,
-      error: cost.error ? ["节点到期读取失败", cost.error] : undefined,
+      error: cost.error ? ["节点到期读取失败", cost.error, cost.reload] : undefined,
       intro: `到期金额按各节点原始计费周期展示，不折算为月费用。共 ${H.length} 台节点将在 30 天内到期。`,
       empty: ["30 天内无节点到期", "暂无临近到期的节点"],
       rows: H.slice(0, d.limit).map((e) => {
@@ -530,7 +530,7 @@ export function BriefDrawers({
         variant: "bar",
         label: "最近 24 小时告警投递失败渠道分布",
       },
-      listError: deliveries.error ? ["通知投递明细读取失败", deliveries.error] : undefined,
+      listError: deliveries.error ? ["通知投递明细读取失败", deliveries.error, deliveries.reload] : undefined,
       empty: noChannel
         ? ["没有可用的通知渠道", "告警发不出去，请到通知管理配好并启用一个渠道"]
         : unsent > 0
@@ -560,7 +560,7 @@ export function BriefDrawers({
           }
         : undefined,
       loading: idle.loading,
-      error: idle.error ? ["闲置节点读取失败", idle.error] : undefined,
+      error: idle.error ? ["闲置节点读取失败", idle.error, idle.reload] : undefined,
       intro: `判定条件：有效数据至少 21 天，平均 CPU 不高于 10%，日均流量不高于 10 GiB。${t > 0 ? ` 另有 ${t} 台数据不足。` : ""}`,
       introAction:
         e.length > 0 ? (
@@ -643,7 +643,7 @@ export function BriefDrawers({
           }
         : undefined,
       loading: disk.loading,
-      error: disk.error ? ["硬盘预测读取失败", disk.error] : undefined,
+      error: disk.error ? ["硬盘预测读取失败", disk.error, disk.reload] : undefined,
       intro: "预测至少需要 6 个采样点、覆盖 48 小时；超过 48 小时未更新的数据不显示倒计时。",
       chart: {
         title: "当前使用率",
@@ -729,7 +729,7 @@ export function BriefDrawers({
           : serverListQuery(),
       footerLabel: t.kind === "semver" ? "查看落后节点" : "前往节点管理",
       loading: versions.loading,
-      error: versions.error ? ["Agent 版本读取失败", versions.error] : undefined,
+      error: versions.error ? ["Agent 版本读取失败", versions.error, versions.reload] : undefined,
       intro:
         t.kind === "semver"
           ? `官方最新版 ${t.filterKey}；未知版本与 rolling 不计入落后数量。`
@@ -750,18 +750,18 @@ export function BriefDrawers({
       title: formatChineseDate(t.date),
       description: `续费日历 · ${t.count || 0} 台 · ${t.reference_cny !== null ? "¥" : ""}${gapLabel(t.reference_cny, Number(t.missing_fx_count) > 0)}`,
       footerHref: "/admin/billing-report",
-      footerLabel: "查看费用报表",
+      footerLabel: "查看账单报告",
       empty: ["当日无续费事件", "这一天没有到期节点"],
       rows: (t.events || []).map((e, a) => {
         const l =
           e.amount_cny == null ? "缺汇率，未计入人民币合计" : M.formatReference(e.amount_cny, e.currency);
         const g = formatSlashDate(e.original_due_sec);
-        const p = [l, e.overdue ? "今日待处理 · 过期" : "", g ? `原到期 ${g}` : ""].filter(Boolean);
+        const p = [l, e.overdue ? "今日待处理 · 过期" : "", e.overdue && g ? `原到期 ${g}` : ""].filter(Boolean);
         return {
           key: `${e.sid || e.name || a}-${a}`,
           title: e.name || "节点",
           headRight: <span className={className}>{M.formatMoney(e.amount, e.currency) || "—"}</span>,
-          meta: `${e.merchant_name ? String(e.merchant_name) : "未分组"}${e.overdue ? " · 过期" : ""}`,
+          meta: `${e.merchant_name ? String(e.merchant_name) : "未设置商家"}${e.overdue ? " · 过期" : ""}`,
           note: p.length > 0 ? p.join(" · ") : undefined,
           trailing: e.admin_url ? (
             <LinkButton
@@ -804,7 +804,7 @@ export function BriefDrawers({
       {i.loading ? (
         <CA_1 count={4} />
       ) : i.error ? (
-        <S_1 kind="error" title={i.error[0]} reason={i.error[1]} size="compact" />
+        <S_1 kind="error" title={i.error[0]} reason={i.error[1]} onRetry={() => void i.error[2]()} size="compact" />
       ) : (
         <div className="admin-form-stack">
           {i.intro ? (
@@ -829,7 +829,13 @@ export function BriefDrawers({
           ) : null}
           {i.beforeList}
           {i.listError ? (
-            <S_1 kind="error" title={i.listError[0]} reason={i.listError[1]} size="compact" />
+            <S_1
+              kind="error"
+              title={i.listError[0]}
+              reason={i.listError[1]}
+              onRetry={() => void i.listError[2]()}
+              size="compact"
+            />
           ) : i.rows.length === 0 ? (
             <S_1 kind="empty" title={i.empty[0]} reason={i.empty[1]} size="compact" />
           ) : (

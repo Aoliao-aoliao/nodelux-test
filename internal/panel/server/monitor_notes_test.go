@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -19,6 +20,26 @@ func grab(routes ...func(func(string, http.HandlerFunc))) map[string]http.Handle
 		f(func(p string, h http.HandlerFunc) { hs[p] = h })
 	}
 	return hs
+}
+
+// 一台节点同时在两个分组里：路由覆盖明细两个都写出来，搜哪个都搜得到。
+func TestRouteNodesAllGroups(t *testing.T) {
+	s := testServer(t)
+	g, err := s.store.AddGroup("亚太")
+	mustDo(t, err)
+	saveNode(t, s, &store.Server{SID: "a", Name: "东京机", Status: 1, GroupIDs: []string{"default", g.ID}})
+	saveNode(t, s, &store.Server{SID: "b", Name: "香港机", Status: 1, GroupIDs: []string{"default"}})
+	nodes := grab(s.mtrStubRoutes)["GET /api/admin/v1/mtr/nodes"]
+	for find, want := range map[string]string{"亚太": "东京机=默认分组、亚太", "默认": "东京机=默认分组、亚太 香港机=默认分组", "香港": "香港机=默认分组", "没有的": ""} {
+		got := []string{}
+		for _, x := range mm(do(nodes, "GET", "/?search="+url.QueryEscape(find), "")["data"])["items"].([]any) {
+			got = append(got, mm(x)["name"].(string)+"="+strings.Join(strs(mm(x)["groupNames"]), "、"))
+		}
+		slices.Sort(got)
+		if strings.Join(got, " ") != want {
+			t.Errorf("搜「%s」：%v，应该是 %s", find, got, want)
+		}
+	}
 }
 
 // 路由没测成的原因要写给管理员看：节点表、方案、计划、待测列表都有，访客那份没有；测成后清掉。
@@ -160,6 +181,36 @@ func TestUnlockDue(t *testing.T) {
 	}
 	if d := s.unlockDue(now); len(d) != 0 {
 		t.Errorf("同一轮只测一次：%v", d)
+	}
+	mustDo(t, s.store.SetSetting("unlock.last_sched", map[string]int64{"a": now.Add(240 * time.Hour).Unix()}))
+	if d := s.unlockDue(now); !slices.Equal(d, []string{"a"}) || ran() != now.Unix() {
+		t.Errorf("系统时间跳到 10 天后又改回来，要接着测：%v %d", d, ran())
+	}
+}
+
+// 路由监控到点了没有：平时按间隔；没测成的提前补测；系统时间跳到将来又改回来的，不能等到那一天。
+func TestRouteScheduleDue(t *testing.T) {
+	now := time.Now().Unix()
+	for _, x := range []struct {
+		name string
+		sc   mtrSchedule
+		want bool
+	}{
+		{"没测过", mtrSchedule{}, true},
+		{"半小时前测过", mtrSchedule{LastRunAt: now - 1800}, false},
+		{"一小时前测过", mtrSchedule{LastRunAt: now - 3600}, true},
+		{"没测成，到补测的时间了", mtrSchedule{LastRunAt: now - 400, RetryAt: now - 1}, true},
+		{"没测成，还没到补测的时间", mtrSchedule{LastRunAt: now - 100, RetryAt: now + 200}, false},
+		{"刚刚手动测过", mtrSchedule{LastRunAt: now + 2}, false},
+		{"记在 10 天后", mtrSchedule{LastRunAt: now + 10*86400}, true},
+	} {
+		x.sc.Enabled, x.sc.IntervalType = true, "hourly"
+		if got := x.sc.due(now); got != x.want {
+			t.Errorf("%s：该测 %v，应为 %v", x.name, got, x.want)
+		}
+		if x.sc.Enabled = false; x.sc.due(now) {
+			t.Errorf("%s：停用了不该测", x.name)
+		}
 	}
 }
 

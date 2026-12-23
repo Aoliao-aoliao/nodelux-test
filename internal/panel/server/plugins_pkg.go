@@ -1,6 +1,6 @@
 package server
 
-// 第三方插件包（插件协议 2，资料见官方 nodelux-plugin-sdk）：
+// 第三方插件包（插件协议 2）：
 //   一个插件 = 一个目录：manifest.json（身份、权限、贡献点）+ index.js（CommonJS，导出 start / stop）+ 可选 ui/（后台页面）。
 //   这里负责：读清单并按规则校验、JSON Schema 子集校验（设置表单与工具入参）、权限分组（批准页显示）、
 //   zip / 目录解包到 data/plugins/<id>/。运行见 plugins_run.go，接口见 plugins_api.go。
@@ -186,15 +186,6 @@ func (m *pmManifest) outboundHosts() []string {
 	return out
 }
 
-func (m *pmManifest) tool(name string) *pmTool {
-	for i := range m.Contributes.Tools {
-		if m.Contributes.Tools[i].Name == name {
-			return &m.Contributes.Tools[i]
-		}
-	}
-	return nil
-}
-
 func (m *pmManifest) page(id string) *pmPage {
 	for i := range m.Contributes.Pages {
 		if m.Contributes.Pages[i].ID == id {
@@ -310,14 +301,6 @@ func (m *pmManifest) grantGroups() map[string]any {
 
 // pkgFS 插件包内容（已去掉 zip 里的顶层目录）
 type pkgFS map[string][]byte
-
-func (p pkgFS) totalSize() int64 {
-	var n int64
-	for _, b := range p {
-		n += int64(len(b))
-	}
-	return n
-}
 
 func (p pkgFS) digest() string {
 	names := make([]string, 0, len(p))
@@ -762,10 +745,10 @@ func cmpSemver(a, b string) int {
 	return strings.Compare(pa, pb)
 }
 
-// panelSemver 主控版本取前三段（2.27.1-dev.3 → 2.27.1）
-// NodeluxCompat 插件清单 engines.nodelux 按这个版本判断：就是面板自己的版本号（0.1.0 起）
+// NodeluxCompat 插件清单 engines.nodelux 按这个版本判断：就是面板自己的版本号
 var NodeluxCompat = panelSemver(AppVersion)
 
+// panelSemver 主控版本取前三段（0.2.0-dev.1 → 0.2.0）
 func panelSemver(v string) string {
 	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
 	if mt := regexp.MustCompile(`^(\d+)\.(\d+)\.(\d+)`).FindString(v); mt != "" {
@@ -921,10 +904,10 @@ func validateValue(s map[string]any, v any, where string) string {
 		}
 		n := len([]rune(str))
 		if mn, ok := numOf(s["minLength"]); ok && float64(n) < mn {
-			return fmt.Sprintf("%s 至少 %v 个字", label, mn)
+			return fmt.Sprintf("%s 至少 %s 个字", label, numText(mn))
 		}
 		if mx, ok := numOf(s["maxLength"]); ok && float64(n) > mx {
-			return fmt.Sprintf("%s 不超过 %v 个字", label, mx)
+			return fmt.Sprintf("%s 不超过 %s 个字", label, numText(mx))
 		}
 		if p, ok := s["pattern"].(string); ok {
 			if re, err := regexp.Compile(p); err == nil && !re.MatchString(str) {
@@ -943,10 +926,10 @@ func validateValue(s map[string]any, v any, where string) string {
 			return label + " 要是整数"
 		}
 		if mn, ok := numOf(s["minimum"]); ok && f < mn {
-			return fmt.Sprintf("%s 不能小于 %v", label, mn)
+			return fmt.Sprintf("%s 不能小于 %s", label, numText(mn))
 		}
 		if mx, ok := numOf(s["maximum"]); ok && f > mx {
-			return fmt.Sprintf("%s 不能大于 %v", label, mx)
+			return fmt.Sprintf("%s 不能大于 %s", label, numText(mx))
 		}
 	case "boolean":
 		if _, ok := v.(bool); !ok {
@@ -958,10 +941,10 @@ func validateValue(s map[string]any, v any, where string) string {
 			return label + " 要是数组"
 		}
 		if mn, ok := numOf(s["minItems"]); ok && float64(len(arr)) < mn {
-			return fmt.Sprintf("%s 至少 %v 项", label, mn)
+			return fmt.Sprintf("%s 至少 %s 项", label, numText(mn))
 		}
 		if mx, ok := numOf(s["maxItems"]); ok && float64(len(arr)) > mx {
-			return fmt.Sprintf("%s 最多 %v 项", label, mx)
+			return fmt.Sprintf("%s 最多 %s 项", label, numText(mx))
 		}
 		if s["uniqueItems"] == true {
 			for i := range arr {
@@ -1025,6 +1008,9 @@ func numOf(v any) (float64, bool) {
 	f, ok := v.(float64)
 	return f, ok
 }
+
+// numText 大数字照常写，不写成 3.6e+06
+func numText(f float64) string { return strconv.FormatFloat(f, 'f', -1, 64) }
 
 func jsonEqual(a, b any) bool {
 	ja, _ := json.Marshal(a)

@@ -2,10 +2,14 @@ package server
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
+
+	"nodelux/internal/panel/store"
 )
 
 // 访客能反复打开的统计接口（网络质量、服务状态）每次都要从库里算很多数据，而探针上报用的是同一个库。
@@ -13,15 +17,14 @@ import (
 
 const (
 	respTTL      = 20 * time.Second
+	respErrTTL   = 2 * time.Second // 出错的结果只留一会儿：数据库恢复后马上能看到数据，又不会让排队的人挨个去试
 	respMaxBytes = 16 << 20
 )
 
 type respEntry struct {
 	mu   sync.Mutex // 同样的请求同时只算一次
-	at   time.Time
-	code int
-	head http.Header
-	body []byte
+	till time.Time
+	out  *bufWriter // 算好后不再改
 }
 
 type respCache struct {
@@ -60,6 +63,7 @@ type bufWriter struct {
 	head http.Header
 	code int
 	body bytes.Buffer
+	lack bool // 算的时候有数据没从库里读出来
 }
 
 func (b *bufWriter) Header() http.Header { return b.head }
@@ -73,6 +77,14 @@ func (b *bufWriter) Write(p []byte) (int, error) {
 	return b.body.Write(p)
 }
 
+func (b *bufWriter) sendTo(w http.ResponseWriter) {
+	for k, v := range b.head {
+		w.Header()[k] = v
+	}
+	w.WriteHeader(b.code)
+	_, _ = w.Write(b.body.Bytes())
+}
+
 func hasShareCookie(r *http.Request) bool {
 	for _, ck := range r.Cookies() {
 		if strings.HasPrefix(ck.Name, shareCookie) {
@@ -83,53 +95,70 @@ func hasShareCookie(r *http.Request) bool {
 }
 
 // cached 只缓存普通访客的请求：管理员要马上看到改动；拿着分享链接的人能看到别人看不到的节点，不能混在一起。
+// POST 的按请求内容分开算；还没输口令、进不了站的访客看到的也不一样，不缓存。
 func (s *Server) cached(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.currentSession(r) != nil {
 			h(w, r)
 			return
 		}
-		wait := time.NewTimer(10 * time.Second)
-		defer wait.Stop()
-		slot := func() bool {
+		// run 占一个名额算出结果。算完就让出来，再慢慢发给访客：网速慢的人占着的话，别人都打不开
+		run := func() (*bufWriter, bool) {
+			wait := time.NewTimer(10 * time.Second)
+			defer wait.Stop()
 			select {
 			case respSlots <- struct{}{}:
-				return true
+				defer func() { <-respSlots }()
+				b, fails := &bufWriter{head: http.Header{}}, store.ReadFails()
+				h(b, r)
+				b.WriteHeader(http.StatusOK)
+				b.lack = store.ReadFails() != fails
+				return b, true
 			case <-wait.C:
 			case <-r.Context().Done():
 			}
-			fail(w, http.StatusServiceUnavailable, "BUSY", "现在访问的人太多，请稍后再试")
-			return false
+			b := &bufWriter{head: http.Header{}}
+			fail(b, http.StatusServiceUnavailable, "BUSY", "现在访问的人太多，请稍后再试")
+			return b, false
 		}
-		if hasShareCookie(r) {
-			if slot() {
-				defer func() { <-respSlots }()
-				h(w, r)
-			}
+		key, own := r.URL.Path+"?"+r.URL.Query().Encode(), hasShareCookie(r)
+		if r.Method == http.MethodPost {
+			b, _ := readBody(r)
+			r.Body = io.NopCloser(bytes.NewReader(b))
+			sum := sha256.Sum256(b)
+			key, own = key+"#"+string(sum[:]), own || !s.accessOpen(r, s.accessConf())
+		}
+		if own {
+			b, _ := run()
+			b.sendTo(w)
 			return
 		}
-		e := s.resp.entry(r.URL.Path + "?" + r.URL.Query().Encode())
-		e.mu.Lock()
-		defer e.mu.Unlock()
-		if e.code == 0 || time.Since(e.at) > respTTL {
-			if !slot() {
-				return
-			}
-			b := &bufWriter{head: http.Header{}}
-			func() {
-				defer func() { <-respSlots }()
-				h(b, r)
-			}()
-			b.WriteHeader(http.StatusOK)
-			s.resp.mu.Lock()
-			s.resp.size += b.body.Len() - len(e.body)
-			s.resp.mu.Unlock()
-			e.at, e.code, e.head, e.body = time.Now(), b.code, b.head, b.body.Bytes()
-		}
-		for k, v := range e.head {
-			w.Header()[k] = v
-		}
-		w.WriteHeader(e.code)
-		_, _ = w.Write(e.body)
+		s.resp.get(key, run).sendTo(w)
 	}
+}
+
+// get 不久前算过就用算过的，没有就算一次。没轮到算的不留：可能只是这一位访客自己关了网页。
+func (c *respCache) get(key string, run func() (*bufWriter, bool)) *bufWriter {
+	e := c.entry(key)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.out != nil && time.Now().Before(e.till) {
+		return e.out
+	}
+	b, ran := run()
+	if !ran {
+		return b
+	}
+	n, keep := b.body.Len(), respTTL
+	if e.out != nil {
+		n -= e.out.body.Len()
+	}
+	if b.code >= 500 || b.lack {
+		keep = respErrTTL
+	}
+	c.mu.Lock()
+	c.size += n
+	c.mu.Unlock()
+	e.out, e.till = b, time.Now().Add(keep)
+	return b
 }

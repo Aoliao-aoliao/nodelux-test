@@ -29,12 +29,20 @@ green() { printf '\033[32m%s\033[0m\n' "$*"; }
 info()  { printf '%s\n' "$*"; }
 die()   { red "错误：$*"; exit 1; }
 
+# 系统防火墙（ufw、firewalld）开着、还没放行端口 $1 时，写出放行它的命令。nlx 里也要用，所以放在变量里
+FW_FN='fw() {
+  local s c=""; s="$(LC_ALL=C ufw status 2>/dev/null || true)"
+  if [[ $s == "Status: active"* ]]; then grep -qE "^$1(/tcp)? +ALLOW" <<<"$s" || c="ufw allow $1/tcp"
+  elif firewall-cmd --state >/dev/null 2>&1; then firewall-cmd --query-port="$1/tcp" >/dev/null 2>&1 || c="firewall-cmd --permanent --add-port=$1/tcp && firewall-cmd --reload"; fi
+  [ -z "$c" ] || echo "这台机器开着系统防火墙，要先运行这条命令放行，才能从外面打开：$c"
+}'
+eval "$FW_FN"
+
 for a in "$@"; do
   case "$a" in
     --image-tag=*)   TAG="${a#*=}" ;;
     --port=*)        PORT="${a#*=}"; ARG_PORT="$PORT" ;;
     --install-dir=*) DIR="${a#*=}"; DIRSET=1 ;;
-    --license-key=*) ;;  # 已全部免费，不再需要许可证；兼容老命令
     --update)        MODE=update ;;
     --uninstall)     MODE=uninstall ;;
     --ip)            IPACCESS=1 ;;
@@ -80,6 +88,7 @@ if [ "$MODE" = uninstall ]; then
   systemctl disable --now "$SERVICE" >/dev/null 2>&1 || true
   rm -f "$UNIT" /usr/local/bin/nodelux
   grep -q "Nodelux 管理命令" /usr/local/bin/nlx 2>/dev/null && rm -f /usr/local/bin/nlx
+  [ ! -L /usr/bin/nlx ] || [ -e /usr/bin/nlx ] || rm -f /usr/bin/nlx   # 链到上面那个 nlx 的：断了就删
   systemctl daemon-reload
   green "已卸载。数据还在 $DIR/data；确定不要了再执行：rm -rf $DIR"
   exit 0
@@ -91,24 +100,26 @@ case "$(uname -m)" in
   *) die "暂不支持这个 CPU 架构：$(uname -m)（支持 x86_64、arm64）" ;;
 esac
 command -v curl >/dev/null 2>&1 || die "需要 curl"
-command -v tar  >/dev/null 2>&1 || die "需要 tar"
+pkg() { # 自动装一个系统软件包：$1 是 Debian、Ubuntu 上的名字，$2 是 CentOS 这类系统上的；没装上不在这里报错
+  command -v apt-get >/dev/null 2>&1 || command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1 || return 0
+  info "正在从系统软件源安装 $2（软件源慢的要等几分钟）…"   # 不写的话，慢的时候看着像卡死了
+  if command -v apt-get >/dev/null 2>&1; then apt-get install -y -qq "$1" || { apt-get update -qq && apt-get install -y -qq "$1"; }
+  elif command -v dnf >/dev/null 2>&1; then dnf install -y -q "$2"
+  elif command -v yum >/dev/null 2>&1; then yum install -y -q "$2"
+  fi </dev/null >/dev/null 2>&1 || true   # </dev/null：脚本是从管道读进来的，不能让包管理器把后面的内容吃掉
+}
+command -v tar  >/dev/null 2>&1 || pkg tar tar   # openEuler、龙蜥 23 的官方镜像里都没有
+command -v tar  >/dev/null 2>&1 || die "需要 tar，自动安装没成功。先自己装上（比如 dnf install -y tar），再运行一次"
 command -v sha256sum >/dev/null 2>&1 || die "需要 sha256sum（coreutils）"
 # 第三方插件的运行环境（Node.js）要用 libatomic，精简系统默认没有；装不上不影响面板本身
-# </dev/null：脚本是从管道读进来的，不能让包管理器把后面的内容吃掉
-if ! ldconfig -p 2>/dev/null | grep -q 'libatomic\.so\.1'; then
-  if command -v apt-get >/dev/null 2>&1; then
-    { apt-get install -y -qq libatomic1 || { apt-get update -qq && apt-get install -y -qq libatomic1; }; } </dev/null >/dev/null 2>&1 || true
-  elif command -v dnf >/dev/null 2>&1; then dnf install -y -q libatomic </dev/null >/dev/null 2>&1 || true
-  elif command -v yum >/dev/null 2>&1; then yum install -y -q libatomic </dev/null >/dev/null 2>&1 || true
-  fi
-fi
+ldconfig -p 2>/dev/null | grep -q 'libatomic\.so\.1' || pkg libatomic1 libatomic
 
 [ "$MODE" = update ] && [ ! -x "$DIR/nodelux-panel" ] && die "没有在 $DIR 找到已安装的面板，去掉 --update 重新安装"
 [ -f "$UNIT" ] || MODE=install   # 卸载过、程序还在：重新装上服务
 
 VER="$TAG"
 case "$TAG" in stable|dev)
-  VER="$(curl -fsSL "$SITE/releases/manifest.json" | tr -d ' \n' | sed -n "s/.*\"$TAG\":\"\([^\"]*\)\".*/\1/p")"
+  VER="$(curl -fsSL "$SITE/releases/manifest.json" | tr -d ' \n' | sed -n "s/.*\"$TAG\":\"\([^\"]*\)\".*/\1/p" || true)"
   [ -n "$VER" ] || die "获取最新版本号失败，稍后再试"
 esac
 case "$VER" in *[!0-9A-Za-z.-]*) die "版本号异常：$VER" ;; esac
@@ -134,7 +145,7 @@ trap 'if [ "$SWAP" = 1 ]; then red "中途出错，换回原来的版本"; back;
 info "下载 $VER（$ARCH）…"
 curl -fSL --progress-bar -o "$TMP/$FILE" "$SITE/releases/$VER/$FILE" || die "下载失败（网络不通，或者磁盘空间不足）"
 curl -fsSL -o "$TMP/$FILE.sha256" "$SITE/releases/$VER/$FILE.sha256" || die "下载校验文件失败"
-( cd "$TMP" && echo "$(cut -d' ' -f1 "$FILE.sha256")  $FILE" | sha256sum -c --quiet - ) || die "文件校验不通过，可能下载不完整，请重试"
+( cd "$TMP" && echo "$(cut -d' ' -f1 "$FILE.sha256")  $FILE" | sha256sum -c - >/dev/null 2>&1 ) || die "文件校验不通过，可能下载不完整，请重试"
 tar xzf "$TMP/$FILE" -C "$TMP" || die "解压失败，可能是磁盘空间不足"
 [ -x "$TMP/nodelux-panel" ] || die "安装包内容不对"
 rm -f "$TMP/$FILE"
@@ -172,6 +183,7 @@ if [ ! -e "$NLX" ] || grep -q "Nodelux 管理命令" "$NLX" 2>/dev/null; then
 DIR="$DIR"
 SERVICE="$SERVICE"
 SITE="__SITE__"
+$FW_FN
 EOF
   cat >> "$NLX.new" <<'EOF'
 set -u
@@ -191,7 +203,8 @@ case "${1:-help}" in
              off) H=127.0.0.1 ;;
              *)   case "$L" in 127.*) echo "IP 访问：只允许本机（nlx ip on 打开）" ;; *) echo "IP 访问：已允许（端口 ${L##*:}）" ;; esac; exit 0 ;;
            esac
-           sed -i "s#^\(ExecStart=.*--listen \)[^ ]*#\1$H:${L##*:}#" "$U" && systemctl daemon-reload && again && systemctl restart "$SERVICE" && echo "设置已生效" ;;
+           sed -i "s#^\(ExecStart=.*--listen \)[^ ]*#\1$H:${L##*:}#" "$U" && systemctl daemon-reload && again && systemctl restart "$SERVICE" && echo "设置已生效" || exit 1
+           if [ -z "$H" ]; then echo "用 http://服务器IP:${L##*:} 访问（记得在防火墙 / 安全组放行 TCP ${L##*:}）"; fw "${L##*:}"; fi ;;
   update)  shift; curl -fsSL "$SITE/install-native.sh" | bash -s -- --update "$@" ;;
   uninstall) curl -fsSL "$SITE/install-native.sh" | bash -s -- --uninstall ;;
   *) cat <<H
@@ -209,6 +222,8 @@ H
 esac
 EOF
   chmod 755 "$NLX.new"; mv -f "$NLX.new" "$NLX"   # 换名，不直接覆盖：运行 nlx update 时它自己还在执行
+  # CentOS、Rocky 这类系统的 sudo 不认 /usr/local/bin：再链一份到 /usr/bin，sudo nlx 才能用
+  if [ ! -e /usr/bin/nlx ] && command -v sudo >/dev/null 2>&1 && ! sudo -n sh -c 'command -v nlx' >/dev/null 2>&1 </dev/null; then ln -sf "$NLX" /usr/bin/nlx 2>/dev/null || true; fi
 fi
 
 if [ "$MODE" = install ]; then
@@ -235,23 +250,30 @@ systemctl restart "$SERVICE"
 
 port() { sed -n 's#^ExecStart=.*--listen [^ ]*:\([0-9]*\) .*#\1#p' "$UNIT" | head -1; }
 P="$(port)"
+prop() { systemctl show -p "$1" "$SERVICE" 2>/dev/null | sed 's/^[^=]*=//' || true; }   # 不用 --value：老 systemd（CentOS 7）没有
 # 端口是不是被别的程序占着（它也可能应答 /health）；查不到是谁在监听时不下结论
 taken() {
   local o; o="$(ss -ltnp "sport = :$P" 2>/dev/null || true)"
-  [[ $o == *pid=* && $o != *"pid=$(systemctl show -p MainPID --value "$SERVICE" 2>/dev/null || true),"* ]]
+  [[ $o == *pid=* && $o != *"pid=$(prop MainPID),"* ]]
 }
-# 升级后第一次启动会先备份数据库，库大时要多等一会儿
 healthy() {
-  local i n
+  local i t last="" n=0
   for i in $(seq 1 "$1"); do
     curl -fs -m 2 "http://127.0.0.1:$P/health" >/dev/null 2>&1 && ! taken && return 0
-    n="$(systemctl show -p NRestarts --value "$SERVICE" 2>/dev/null || true)"
-    [ "${n:-0}" -ge 4 ] 2>/dev/null && return 1   # 一直启动失败，不用等满
+    t="$(prop ExecMainStartTimestampMonotonic)"   # 进程的启动时间，变一次就是重新拉起了一次
+    if [ "$t" != "$last" ]; then last="$t"; n=$((n+1)); fi
+    [ "$n" -gt 4 ] && return 1   # 一直启动失败，不用等满
+    [ "$i" != 30 ] || [ "$1" -le 90 ] || info "面板还没启动好，最多再等 $((($1 + 29) / 60)) 分钟，不要关掉窗口…"
     sleep 1
   done
   return 1
 }
-WAIT=30; [ "$MODE" = update ] && WAIT=300
+WAIT=30
+if [ "$MODE" = update ]; then # 升级后第一次启动会先备份数据库：库越大等得越久，不然慢机器上还没备份完就被当成启动失败、换回旧版本
+  MB="$(du -m "$DIR/data/nodelux.db" 2>/dev/null | cut -f1 || true)"
+  WAIT=$((300 + ${MB:-0} / 4))
+  [ "${MB:-0}" -lt 500 ] || info "数据库有 $MB MB，启动前要先备份一遍，可能要几分钟，不要关掉窗口…"
+fi
 if ! healthy "$WAIT"; then
   red "面板没有正常启动，最近日志："; journalctl -u "$SERVICE" -n 20 --no-pager || true
   if taken; then red "端口 $P 已被别的程序占用，换一个再试（加 --port=端口号）"; fi
@@ -272,14 +294,15 @@ if [ "$MODE" = update ]; then
   # 还没设过管理员密码（第一次没装成、改好后重跑的）：照样给出访问地址和登录码
   case "$("$DIR/nodelux-panel" rescue --data "$DIR/data" status </dev/null 2>/dev/null || true)" in
     *管理员密码：未设置*) ;;
-    *) exit 0 ;;
+    *) case "$LISTEN" in :*) fw "$P" ;; esac; exit 0 ;;   # 刚改成能用 IP 访问、或换了端口
   esac
 else
   green "安装完成（$VER）"
 fi
 if grep -q -- "--listen :$P " "$UNIT"; then
-  IP="$(curl -fs -m 5 https://api.ipify.org 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}')"
+  IP="$(curl -fs -m 5 https://api.ipify.org 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}' || true)"   # 都查不到时（Arch、Alpine 没有 hostname -I）也要接着往下走
   info "访问地址：http://${IP:-服务器IP}:$P   （记得在防火墙 / 安全组放行 TCP $P）"
+  fw "$P"
 else
   info "面板只监听本机 127.0.0.1:$P，请用 Nginx / Caddy 反向代理到这个地址并绑定域名；想直接用 IP 访问，运行 nlx ip on（或加 --ip 重新运行安装命令）。"
 fi

@@ -80,9 +80,10 @@ func (s *Server) getTask(id string) (*taskRow, error) {
 	return scanTask(s.store.DB.QueryRow(`SELECT `+taskCols+` FROM agent_tasks WHERE id=?`, id))
 }
 
-// latestTasks 每个节点某类任务最近一条（可按参数里的 family 区分）。
+// latestTask 节点某类任务最近一条。IPv4、IPv6 会在同一秒各下发一条，还没跑完的优先：
+// 都跑完才算完，页面才不会提前停止刷新，也不会在还有一条没跑完时又下发一次。
 func (s *Server) latestTask(sid, kind string) *taskRow {
-	t, err := scanTask(s.store.DB.QueryRow(`SELECT `+taskCols+` FROM agent_tasks WHERE sid=? AND kind=? ORDER BY created_at DESC, rowid DESC LIMIT 1`, sid, kind))
+	t, err := scanTask(s.store.DB.QueryRow(`SELECT `+taskCols+` FROM agent_tasks WHERE sid=? AND kind=? ORDER BY created_at DESC, (finished_at=0) DESC, rowid DESC LIMIT 1`, sid, kind))
 	if err != nil {
 		return nil
 	}
@@ -118,6 +119,8 @@ func (s *Server) finishTask(id, status string, res json.RawMessage, e string) {
 	_, _ = s.store.DB.Exec(`UPDATE agent_tasks SET status=?, result=?, error=?, finished_at=? WHERE id=?`, status, r, e, time.Now().Unix(), id)
 }
 
+const maxTaskResult = 1 << 20 // 最大的是测一小时带宽，约 300 KB
+
 // taskResult 探针回报结果。只接受发给这个节点的任务。
 func (s *Server) taskResult(sid string, raw json.RawMessage) {
 	var r protocol.AgentTaskResult
@@ -127,6 +130,9 @@ func (s *Server) taskResult(sid string, raw json.RawMessage) {
 	t, err := s.getTask(r.ID)
 	if err != nil || t.SID != sid || t.FinishedAt > 0 && t.Status != "expired" { // 断线后补发的，过期了也收
 		return
+	}
+	if len(r.Result) > maxTaskResult {
+		r.Status, r.Result, r.Error = "failed", nil, "节点传回的结果太大，没有保存"
 	}
 	st := "done"
 	if r.Status != "done" {
@@ -182,8 +188,8 @@ func (s *Server) apiDiagTask(w http.ResponseWriter, r *http.Request) {
 			out["durationMs"] = (t.FinishedAt - t.StartedAt) * 1000
 		}
 	}
-	if t.Kind == "tcping" && strings.HasPrefix(t.Error, "目标没有 ") {
-		out["errorCode"] = "TCPING_TARGET_FAMILY_UNAVAILABLE"
+	if (t.Kind == "tcping" || t.Kind == "mtr") && strings.HasPrefix(t.Error, "目标没有 ") { // 界面据此给出「改用自动」
+		out["errorCode"] = strings.ToUpper(t.Kind) + "_TARGET_FAMILY_UNAVAILABLE"
 	}
 	ok(w, out)
 }

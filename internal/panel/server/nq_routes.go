@@ -22,9 +22,8 @@ import (
 )
 
 var (
-	targetCatalog   = mustTemplate("target-catalog.json")
-	mtrPresets      = mustTemplate("mtr-presets.json")
-	streamingGroups = mustTemplate("streaming-groups.json")
+	targetCatalog = mustTemplate("target-catalog.json")
+	mtrPresets    = mustTemplate("mtr-presets.json")
 )
 
 func mustTemplate(name string) []byte {
@@ -41,7 +40,7 @@ func readBody(r *http.Request) ([]byte, error) {
 
 func (s *Server) nqPublicRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/network-quality/nodes-overview", s.cached(s.apiNQOverview))
-	m.HandleFunc("POST /api/monitor/batch-network-summary", s.apiBatchNetworkSummary)
+	m.HandleFunc("POST /api/monitor/batch-network-summary", s.cached(s.apiBatchNetworkSummary))
 	m.HandleFunc("GET /api/monitor/targets", s.apiMonitorTargets)
 	m.HandleFunc("GET /api/monitor/data", s.cached(s.apiMonitorData))
 	m.HandleFunc("GET /api/monitor/nodes", s.apiMonitorNodes)
@@ -74,6 +73,7 @@ func (s *Server) mtrStubRoutes(a func(string, http.HandlerFunc)) {
 			}
 			_ = rows.Close()
 		}
+		names := s.groupNames()
 		for _, n := range s.nqNodes(true) {
 			if onlyGroup != "" && !slices.Contains(n.v.GroupIDs, onlyGroup) && !(onlyGroup == "default" && len(n.v.GroupIDs) == 0) {
 				continue
@@ -81,6 +81,15 @@ func (s *Server) mtrStubRoutes(a func(string, http.HandlerFunc)) {
 			tags := []string{}
 			for _, t := range n.v.Tags {
 				tags = append(tags, safeText(t.Name))
+			}
+			inGroups := []string{} // 一台可以同时在几个分组里，都要写出来、都搜得到
+			for _, id := range n.v.GroupIDs {
+				if x := names[id]; x != "" {
+					inGroups = append(inGroups, x)
+				}
+			}
+			if len(inGroups) == 0 {
+				inGroups = append(inGroups, n.Group)
 			}
 			scs := s.mtrSchedules(n.SID)
 			hosts := []string{}
@@ -90,7 +99,7 @@ func (s *Server) mtrStubRoutes(a func(string, http.HandlerFunc)) {
 			if host != "" && !strings.Contains(strings.Join(hosts, "\n"), host) {
 				continue
 			}
-			if find != "" && !strings.Contains(strings.ToLower(n.Name+"\n"+n.SID+"\n"+n.Group+"\n"+strings.Join(tags, "\n"))+"\n"+strings.Join(hosts, "\n"), find) {
+			if find != "" && !strings.Contains(strings.ToLower(n.Name+"\n"+n.SID+"\n"+strings.Join(inGroups, "\n")+"\n"+strings.Join(tags, "\n"))+"\n"+strings.Join(hosts, "\n"), find) {
 				continue
 			}
 			en, standalone := 0, 0
@@ -137,7 +146,7 @@ func (s *Server) mtrStubRoutes(a func(string, http.HandlerFunc)) {
 			if onlyState == "attention" && len(attn) == 0 || onlyState != "" && onlyState != "all" && onlyState != "attention" && onlyState != state {
 				continue
 			}
-			items = append(items, map[string]any{"sid": n.SID, "name": n.Name, "groupNames": []string{n.Group}, "tags": tags, "mode": "active",
+			items = append(items, map[string]any{"sid": n.SID, "name": n.Name, "groupNames": inGroups, "tags": tags, "mode": "active",
 				"policies": pols, "standaloneScheduleCount": standalone, "carriers": []any{}, "scheduleCount": len(scs), "enabledCount": en,
 				"configurationState": state, "executionSummary": map[string]any{"state": "idle", "manualBusy": false, "slotBusy": false, "observedSince": nil},
 				"nextRunAt": nil, "attentionReasons": attn,
@@ -317,12 +326,7 @@ func (s *Server) fetchWallpaper(ctx context.Context, client *http.Client, u stri
 // keepWallpaper 存一张壁纸；不再使用的顺手删掉，预览用的只留最近 4 张。
 func (s *Server) keepWallpaper(u, ct string, body io.Reader) (*wpEntry, error) {
 	dir := filepath.Join(s.cfg.DataDir, "cache", "wallpaper")
-	allowed := s.wallpaperAllowed()
-	s.wpMu.Lock()
-	defer s.wpMu.Unlock()
-	if len(s.wpCache) == 0 { // 面板重启后重新下载，先清掉上次留下的
-		_ = os.RemoveAll(dir)
-	}
+	s.wpSweep.Do(func() { _ = os.RemoveAll(dir) }) // 面板重启后重新下载，先清掉上次留下的
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -341,6 +345,9 @@ func (s *Server) keepWallpaper(u, ct string, body io.Reader) (*wpEntry, error) {
 		_ = os.Remove(f.Name())
 		return nil, err
 	}
+	allowed := s.wallpaperAllowed()
+	s.wpMu.Lock() // 下完再加锁：对方很慢的时候，别的壁纸照样打得开
+	defer s.wpMu.Unlock()
 	var tries []string
 	for k := range s.wpCache {
 		if _, used := allowed[k]; !used {
@@ -428,6 +435,10 @@ func (s *Server) apiBatchTraffic(w http.ResponseWriter, r *http.Request) {
 	}
 	body.ServerIDs = uniqIDs(body.ServerIDs, 1000)
 	frame := s.buildFrame(s.currentSession(r) != nil, false)
+	if frame == nil {
+		fail(w, 503, "DB_READ_FAILED", dbDownText)
+		return
+	}
 	nodes, _ := frame["data"].(map[string]any)
 	out := map[string]any{}
 	invalid := 0

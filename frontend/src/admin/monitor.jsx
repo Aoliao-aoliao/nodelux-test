@@ -705,30 +705,24 @@ function saveResultMessage(a) {
     }
     if (ue.status === "unknown") {
       if (X) {
-        return `${F}：保存结果未知，已重新读回当前值`;
+        return `${F}：没收到面板的回应，读回的还是原来的值，没有生效`;
       }
-      return `${F}：保存结果未知，重读失败`;
+      return `${F}：没收到面板的回应，也没读到当前值`;
     }
-    const I = ue.message || "保存失败";
-    if (X) {
-      return `${F}：未生效（${I}），已重新读回当前值`;
-    }
-    return `${F}：未生效（${I}），重读失败`;
+    return `${F}：未生效（${ue.message || "保存失败"}）`;
   };
   const i = d("探测调度参数", a.schedule, a.scheduleReloadOk);
   const u = d("并发保护参数", a.concurrency, a.concurrencyReloadOk);
-  const C = [a.schedule.status, a.concurrency.status];
-  const h = C.includes("saved");
-  const k = C.includes("unknown");
-  const V = C.every((F) => F === "unknown");
+  const h = [a.schedule, a.concurrency].some((F) => F.status === "saved");
+  const k =
+    (a.schedule.status === "unknown" && !a.scheduleReloadOk) ||
+    (a.concurrency.status === "unknown" && !a.concurrencyReloadOk);
   const [badge, ae] = h
     ? ["部分保存", "warning"]
-    : V
+    : k
       ? ["保存结果未知", "warning"]
-      : k
-        ? ["保存结果待确认", "warning"]
-        : ["保存未生效", "error"];
-  const re = !a.scheduleReloadOk || !a.concurrencyReloadOk ? "；请重试读取以核对当前配置" : "";
+      : ["保存未生效", "error"];
+  const re = "；填的内容还在，可以再点保存重试";
   return {
     tone: ae,
     badge,
@@ -943,13 +937,13 @@ function SettingsTab({ active, regions, targets, onRegionsChange, onReloadRegion
     if (settingsCache !== null) {
       return;
     }
-    const N = {
+    settingsCache = {
       ...ae,
       ...g,
     };
-    settingsCache = N;
     notifySettings({});
-    const E = await runWithToast(() => saveStatusPageSettings(N), {
+    // 只提交改的这一项：另一项可能刚在别处改过，不能拿这里的旧值盖回去
+    const E = await runWithToast(() => saveStatusPageSettings(g), {
       action: "保存状态页设置",
       method: "PUT",
       successMessage: "状态页设置已保存",
@@ -1096,7 +1090,6 @@ function SettingsTab({ active, regions, targets, onRegionsChange, onReloadRegion
           probeIntervalMs: g.probeIntervalMs,
         }),
         saveConcurrencySettings({
-          max_concurrent_tests: g.max_concurrent_tests,
           max_concurrent_per_node: g.max_concurrent_per_node,
         }),
       ]);
@@ -1114,8 +1107,8 @@ function SettingsTab({ active, regions, targets, onRegionsChange, onReloadRegion
         n_2("探测调度与并发参数已保存", "success");
         return;
       }
-      const Ye = await ot(true);
-      const Qe = (mn, jt) => {
+      const Ye = await ot(); // 只读回当前值作对照，填的内容不动
+      const Qe = (mn, jt, now, keys) => {
         if (mn.status === "fulfilled") {
           return {
             status: "saved",
@@ -1126,7 +1119,7 @@ function SettingsTab({ active, regions, targets, onRegionsChange, onReloadRegion
         });
         if (zt.kind === "unknown") {
           return {
-            status: "unknown",
+            status: now && keys.every((key) => Number(now[key]) === g[key]) ? "saved" : "unknown",
           };
         }
         return {
@@ -1134,9 +1127,21 @@ function SettingsTab({ active, regions, targets, onRegionsChange, onReloadRegion
           message: zt.message || "保存失败",
         };
       };
+      const schedule = Qe(N, "保存探测调度参数", Ye.schedule, [
+        "intervalSec",
+        "probeCount",
+        "probeTimeoutSec",
+        "probeIntervalMs",
+      ]);
+      const concurrency = Qe(E, "保存并发保护参数", Ye.concurrency, ["max_concurrent_per_node"]);
+      if (schedule.status === "saved" && concurrency.status === "saved") {
+        Ve(false);
+        n_2("探测调度与并发参数已保存", "success");
+        return;
+      }
       const en = saveResultMessage({
-        schedule: Qe(N, "保存探测调度参数"),
-        concurrency: Qe(E, "保存并发保护参数"),
+        schedule,
+        concurrency,
         scheduleReloadOk: Ye.scheduleOk,
         concurrencyReloadOk: Ye.concurrencyOk,
       });
@@ -1317,32 +1322,28 @@ function SettingsTab({ active, regions, targets, onRegionsChange, onReloadRegion
     if (!it || gt) {
       return;
     }
+    const E = wt.data ?? pt; // 没存上就退回保存过的值
+    if (Object.keys(g).every((key) => g[key] === E[key])) {
+      return; // 只是点进输入框又离开，没有改动
+    }
     const N = {
       ...pt,
       ...g,
     };
-    if (
-      !Number.isInteger(N.maxCurves) ||
-      N.maxCurves < 0 ||
-      !Number.isInteger(N.tooltipLimit) ||
-      N.tooltipLimit < 0
-    ) {
-      n_2("曲线与提示上限须为不小于 0 的整数", "error");
+    if ([N.maxCurves, N.tooltipLimit].some((n) => !Number.isInteger(n) || n < 0 || n > 50)) {
+      n_2("曲线与提示上限须为 0–50 的整数", "error");
       return;
     }
-    const E = pt;
     yt(N);
     Rt(true);
-    if (
-      (
-        await runWithToast(() => saveCurveSettings(N), {
-          action: "保存曲线配置",
-          method: "POST",
-          successMessage: "曲线配置已保存",
-        })
-      ).ok
-    ) {
-      wt.setData(N);
+    // 只提交改的这一项，显示面板真正存下的
+    const saved = await runWithToast(() => saveCurveSettings(g), {
+      action: "保存曲线配置",
+      method: "POST",
+      successMessage: "曲线配置已保存",
+    });
+    if (saved.ok) {
+      wt.setData(saved.value);
     } else {
       yt(E);
     }
@@ -1417,70 +1418,76 @@ function SettingsTab({ active, regions, targets, onRegionsChange, onReloadRegion
           </a>
         }
       >
-        <div className="flex flex-col gap-3">
-          <div
-            className="grid grid-cols-1 gap-2.5 sm:grid-cols-2"
-            role="radiogroup"
-            aria-label="公开状态页展示模式"
-          >
-            {[
-              {
-                value: "site",
-                title: "跟随站点",
-                desc: "包含站点主导航、主题与页脚",
-              },
-              {
-                value: "standalone",
-                title: "独立单页",
-                desc: "独立页头与纯粹背景，适合对外分享",
-              },
-            ].map((g) => {
-              const N = ae.service_status_page_mode === g.value;
-              return (
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={N}
-                  disabled={re}
-                  className="mon-mode-card"
-                  data-selected={N ? "true" : undefined}
-                  onClick={() =>
-                    void It({
-                      service_status_page_mode: g.value,
-                    })
-                  }
-                  key={g.value}
-                >
-                  <strong>{g.title}</strong>
-                  <span className="mon-meta-text">{g.desc}</span>
-                </button>
-              );
-            })}
+        {k.error && !k.data && !V ? (
+          <R_3 error={k.error} fallbackTitle="状态页设置读取失败" onRetry={() => void k.reload()} />
+        ) : !k.data && !V ? (
+          <CA_2 count={3} />
+        ) : (
+          <div className="flex flex-col gap-3">
+            <div
+              className="grid grid-cols-1 gap-2.5 sm:grid-cols-2"
+              role="radiogroup"
+              aria-label="公开状态页展示模式"
+            >
+              {[
+                {
+                  value: "site",
+                  title: "跟随站点",
+                  desc: "包含站点主导航、主题与页脚",
+                },
+                {
+                  value: "standalone",
+                  title: "独立单页",
+                  desc: "独立页头与纯粹背景，适合对外分享",
+                },
+              ].map((g) => {
+                const N = ae.service_status_page_mode === g.value;
+                return (
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={N}
+                    disabled={re}
+                    className="mon-mode-card"
+                    data-selected={N ? "true" : undefined}
+                    onClick={() =>
+                      void It({
+                        service_status_page_mode: g.value,
+                      })
+                    }
+                    key={g.value}
+                  >
+                    <strong>{g.title}</strong>
+                    <span className="mon-meta-text">{g.desc}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="flex items-center justify-between gap-2.5 text-13">
+              <span className="inline-flex flex-wrap items-center gap-2">
+                <span>在首页公开导航显示状态页入口</span>
+                <a className="mon-link" href="/admin/personalization#nav-public">
+                  前台导航设置
+                </a>
+                {ae.service_status_nav_mode === "admin" ? (
+                  <span className="mon-meta-text">
+                    现在是「仅管理员」：访客看不到入口，也打不开状态页。打开后所有人可见，关掉会恢复成「仅管理员」。
+                  </span>
+                ) : null}
+              </span>
+              <Switch
+                checked={ae.service_status_show_in_home_nav}
+                busy={re}
+                onChange={(service_status_show_in_home_nav) =>
+                  void It({
+                    service_status_show_in_home_nav,
+                  })
+                }
+                label="在首页公开导航显示状态页入口"
+              />
+            </div>
           </div>
-          <div className="flex items-center justify-between gap-2.5 text-13">
-            <span className="inline-flex flex-wrap items-center gap-2">
-              <span>在首页公开导航显示状态页入口</span>
-              <a className="mon-link" href="/admin/personalization#nav-public">
-                前台导航设置
-              </a>
-              {ae.service_status_nav_mode === "admin" ? (
-                <span className="mon-meta-text">
-                  现在是「仅管理员」：访客看不到入口，也打不开状态页。打开后所有人可见，关掉会恢复成「仅管理员」。
-                </span>
-              ) : null}
-            </span>
-            <Switch
-              checked={ae.service_status_show_in_home_nav}
-              busy={re}
-              onChange={(service_status_show_in_home_nav) =>
-                void It({
-                  service_status_show_in_home_nav,
-                })
-              }
-              label="在首页公开导航显示状态页入口"
-            />
-          </div>
-        </div>
+        )}
       </Card>
       <Card
         title="监控目标分组"
@@ -3171,6 +3178,36 @@ const WEEKDAYS = [
   },
 ];
 const PREVIEW_PAGE_SIZE = 25;
+// 编辑一组 HTTP 监控：弹窗里显示的是第一个网址的设置，没改过的项，别的网址保持自己原来的。
+function keepOwnHttp(cfg, target, first) {
+  const norm = (t) => {
+    const c = parseJsonObject(t.probe_config);
+    return {
+      method: c.method || "GET",
+      bodyType: c.bodyType || "json",
+      expectedStatus: c.expectedStatus || [],
+      assertion: {
+        operator: c.assertion?.operator || "",
+        value: c.assertion?.value || "",
+      },
+      followRedirects: c.followRedirects !== false,
+      tlsSkipVerify: !!c.tlsSkipVerify,
+      timeoutSec: Number(c.timeoutSec ?? 10) || 10,
+      publicStatusEnabled: !!c.publicStatusEnabled,
+    };
+  };
+  const shown = norm(first);
+  const own = norm(target);
+  const out = {
+    ...cfg,
+  };
+  for (const k of Object.keys(shown)) {
+    if (JSON.stringify(cfg[k]) === JSON.stringify(shown[k])) {
+      out[k] = own[k];
+    }
+  }
+  return out;
+}
 function parseHostPort(a) {
   const d = a.trim();
   if (!d) {
@@ -3292,6 +3329,7 @@ function SchemeEditorDrawer({
   allTargets = [],
   regions,
   nodes,
+  nodesError,
   groups,
   nodeStatus,
   mtrPresets,
@@ -3302,10 +3340,13 @@ function SchemeEditorDrawer({
   defaultIntervalSec = 60,
   onConfirm,
   onJumpToBatchNodes,
+  onReloadNodes,
   onSaved,
   onClose,
 }) {
   const pe = !!(editingScheme || editingTarget);
+  const nodesUnread = !!nodesError && nodes.length === 0; // 没读到节点：照实说，不写成「0 台」「没有匹配的节点」
+  const nodesRetry = useAsyncAction();
   const [te, q] = useState(false);
   const [K, Ae] = useState(false);
   const [S, ze] = useState(initialMethod);
@@ -3353,6 +3394,8 @@ function SchemeEditorDrawer({
     tagMatch: "any",
   });
   const G = useRef(false);
+  const scopeTouched = useRef(false); // 改过「适用节点」没有
+  const copyFrom = useRef(null); // 复制方案时，从哪条 HTTP 监控带请求头和请求体
   const [O, le] = useState(["globe"]);
   const [Se, g] = useState({
     preset: "interval",
@@ -3364,7 +3407,7 @@ function SchemeEditorDrawer({
   const [N, E] = useState(true);
   const [ie, ce] = useState("");
   const [Ye, Qe] = useState("");
-  const [en, mn] = useState(null);
+  const [en, mn] = useState([]); // 流媒体：已经开始「马上检测」的节点
   const [jt, zt] = useState("all");
   const [tn, Yt] = useState([]);
   const [Ke, Gt] = useState([]);
@@ -3478,7 +3521,7 @@ function SchemeEditorDrawer({
     x(null);
     R.current = null;
     Qe("");
-    mn(null);
+    mn([]);
     t(null);
     xn("");
     sa(1);
@@ -3486,6 +3529,8 @@ function SchemeEditorDrawer({
     $e("");
     la.current = false;
     G.current = false;
+    scopeTouched.current = false;
+    copyFrom.current = null;
     b.current = {
       countries: [],
       excludeSids: [],
@@ -3667,6 +3712,7 @@ function SchemeEditorDrawer({
         );
         const Z = m.rawTargets?.[0];
         const Ne = Z ? parseJsonObject(Z.probe_config) : null;
+        copyFrom.current = Y ? (Z?.id ?? null) : null;
         ye(Ne?.method || "GET");
         je(Ne?.expectedStatus?.length ? "exact" : "2xx");
         Ce(Ne?.expectedStatus?.length ? Ne.expectedStatus.join(",") : "200");
@@ -4106,27 +4152,25 @@ function SchemeEditorDrawer({
     G.current = true;
     at(s);
     De();
-    if (s === "ipv6" || s === "auto") {
-      if (ke.trim()) {
-        const m = swapHostFamily(ke, s, p);
-        if (m.swapped && m.host) {
-          Me(m.host);
-        }
+    if (ke.trim()) {
+      const m = swapHostFamily(ke, s, p);
+      if (m.swapped && m.host) {
+        Me(m.host);
       }
-      if (W.length > 0) {
-        Te((m) =>
-          m.map((M) => {
-            const Y = swapHostFamily(M.host, s, p);
-            if (Y.swapped && Y.host) {
-              return {
-                ...M,
-                host: Y.host,
-              };
-            }
-            return M;
-          }),
-        );
-      }
+    }
+    if (W.length > 0) {
+      Te((m) =>
+        m.map((M) => {
+          const Y = swapHostFamily(M.host, s, p);
+          if (Y.swapped && Y.host) {
+            return {
+              ...M,
+              host: Y.host,
+            };
+          }
+          return M;
+        }),
+      );
     }
   };
   const is = () => {
@@ -4239,7 +4283,7 @@ function SchemeEditorDrawer({
     try {
       const m = ["POST", "PUT", "PATCH", "DELETE"].includes(j) && qt && !kt;
       const M = await runTargetTest({
-        target_id: editingTarget?.id || null,
+        target_id: editingTarget?.id || copyFrom.current,
         probe_config: $n(s, editingTarget),
         ...(m
           ? {
@@ -4273,7 +4317,7 @@ function SchemeEditorDrawer({
     } catch (error) {
       x({
         tone: "danger",
-        text: d_3(error, "HTTP 测试失败").message,
+        text: d_3(error, "HTTP 测试").message,
       });
     } finally {
       l(false);
@@ -4397,7 +4441,8 @@ function SchemeEditorDrawer({
             n_2("请至少选择一个检测平台范围", "warning");
             return;
           }
-          const _ = en && en.length > 0 ? en : Tn;
+          const _ = Tn; // 计划每次整份保存；「马上检测」已经开始了的，再点保存时不再重复
+          const runIds = Tn.filter((id) => !en.includes(id));
           if (_.length === 0) {
             n_2("没有可配置流媒体检测的节点", "warning");
             return;
@@ -4417,8 +4462,10 @@ function SchemeEditorDrawer({
               before.filter((id) => !_.includes(id)),
             );
             batchResultMessage(Oe, Pe);
-            if (s) {
-              const Et = await batchSubmitStreamingChecks(_);
+            if (s && runIds.length > 0) {
+              const Et = await batchSubmitStreamingChecks(runIds);
+              const bad = new Set(Et.filter((x) => x?.success === false).map((x) => String(x.sid)));
+              mn([...en, ...runIds.filter((id) => !bad.has(id))]);
               batchResultMessage(Et, Pe);
             }
             const skipped = jt === "all" && streamAll.skipped ? `；${streamAll.skipped}，没有加入` : "";
@@ -4436,11 +4483,10 @@ function SchemeEditorDrawer({
             onClose();
           } catch (error) {
             if (error instanceof StreamingBatchPartialError) {
-              mn(error.failedIds);
               Qe(error.message);
               n_2(error.message, "warning");
             } else {
-              n_2(d_3(error, "保存流媒体计划失败").message, "error");
+              n_2(d_3(error, "保存流媒体计划").message, "error");
             }
           }
           return;
@@ -4472,7 +4518,7 @@ function SchemeEditorDrawer({
           if (!editingTarget && !editingScheme && _.length === 1 && R.current !== _[0]) {
             try {
               const Et = await runTargetTest({
-                target_id: null,
+                target_id: copyFrom.current,
                 probe_config: $n(_[0], null),
                 ...(Ne
                   ? {
@@ -4548,6 +4594,7 @@ function SchemeEditorDrawer({
             editingScheme &&
             (editingScheme.kind === "target-group" || editingScheme.kind === "target-single")
           ) {
+            let notAdded = 0;
             if (
               !(
                 await runWithToast(
@@ -4578,24 +4625,21 @@ function SchemeEditorDrawer({
                         Hn.push(url);
                       }
                     }
-                    const oa = Nn.map((Mt) => String(Mt.id));
-                    if (oa.length > 0) {
-                      await batchDeleteTargets(oa);
-                    }
                     for (const Mt of ra) {
                       await updateMonitorTarget(Mt.existing.id, {
                         region_id: gn,
                         name: Mt.existing.name,
                         test_type: "http",
                         description: Mt.existing.description || "",
-                        probe_config: $n(Mt.url, Mt.existing),
-                        alert_enabled: c,
+                        probe_config: keepOwnHttp($n(Mt.url, Mt.existing), Mt.existing, _t[0]),
+                        alert_enabled:
+                          c === (_t[0].alert_enabled !== false) ? Mt.existing.alert_enabled !== false : c,
                         ...(Ne
                           ? {
                               clearBody: true,
                             }
                           : {}),
-                        ...Z,
+                        ...(scopeTouched.current ? Z : {}),
                       });
                     }
                     if (Hn.length > 0) {
@@ -4603,6 +4647,12 @@ function SchemeEditorDrawer({
                         region_id: gn || undefined,
                         region_name: gn ? undefined : se.trim() || "HTTP 服务",
                         test_type: "http",
+                        copy_from: _t[0]?.id, // 弹窗里显示的是第一个网址的请求头、请求体，没改的从它带过来
+                        ...(Ne
+                          ? {
+                              clearBody: true,
+                            }
+                          : {}),
                         alert_enabled: c,
                         ...Z,
                         items: Hn.map((Sn) => ({
@@ -4614,6 +4664,12 @@ function SchemeEditorDrawer({
                       if (Mt.summary.created === 0 && Mt.summary.failed > 0) {
                         throw new Error(Mt.failed[0]?.error || "新增 HTTP 监控目标失败");
                       }
+                      notAdded = Mt.summary.skipped + Mt.summary.failed;
+                    }
+                    // 去掉的放到最后删：新的没建成时，原来的还在
+                    const oa = Nn.map((Mt) => String(Mt.id));
+                    if (oa.length > 0) {
+                      await batchDeleteTargets(oa);
                     }
                   },
                   {
@@ -4624,6 +4680,9 @@ function SchemeEditorDrawer({
               ).ok
             ) {
               return;
+            }
+            if (notAdded > 0) {
+              n_2(`新填的网址有 ${notAdded} 个已存在或添加失败，没有加入`, "warning");
             }
             q(false);
             await onSaved({
@@ -4645,6 +4704,12 @@ function SchemeEditorDrawer({
                       test_type: "http",
                       description,
                       probe_config: $n(_[0], null),
+                      copy_from: copyFrom.current,
+                      ...(Ne
+                        ? {
+                            clearBody: true,
+                          }
+                        : {}),
                       alert_enabled: c,
                       ...Z,
                     }),
@@ -4671,6 +4736,12 @@ function SchemeEditorDrawer({
                 region_id: we || undefined,
                 region_name: we ? undefined : se.trim() || "HTTP 服务",
                 test_type: "http",
+                copy_from: copyFrom.current,
+                ...(Ne
+                  ? {
+                      clearBody: true,
+                    }
+                  : {}),
                 alert_enabled: c,
                 ...Z,
                 items: _.map((Et) => ({
@@ -4739,15 +4810,19 @@ function SchemeEditorDrawer({
             }
           }
         }
+        // 已有的目标，地址和地址类型都没改就不用再检查
+        const checked = m.filter(
+          (_) => G.current || !_.existingTargetId || (editingTarget && _.host.trim() !== editingTarget.host),
+        );
         if (We === "dual" && S === "tcping") {
-          for (const _ of m) {
+          for (const _ of checked) {
             if (!validateDualHost(_.host).ok) {
               n_2(`目标「${_.host}」不支持双栈自动配对，请改选「自动」或使用三网/公共 DNS 域名`, "warning");
               return;
             }
           }
         } else {
-          for (const _ of m) {
+          for (const _ of checked) {
             const Z = familyMismatchMessage(_.host, We);
             if (Z) {
               n_2(`${_.host}：${Z}`, "warning");
@@ -4773,6 +4848,7 @@ function SchemeEditorDrawer({
               };
         if (editingTarget) {
           const _ = m[0];
+          const hp = parseHostPort(_.host); // 主机一栏也能填「域名:端口」
           if (
             !(
               await runWithToast(
@@ -4780,8 +4856,8 @@ function SchemeEditorDrawer({
                   updateMonitorTarget(editingTarget.id, {
                     region_id: we,
                     name: se.trim() || _.label,
-                    host: _.host,
-                    port: S === "tcping" ? Number(Ie || _.port || editingTarget.port || 80) : 0,
+                    host: hp.host || _.host,
+                    port: S === "tcping" ? Number(hp.port || Ie || _.port || editingTarget.port || 80) : 0,
                     test_type: S,
                     address_family: We,
                     isp: rt,
@@ -4809,6 +4885,7 @@ function SchemeEditorDrawer({
           editingScheme &&
           (editingScheme.kind === "target-group" || editingScheme.kind === "target-single")
         ) {
+          let notAdded = 0;
           if (
             !(
               await runWithToast(
@@ -4853,10 +4930,15 @@ function SchemeEditorDrawer({
                       host: draft.host,
                       port: S === "tcping" ? Number(draft.port || Ie || existing.port || 80) : 0,
                       test_type: S,
-                      address_family: We,
                       isp: existing.isp || null,
                       description: existing.description || "",
-                      ...M,
+                      // 弹窗里显示的是第一个目标的；没改过就不提交，其他目标各自保持原样
+                      ...(G.current
+                        ? {
+                            address_family: We,
+                          }
+                        : {}),
+                      ...(scopeTouched.current ? M : {}),
                     });
                   }
                   if (Et.length > 0) {
@@ -4877,6 +4959,7 @@ function SchemeEditorDrawer({
                     if (_t.summary.created === 0 && _t.summary.failed > 0) {
                       throw new Error(_t.failed[0]?.error || "新增监控目标失败");
                     }
+                    notAdded = _t.summary.skipped + _t.summary.failed;
                   }
                 },
                 {
@@ -4887,6 +4970,9 @@ function SchemeEditorDrawer({
             ).ok
           ) {
             return;
+          }
+          if (notAdded > 0) {
+            n_2(`新加的目标有 ${notAdded} 个已存在或添加失败，没有加入`, "warning");
           }
           q(false);
           await onSaved({
@@ -5153,7 +5239,7 @@ function SchemeEditorDrawer({
                         }
                         Fn(false);
                         Qe("");
-                        mn(null);
+                        mn([]);
                         De();
                       }}
                       options={$a}
@@ -5747,7 +5833,7 @@ https://api.example.com/healthz`}
                 </div>
                 <p className="mon-meta-text m-0">按节点出口自动检测 IPv4 与 IPv6，无需填写目标地址。</p>
                 {Ye ? (
-                  <Banner tone="warning">部分节点未能保存，当前仅保留未提交节点以便重试：{Ye}</Banner>
+                  <Banner tone="warning">有节点没成功，再点一次保存会重试这几台：{Ye}</Banner>
                 ) : null}
               </div>
             )}
@@ -5857,7 +5943,7 @@ https://api.example.com/healthz`}
                     </FormField>
                   ) : null}
                   {Se.preset !== "interval" ? (
-                    <FormField label="执行小时（0–23）">
+                    <FormField label="执行小时（0–23，UTC+8）">
                       <NumberInput
                         min={0}
                         max={23}
@@ -5892,8 +5978,9 @@ https://api.example.com/healthz`}
                 ariaLabel="适用节点范围"
                 value={jt}
                 onChange={(s) => {
+                  scopeTouched.current = true;
                   zt(s);
-                  mn(null);
+                  mn([]);
                   De();
                 }}
                 options={[
@@ -5901,10 +5988,10 @@ https://api.example.com/healthz`}
                     value: "all",
                     label:
                       S === "mtr"
-                        ? `全部节点 (${nodes.length - windowsSids.size})`
+                        ? `全部节点${nodesUnread ? "" : ` (${nodes.length - windowsSids.size})`}`
                         : S === "streaming"
                           ? `全部可用节点 (${streamAll.ids.length})`
-                          : `全部在线节点 (${Ca.length})`,
+                          : `全部在线节点${nodesUnread ? "" : ` (${Ca.length})`}`,
                   },
                   {
                     value: "group",
@@ -5917,6 +6004,22 @@ https://api.example.com/healthz`}
                 ]}
               />
             </FormField>
+            {nodesUnread ? (
+              <Banner
+                actions={
+                  <Button
+                    size="sm"
+                    icon="retry"
+                    loading={nodesRetry.busy}
+                    onClick={() => void nodesRetry.run(onReloadNodes, {})}
+                  >
+                    重试
+                  </Button>
+                }
+              >
+                {readErrorMessage(nodesError, "节点列表")}
+              </Banner>
+            ) : null}
             {jt === "all" && S === "streaming" ? (
               <p className="mon-meta-text m-0">
                 按现在在线的节点生成，以后新加的要另外添加。
@@ -5942,6 +6045,7 @@ https://api.example.com/healthz`}
                             size="sm"
                             variant={M ? "primary" : "default"}
                             onClick={() => {
+                              scopeTouched.current = true;
                               Yt((Y) => {
                                 if (Y.includes(m)) {
                                   return Y.filter((ge) => ge !== m);
@@ -5972,6 +6076,7 @@ https://api.example.com/healthz`}
                             size="sm"
                             variant={M ? "primary" : "default"}
                             onClick={() => {
+                              scopeTouched.current = true;
                               Gt((Y) => {
                                 if (Y.includes(tag)) {
                                   return Y.filter((ge) => ge !== tag);
@@ -6034,6 +6139,7 @@ https://api.example.com/healthz`}
                           disabled={noRoute && !M}
                           label={noRoute ? `${s.name}（Windows 不支持）` : s.name}
                           onChange={(Y) => {
+                            scopeTouched.current = true;
                             Dt((ge) => {
                               if (Y) {
                                 return [...new Set([...ge, m])];
@@ -6046,7 +6152,7 @@ https://api.example.com/healthz`}
                       </div>
                     );
                   })}
-                  {ms.length === 0 ? (
+                  {ms.length === 0 && !nodesUnread ? (
                     <div className="mon-meta-text py-3 text-center">没有匹配的节点</div>
                   ) : null}
                 </div>
@@ -6124,6 +6230,23 @@ function TargetNodesDrawer({
   const Me = useRef(pe);
   Me.current = pe;
   const $e = !!!target || pe === "ready";
+  // 目标现在存着的节点勾选
+  const savedSelection = (B) => {
+    const mode = bindingModeOf(B);
+    if (mode === "all") {
+      return new Set(nodes.map((xe) => String(xe.id)));
+    }
+    if (mode === "online") {
+      return new Set(
+        Array.isArray(B.runtime_node_ids)
+          ? B.runtime_node_ids.map(String)
+          : nodes.filter((xe) => isNodeOnline(String(xe.id), nodeStatus)).map((xe) => String(xe.id)),
+      );
+    }
+    return new Set(bindingNodeIds(B));
+  };
+  const savedSelectionRef = useRef(savedSelection);
+  savedSelectionRef.current = savedSelection;
   const Ie = () => {
     if (Ge.current !== null) {
       window.clearTimeout(Ge.current);
@@ -6162,17 +6285,7 @@ function TargetNodesDrawer({
         we(B.node_probe_states && typeof B.node_probe_states === "object" ? B.node_probe_states : {});
         const de = B.dual_companion?.node_probe_states;
         rt(de && typeof de === "object" ? de : null);
-        const Fe = bindingModeOf(B);
-        if (Fe === "all") {
-          F(new Set(nodes.map((xe) => String(xe.id))));
-        } else if (Fe === "online") {
-          const xe = Array.isArray(B.runtime_node_ids)
-            ? B.runtime_node_ids.map(String)
-            : nodes.filter((Le) => isNodeOnline(String(Le.id), nodeStatus)).map((Le) => String(Le.id));
-          F(new Set(xe));
-        } else {
-          F(new Set(bindingNodeIds(B)));
-        }
+        F(savedSelection(B));
         te("ready");
       })
       .catch((B) => {
@@ -6235,6 +6348,15 @@ function TargetNodesDrawer({
           };
           qe(xe);
           onSaved?.(xe, c);
+        } else if (!Fe.ok && B === Te.current && !W.current) {
+          // 没存上：勾选退回存着的样子；能读到就以面板上的为准
+          const saved = await getMonitorTarget(ke_current.id).catch(() => null);
+          if (B === Te.current && !W.current && ke.current?.id === ke_current.id) {
+            if (saved) {
+              qe(saved);
+            }
+            F(savedSelectionRef.current(saved || ke.current));
+          }
         }
       } finally {
         if (B === Te.current) {
@@ -7249,7 +7371,7 @@ function TargetsTab({
       return;
     }
     const x = withDualCompanions(Array.from(ke), _e);
-    const result = await runWithToast(() => batchDeleteTargets(x), {
+    const result = await runWithToast(() => batchDeleteTargets(x, { partial: true }), {
       action: "批量删除监控目标",
     });
     if (result.ok) {
@@ -8020,7 +8142,7 @@ function TargetsTab({
                         }}
                       >
                         <Checkbox
-                          aria-label="全选当前目标"
+                          ariaLabel="全选当前目标"
                           checked={z.length > 0 && z.every((n) => ke.has(n.id))}
                           onChange={(n) => {
                             Me(n ? new Set(z.map((l) => l.id)) : new Set());
@@ -8084,7 +8206,7 @@ function TargetsTab({
                         >
                           <td>
                             <Checkbox
-                              aria-label={`选择 ${n.name}`}
+                              ariaLabel={`选择 ${n.name}`}
                               checked={ke.has(n.id)}
                               onChange={(f) => {
                                 Me((L) => {
@@ -8534,7 +8656,7 @@ function NodesTab({
     () => [
       {
         value: "",
-        label: te ? "自动匹配或新建分组" : "选择分组",
+        label: te ? "自动匹配或新建分组" : "默认分组",
       },
       ...regions.map((l) => ({
         value: l.id,
@@ -8785,10 +8907,6 @@ function NodesTab({
       return;
     }
     const v = te ? undefined : (K ?? z.reconcileSelectedWithFiltered().keptIds);
-    if (!te && !S) {
-      n_2("选择所属分组", "warning");
-      return;
-    }
     if (!te && (!v || v.length === 0)) {
       n_2("没有可添加的节点", "warning");
       return;
@@ -8798,9 +8916,9 @@ function NodesTab({
       const x = await runWithToast(
         async () => {
           let region_id = S;
-          if (!region_id) {
-            const T = te ? je.get(te) : "";
-            const f = T ? regions.find((L) => L.name === T) : regions[0];
+          if (!region_id && te) {
+            const T = je.get(te) || "";
+            const f = regions.find((L) => L.name === T);
             if (f) {
               region_id = f.id;
             } else {
@@ -10905,7 +11023,7 @@ function RoutePlansTab({
                   >{`刷新路由检测列表失败，当前显示上次结果：${readErrorMessage(fe.error, "路由检测列表")}`}</Banner>
                 ) : undefined
               }
-              searchPlaceholder="搜索节点名称、分组、标签、方案或目标"
+              searchPlaceholder="搜索节点名称、分组、标签或目标"
               searchAriaLabel="搜索路由检测节点"
               filterClassName="mon-filter-select"
               filters={[
@@ -11148,6 +11266,15 @@ function NodeMtrDrawer({
   const [U, D] = useState(null);
   const ve = useAsyncAction();
   const H = useAsyncAction();
+  const [working, setWorking] = useState(""); // 正在改哪条计划的哪个按钮
+  const track = (key, fn) => async () => {
+    setWorking(key);
+    try {
+      await fn();
+    } finally {
+      setWorking("");
+    }
+  };
   const ee = useQuery(
     async (p) => {
       const [$, j] = await Promise.all([getMtrSchedules(node_sid, p), getDefaultDisplayTarget(node_sid, p)]);
@@ -11530,7 +11657,13 @@ function NodeMtrDrawer({
           </div>
           <div className="inline-flex items-center gap-1.5">
             {j ? null : (
-              <Button size="sm" variant="ghost" onClick={() => void Me(p)}>
+              <Button
+                size="sm"
+                variant="ghost"
+                loading={working === `default:${p.id}`}
+                disabled={!!working}
+                onClick={track(`default:${p.id}`, () => Me(p))}
+              >
                 设为默认
               </Button>
             )}
@@ -11547,7 +11680,13 @@ function NodeMtrDrawer({
                 <Button size="sm" variant="ghost" onClick={() => se(p)}>
                   编辑
                 </Button>
-                <Button size="sm" variant="ghost" onClick={() => void W(p)}>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  loading={working === `toggle:${p.id}`}
+                  disabled={!!working}
+                  onClick={track(`toggle:${p.id}`, () => W(p))}
+                >
                   {p.enabled ? "暂停" : "恢复"}
                 </Button>
                 <IconButton
@@ -11907,6 +12046,7 @@ function StreamingTab({ active, persistedState, onPersistState, onConfirm }) {
   const [ue, X] = useState(() => persistedState?.filter ?? "all");
   const [I, A] = useState(() => new Set(persistedState?.selectedIds ?? []));
   const [oe, J] = useState(null);
+  const [submitting, setSubmitting] = useState(false); // 正在提交全量、批量检测
   const ne = useRef(null);
   const [U, D] = useState(false);
   const [ve, H] = useState([]);
@@ -12343,9 +12483,11 @@ function StreamingTab({ active, persistedState, onPersistState, onConfirm }) {
       n_2(`没有可立即检测的已配置节点${skipped ? `：${skipped}` : ""}`, "info");
       return;
     }
+    setSubmitting(true);
     const G = await runWithToast(() => batchSubmitStreamingChecks(b.map((O) => O.id)), {
       action: "批量触发流媒体检测",
     });
+    setSubmitting(false);
     if (G.ok) {
       const O = G.value.filter((Se) => !Se.success);
       const le = G.value.length > 0 ? G.value.length - O.length : b.length;
@@ -12850,6 +12992,7 @@ function StreamingTab({ active, persistedState, onPersistState, onConfirm }) {
               size="sm"
               icon="start"
               disabled={bt.length === 0}
+              loading={submitting}
               onClick={() => void Tt(bt.map((t) => t.id))}
             >
               全量检测
@@ -12959,7 +13102,7 @@ function StreamingTab({ active, persistedState, onPersistState, onConfirm }) {
                     {Pt > 0 ? `（${Pt} 台不在当前筛选中）` : ""}
                   </span>
                   <div className="inline-flex items-center flex-wrap gap-1.5">
-                    <Button size="sm" onClick={() => void Tt(Array.from(I))}>
+                    <Button size="sm" loading={submitting} onClick={() => void Tt(Array.from(I))}>
                       批量检测
                     </Button>
                     <Button size="sm" variant="primary" onClick={() => vt(Array.from(I))}>
@@ -13114,7 +13257,7 @@ function StreamingTab({ active, persistedState, onPersistState, onConfirm }) {
           </div>
           {se ? (
             <div className="flex flex-col gap-2">
-              <span className="text-xs font-medium">执行周期</span>
+              <span className="text-xs font-medium">执行周期（UTC+8）</span>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-2 items-start">
                 <Select
                   ariaLabel="周期类型"
@@ -13471,27 +13614,7 @@ function NodeView({
     () => new Map(mtrNodeOverviewItems.map(($) => [String($.sid), $])),
     [mtrNodeOverviewItems],
   );
-  const Ie = useMemo(() => {
-    return nodes;
-    const map = new Map();
-    for (const j of streamingNodes) {
-      map.set(j.id, {
-        id: j.id,
-        sid: j.id,
-        name: j.name,
-      });
-    }
-    for (const j of mtrNodeOverviewItems) {
-      if (!map.has(j.sid)) {
-        map.set(j.sid, {
-          id: j.sid,
-          sid: j.sid,
-          name: j.name || j.sid,
-        });
-      }
-    }
-    return Array.from(map.values());
-  }, [nodes, streamingNodes, mtrNodeOverviewItems]);
+  const Ie = nodes;
   const Ze = useMemo(
     () => [
       {
@@ -13721,9 +13844,9 @@ function NodeView({
               <IconButton icon="refresh" label="刷新节点覆盖" spin={Ge} onClick={() => void p()} />
             </div>
           </ListToolbar>
-          {nodesError && Ie.length === 0 ? (
+          {(nodesError || error) && Ie.length === 0 ? (
             <div className="p-6">
-              <R_3 error={nodesError} fallbackTitle="探测节点列表读取失败" onRetry={() => void p()} />
+              <R_3 error={nodesError || error} fallbackTitle="探测节点列表读取失败" onRetry={() => void p()} />
             </div>
           ) : loading && Ie.length === 0 ? (
             <div className="p-6">
@@ -14381,9 +14504,10 @@ function MonitorPage(a) {
     ae("streaming");
     it("monitor-nodes");
   }, [it]);
+  // 节点或在线状态没读到时不写几台在线，不然会写成「0 台在线节点」
   const T =
     H.nodes.length > 0 || ht.length > 0
-      ? `${Tt} 台在线节点 · ${ht.filter((f) => f.enabled).length} / ${ht.length} 项监控启用中`
+      ? `${H.nodesError || H.nodeStatusError ? "" : `${Tt} 台在线节点 · `}${ht.filter((f) => f.enabled).length} / ${ht.length} 项监控启用中`
       : null;
   return (
     <div className="admin-entry-stack min-w-0 max-w-full" data-admin-page-view="monitor" data-active-tab={k}>
@@ -14500,6 +14624,7 @@ function MonitorPage(a) {
         streamingPluginEnabled={streamingPluginEnabled}
         regions={H.regions}
         nodes={H.nodes}
+        nodesError={H.nodesError || D}
         groups={H.groups}
         nodeStatus={H.nodeStatus}
         mtrPresets={ze}
@@ -14516,6 +14641,7 @@ function MonitorPage(a) {
           A((f) => f + 1);
           it("monitor-nodes");
         }}
+        onReloadNodes={onReloadAll}
         onSaved={async () => {
           await onReloadAll();
         }}

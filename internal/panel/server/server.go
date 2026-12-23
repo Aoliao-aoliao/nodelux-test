@@ -1,10 +1,11 @@
 // Package server 是主控的 HTTP 层：页面、接口、WebSocket。
-// 前端用的是演示站同一套产物，所以这里的地址和返回格式都对齐演示站。
+// 前台、后台、主题、探针用到的接口都在 Handler 里登记。
 package server
 
 import (
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -25,7 +26,7 @@ import (
 	"nodelux/web"
 )
 
-const AppVersion = "0.1.2"
+const AppVersion = "0.1.3"
 
 type Config struct {
 	Listen  string
@@ -55,8 +56,10 @@ type Server struct {
 	nqPers          json.RawMessage
 	persDefaultsRaw []byte
 	resp            respCache // 访客统计接口的短时缓存
+	boards          boardCache
 	wpMu            sync.Mutex
 	wpCache         map[string]*wpEntry
+	wpSweep         sync.Once
 	wpAllow         map[string]bool
 	wpAllowVer      int64 // wpAllow 是按哪一版个性化设置算的
 
@@ -180,11 +183,15 @@ func (s *Server) Handler() http.Handler {
 		http.Redirect(w, r, "/stats/"+url.PathEscape(r.PathValue("sid"))+"/"+qs(r), http.StatusFound) // 转义：编号里的 ../ 和反斜杠不能拼出外站地址
 	})
 	m.HandleFunc("GET /stats/{sid}/{$}", func(w http.ResponseWriter, r *http.Request) {
-		_, okV := s.statVisible(r, r.PathValue("sid"))
-		if okV && s.themeTakeover(w, r, "node") {
+		_, err := s.visibleNode(r, r.PathValue("sid"))
+		if err == nil && s.themeTakeover(w, r, "node") {
 			return
 		}
-		if !okV {
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			dbDown(w, r)
+			return
+		}
+		if err != nil {
 			// 节点不存在或不公开：访客去登录页，已登录给 404 页
 			if s.currentSession(r) == nil {
 				http.Redirect(w, r, "/login", http.StatusFound)
@@ -199,7 +206,7 @@ func (s *Server) Handler() http.Handler {
 		if s.themeTakeover(w, r, "service-status") {
 			return
 		}
-		s.pagePublic(w, r) // 新版前台（与第二演示站一致）
+		s.pagePublic(w, r)
 	})
 	m.HandleFunc("GET /service-status/services/{key}", func(w http.ResponseWriter, r *http.Request) {
 		if s.themeTakeover(w, r, "service-status") {
@@ -275,7 +282,12 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("GET /me", s.handleStatus) // 后台页从浏览器缓存恢复时，用它确认还在登录
 	// 前端收到 401 后用它确认登录是否还有效：有效 200，失效 401（随后跳去登录页）
 	m.HandleFunc("POST /api/auth/refresh", func(w http.ResponseWriter, r *http.Request) {
-		if s.currentSession(r) == nil {
+		sess, err := s.session(r)
+		if err != nil {
+			dbDown(w, r)
+			return
+		}
+		if sess == nil {
 			fail(w, 401, "AUTH_EXPIRED", "登录已过期，请重新登录")
 			return
 		}
@@ -310,9 +322,9 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("GET /nodelux/agent/{file}", s.agentDownload)
 	m.HandleFunc("GET /nodelux/agent-latest", s.agentLatest)
 
-	// 其余 /api/ 统一返回演示站格式的 404
+	// 其余 /api/ 统一返回 JSON 格式的 404
 	m.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
-		if s.currentSession(r) != nil { // 只记录已登录时的请求，便于发现后台页面调用了还没实现的接口
+		if s.currentSession(r) != nil { // 只记录已登录时的请求：后台页面用错了接口，日志里能看到
 			slog.Warn("后台请求了未实现的接口", "method", r.Method, "path", cutUTF8(r.URL.Path, 200))
 		}
 		fail(w, 404, "NOT_FOUND", "接口不存在")
@@ -395,7 +407,12 @@ func (s *Server) securityHeaders(h http.Handler) http.Handler {
 // requireAdmin 后台接口：要登录；写操作还要校验 CSRF。
 func (s *Server) requireAdmin(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		sess := s.currentSession(r)
+		w.Header().Set("Cache-Control", "no-store") // 管理员的数据（导出的文件也算）不让浏览器和 CDN 留一份；要缓存的接口自己再改
+		sess, err := s.session(r)
+		if err != nil {
+			fail(w, 503, "AUTH_UNAVAILABLE", dbDownText)
+			return
+		}
 		if sess == nil {
 			fail(w, 401, "AUTH_REQUIRED", "未授权")
 			return

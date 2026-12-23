@@ -166,6 +166,8 @@ function clampInt(t, n, a, s) {
   }
   return s;
 }
+// 输入框里正在打的数字：删空了就先空着（按默认值算），不然删不掉旧数字
+const typedInt = (t, max) => (t === "" ? "" : clampInt(t, 0, max, ""));
 function formatDateTime(t) {
   const n = Number(t);
   if (!Number.isFinite(n) || n <= 0) {
@@ -666,7 +668,7 @@ function upcomingRuns(t, n, a, s) {
   }
   return o;
 }
-function buildAlerts(tasks, runs, scheduler, s, taskTypes) {
+function buildAlerts(tasks, scheduler, s, taskTypes) {
   const i = [];
   const set = new Set();
   const o = tasks.filter(isEnabled);
@@ -686,16 +688,6 @@ function buildAlerts(tasks, runs, scheduler, s, taskTypes) {
     }
     if (isLastRunFailed(d)) {
       p(`failed:${d.id || d.type}`, `${taskTitle(d, taskTypes)} 最近失败`);
-    }
-  }
-  for (const d of runs) {
-    const b = runTime(d);
-    const x = String(d.displayStatus || d.status || "").toLowerCase();
-    if ((x === "failed" || x === "timeout") && b != null && b >= s - DAY_SEC) {
-      p(
-        d.taskId ? `failed:${d.taskId}` : `run-failed:${d.id}`,
-        `${taskTypeLabel(d.taskType, taskTypes)} 近 24 小时失败`,
-      );
     }
   }
   return {
@@ -936,8 +928,8 @@ function TasksOverview({
   const h = useRef(null);
   const v = Math.floor(Date.now() / 1000);
   const S = useMemo(
-    () => buildAlerts(tasks, runs, scheduler, v, taskTypes),
-    [tasks, runs, scheduler, v, taskTypes],
+    () => buildAlerts(tasks, scheduler, v, taskTypes),
+    [tasks, scheduler, v, taskTypes],
   );
   const E = useMemo(() => upcomingSchedule(tasks, v, taskTypes), [tasks, v, taskTypes]);
   const F = useMemo(() => recentRunStats(runs, v), [runs, v]);
@@ -1314,7 +1306,7 @@ function ScheduleEditor({ cronExpr, disabled = false, onChange }) {
                 value={s.monthDay}
                 onChange={(c) =>
                   d({
-                    monthDay: clampInt(c.target.value, 1, 31, 1),
+                    monthDay: typedInt(c.target.value, 31),
                   })
                 }
               />
@@ -1334,7 +1326,7 @@ function ScheduleEditor({ cronExpr, disabled = false, onChange }) {
                   value={s.hour}
                   onChange={(c) =>
                     d({
-                      hour: clampInt(c.target.value, 0, 23, 3),
+                      hour: typedInt(c.target.value, 23),
                     })
                   }
                 />
@@ -1351,7 +1343,7 @@ function ScheduleEditor({ cronExpr, disabled = false, onChange }) {
                   value={s.minute}
                   onChange={(c) =>
                     d({
-                      minute: clampInt(c.target.value, 0, 59, 0),
+                      minute: typedInt(c.target.value, 59),
                     })
                   }
                 />
@@ -1371,7 +1363,7 @@ function ScheduleEditor({ cronExpr, disabled = false, onChange }) {
                 value={s.interval}
                 onChange={(c) =>
                   d({
-                    interval: clampInt(c.target.value, 1, 23, 6),
+                    interval: typedInt(c.target.value, 23),
                   })
                 }
               />
@@ -1814,16 +1806,7 @@ function TaskDrawer({
     f.preventDefault();
     if (!saving) {
       try {
-        let l = draftToPayload(h);
-        if (!l.id && l.type === "database_backup") {
-          const N = allTasks.find((w) => w.type === "database_backup");
-          if (N?.id) {
-            l = {
-              ...l,
-              id: N.id,
-            };
-          }
-        }
+        const l = draftToPayload(h);
         P("正在保存…");
         await onSave(l);
       } catch (error) {
@@ -2177,6 +2160,8 @@ function TaskDrawer({
                   rows={8}
                   spellCheck={false}
                   autoComplete="off"
+                  autoCapitalize="none"
+                  autoCorrect="off"
                   disabled={saving}
                   value={h.agentScript}
                   placeholder="printf 'hello\n'"
@@ -2662,7 +2647,7 @@ function TaskList({
                   const busy = inFlightToggles.has(l.id);
                   const re = startingRunIds.has(l.id);
                   const j = G.get(l.id) ?? null;
-                  const ee = j ? Math.max(0, Math.min(100, Number(j.progress || 0))) : 0;
+                  const ee = j?.progress == null ? null : Math.max(0, Math.min(100, Number(j.progress) || 0)); // 后台没给进度就不显示百分比
                   const runCount = ae.get(l.id) ?? 0;
                   const he = l.typeLabel || taskTypeLabel(l.type, taskTypes);
                   const $e = taskSubtitle(l, taskTypes, taskTypeOptions);
@@ -2701,16 +2686,18 @@ function TaskList({
                             <div className="st-progress-wrap">
                               <div className="st-progress-head">
                                 <span className="st-truncate">{j.message || "正在执行"}</span>
-                                <span className="st-mono-num">{`${ee}%`}</span>
+                                {ee === null ? null : <span className="st-mono-num">{`${ee}%`}</span>}
                               </div>
-                              <div className="st-progress-track">
-                                <div
-                                  className="st-progress-fill"
-                                  style={{
-                                    width: `${ee}%`,
-                                  }}
-                                />
-                              </div>
+                              {ee === null ? null : (
+                                <div className="st-progress-track">
+                                  <div
+                                    className="st-progress-fill"
+                                    style={{
+                                      width: `${ee}%`,
+                                    }}
+                                  />
+                                </div>
+                              )}
                             </div>
                           ) : null}
                         </div>
@@ -2873,6 +2860,9 @@ function ScheduledTasksPage(t) {
   const _e = useRef(!!a);
   const B = useRef(true);
   const te = useMemo(() => new URLSearchParams(n.search || ""), [n.search]);
+  // 数据库备份只能有一个：已经有了，「新建」就默认节点脚本，免得把原来的备份任务改掉
+  const defaultType = () =>
+    s.tasks.some((t) => t.type === "database_backup") ? "agent_script" : "database_backup";
   const [Ae, Se] = useState(() => te.get("from") === "maintenance");
   useEffect(() => {
     if (te.get("from") === "maintenance") {
@@ -2982,12 +2972,7 @@ function ScheduledTasksPage(t) {
     };
     u();
     if (
-      !s.runs.some((k) => {
-        const _ = String(k.displayStatus || k.agentRun?.status || "").toLowerCase();
-        return (
-          k.taskType === "agent_script" && !!k.agentRun?.agentTaskId && (_ === "waiting" || _ === "running")
-        );
-      })
+      !s.tasks.some((k) => String(k.lastStatus || "").toLowerCase() === "running")
     ) {
       return;
     }
@@ -3018,7 +3003,7 @@ function ScheduledTasksPage(t) {
       u();
       document.removeEventListener("visibilitychange", y);
     };
-  }, [s.runs, D]);
+  }, [s.runs, s.tasks, D]);
   useEffect(() => {
     const u = (g) => {
       const T = g.detail?.tools;
@@ -3041,8 +3026,8 @@ function ScheduledTasksPage(t) {
       return;
     }
     $e.current = n_search;
-    const T = te.get("type") || "database_backup";
-    const y = s.tasks.find((k) => k.type === T) ?? null;
+    const T = te.get("type") || defaultType(); // 网址里没写类型：新建
+    const y = te.get("type") ? (s.tasks.find((k) => k.type === T) ?? null) : null;
     L(T);
     J(y?.id ?? "");
     C("config");
@@ -3057,12 +3042,12 @@ function ScheduledTasksPage(t) {
       window.history.replaceState(window.history.state, "", ue);
     } catch {}
   }, [i, te, n.search, s.tasks]);
-  const ke = useCallback((u = "database_backup") => {
-    L(u);
+  const ke = useCallback(() => {
+    L(defaultType());
     J("");
     C("config");
     M(true);
-  }, []);
+  }, [s.tasks]);
   const onEdit = useCallback((u) => {
     L(u.type);
     J(u.id);
@@ -3093,7 +3078,7 @@ function ScheduledTasksPage(t) {
           searchInputRef.current?.select();
         } else if (g.key === "n" || g.key === "N") {
           g.preventDefault();
-          ke("database_backup");
+          ke();
         }
       }
     };
@@ -3255,7 +3240,7 @@ function ScheduledTasksPage(t) {
         const _ = d_1(error, g ? "启用定时任务" : "停用定时任务", {
           method: "PATCH",
         });
-        if (B.current && _.kind !== "unknown") {
+        if (B.current) { // 没收到结果时也先退回原来的样子，下面再读一次面板里真正的状态
           r((ue) => ({
             ...ue,
             tasks: ue.tasks.map((xe) => {
@@ -3423,7 +3408,7 @@ function ScheduledTasksPage(t) {
               type="button"
               className="ds-button"
               data-variant="primary"
-              onClick={() => ke("database_backup")}
+              onClick={() => ke()}
             >
               <I name="add" size="sm" />
               <span>新建任务</span>
@@ -3478,7 +3463,7 @@ function ScheduledTasksPage(t) {
           P("");
         }}
         onRetry={() => void D()}
-        onCreate={() => ke("database_backup")}
+        onCreate={() => ke()}
         onEdit={onEdit}
         onViewRuns={onViewRuns}
         onToggleEnabled={(u, g) => void St(u, g)}

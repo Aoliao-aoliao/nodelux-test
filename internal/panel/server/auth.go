@@ -25,7 +25,7 @@ const (
 	settingFirstKey = "admin.firstCode"
 )
 
-// AdminAuth 是唯一管理员的凭据（与演示站一样：只有密码，没有用户名）。
+// AdminAuth 是唯一管理员的凭据（只有密码，没有用户名）。
 type AdminAuth struct {
 	PasswordHash string        `json:"passwordHash"`
 	ForceChange  bool          `json:"forceChange"`
@@ -100,6 +100,16 @@ func (s *Server) adminAuth() (*AdminAuth, error) {
 	return &a, nil
 }
 
+// readAuth 读出管理员信息；数据库暂时读不到就回 503、返回 nil。
+func (s *Server) readAuth(w http.ResponseWriter) *AdminAuth {
+	a, err := s.adminAuth()
+	if err != nil {
+		fail(w, 503, "DB_READ_FAILED", dbDownText)
+		return nil
+	}
+	return a
+}
+
 func (s *Server) saveAdminAuth(a *AdminAuth) error {
 	a.UpdatedAt = time.Now().Unix()
 	return s.store.SetSetting(settingAuth, a)
@@ -142,23 +152,25 @@ func ResetAdmin(st *store.Store) error {
 
 // ---------- 会话 ----------
 
-type viewer struct {
-	session *store.Session
+func (s *Server) currentSession(r *http.Request) *store.Session {
+	sess, _ := s.session(r)
+	return sess
 }
 
-func (s *Server) currentSession(r *http.Request) *store.Session {
+// session 当前登录会话，没登录返回 nil。数据库暂时读不到时返回错误，和没登录分开。
+func (s *Server) session(r *http.Request) (*store.Session, error) {
 	if mc := mcpCallerOf(r); mc != nil {
-		return &store.Session{ID: "mcp:" + mc.CredKey, CSRF: "mcp-internal"}
+		return &store.Session{ID: "mcp:" + mc.CredKey, CSRF: "mcp-internal"}, nil
 	}
 	c, err := r.Cookie(sessionCookie)
 	if err != nil || c.Value == "" {
-		return nil
+		return nil, nil
 	}
 	sess, err := s.store.Session(c.Value)
-	if err != nil {
-		return nil
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
 	}
-	return sess
+	return sess, err
 }
 
 func (s *Server) startSession(w http.ResponseWriter, r *http.Request, remember bool, demo ...bool) error {
@@ -199,6 +211,7 @@ const (
 	twoFAKey  = "2fa:all"
 	fwdMax    = 100 // 来源地址由转发头给出的密码登录：全站合计，见 spoofable
 	fwdKey    = "fwd:all"
+	passFwd   = "passfwd:all" // 站点口令同样，见 spoofable
 	limitSpan = 10 * time.Minute
 )
 
@@ -362,9 +375,9 @@ func (s *Server) newTwoFactorTicket(remember, forceChange bool) (string, time.Ti
 // ---------- 接口 ----------
 
 func (s *Server) loginView() map[string]any {
-	a, _ := s.adminAuth()
+	a, err := s.adminAuth()
 	mode := "form"
-	if a == nil || a.PasswordHash == "" {
+	if err == nil && a.PasswordHash == "" { // 数据库暂时读不到时不能当成第一次登录
 		mode = "first-login"
 	}
 	resetCmd, demoEntry := "nlx reset-password", ""
@@ -386,6 +399,9 @@ func (s *Server) loginView() map[string]any {
 		"demoEntry":             demoEntry,
 	}
 }
+
+// loginDown 登录时数据库读不到：说清楚原因，不能说成登录码无效、验证已过期。
+func loginDown(w http.ResponseWriter) { legacyFail(w, 503, "AUTH_UNAVAILABLE", dbDownText) }
 
 // POST /login {originalPassword, rememberDevice}
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -422,6 +438,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if s.store.ReadFailed(settingAuthOpts, settingCaptcha) { // 不知道有没有关掉密码登录、要不要人机验证
+		loginDown(w)
+		return
+	}
 	if demoEnabled() && req.Password == demoPassword() {
 		if err := s.startSession(w, r, false, true); err != nil {
 			legacyFail(w, 500, "INTERNAL", "创建会话失败")
@@ -432,7 +452,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	a, err := s.adminAuth()
 	if err != nil {
-		legacyFail(w, 500, "INTERNAL", "读取账户失败")
+		loginDown(w)
 		return
 	}
 	if a.PasswordHash == "" {
@@ -512,8 +532,12 @@ func (s *Server) handleFirstCode(w http.ResponseWriter, r *http.Request) {
 	_ = readJSON(r, &req)
 	s.authMu.Lock() // 登录码只能用一次
 	defer s.authMu.Unlock()
-	a, _ := s.adminAuth()
-	if a != nil && a.PasswordHash != "" {
+	a, err := s.adminAuth()
+	if err != nil {
+		loginDown(w)
+		return
+	}
+	if a.PasswordHash != "" {
 		legacyFail(w, 200, "FIRST_LOGIN_CLOSED", "已设置密码，请用密码登录")
 		return
 	}
@@ -523,7 +547,11 @@ func (s *Server) handleFirstCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var fc firstCode
-	found, _ := s.store.GetSetting(settingFirstKey, &fc)
+	found, err := s.store.GetSetting(settingFirstKey, &fc)
+	if err != nil {
+		loginDown(w)
+		return
+	}
 	code := strings.ToUpper(strings.TrimSpace(req.Code))
 	if !found || time.Now().Unix() > fc.ExpiresAt || !checkPassword(code, fc.Hash) {
 		legacyFail(w, 200, "INVALID_CODE", "登录码无效或已过期，请在服务器上重新执行 nlx login")
@@ -583,8 +611,12 @@ func (s *Server) handleVerify2FA(w http.ResponseWriter, r *http.Request) {
 		legacyFail(w, 200, "TWO_FACTOR_EXPIRED", "验证已过期，请重新登录")
 		return
 	}
-	a, _ := s.adminAuth()
-	if a == nil || !a.anyTwoFA() {
+	a, err := s.adminAuth()
+	if err != nil {
+		loginDown(w)
+		return
+	}
+	if !a.anyTwoFA() {
 		legacyFail(w, 200, "TWO_FACTOR_EXPIRED", "验证已过期，请重新登录")
 		return
 	}
@@ -675,7 +707,7 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		legacyFail(w, 200, "WEAK_PASSWORD", "新密码至少 8 位")
 		return
 	}
-	key := "reauth:" + clientIP(r)
+	key := s.identityKey(r)
 	if !s.loginLimit.take(key, loginMax) {
 		legacyFail(w, 429, "TOO_MANY_ATTEMPTS", "尝试次数过多，请 10 分钟后再试")
 		return
@@ -719,7 +751,7 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	s.loginLimit.reset(key)
 	s.audit(r, "password_changed", nil)
-	// 改密码后所有会话失效（与演示站提示一致）
+	// 改密码后所有会话失效
 	_ = s.store.DeleteAllSessions()
 	s.dropSessionSecretsExcept("")
 	clearSessionCookie(w, r)
@@ -734,8 +766,6 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{"status": 1, "code": 1, "success": true, "message": msg, "data": map[string]any{"changed": true}})
 }
-
-var errNoAuth = errors.New("unauthorized")
 
 // checkTOTP 校验动态码（允许前后 30 秒误差），同一时间片的码只能用一次。
 func (s *Server) checkTOTP(a *AdminAuth, code string) bool {

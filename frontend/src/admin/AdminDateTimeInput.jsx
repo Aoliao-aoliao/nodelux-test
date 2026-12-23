@@ -1,6 +1,7 @@
 import { useRef, useCallback, useMemo, useState, useEffect, Fragment } from "react";
 import { createPortal } from "react-dom";
 import { Icon as I_1 } from "../app/Icon";
+import { BusinessTime } from "../app/business-time";
 import { useAnchoredPanel } from "./admin-core";
 const WEEKDAY_LABELS = ["一", "二", "三", "四", "五", "六", "日"];
 const HOUR_OPTIONS = Array.from(
@@ -574,8 +575,8 @@ function TimeInput({
                 data-variant="ghost"
                 data-size="sm"
                 onClick={() => {
-                  const date = new Date();
-                  m(pad2(date.getHours()), pad2(date.getMinutes()));
+                  const now = BusinessTime.parts(Date.now()); // 这些时间都按北京时间填
+                  m(pad2(now.hour), pad2(now.minute));
                   b(true);
                 }}
               >

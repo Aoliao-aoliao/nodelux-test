@@ -240,3 +240,29 @@ func TestRestoreLockedSecrets(t *testing.T) {
 		t.Errorf("没检查成要说：%v", r)
 	}
 }
+
+// 解压多大只看硬盘还剩多少：装得下就能恢复，装不下要说清楚，不能把硬盘写满。
+func TestRestoreRoom(t *testing.T) {
+	dir := t.TempDir()
+	markDB(t, dir, "新")
+	src := filepath.Join(dir, "nodelux.db")
+	fi, err := os.Stat(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gz := filepath.Join(dir, "b.db.gz")
+	if err := gzipFile(src, gz); err != nil {
+		t.Fatal(err)
+	}
+	defer func(f func(string) int64) { unpackRoom = f }(unpackRoom)
+	for _, f := range []string{src, gz} {
+		unpackRoom = func(string) int64 { return fi.Size() }
+		if err := stageCopy(f, filepath.Join(dir, "stage.db"), &prepJob{}); err != nil {
+			t.Errorf("%s 刚好装得下：%v", filepath.Base(f), err)
+		}
+		unpackRoom = func(string) int64 { return fi.Size() - 1 }
+		if err := stageCopy(f, filepath.Join(dir, "stage.db"), &prepJob{}); err == nil || !strings.Contains(err.Error(), "空间不够") {
+			t.Errorf("%s 装不下应该说清楚：%v", filepath.Base(f), err)
+		}
+	}
+}

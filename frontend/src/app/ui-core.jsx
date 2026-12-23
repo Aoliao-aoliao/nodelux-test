@@ -185,6 +185,7 @@ let tipState = null;
 let tipHold = null;
 let tipDisabled = false;
 let tipPinned = false;
+let tipKeys = false; // 上一个动作是不是按 Tab 或方向键
 const TIP_DELAY = 10;
 const tipContents = new WeakMap();
 const tipListeners = new Set();
@@ -358,6 +359,7 @@ function bindTooltips() {
     document.addEventListener(
       "pointerdown",
       (t) => {
+        tipKeys = false;
         if (tipState?.interactive && t.target?.closest?.(".ds-tooltip")) {
           return;
         }
@@ -441,6 +443,7 @@ function bindTooltips() {
       (t) => {
         tipPinned = false;
         tipDisabled = false;
+        tipKeys = /^(Tab|Arrow)/.test(t.key);
         if (t.key === "Escape") {
           tooltip.close();
         }
@@ -448,7 +451,8 @@ function bindTooltips() {
       true,
     );
     document.addEventListener("focusin", (t) => {
-      if (tipPinned) {
+      // 只有按键挪过来的才提示。面板自己打开时焦点也会落到按钮上，那时面板还在滑，提示会停在滑动前的位置
+      if (tipPinned || !tipKeys) {
         return;
       }
       const e = tooltipAnchor(t);
@@ -741,6 +745,22 @@ function NodeTooltip({ title, children }) {
   }, []);
   return <span ref={o} hidden />;
 }
+// 屏幕上看得见的那一块，坐标和 getBoundingClientRect 用同一个起点；x、y 是 position: fixed 的起点比它偏了多少。
+// 平时偏差都是 0。iPhone 弹出键盘时 Safari 会把页面往上推，推掉的那一截 getBoundingClientRect 已经减过了，
+// position: fixed 却没跟着动，所以不能直接拿 visualViewport.offsetTop 当看得见的上边
+function visibleArea() {
+  const v = window.visualViewport;
+  const left = v ? v.pageLeft - scrollX : 0;
+  const top = v ? v.pageTop - scrollY : 0;
+  return {
+    left,
+    top,
+    right: left + (v?.width || document.documentElement.clientWidth || innerWidth),
+    bottom: top + (v?.height || innerHeight),
+    x: (v?.offsetLeft || 0) - left,
+    y: (v?.offsetTop || 0) - top,
+  };
+}
 function usePopoverPosition(
   t,
   e,
@@ -789,15 +809,11 @@ function usePopoverPosition(
         H = o_current;
       }
       const p = m.getBoundingClientRect();
-      const y = window_visualViewport?.offsetLeft || 0;
-      const A = window_visualViewport?.offsetTop || 0;
-      const _ =
-        y +
-        (window_visualViewport?.width ||
-          document.documentElement.clientWidth ||
-          innerWidth) -
-        edge;
-      const at = A + (window_visualViewport?.height || innerHeight) - edge;
+      const seen = visibleArea();
+      const y = seen.left;
+      const A = seen.top;
+      const _ = seen.right - edge;
+      const at = seen.bottom - edge;
       const J = Math.max(0, _ - y - edge);
       r(style, "position", "fixed");
       r(style, "right", "auto");
@@ -832,12 +848,12 @@ function usePopoverPosition(
       r(
         style,
         "left",
-        `${Math.round(Math.max(y + edge, Math.min(gt, _ - o_current.offsetWidth)))}px`,
+        `${Math.round(seen.x + Math.max(y + edge, Math.min(gt, _ - o_current.offsetWidth)))}px`,
       );
       r(
         style,
         "top",
-        `${Math.round(Math.max(A + edge, Math.min(Y ? p.top - gap - lt : p.bottom + gap, at - lt)))}px`,
+        `${Math.round(seen.y + Math.max(A + edge, Math.min(Y ? p.top - gap - lt : p.bottom + gap, at - lt)))}px`,
       );
       if (o_current.dataset.placed !== "1") {
         o_current.dataset.placed = "1";
@@ -1036,7 +1052,7 @@ function Dialog({
           header(`${w}-title`)
         ) : (
           <header className="ds-dialog-header">
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <h2 id={`${w}-title`} className="text-lg font-semibold">
                 {title}
               </h2>
@@ -1078,4 +1094,5 @@ export {
   readJsonScript,
   tooltip,
   usePopoverPosition,
+  visibleArea,
 };

@@ -23,7 +23,7 @@ type PanelSwitch struct {
 }
 
 type PanelSwitchResult struct {
-	URL   string `json:"url"`
+	URL   string `json:"url" max:"2048"`
 	OK    bool   `json:"ok"`
 	Error string `json:"error,omitempty"`
 }
@@ -74,12 +74,12 @@ type Hello struct {
 	CPUCores        int      `json:"cpuCores"`
 	IPv4            string   `json:"ipv4"`
 	IPv6            string   `json:"ipv6"`
-	PublicIPOff     bool     `json:"publicIpOff,omitempty"` // nlxa public-ip off：面板也不要用来源地址当公网地址
-	Panel           string   `json:"panel,omitempty"`       // 探针当前使用的面板地址
-	Features        []string `json:"features,omitempty"`    // 探针支持的能力，如 "upgrade"
-	AllowExec       *bool    `json:"allowExec,omitempty"`   // 运行脚本开关的当前状态（支持 FeatureExec 时才有）
-	AutoUpgrade     *bool    `json:"autoUpgrade,omitempty"` // 在节点上用 nlxa 设过自动升级时带上，面板随之更新
-	Execs           []string `json:"execs,omitempty"`       // 正在跑、或跑完但结果还没送到的脚本编号
+	PublicIPOff     bool     `json:"publicIpOff,omitempty"`      // nlxa public-ip off：面板也不要用来源地址当公网地址
+	Panel           string   `json:"panel,omitempty" max:"2048"` // 探针当前使用的面板地址
+	Features        []string `json:"features,omitempty"`         // 探针支持的能力，如 "upgrade"
+	AllowExec       *bool    `json:"allowExec,omitempty"`        // 运行脚本开关的当前状态（支持 FeatureExec 时才有）
+	AutoUpgrade     *bool    `json:"autoUpgrade,omitempty"`      // 在节点上用 nlxa 设过自动升级时带上，面板随之更新
+	Execs           []string `json:"execs,omitempty"`            // 正在跑、或跑完但结果还没送到的脚本编号
 }
 
 // ExecReq 面板要探针在本机执行一段脚本（执行方式见 ScriptRunner）。
@@ -153,8 +153,8 @@ type NetDevice struct {
 }
 
 type DeviceSelection struct {
-	Source   string `json:"source"`   // auto / manual / auto-fallback
-	Selected string `json:"selected"` // 计入流量的网卡，逗号分隔
+	Source   string `json:"source"`               // auto / manual / auto-fallback
+	Selected string `json:"selected" max:"65536"` // 计入流量的网卡，逗号分隔；截短了流量会少算
 }
 
 type Net struct {
@@ -345,7 +345,7 @@ type Diagnostics struct {
 	Pressure           map[string]*Pressure `json:"pressure,omitempty"`
 }
 
-// Stat 一次采样（字段与演示站 node.stat 一致）。
+// Stat 一次采样。
 type Stat struct {
 	CPU          CPU           `json:"cpu"`
 	Load         [3]float64    `json:"load"`

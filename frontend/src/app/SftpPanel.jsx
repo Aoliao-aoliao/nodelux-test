@@ -4,6 +4,8 @@ import { toast, Dialog } from "./ui-core";
 import { Icon } from "./Icon";
 import { errorPayload } from "./TerminalPanel";
 import { apiFetch, HttpError, describeRequestError } from "./http";
+import { BusinessTime } from "./business-time";
+import { saveBlob } from "./save-blob";
 import "./runtime";
 import "./format";
 import "./traffic-libs";
@@ -41,9 +43,8 @@ function formatMtime(mtime) {
   if (!mtime) {
     return "-";
   }
-  const t = new Date(mtime);
-  const r = (u) => String(u).padStart(2, "0");
-  return `${t.getFullYear()}-${r(t.getMonth() + 1)}-${r(t.getDate())} ${r(t.getHours())}:${r(t.getMinutes())}`;
+  const t = new Date(mtime).getTime();
+  return Number.isNaN(t) ? "-" : BusinessTime.dateTimeKey(t).replace("T", " ");
 }
 function entryIcon(e) {
   if (e.isDirectory) {
@@ -197,7 +198,9 @@ async function uploadFile(sid, t, r, u, overwrite) {
   if (r.size > MAX_UPLOAD) {
     throw new Error(TOO_LARGE_TEXT);
   }
-  const l = await r.arrayBuffer();
+  const l = await r.arrayBuffer().catch(() => {
+    throw new Error("读不出这个文件（不支持上传文件夹）");
+  });
   u.throwIfAborted();
   const g = joinPath(t, r.name);
   await postAction(sid, "upload", u, {
@@ -251,7 +254,6 @@ function useSftp(e) {
   const b = useRef(new DirCache());
   const v = useRef(null);
   const x = useRef(null);
-  const B = useRef(new Map());
   const H = useRef(null);
   const m = (o) => d.current && !o.aborted;
   async function N(o, i) {
@@ -301,6 +303,7 @@ function useSftp(e) {
     }
     h(y);
     toast(y, kind === "unknown" ? "warning" : "error");
+    return y;
   }
   async function navigate(o, i = false, c = "") {
     if (!d.current || x.current) {
@@ -352,15 +355,18 @@ function useSftp(e) {
       }
     }
   }
+  // 做成了返回 true
   async function z(o, i) {
     if (!d.current || x.current || v.current) {
-      return;
+      return false;
     }
     const abortController = new AbortController();
     x.current = abortController;
     p(true);
+    let done = false;
     try {
       await i(abortController.signal);
+      done = true;
     } catch (error) {
       if (
         m(abortController.signal) &&
@@ -382,6 +388,7 @@ function useSftp(e) {
         }
       }
     }
+    return done;
   }
   async function download(o) {
     await z(
@@ -396,23 +403,7 @@ function useSftp(e) {
         if (!m(i)) {
           return;
         }
-        const s = URL.createObjectURL(c);
-        const aElement = document.createElement("a");
-        aElement.href = s;
-        aElement.download = o.name;
-        B.current.set(
-          s,
-          setTimeout(() => {
-            URL.revokeObjectURL(s);
-            B.current.delete(s);
-          }, 100),
-        );
-        document.body.append(aElement);
-        try {
-          aElement.click();
-        } finally {
-          aElement.remove();
-        }
+        saveBlob(c, o.name);
         h("已下载");
       },
     );
@@ -431,6 +422,7 @@ function useSftp(e) {
         I(true);
         b.current.clear();
         let s = 0;
+        let why = "";
         h(`正在上传（0 / ${o.length}）`);
         for (const f of o) {
           if (!m(c)) {
@@ -464,13 +456,13 @@ function useSftp(e) {
               existing.push(f);
               continue;
             }
-            G(error, "上传", {
+            why = G(error, "上传", {
               prefix: `${f.name}：`,
             });
           }
         }
         if (m(c)) {
-          h(`已上传 ${s} / ${o.length}`);
+          h(why ? `上传了 ${s} / ${o.length}，${why}` : `已上传 ${s} / ${o.length}`);
           setConflicts(existing);
         }
       },
@@ -484,11 +476,11 @@ function useSftp(e) {
   }
   async function mkdir(o) {
     if (!isValidName(o)) {
-      h(BAD_NAME_TEXT);
-      return;
+      toast(BAD_NAME_TEXT, "warning");
+      return false;
     }
     const i = joinPath(l.current, o.trim());
-    await z(
+    return z(
       {
         action: "创建目录",
       },
@@ -514,14 +506,14 @@ function useSftp(e) {
   }
   async function rename(o, i) {
     if (!i.trim() || i.trim() === o.name) {
-      return;
+      return true;
     }
     if (!isValidName(i)) {
-      h(BAD_NAME_TEXT);
-      return;
+      toast(BAD_NAME_TEXT, "warning");
+      return false;
     }
     const c = joinPath(l.current, i.trim());
-    await z(
+    return z(
       {
         action: "重命名",
       },
@@ -551,6 +543,7 @@ function useSftp(e) {
         h("正在删除");
         b.current.clear();
         let c = 0;
+        let why = "";
         for (const s of o) {
           if (!m(i)) {
             break;
@@ -574,13 +567,13 @@ function useSftp(e) {
             ) {
               throw error;
             }
-            G(error, "删除", {
+            why = G(error, "删除", {
               prefix: `${s.name}：`,
             });
           }
         }
         if (m(i)) {
-          h(`已删除 ${c}/${o.length}`);
+          h(why ? `删除了 ${c}/${o.length}，${why}` : `已删除 ${c}/${o.length}`);
         }
       },
     );
@@ -620,11 +613,6 @@ function useSftp(e) {
       v.current?.abort();
       x.current?.abort();
       v.current = x.current = null;
-      for (const [s, f] of B.current) {
-        clearTimeout(f);
-        URL.revokeObjectURL(s);
-      }
-      B.current.clear();
       b.current.clear();
     };
     const i = () => {
@@ -743,13 +731,16 @@ function SftpView(e) {
   }
   async function Q() {
     const n = l;
-    g(null);
     if (n?.type === "delete") {
+      g(null);
       await t.remove(n.items, deep);
-    } else if (n?.type === "mkdir" && D.trim()) {
-      await t.mkdir(D);
-    } else if (n?.type === "rename") {
-      await t.rename(n.item, D);
+      return;
+    }
+    // 没成功时对话框留着，填好的名字不丢
+    const done =
+      n?.type === "rename" ? await t.rename(n.item, D) : await t.mkdir(D);
+    if (done) {
+      g((cur) => (cur === n ? null : cur));
     }
   }
   return (
@@ -760,6 +751,8 @@ function SftpView(e) {
     >
       <form
         className="sftp-toolbar"
+        autoCapitalize="none"
+        autoCorrect="off"
         onSubmit={(n) => {
           n.preventDefault();
           t.navigate(r);
@@ -1008,6 +1001,8 @@ function SftpView(e) {
         >
           <form
             className="sftp-dialog-form"
+            autoCapitalize="none"
+            autoCorrect="off"
             onSubmit={(n) => {
               n.preventDefault();
               Q();
@@ -1047,13 +1042,18 @@ function SftpView(e) {
               <button
                 type="submit"
                 className="ds-dialog-button"
-                disabled={l.type !== "delete" && !D.trim()}
+                disabled={l.type !== "delete" && (disabled || !D.trim())}
+                aria-busy={(l.type !== "delete" && t.busy) || undefined}
               >
                 {l.type === "delete"
                   ? "删除"
                   : l.type === "mkdir"
-                    ? "新建"
-                    : "重命名"}
+                    ? t.busy
+                      ? "正在新建…"
+                      : "新建"
+                    : t.busy
+                      ? "正在重命名…"
+                      : "重命名"}
               </button>
             </div>
           </form>

@@ -236,7 +236,7 @@ function buildContext(e, u, dark, matches, origin) {
         dayAutoLift: e.theme.glass.dayAutoLift,
       },
       pageTransitions: e.theme.pageTransitions,
-      customCss: e.theme.customCss,
+      customCss: e.theme.customCssOff ? null : e.theme.customCss, // 关着的只有管理员能拿到，自制主题里不套用
       wallpaper: {
         enabled: wallpaper.enabled,
         url: c?.url ?? null,
@@ -313,7 +313,7 @@ function buildContext(e, u, dark, matches, origin) {
     },
     networkQuality: {
       availability: e.networkQuality.locked ? "unsupported" : "ok",
-      reason: e.networkQuality.locked ? "FEATURE_NOT_IN_PLAN" : null,
+      reason: e.networkQuality.locked ? "FEATURE_LOCKED" : null,
       defaultNodeScope: e.networkQuality.defaultNodeScope,
       maxCurves: e.networkQuality.maxCurves ?? 0,
       tooltipLimit: e.networkQuality.tooltipLimit ?? 6,
@@ -429,7 +429,7 @@ function createContextStore() {
         };
       }
       m(h);
-      e = h;
+      e = { ...h, preview: e?.preview ?? h.preview }; // 是不是在预览，打开页面时就定了；这个接口里总是写「没有」
       t();
       return store.get();
     },

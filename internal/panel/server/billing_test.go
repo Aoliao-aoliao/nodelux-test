@@ -1,6 +1,8 @@
 package server
 
 import (
+	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -151,6 +153,55 @@ func TestRenewBy(t *testing.T) {
 	}
 }
 
+// 手动改到期时间：点顺延改的，31 日到期的遇到小月停在月底，以后还回到 31 日；直接填日期的按新日子续。
+func TestKeepRenewDay(t *testing.T) {
+	s := testServer(t)
+	at := func(d string) int64 { return cn(d+" 23:59").Unix() + 59 }
+	for _, c := range []struct {
+		name, from string
+		day        int // 以前记下的
+		to         string
+		sent       int    // 页面带来的
+		next       string // 再续一个月
+	}{
+		{"31 日顺延到 2 月底", "2027-01-31", 0, "2027-02-28", 31, "2027-03-31"},
+		{"30 日顺延到 2 月底", "2027-01-30", 0, "2027-02-28", 30, "2027-03-30"},
+		{"2 月底（原来 31 日）再顺延两个月", "2027-02-28", 31, "2027-04-30", 31, "2027-05-31"},
+		{"闰年 2 月 29 日顺延一年", "2028-02-29", 0, "2029-02-28", 29, "2029-03-29"},
+		{"直接填 2 月 28 日", "2027-01-31", 0, "2027-02-28", 0, "2027-03-28"},
+		{"改成 4 月 30 日，以前记的作废", "2027-02-28", 31, "2027-04-30", 0, "2027-05-30"},
+		{"带来的日子对不上就不认", "2027-02-28", 31, "2027-03-15", 31, "2027-04-15"},
+		{"没改到期时间", "2027-02-28", 31, "2027-02-28", 0, "2027-03-31"},
+	} {
+		v := &store.Server{SID: "a", Status: 1, TrafficReset: 1, ExpireTime: at(c.from)}
+		b := map[string]any{"cycle": "monthly", "price": 1}
+		if c.day > 0 {
+			b["renewDay"] = c.day
+		}
+		v.SetData("billing", b)
+		saveNode(t, s, v)
+		check := func(how string, x *store.Server) {
+			t.Helper()
+			if renewBy(x, 1); x.ExpireTime != at(c.next) {
+				t.Errorf("%s（%s）：再续一个月到 %s，应该是 %s", c.name, how, time.Unix(x.ExpireTime, 0).In(tzCN).Format("2006-01-02"), c.next)
+			}
+		}
+		check("预览", s.previewServer(v, map[string]any{"expire_time": float64(at(c.to)), "renew_day": float64(c.sent), "billing_cycle": "monthly"}))
+		if c.sent == 0 {
+			x := *v
+			if msg := s.applyBulkPatch(&x, map[string]any{"expireDate": c.to}); msg != "" {
+				t.Fatal(msg)
+			}
+			check("批量改", &x)
+		}
+		x, msg := editForm(t, s, "a", fmt.Sprintf(`{"expire_time":%d,"renew_day":%d,"data":{"billing":{"cycle":"monthly","price":1}}}`, at(c.to), c.sent))
+		if msg != "" {
+			t.Fatal(msg)
+		}
+		check("编辑页", x)
+	}
+}
+
 // 重置当期基线：上行、下行、已用一起从 0 开始；「取较大」也按重置之后的比。
 func TestResetBaseline(t *testing.T) {
 	const gb = uint64(1) << 30
@@ -228,5 +279,74 @@ func TestMonthStats(t *testing.T) {
 	month := map[string]any{"period_type": "monthly", "used": uint64(7)}
 	if s.monthStats(v, month, cn("2026-06-20 12:00"))["used"] != uint64(7) {
 		t.Error("按月的节点直接用本周期")
+	}
+}
+
+// 删节点时留账单历史：节点没删掉，历史里不能多出一台「已删除」；历史没存上，节点要留着。
+func TestDeleteKeepsBill(t *testing.T) {
+	s := fullServer(t)
+	if s.store.IsPG() {
+		t.Skip("下面的触发器是 SQLite 的写法")
+	}
+	saveNode(t, s, &store.Server{SID: "a", Status: 1, Data: json.RawMessage(`{"billing":{"price":"10","currency":"USD","cycle":"monthly"}}`)})
+	v, err := s.store.Server("a")
+	mustDo(t, err)
+	blocked := func(on string) { // 让某一种写入失败，试着删一次
+		_, err := s.store.DB.Exec(`CREATE TRIGGER no BEFORE ` + on + ` BEGIN SELECT RAISE(ABORT,'no'); END`)
+		mustDo(t, err)
+		if s.dropKeepingBill(v) == nil {
+			t.Errorf("%s 不成功时应该报失败", on)
+		}
+		_, err = s.store.DB.Exec(`DROP TRIGGER no`)
+		mustDo(t, err)
+		if _, err := s.store.Server("a"); err != nil {
+			t.Errorf("%s 不成功时节点要还在：%v", on, err)
+		}
+		if h := s.billingHistory(); len(h) != 0 {
+			t.Errorf("%s 不成功，历史里多出了 %d 台「已删除」", on, len(h))
+		}
+	}
+	blocked(`DELETE ON servers`)
+	blocked(`INSERT ON settings WHEN NEW.k='billing.history'`)
+	mustDo(t, s.dropKeepingBill(v))
+	if h := s.billingHistory(); len(h) != 1 || h[0].SID != "a" {
+		t.Errorf("删掉后应该留一条账单历史：%v", h)
+	}
+	if _, err := s.store.Server("a"); err == nil {
+		t.Error("节点应该已经删掉")
+	}
+}
+
+// 两个人删同一台：账单历史只留一条；后一个没删成，不能把前一个留下的撤掉。
+func TestDeleteSameNodeTwice(t *testing.T) {
+	s := fullServer(t)
+	node := func(sid string) *store.Server {
+		saveNode(t, s, &store.Server{SID: sid, Status: 1, Data: json.RawMessage(`{"billing":{"price":"10","currency":"USD","cycle":"monthly"}}`)})
+		v, err := s.store.Server(sid)
+		mustDo(t, err)
+		return v
+	}
+	kept := func(sid string) (n int) {
+		for _, x := range s.billingHistory() {
+			if x.SID == sid {
+				n++
+			}
+		}
+		return
+	}
+	v := node("a")
+	mustDo(t, s.dropKeepingBill(v))
+	mustDo(t, s.dropKeepingBill(v))
+	if n := kept("a"); n != 1 {
+		t.Errorf("同一台在账单历史里有 %d 条，应该是 1 条", n)
+	}
+
+	v = node("b")
+	undo, err := s.keepBillingHistory(v)
+	mustDo(t, err)
+	mustDo(t, s.dropServer("b")) // 已经删掉了，只是没收到结果（刚好断开）
+	undo()
+	if n := kept("b"); n != 1 {
+		t.Errorf("节点已经删掉，账单历史里有 %d 条，应该是 1 条", n)
 	}
 }

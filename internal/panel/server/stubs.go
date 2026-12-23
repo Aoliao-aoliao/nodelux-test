@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -61,9 +62,9 @@ func (s *Server) statNode(v *store.Server, admin bool) map[string]any {
 
 func (s *Server) apiStatDetail(w http.ResponseWriter, r *http.Request) {
 	sid := r.PathValue("sid")
-	v, okV := s.statVisible(r, sid)
-	if !okV {
-		fail(w, 404, "NOT_FOUND", "节点不存在")
+	v, err := s.visibleNode(r, sid)
+	if err != nil {
+		nodeErr(w, err)
 		return
 	}
 	node := s.statNode(v, s.currentSession(r) != nil)
@@ -73,18 +74,36 @@ func (s *Server) apiStatDetail(w http.ResponseWriter, r *http.Request) {
 
 // statVisible 访客只能看公开节点；私有节点要管理员，或者拿着这台的分享链接。
 func (s *Server) statVisible(r *http.Request, sid string) (*store.Server, bool) {
-	v, err := s.store.Server(sid)
-	if err != nil || v.Status == 0 || (v.Status == 2 && s.currentSession(r) == nil && !s.sharedNode(r, sid)) {
-		return nil, false
-	}
-	return v, true
+	v, err := s.visibleNode(r, sid)
+	return v, err == nil
 }
 
-// apiStatHistory 详情页图表历史（格式与演示站一致：status + data.timestamps + 各字段数组）。
+// visibleNode 同上，看不到时分清原因：store.ErrNotFound 是没有这台或不公开，其余是数据库暂时读不到。
+func (s *Server) visibleNode(r *http.Request, sid string) (*store.Server, error) {
+	v, err := s.store.Server(sid)
+	if err != nil {
+		return nil, err
+	}
+	if v.Status == 0 || (v.Status == 2 && s.currentSession(r) == nil && !s.sharedNode(r, sid)) {
+		return nil, store.ErrNotFound
+	}
+	return v, nil
+}
+
+// nodeErr 看不到这台节点时回给页面：没有这台、不公开的是 404；数据库暂时读不到的是 503，不能说成节点不存在。
+func nodeErr(w http.ResponseWriter, err error) {
+	code, name, msg := 404, "NOT_FOUND", "节点不存在"
+	if !errors.Is(err, store.ErrNotFound) {
+		code, name, msg = 503, "DB_READ_FAILED", dbDownText
+	}
+	writeJSON(w, code, map[string]any{"success": false, "status": "error", "errorCode": name, "message": msg})
+}
+
+// apiStatHistory 详情页图表历史（格式：status + data.timestamps + 各字段数组）。
 func (s *Server) apiStatHistory(w http.ResponseWriter, r *http.Request) {
-	v, okV := s.statVisible(r, r.PathValue("sid"))
-	if !okV {
-		writeJSON(w, 404, map[string]any{"status": "error", "message": "节点不存在"})
+	v, err := s.visibleNode(r, r.PathValue("sid"))
+	if err != nil {
+		nodeErr(w, err)
 		return
 	}
 	rng := r.URL.Query().Get("range")
@@ -95,18 +114,22 @@ func (s *Server) apiStatHistory(w http.ResponseWriter, r *http.Request) {
 	if f := r.URL.Query().Get("fields"); f != "" {
 		fields = strings.Split(f, ",")
 	}
+	if _, known := metrics.Ranges[rng]; !known {
+		writeJSON(w, 400, map[string]any{"status": "error", "message": "不支持的时间范围"})
+		return
+	}
 	data, err := s.metrics.History(v.SID, rng, fields)
 	if err != nil {
-		writeJSON(w, 400, map[string]any{"status": "error", "message": "不支持的时间范围"})
+		writeJSON(w, 503, map[string]any{"status": "error", "message": dbDownText})
 		return
 	}
 	writeJSON(w, 200, map[string]any{"status": "success", "data": data})
 }
 
 func (s *Server) apiChartEvents(w http.ResponseWriter, r *http.Request) {
-	v, okV := s.statVisible(r, r.PathValue("sid"))
-	if !okV {
-		writeJSON(w, 404, map[string]any{"status": "error", "message": "节点不存在"})
+	v, err := s.visibleNode(r, r.PathValue("sid"))
+	if err != nil {
+		nodeErr(w, err)
 		return
 	}
 	rng := r.URL.Query().Get("range")

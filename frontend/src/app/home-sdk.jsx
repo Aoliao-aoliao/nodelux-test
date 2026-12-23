@@ -48,6 +48,7 @@ import { BusinessTime } from "./business-time";
 import { summarizePremium } from "./purchase-premium";
 import { HIDDEN_PAUSE_MS, createStatsSocket } from "./stats-socket";
 import { normalizeGranularity } from "./network-archive";
+import { leaveIfShut } from "./http";
 import "./traffic-libs";
 import "./network-target-isp";
 const STATUS_TEXT = {
@@ -915,6 +916,7 @@ function buildContext(e, t, dark, matches, origin) {
       },
       pageTransitions: e.theme.pageTransitions,
       customCss: e.theme.customCss,
+      customCssOff: e.theme.customCssOff === true, // 管理员关掉以后还能在外观菜单里再打开
       wallpaper: {
         enabled: wallpaper.enabled,
         url: a?.url ?? null,
@@ -1192,6 +1194,7 @@ const readyResource = (e, t = Date.now() / 1000) => ({
   error: null,
   receivedAt: t,
 });
+// 只看面板自己写明的原因。HTTP_404 这类是没有原因的网页（面板重启时反向代理给的、防护页），过一会就好，不能当成没有权限、以后都不再读
 function availabilityOf(code) {
   if (code === "UNSUPPORTED") {
     return "unsupported";
@@ -1201,10 +1204,7 @@ function availabilityOf(code) {
     code === "NAV_ACCESS_DENIED" ||
     code === "NAV_ADMIN_ONLY" ||
     code === "NOT_FOUND" ||
-    code === "DENIED" ||
-    code === "HTTP_404" ||
-    code === "HTTP_403" ||
-    code === "HTTP_401"
+    code === "DENIED"
   ) {
     return "denied";
   }
@@ -4501,10 +4501,19 @@ function createHomeSdk(
         e.updatePlugins(w.data);
       }
     },
-    load: (w) =>
-      e_request("/api/allnode_status?view=home", {
-        signal: w,
-      }),
+    load: async (w) => {
+      try {
+        return await e_request("/api/allnode_status?view=home", {
+          signal: w,
+        });
+      } catch (error) {
+        // 首页开着时站点改成了口令或私有：转过去，不要一直停在旧数据上
+        if (location.pathname === "/") {
+          leaveIfShut(error.code);
+        }
+        throw error;
+      }
+    },
   });
   const p = createResource({
     freshFor: 30,

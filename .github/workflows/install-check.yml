@@ -1,0 +1,39 @@
+# 手动运行：发布后在全新的机器上，用官网公开的一键命令真装一遍、从旧版本升级一遍
+name: install-check
+on:
+  workflow_dispatch:
+    inputs:
+      from: { description: "从哪个旧版本升级", required: false, default: "0.1.0" }
+jobs:
+  check:
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [docker-new, docker-upgrade, native-new, native-upgrade]
+    steps:
+      - name: ${{ matrix.mode }}
+        run: |
+          set -u
+          case "${{ matrix.mode }}" in docker-*) U=www.cccw.xyz ;; *) U=www.cccw.xyz/install-native.sh ;; esac
+          V=$(curl -fsS https://www.cccw.xyz/releases/manifest.json | python3 -c "import json,sys; print(json.load(sys.stdin)['stable'])"); echo "当前稳定版 $V"
+          F=0; ok(){ if eval "$2"; then echo "  PASS $1"; else echo "  FAIL $1"; F=1; fi; }
+          h(){ curl -fs http://127.0.0.1:5555/health; }
+          case "${{ matrix.mode }}" in
+            *-new) curl -fsSL $U | sudo bash ;;
+            *) curl -fsSL $U | sudo bash -s -- --image-tag=${{ inputs.from }}
+               ok "先装好旧版 ${{ inputs.from }}" '[[ $(h) == *${{ inputs.from }}* ]]'
+               echo keep | sudo tee /opt/nodelux/data/mark >/dev/null
+               sudo nlx update --image-tag=stable ;;
+          esac
+          h; echo
+          ok "面板是最新版 $V" '[[ $(h) == *\"$V\"* ]]'
+          ok "nlx login 给出登录码" '[[ $(sudo nlx login) == *登录码* ]]'
+          ok "首页能打开" '[[ $(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:5555/) == 200 ]]'
+          if [[ "${{ matrix.mode }}" == *-upgrade ]]; then
+            ok "旧数据还在" '[[ $(sudo cat /opt/nodelux/data/mark) == keep ]]'
+            ok "升级前自动备份了数据库" 'sudo ls /opt/nodelux/data/backups/protection | grep -q pre-upgrade'
+          fi
+          exit $F

@@ -42,7 +42,7 @@ import {
 import "../app/format";
 import "../app/shared-utils";
 import { ICON_NAMES as S_3, Icon as I_2 } from "../app/Icon";
-import { toast as n_2, Dialog as D_2 } from "../app/ui-core";
+import { toast as n_2, Dialog as D_2, visibleArea } from "../app/ui-core";
 import { ADMIN_ICON_NAMES, refreshBootstrap, emitPageTitle } from "./admin";
 import { StateLines as CA_2 } from "../app/State";
 import { useReauthDialog } from "./AdminReauthDialog";
@@ -116,6 +116,11 @@ async function fetchDevMode(n) {
   )?.enabled;
 }
 async function fetchAllPluginData(n) {
+  const unread = []; // 没读到的几样：写在页面上，不当成「没有」
+  const missed = (name, value) => () => {
+    unread.push(name);
+    return value;
+  };
   const [a, s, c, frontendTheme, devMode] = await Promise.all([
     fetchPlugins(n),
     fetchMarket(false, n)
@@ -123,27 +128,34 @@ async function fetchAllPluginData(n) {
         ok: true,
         data,
       }))
-      .catch(() => ({
-        ok: false,
-        data: {
-          url: null,
-          syncedAt: null,
-          warning: null,
-          packages: [],
-          updates: [],
-        },
-      })),
-    fetchThemes(n).catch(() => ({
-      themes: [],
-      broken: [],
-    })),
-    fetchFrontendTheme(n).catch(() => ({
-      active: null,
-      preview: null,
-    })),
-    fetchDevMode(n).catch(() => false),
+      .catch(
+        missed("可安装的扩展", {
+          ok: false,
+          data: {
+            url: null,
+            syncedAt: null,
+            warning: null,
+            packages: [],
+            updates: [],
+          },
+        }),
+      ),
+    fetchThemes(n).catch(
+      missed("已安装的主题", {
+        themes: [],
+        broken: [],
+      }),
+    ),
+    fetchFrontendTheme(n).catch(
+      missed("正在使用的主题", {
+        active: null,
+        preview: null,
+      }),
+    ),
+    fetchDevMode(n).catch(missed("开发者模式的开关", false)),
   ]);
   return {
+    unread,
     plugins: a.plugins,
     brokenPlugins: a.broken,
     themes: c.themes,
@@ -830,10 +842,9 @@ function connectPluginFrame(
   const Q = () => {
     H = 0;
     const f = n.getBoundingClientRect();
-    const window_visualViewport = window.visualViewport;
-    const $ = window_visualViewport?.offsetTop || 0;
-    const top = Math.max(0, Math.min(f.height, $ - f.top));
-    const X = Math.min(f.height, $ + (window_visualViewport?.height || window.innerHeight) - f.top);
+    const seen = visibleArea();
+    const top = Math.max(0, Math.min(f.height, seen.top - f.top));
+    const X = Math.min(f.height, seen.bottom - f.top);
     q({
       t: "evt",
       name: "viewport.changed",
@@ -2585,7 +2596,7 @@ function ThemeSettingsDrawer({ theme, onClose }) {
         return;
       }
       if (O === "THEME_SETTINGS_INVALID" || O === "THEME_SETTINGS_TOO_LARGE") {
-        n_2(readErrorMessage(error, "保存主题设置失败"), "error");
+        n_2(d_2(error, "保存主题设置", { method: "PUT" }).message || "保存主题设置失败", "error");
         return;
       }
       let j = null;
@@ -2654,7 +2665,10 @@ function ThemeSettingsDrawer({ theme, onClose }) {
         I(settingsPayload(R, ae));
         n_2("已恢复默认设置", "success");
       } catch (error) {
-        n_2(readErrorMessage(error, "恢复默认设置失败"), "error");
+        const u = d_2(error, "恢复默认设置", { method: "DELETE" });
+        if (u.message) {
+          n_2(u.message, u.kind === "unknown" ? "warning" : "error");
+        }
       } finally {
         A(false);
       }
@@ -3890,6 +3904,19 @@ function PluginsManager(n) {
               {ie}
             </Banner>
           ) : null}
+          {!ie && G?.unread?.length > 0 ? (
+            <Banner
+              tone="warning"
+              role="alert"
+              actions={
+                <Button size="sm" onClick={() => void x()}>
+                  重试
+                </Button>
+              }
+            >
+              {`${G.unread.join("、")}读取失败，下面显示的可能不全`}
+            </Banner>
+          ) : null}
           {Be.length > 0 ? (
             <Card
               title="需要处理"
@@ -4079,7 +4106,10 @@ function PluginsManager(n) {
                           searchAriaLabel="搜索插件市场"
                         />
                         {Le.length === 0 ? (
-                          <EmptyState kind="empty" title="暂无可安装的扩展" />
+                          <EmptyState
+                            kind="empty"
+                            title={G?.unread?.includes("可安装的扩展") ? "可安装的扩展没有读取到" : "暂无可安装的扩展"}
+                          />
                         ) : In.length === 0 ? (
                           <EmptyState
                             kind="empty"
@@ -4438,7 +4468,7 @@ function PluginsManager(n) {
                                 icon="cloud-upload"
                                 title="上传自制主题"
                                 description="上传前台主题包（zip，含 manifest.json 与 dist/）。停用后恢复官方前端。"
-                                meta="自制主题未经审核"
+                                meta="自制主题未经审核，里面的代码能以你的身份操作后台，只装信得过的"
                                 actions={
                                   <>
                                     <input

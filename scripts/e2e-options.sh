@@ -34,7 +34,7 @@ TOK=$(post -d '{"validityMinutes":30}' $B/api/admin/v1/node-enrollments | grep -
 A=$D/data/agents/nodelux-agent-linux-amd64
 $A register --panel $B --key "$TOK" --config $D/agent.json >/dev/null 2>&1; SA=$(grep -oE '"sid": "[a-z0-9]+"' $D/agent.json | cut -d'"' -f4)
 # 切换上报地址后探针会退出，由服务管理器拉起；这里用循环代替
-(while :; do (exec -a nlx-opt-agent $A run --config $D/agent.json >> $D/agent.log 2>&1); sleep 1; [[ -e $D/stop ]] && break; done) &
+(while :; do (exec -a nlx-opt-agent $A run --config $D/agent.json >> $D/agent.log 2>&1); sleep 1; [[ -d $D && ! -e $D/stop ]] || break; done) &
 sleep 5
 N=$B/api/admin/v1/notification
 check "准备好面板和探针" '[[ -n $CSRF && -n $SA ]]' "$SA $(tail -3 $D/agent.log)"
@@ -109,11 +109,11 @@ R=$(isp); check "多条线路自动选最好的" '[[ $R == *auto-best* && $(echo
 
 echo "== 8 数据库下载提醒"
 post -d '{"defaultChannels":["webhook"]}' $N/policy >/dev/null
-R=$(get $B/admin/db/backup-lite); check "太久没验证身份时要重新验证" '[[ $R == *REAUTH_REQUIRED* ]]' "${R:0:200}"
+R=$(get $B/admin/db/backup.gz); check "太久没验证身份时要重新验证" '[[ $R == *REAUTH_REQUIRED* ]]' "${R:0:200}"
 post -d '{"newPassword":"Test-Pass-123"}' $B/admin/change-password >/dev/null
 rm -f $J; curl -s -o /dev/null -c $J -b $J -H "Content-Type: application/json" -d '{"originalPassword":"Test-Pass-123"}' $B/login; CSRF=$(get $B/admin/servers | grep -oE '"csrfToken":"[0-9a-f]{64}"' | cut -d'"' -f4)
 post -d '{"secret":"Test-Pass-123"}' $B/api/admin/v1/auth/reauth >/dev/null
-C=$(get -o $D/dl.gz -w %{http_code} $B/admin/db/backup-lite); check "验证身份后可以下载" '[[ $C == 200 && $(gzip -t $D/dl.gz && echo ok) == ok ]]' "$C"
+C=$(get -o $D/dl.gz -w %{http_code} $B/admin/db/backup.gz); check "验证身份后可以下载" '[[ $C == 200 && $(gzip -t $D/dl.gz && echo ok) == ok ]]' "$C"
 check "下载数据库会发安全通知" 'waitfor 数据库已被下载 15' "$(tail -1 $D/hook.log)"
 
 echo "== 9 金额可见范围"
@@ -130,7 +130,7 @@ ap '{"enabled":false,"guestVisible":true,"premiumGuestVisible":true}'; R=$(guest
 echo "== 10 通知日志设置"
 R=$(get $N/logs/mode); check "默认只记摘要" '[[ $(echo "$R" | J1 "d[\"data\"][\"email\"][\"mode\"]+d[\"data\"][\"webhook\"][\"mode\"]") == summarysummary ]]' "$R"
 R=$(post -d '{"channel":"webhook","mode":"full","ttlSeconds":600}' $N/logs/mode); check "只给 Webhook 开全文" '[[ $(echo "$R" | J1 "d[\"data\"][\"email\"][\"mode\"]+d[\"data\"][\"webhook\"][\"mode\"]") == summaryfull ]]' "$R"
-get -o /dev/null $B/admin/db/backup-lite; for i in $(seq 1 15); do grep -q "通知全文" $D/panel.log && break; sleep 1; done
+get -o /dev/null $B/admin/db/backup.gz; for i in $(seq 1 15); do grep -q "通知全文" $D/panel.log && break; sleep 1; done
 check "全文写进面板日志" 'grep "通知全文" $D/panel.log | grep -q body=' "$(tail -3 $D/panel.log)"
 
 echo "== 11 Agent 能力检测"
@@ -150,10 +150,12 @@ R=$(get $B/api/admin/security/stats); check "登录失败次数" '[[ $(echo "$R"
 R=$(get $B/api/admin/nodes/stats); [[ $R == *abnormal* ]] || R=$(get $B/admin/dashboard); check "控制台「异常」数是正在告警的节点" '[[ $(echo "$R" | grep -oE "\"abnormal\":[0-9]+" | head -1) == "\"abnormal\":1" ]]' "$(echo "$R" | grep -oE "\"abnormal\":[0-9]+" | head -1)"
 echo "== 14 单台节点的三网锁定和线路名称"
 isp(){ post -X PUT -d "$1" $B/api/admin/servers/$SA/isp-targets; }
-isp '{"telecom":["t1"]}' >/dev/null; isp '{"unicom":["t2"]}' >/dev/null; isp '{"routes":{"telecom":"测试线路"}}' >/dev/null; isp '{"routes":{"mobile":"CMI"}}' >/dev/null
-R=$(get $B/api/admin/servers/$SA/isp-targets); check "逐个改运营商，互不覆盖" '[[ $(echo "$R" | J1 "[d[\"data\"][\"overrides\"][\"telecom\"],d[\"data\"][\"overrides\"][\"unicom\"],d[\"data\"][\"routeOverrides\"][\"telecom\"],d[\"data\"][\"routeOverrides\"][\"mobile\"]]") == *t1*t2*测试线路*CMI* ]]' "$R"
+line(){ post -d "{\"name\":\"$1\",\"host\":\"127.0.0.1\",\"port\":$2,\"test_type\":\"tcping\",\"address_family\":\"auto\",\"mode\":\"all\",\"node_ids\":[],\"isp\":\"$3\",\"description\":\"\"}" $B/api/admin/monitor/targets | J1 "d[\"data\"][\"id\"]"; }   # 锁定的线路要真的在测，不然不算锁定
+T1=$(line 锁定电信 18133 telecom); T2=$(line 锁定联通 18134 unicom)
+isp "{\"telecom\":[\"$T1\"]}" >/dev/null; isp "{\"unicom\":[\"$T2\"]}" >/dev/null; isp '{"routes":{"telecom":"测试线路"}}' >/dev/null; isp '{"routes":{"mobile":"CMI"}}' >/dev/null
+R=$(get $B/api/admin/servers/$SA/isp-targets); check "逐个改运营商，互不覆盖" '[[ -n $T1 && -n $T2 && $(echo "$R" | J1 "[d[\"data\"][\"overrides\"][\"telecom\"],d[\"data\"][\"overrides\"][\"unicom\"],d[\"data\"][\"routeOverrides\"][\"telecom\"],d[\"data\"][\"routeOverrides\"][\"mobile\"]]") == *$T1*$T2*测试线路*CMI* ]]' "$T1 $T2 $R"
 isp '{"telecom":[],"unicom":[],"mobile":[]}' >/dev/null; isp '{"routes":{"telecom":null}}' >/dev/null
-R=$(get $B/api/admin/servers/$SA/isp-targets); check "恢复跟随全站 / 自动识别" '[[ $R != *t1* && $R != *测试线路* && $R == *CMI* ]]' "$R"
+R=$(get $B/api/admin/servers/$SA/isp-targets); check "恢复跟随全站 / 自动识别" '[[ $(echo "$R" | J1 "sum(map(len,d[\"data\"][\"overrides\"].values()))") == 0 && $R != *测试线路* && $R == *CMI* ]]' "$R"
 G=$B/api/admin/monitor/isp-display-targets; post -X PUT -d '{"telecom":["g1"]}' $G >/dev/null; post -X PUT -d '{"mobile":["g2"]}' $G >/dev/null
 R=$(get $G); check "全站三网展示目标" '[[ $(echo "$R" | J1 "[d[\"data\"][\"global\"][\"telecom\"],d[\"data\"][\"global\"][\"mobile\"]]") == *g1*g2* ]]' "${R:0:300}"
 H=$(get $B/api/stats/$SA/detail | grep -oE '"hostname":"[^"]+"' | head -1); R=$(curl -s $B/api/stats/$SA/detail; curl -s $B/api/stats)

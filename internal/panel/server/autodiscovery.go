@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -19,7 +20,6 @@ type discoveryConfig struct {
 	ReportServerURL          string `json:"reportServerUrl"`
 	DefaultGroup             string `json:"defaultGroup"`
 	RequireApproval          bool   `json:"requireApproval"`
-	CurrentEnrollmentGrantID string `json:"currentEnrollmentGrantId"`
 }
 
 func (s *Server) discoveryConfig() discoveryConfig {
@@ -39,7 +39,7 @@ func (s *Server) discoveryConfigView(r *http.Request) map[string]any {
 	}
 	return map[string]any{"defaultCommunicationMode": c.DefaultCommunicationMode, "defaultAgentPort": c.DefaultAgentPort,
 		"enrollmentValidityMinutes": c.EnrollmentValidity, "reportServerUrl": c.ReportServerURL, "defaultGroup": c.DefaultGroup,
-		"requireApproval": c.RequireApproval, "currentEnrollmentGrantId": c.CurrentEnrollmentGrantID,
+		"requireApproval": c.RequireApproval, "currentEnrollmentGrantId": s.store.OpenEnrollment(time.Now().Unix()),
 		"installScriptUrl": s.reportURL(r, &store.Server{}) + installScriptPath, "agent_download_mode": "panel", "defaultReportServer": def}
 }
 
@@ -83,9 +83,9 @@ func (s *Server) noteApproved(r *http.Request, v *store.Server) {
 const staleAfter = 24 * time.Hour
 
 // clearableOffline 「删除离线节点」能删的：启用中、离线满一天的（没上过线的从接入时间算起）。
-// 停用的是有意停的，不算；面板刚启动几分钟内探针还没连回来，一台都不算。
-func clearableOffline(v *store.Server, online bool, now time.Time) bool {
-	if online || v.Status == 0 || now.Sub(bootAt) < 3*time.Minute {
+// 停用的是有意停的，不算；面板刚启动、刚醒来时探针还没连回来，一台都不算。
+func (s *Server) clearableOffline(v *store.Server, online bool, now time.Time) bool {
+	if online || v.Status == 0 || s.settling(now) {
 		return false
 	}
 	last := max(v.LastOnline, discoveredAt(v))
@@ -119,7 +119,7 @@ func (s *Server) discoveryItem(v *store.Server, now time.Time) map[string]any {
 	passive, port, _ := apiInfo(v)
 	return map[string]any{"_id": v.SID, "id": v.SID, "sid": v.SID, "name": v.Name, "hostname": str("hostname"), "ip": ip,
 		"system": system, "version": ver, "api_port": port, "communicationMode": map[bool]string{true: "passive", false: "active"}[passive],
-		"group_id": gid, "group_name": s.groupNames()[gid], "status": v.Status, "clearable": clearableOffline(v, online, now),
+		"group_id": gid, "group_name": s.groupNames()[gid], "status": v.Status, "clearable": s.clearableOffline(v, online, now),
 		"data":            map[string]any{"discoveryTime": str("discoveryTime"), "system": system, "version": ver, "ssh": map[string]any{"host": ip}},
 		"stat":            map[string]any{"offline": !online, "unknown": !has && v.LastOnline == 0},
 		"last_check_time": lc, "last_online_time": lc}
@@ -177,12 +177,14 @@ func (s *Server) dropServer(sid string) error {
 	mtrMu.Unlock()
 	_ = s.store.DeleteSetting("mtr.default." + sid)
 	_ = s.store.DeleteSetting("ipinfo." + sid)
+	done := editing("nq.isp")
 	if cfg := s.ispConfig(); cfg.Nodes != nil {
 		if _, has := cfg.Nodes[sid]; has {
 			delete(cfg.Nodes, sid)
 			_ = s.nq.SetKV("isp", cfg)
 		}
 	}
+	done()
 	unlockMu.Lock()
 	if b := s.unlockBlacklist(); b[sid] {
 		delete(b, sid)
@@ -193,10 +195,12 @@ func (s *Server) dropServer(sid string) error {
 		_ = s.store.SetSetting("unlock.plans", p)
 	}
 	unlockMu.Unlock()
+	done = editing("nq.nodePref")
 	if m := s.netPrefs(); m[sid].TargetID != "" {
 		delete(m, sid)
 		_ = s.nq.SetKV("nodePref", m)
 	}
+	done()
 	s.metrics.Forget(sid)
 	s.nq.ForgetNode(sid)
 	return nil
@@ -209,6 +213,7 @@ func (s *Server) autodiscoveryRoutes(a func(string, http.HandlerFunc)) {
 	a("POST /api/admin/autodiscovery/config", func(w http.ResponseWriter, r *http.Request) {
 		var b map[string]any
 		_ = readJSON(r, &b)
+		defer editing("autodiscovery.config")()
 		c := s.discoveryConfig()
 		if v, okV := b["defaultCommunicationMode"].(string); okV {
 			if v != "active" && v != "passive" {
@@ -252,9 +257,6 @@ func (s *Server) autodiscoveryRoutes(a func(string, http.HandlerFunc)) {
 		}
 		if v, okV := b["requireApproval"].(bool); okV {
 			c.RequireApproval = v
-		}
-		if v, okV := b["currentEnrollmentGrantId"].(string); okV {
-			c.CurrentEnrollmentGrantID = strings.TrimSpace(v)
 		}
 		if err := s.store.SetSetting("autodiscovery.config", c); err != nil {
 			fail(w, 500, "INTERNAL", "保存失败")
@@ -336,9 +338,8 @@ func (s *Server) autodiscoveryRoutes(a func(string, http.HandlerFunc)) {
 			fail(w, 404, "NOT_FOUND", "节点不存在")
 			return
 		}
-		s.keepBillingHistory(v)
-		if s.dropServer(v.SID) != nil {
-			fail(w, 500, "INTERNAL", "删除失败")
+		if err := s.dropKeepingBill(v); err != nil {
+			fail(w, 500, "INTERNAL", "删除失败，节点还在："+whyText(err))
 			return
 		}
 		s.audit(r, "autodiscovery_deleted", map[string]any{"sid": v.SID, "name": v.Name})
@@ -360,25 +361,46 @@ func (s *Server) autodiscoveryRoutes(a func(string, http.HandlerFunc)) {
 		if in == nil {
 			return
 		}
-		list, _ := s.store.Servers()
-		n := 0
+		list, err := s.store.Servers()
+		if err != nil {
+			fail(w, 503, "DB_READ_FAILED", dbDownText)
+			return
+		}
+		n, left := 0, 0
 		for _, v := range list {
-			if discoveryState(v) == "pending" && in(v.SID) && s.dropServer(v.SID) == nil {
+			if discoveryState(v) != "pending" || !in(v.SID) {
+				continue
+			}
+			if s.dropServer(v.SID) == nil {
 				n++
+			} else {
+				left++
 			}
 		}
+		if n == 0 && left > 0 {
+			fail(w, 500, "DELETE_FAILED", "拒绝失败，节点都还在")
+			return
+		}
 		s.audit(r, "autodiscovery_clear_pending", map[string]any{"count": n})
-		writeJSON(w, 200, map[string]any{"success": true, "count": n, "message": "已拒绝全部待审核节点"})
+		msg := "已拒绝全部待审核节点"
+		if left > 0 {
+			msg = fmt.Sprintf("已拒绝 %d 台，%d 台没有删掉，请再试一次", n, left)
+		}
+		writeJSON(w, 200, map[string]any{"success": true, "count": n, "failedCount": left, "message": msg})
 	})
 	a("POST /admin/autodiscovery/clear-offline-discovered", func(w http.ResponseWriter, r *http.Request) {
 		in := listed(w, r)
 		if in == nil {
 			return
 		}
-		list, _ := s.store.Servers()
+		list, err := s.store.Servers()
+		if err != nil {
+			fail(w, 503, "DB_READ_FAILED", dbDownText)
+			return
+		}
 		snap := s.hub.Snapshot()
 		now := time.Now()
-		n, kept := 0, 0
+		n, kept, left := 0, 0, 0
 		for _, v := range list {
 			if discoveryState(v) != "approved" || !in(v.SID) {
 				continue
@@ -388,23 +410,29 @@ func (s *Server) autodiscoveryRoutes(a func(string, http.HandlerFunc)) {
 			if online {
 				continue
 			}
-			if !clearableOffline(v, online, now) {
+			if !s.clearableOffline(v, online, now) {
 				kept++
 				continue
 			}
-			s.keepBillingHistory(v)
-			if s.dropServer(v.SID) == nil {
+			if s.dropKeepingBill(v) == nil {
 				n++
 			} else {
-				kept++
+				left++
 			}
+		}
+		if n == 0 && left > 0 {
+			fail(w, 500, "DELETE_FAILED", "删除失败，节点都还在")
+			return
 		}
 		s.audit(r, "autodiscovery_clear_offline", map[string]any{"count": n})
 		msg := "已删除离线节点"
 		if kept > 0 {
 			msg = "已删除离线满 24 小时的节点；停用的和离线不到 24 小时的已保留"
 		}
-		writeJSON(w, 200, map[string]any{"success": true, "count": n, "notDeletedCount": kept, "message": msg})
+		if left > 0 {
+			msg = fmt.Sprintf("已删除 %d 台，%d 台没有删掉，请再试一次", n, left)
+		}
+		writeJSON(w, 200, map[string]any{"success": true, "count": n, "notDeletedCount": kept, "failedCount": left, "message": msg})
 	})
 }
 

@@ -1,12 +1,104 @@
-# 手动运行：其他浏览器和时区
+# 手动运行：Safari 的内核（WebKit）、火狐、其他时区下的页面检查。what 的写法见 scripts/check/browser/plan.js
 name: check-browser
 on:
   workflow_dispatch:
     inputs:
-      what: { description: "只跑哪几项（留空全部）", required: false, default: "" }
-concurrency: { group: "check-browser-${{ github.ref }}-${{ inputs.what }}", cancel-in-progress: true }
+      what: { description: "只跑哪几项（留空跑发版前那一套），例如 open tz click:webkit", required: false, default: "" }
+      only: { description: "只跑哪一页，例如 /admin/servers", required: false, default: "" }
+      limit: { description: "逐页点击每项最多几分钟", required: false, default: "14" }
+      parallel: { description: "同时开几台机器", required: false, default: "8" }
+concurrency: { group: "check-browser-${{ github.run_id }}", cancel-in-progress: false }   # 每次各跑各的，不取消正在跑的
 jobs:
-  todo:
+  build:
+    continue-on-error: true
     runs-on: ubuntu-latest
+    outputs: { boxes: "${{ steps.plan.outputs.boxes }}", macs: "${{ steps.plan.outputs.macs }}" }
     steps:
-      - run: echo todo
+      - uses: actions/checkout@v4
+      - id: plan
+        env: { WHAT: "${{ inputs.what }}", ONLY: "${{ inputs.only }}" }
+        run: node scripts/check/browser/plan.js | tee -a "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.27", check-latest: true }
+      - run: |
+          mkdir -p out && CGO_ENABLED=0 go build -trimpath -o out/nodelux-panel ./cmd/panel & CGO_ENABLED=0 go build -trimpath -o out/nodelux-website ./cmd/website & CGO_ENABLED=0 go build -trimpath -o nodelux-agent-linux-amd64 ./cmd/agent & wait
+          mv nodelux-agent-linux-amd64 out/ && ls -la out
+      - name: 修之前的面板（fixes 里做对照）
+        if: contains(steps.plan.outputs.boxes, '"fixes"')
+        continue-on-error: true
+        run: |
+          git fetch -q --depth 1 origin 8f8e971d6acdf0b632fb54f7b34bb52fcda29cb4 && git worktree add -q ../old FETCH_HEAD && mkdir -p out/old && cp out/nodelux-agent-linux-amd64 out/old/
+          (cd ../old && CGO_ENABLED=0 go build -trimpath -o "$GITHUB_WORKSPACE/out/old/nodelux-panel" ./cmd/panel)
+      - uses: actions/upload-artifact@v4
+        with: { name: ui-bin, path: out, retention-days: 1 }
+      - if: steps.plan.outputs.macs != '[]'
+        run: |
+          mkdir -p mac/intel && export GOOS=darwin GOARCH=arm64 CGO_ENABLED=0
+          go build -trimpath -o mac/nodelux-panel ./cmd/panel && go build -trimpath -o mac/nodelux-agent-linux-amd64 ./cmd/agent   # 名字沿用 seed.sh 里写的
+          GOARCH=amd64 go build -trimpath -o mac/intel/nodelux-panel ./cmd/panel && GOARCH=amd64 go build -trimpath -o mac/intel/nodelux-agent-linux-amd64 ./cmd/agent
+          git fetch -q --depth 1 origin 8f8e971d6acdf0b632fb54f7b34bb52fcda29cb4 && { [ -d ../old ] || git worktree add -q ../old FETCH_HEAD; } && mkdir -p mac/old && cp mac/nodelux-agent-linux-amd64 mac/old/ && (cd ../old && go build -trimpath -o "$GITHUB_WORKSPACE/mac/old/nodelux-panel" ./cmd/panel) || true   # 修之前的面板，做对照
+      - if: steps.plan.outputs.macs != '[]'
+        uses: actions/upload-artifact@v4
+        with: { name: mac-bin, path: mac, retention-days: 1 }
+  box:
+    needs: build
+    if: needs.build.outputs.boxes != '' && needs.build.outputs.boxes != '[]'   # 编译没过时输出是空的，跳过
+    name: ${{ matrix.b.name }}
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.parallel) }}
+      matrix: { b: "${{ fromJSON(needs.build.outputs.boxes) }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: ui-bin, path: bin }
+      - name: 准备浏览器
+        run: |
+          chmod -R +x bin; P="${{ matrix.b.pw }}"; P=${P:-1.66.1-noble}
+          for i in 1 2 3; do docker build -q -t box --build-arg PW=${P%-*} --build-arg OS=${P#*-} scripts/check/browser && break; sleep 20; done
+      - name: 跑
+        env: { TASKS: "${{ toJSON(matrix.b.tasks) }}" }
+        run: LIMIT_MS=$(( ${{ inputs.limit }} * 60000 )) node scripts/check/browser/run.js
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "out-${{ strategy.job-index }}", path: out, retention-days: 5 }
+  mac:
+    needs: build
+    if: needs.build.outputs.macs != '' && needs.build.outputs.macs != '[]'
+    name: mac ${{ matrix.m.kind }} ${{ matrix.m.os }}
+    continue-on-error: true
+    runs-on: ${{ matrix.m.os }}
+    timeout-minutes: 85
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix: { m: "${{ fromJSON(needs.build.outputs.macs) }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: mac-bin, path: bin }
+      - uses: actions/setup-node@v4   # 插件要 Node 26 才能运行
+        with: { node-version: 26 }
+      - run: '[ "$(uname -m)" = arm64 ] || mv -f bin/intel/* bin/; chmod -R +x bin'
+      - if: "!startsWith(matrix.m.kind, 'ios')"
+        run: bash scripts/check/browser/mac.sh ${{ matrix.m.kind }}
+        timeout-minutes: 48
+        env: { ONLY: "${{ inputs.only }}" }
+      # iPhone 模拟器分几步，看完页面先传一次，不用等全部跑完
+      - { name: 模拟器开机, if: "startsWith(matrix.m.kind, 'ios')", timeout-minutes: 22, run: "bash scripts/check/browser/ios.sh ${{ matrix.m.kind }} boot" }
+      - { name: 逐页打开, if: "startsWith(matrix.m.kind, 'ios')", timeout-minutes: 36, run: "bash scripts/check/browser/ios.sh ${{ matrix.m.kind }} look", env: { ONLY: "${{ inputs.only }}" } }
+      - if: always() && startsWith(matrix.m.kind, 'ios')
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        timeout-minutes: 4
+        with: { name: "look-${{ matrix.m.kind }}-${{ matrix.m.os }}", path: out, retention-days: 5 }
+      - { name: 手指点, if: "startsWith(matrix.m.kind, 'ios')", timeout-minutes: 15, run: "bash scripts/check/browser/ios.sh ${{ matrix.m.kind }} tap", env: { TAP: "${{ !startsWith(inputs.only, '/') && inputs.only || '' }}" } }   # only 以 / 开头是挑页面，否则是挑手指点的哪几样
+      - { name: 关掉模拟器, if: "always() && startsWith(matrix.m.kind, 'ios')", timeout-minutes: 3, continue-on-error: true, run: "bash scripts/check/browser/ios.sh ${{ matrix.m.kind }} end" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 4   # 模拟器把机器拖垮时会传不动；整个任务超时的话连日志都拿不到
+        with: { name: "out-mac-${{ matrix.m.kind }}-${{ matrix.m.os }}", path: out, retention-days: 5 }

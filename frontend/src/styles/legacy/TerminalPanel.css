@@ -379,8 +379,9 @@ a.terminal-primary {
 }
 .terminal-workspace.glass-card[data-zen="true"] {
   position: fixed;
-  inset: 8px;
-  right: calc(8px + var(--app-inset-right, 0px));
+  inset: max(8px, env(safe-area-inset-top)) max(8px, var(--safe-area-right))
+    max(8px, var(--safe-area-bottom)) max(8px, var(--safe-area-left));
+  margin-right: var(--app-inset-right, 0px);
   height: auto;
   z-index: var(--z-workspace);
   background-color: var(--bg-color);

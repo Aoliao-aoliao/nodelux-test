@@ -10,6 +10,7 @@
 package metrics
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -106,6 +107,8 @@ type Recorder struct {
 	mu    sync.Mutex
 	nodes map[string]*node
 
+	cleaning sync.Mutex // 同时只有一个在清理
+
 	// 保留天数（0 用默认值）；状态事件 -1 表示永久保留
 	keepMinDays, keepHourDays, keepEventDays atomic.Int64
 }
@@ -157,7 +160,7 @@ CREATE TABLE IF NOT EXISTS node_events (
   PRIMARY KEY (sid, kind, at)) WITHOUT ROWID;
 `
 
-// Location 流量按北京时间切日、切月（与演示站一致）。
+// Location 流量按北京时间切日、切月。
 func Location() *time.Location {
 	if l, err := time.LoadLocation("Asia/Shanghai"); err == nil {
 		return l
@@ -254,6 +257,9 @@ func (r *Recorder) Add(sid string, st *protocol.Stat, at time.Time) {
 		n.ring = append(n.ring, point{n.a15.start, n.a15.avg()})
 		if len(n.ring) > ringMax {
 			n.ring = append(n.ring[:0], n.ring[len(n.ring)-ringMax:]...)
+		}
+		for len(n.ring) > 0 && n.ring[len(n.ring)-1].ts >= b15 { // 系统时间往回改过：记到将来去的点不要了，留着的话实时图只看得到它
+			n.ring = n.ring[:len(n.ring)-1]
 		}
 		n.a15 = nil
 	}
@@ -551,7 +557,7 @@ func (r *Recorder) Run(stop <-chan struct{}) {
 	defer alive.Stop()
 	r.beat(time.Now().UnixMilli())
 	r.rollup()
-	r.cleanup()
+	go r.cleanup()
 	lastClean := time.Now()
 	for {
 		select {
@@ -562,7 +568,7 @@ func (r *Recorder) Run(stop <-chan struct{}) {
 		case <-t.C:
 			r.rollup()
 			if time.Since(lastClean) > 6*time.Hour {
-				r.cleanup()
+				go r.cleanup()
 				lastClean = time.Now()
 			}
 		}
@@ -601,16 +607,24 @@ func (r *Recorder) rollup() {
 	}
 }
 
+// cleanup 单独跑，不占着 Run：数据多时要清几分钟，这期间每分钟的心跳不能停，不然会被记成面板停过机。
 func (r *Recorder) cleanup() {
+	r.cleaning.Lock()
+	defer r.cleaning.Unlock()
 	now := time.Now()
 	day := int64(24 * time.Hour / time.Millisecond)
-	_, _ = r.db.Exec(`DELETE FROM metrics_m WHERE ts < ?`, now.UnixMilli()-keepOr(&r.keepMinDays, 3)*day)
-	_, _ = r.db.Exec(`DELETE FROM metrics_h WHERE ts < ?`, now.UnixMilli()-keepOr(&r.keepHourDays, 91)*day)
+	prune := func(table, col string, cut int64) {
+		if _, err := store.Prune(r.db, table, col, cut); err != nil {
+			r.log.Warn("metrics cleanup", "table", table, "err", err)
+		}
+	}
+	prune("metrics_m", "ts", now.UnixMilli()-keepOr(&r.keepMinDays, 3)*day)
+	prune("metrics_h", "ts", now.UnixMilli()-keepOr(&r.keepHourDays, 91)*day)
 	if ev := keepOr(&r.keepEventDays, 365); ev > 0 {
-		_, _ = r.db.Exec(`DELETE FROM node_events WHERE at < ?`, now.UnixMilli()-ev*day)
+		prune("node_events", "at", now.UnixMilli()-ev*day)
 	}
 	r.compactTraffic(now.AddDate(-1, 0, 0))
-	_, _ = r.db.Exec(`DELETE FROM disk_h WHERE ts < ?`, now.AddDate(-1, 0, 0).UnixMilli())
+	prune("disk_h", "ts", now.AddDate(-1, 0, 0).UnixMilli())
 }
 
 // compactTraffic 早于 before 的流量每天合成一条。只合并不删除：累计不清零、两三年一个周期的节点还要用。
@@ -805,25 +819,51 @@ func (r *Recorder) Usage(sid string, start time.Time) Traffic {
 	return r.UsageAll(map[string]time.Time{sid: start})[sid]
 }
 
-// UsageAll 一次查出全部节点的周期流量，避免首页每个节点查一次库。
+// usage 从库里查各节点的流量。占住一个连接一口气查完：分开取的话，后台在清理旧数据时每台都要排一次队，首页要等很多秒。
+func (r *Recorder) usage(starts map[string]time.Time, today int64, out map[string]Traffic) error {
+	ctx := context.Background()
+	for again := false; ; again = true {
+		conn, err := r.db.Conn(ctx)
+		if err != nil {
+			return err
+		}
+		err = usageOn(ctx, conn, starts, today, out)
+		conn.Close()
+		if err == nil || again { // 数据库刚重启过时手里的连接是断的，占住的连接不会自动换：换个新的再查一次
+			return err
+		}
+	}
+}
+
+func usageOn(ctx context.Context, conn *sql.Conn, starts map[string]time.Time, today int64, out map[string]Traffic) error {
+	q, err := conn.PrepareContext(ctx, `SELECT COALESCE(SUM(CASE WHEN ts>=? THEN rx ELSE 0 END),0), COALESCE(SUM(CASE WHEN ts>=? THEN tx ELSE 0 END),0),
+		COALESCE(SUM(CASE WHEN ts>=? THEN rx ELSE 0 END),0), COALESCE(SUM(CASE WHEN ts>=? THEN tx ELSE 0 END),0)
+		FROM traffic_hourly WHERE sid=? AND ts>=?`) // 按节点查才用得上主键，不用每次扫全表
+	if err != nil {
+		return err
+	}
+	defer q.Close()
+	for sid, s := range starts {
+		from := s.UnixMilli()
+		var in, o, tin, tout int64
+		if err := q.QueryRow(from, from, today, today, sid, min(from, today)).Scan(&in, &o, &tin, &tout); err != nil {
+			return err
+		}
+		out[sid] = Traffic{In: uint64(in), Out: uint64(o), TodayIn: uint64(tin), TodayOut: uint64(tout)}
+	}
+	return nil
+}
+
+// UsageAll 一次查出全部节点的周期流量。读不出来（数据库断开等）时返回 nil，不能当成没有流量。
 func (r *Recorder) UsageAll(starts map[string]time.Time) map[string]Traffic {
 	out := map[string]Traffic{}
 	if len(starts) == 0 {
 		return out
 	}
 	now := time.Now()
-	today := r.todayStart(now)
-	for sid, s := range starts { // 按节点查才用得上主键，不用每次扫全表
-		from := s.UnixMilli()
-		var in, o, tin, tout int64
-		err := r.db.QueryRow(`SELECT COALESCE(SUM(CASE WHEN ts>=? THEN rx ELSE 0 END),0), COALESCE(SUM(CASE WHEN ts>=? THEN tx ELSE 0 END),0),
-			COALESCE(SUM(CASE WHEN ts>=? THEN rx ELSE 0 END),0), COALESCE(SUM(CASE WHEN ts>=? THEN tx ELSE 0 END),0)
-			FROM traffic_hourly WHERE sid=? AND ts>=?`, from, from, today, today, sid, min(from, today)).Scan(&in, &o, &tin, &tout)
-		if err != nil {
-			r.log.Warn("read traffic", "err", err)
-			continue
-		}
-		out[sid] = Traffic{In: uint64(in), Out: uint64(o), TodayIn: uint64(tin), TodayOut: uint64(tout)}
+	if err := r.usage(starts, r.todayStart(now), out); err != nil {
+		r.log.Warn("read traffic", "err", err)
+		return nil
 	}
 	r.mu.Lock()
 	for sid, n := range r.nodes {

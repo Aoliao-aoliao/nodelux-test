@@ -61,7 +61,26 @@ pkill -f "$D/bin/nodelux-agent run"; sleep 1; cp $D/old-0.2.9 $D/bin/nodelux-age
 check "旧探针连上后自动升到新版本" 'waitver $NEWV' "$(ver) $(tail -3 $D/agent.log)"
 post -d '{"autoUpgradeEnabled":false}' $B/api/admin/servers/active-probes/strategy >/dev/null
 
-echo "== 5 不支持在线升级时"
+echo "== 5 已经发布出去的探针（当时的安装脚本和代码）装成系统服务，再在线升级"
+# 前面几节的「旧探针」是新代码改了个版本号；这里才是用户机器上真正在跑的那几版
+live(){ curl -s -b $J $B/api/allnode_status | J1 "(lambda s: isinstance(s, dict) and not s.get('offline'))(d['data']['$SID'].get('stat'))"; }
+real(){ systemctl cat nodelux-agent 2>/dev/null | grep '^ExecStart' | grep -qv 'sleep infinity'; }   # sleep：测试机上占位的服务
+pkill -f "$D/bin/nodelux-agent run"; sleep 1
+if [[ $(id -u) != 0 || ! -d /run/systemd/system ]] || real; then echo "  （要 root 和 systemd，机器上也不能已经装了探针，跳过这一节）"; else
+systemctl disable --now nodelux-agent >/dev/null 2>&1; rm -f /etc/systemd/system/nodelux-agent.service; systemctl daemon-reload
+for T in v0.1.1 v0.1.2; do
+  rm -rf $D/src; git clone -q --depth 1 -b $T https://github.com/Aoliao-aoliao/nodelux.git $D/src 2>&1 | grep -v "detached\|^$" | head -3
+  (export PATH=$PATH:/usr/local/go/bin; cd $D/src && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w ${PUB:+-X main.agentSignPub=$PUB}" -o $D/old-$T ./cmd/agent) || { bad "$T 的探针编译 :: 没编译成"; continue; }
+  OV=$($D/old-$T version); K=$(post -d '{"validityMinutes":30}' $B/api/admin/v1/node-enrollments | grep -oE '"token":"[^"]+"' | cut -d'"' -f4)
+  R=$(NODELUX_AGENT_FILE=$D/old-$T bash $D/src/internal/agentinstall/install.sh "$K" "$B" active-report 2>&1); SID=$(grep -oE '"sid": "[a-z0-9]+"' /etc/nodelux/agent.json | cut -d'"' -f4)
+  check "$T 的探针 $OV 用当时的脚本装好，连上新面板" '[[ -n $SID ]] && waitver $OV' "$(ver) $R"
+  R=$(post -X POST $B/admin/servers/$SID/probe-upgrade); check "$OV 在线升级成功" '[[ $R == *"已升级到 v$NEWV"* ]]' "$R"
+  check "以新版本重新连上，照常上报" 'waitver $NEWV && sleep 5 && [[ $(live) == True && $(/usr/local/bin/nodelux-agent version) == $NEWV ]]' "$(ver) $(live) $(journalctl -u nodelux-agent -n 5 --no-pager -o cat 2>&1)"
+  systemctl restart nodelux-agent; sleep 4; check "重启服务后还是新版本，nlxa 命令能用" 'waitver $NEWV && [[ $(systemctl is-active nodelux-agent) == active && $(nlxa status 2>&1) == *"$NEWV"* ]]' "$(ver) $(nlxa status 2>&1 | head -5)"
+  R=$(curl -fsSL $B/nodelux/install-nodelux-agent.sh | bash -s -- uninstall 2>&1); sleep 1; check "新脚本能把它卸干净" '! real && [[ ! -e /etc/nodelux && ! -e /usr/local/bin/nodelux-agent && -z $(pgrep -f "nodelux-agent run") ]]' "$R $(ls /etc/nodelux /usr/local/bin/nodelux-agent* 2>&1) $(pgrep -af "nodelux-agent run")"
+done; fi
+
+echo "== 6 不支持在线升级时"
 if [[ ! -f /usr/local/bin/nodelux-agent.bak-0.2.0 ]]; then echo "  （没有真正的旧版 0.2.0 探针，跳过这一节）"; else
 pkill -f "$D/bin/nodelux-agent run"; sleep 1; cp $D/old-0.2.0 $D/bin/nodelux-agent; startagent; waitver $($D/old-0.2.0 version)
 R=$(post -X POST $B/admin/servers/$SID/probe-upgrade); check "旧探针且没有 SSH：给出原因" '[[ $R == *不支持在线升级* && $R == *SSH_CONFIG_MISSING* ]]' "$R"

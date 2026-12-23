@@ -14,7 +14,7 @@ export interface Store<T> {
        */
     subscribe(listener: (value: T, cancel: Unsubscribe) => void): Unsubscribe;
 }
-/** 功能门禁：可用、站长关闭、访客无权、权益锁定、宿主不支持。 */
+/** 功能能不能用：可用、站长关闭、访客无权、已锁定、宿主不支持。 */
 export type Availability = 'ok' | 'disabled' | 'denied' | 'locked' | 'unsupported';
 /** 指标读取结果；缺数、等待边界样本、失败、源不支持分别表达。 */
 export type ReadState = 'ok' | 'loading' | 'pending' | 'no-data' | 'error' | 'unsupported';
@@ -85,7 +85,7 @@ export interface ConnectionValue {
     paused: boolean;
 }
 /** 官方计费周期语义；未知不默认为月付。 */
-export type BillingCycle = 'monthly' | 'quarterly' | 'yearly' | 'two-yearly' | 'three-yearly' | 'custom' | 'one-time' | 'unknown';
+export type BillingCycle = 'monthly' | 'quarterly' | 'semiannual' | 'yearly' | 'two-yearly' | 'three-yearly' | 'custom' | 'one-time' | 'unknown';
 /** 流量统计周期；名称和重置说明经 format.trafficPeriod。 */
 export interface TrafficPeriod {
     /** 按自然月、账单周期、自定周期或一次性统计；unknown 表示边界未确定。 */
@@ -353,7 +353,7 @@ export interface UsageValue {
     /** 首页提醒档；详情磁盘另使用 DiskView.severity。 */
     severity: Severity;
 }
-/** 节点健康原因；只引用官方阈值，不采用主题反馈自拟的 95% 等阈值。 */
+/** 节点健康原因；阈值和官方前台一致，主题不要自己另定。 */
 export interface HealthReason {
     /** 触发健康状态的指标/原因。 */
     kind: 'offline' | 'cpu' | 'memory' | 'disk' | 'latency' | 'loss' | 'measurement-unavailable';
@@ -989,7 +989,7 @@ export interface NetworkView extends ReadValue {
 export type NetworkQualityRange = '1h' | '6h' | '24h' | '7d' | '30d';
 /** 官方归档粒度偏好；month 仅表达已有保存值，能否使用看 available。 */
 export type NetworkGranularity = 'default' | 'm' | '5m' | 'h' | 'd' | 'month';
-/** 可选范围及主控返回的门禁，不在浏览器推测套餐。 */
+/** 可选范围，以及主控判断不能选的范围；浏览器里不自己猜。 */
 export interface NetworkRangesValue {
     /** 可选范围，按官方顺序。 */
     available: NetworkQualityRange[];
@@ -1066,12 +1066,12 @@ export interface NetworkQualitySummary {
 export interface NetworkPeakValue {
     /** 此范围可计算晚高峰。 */
     supported: boolean;
-    /** 北京时间开始/结束小时，官方 K8 固定 20:00–24:00。 */
+    /** 北京时间开始/结束小时，固定 20:00–24:00。 */
     hours: [
         20,
         24
     ];
-    /** K8 固定时区，与站点时区无关。 */
+    /** 固定按北京时间，与站点时区无关。 */
     timeZone: 'Asia/Shanghai';
     /** 不可用原因；支持时为 null。 */
     reason: 'insufficient-hourly-history' | 'unsupported' | null;
@@ -2087,7 +2087,7 @@ export interface AppearanceApi extends Store<AppearanceValue> {
     /** 恢复站点外观；清除官方游客外观覆盖，不删除主题私有 storage。 */
     resetPreferences(): void;
 }
-/** 盘点中的游客功能/插件固定键；不透传任意插件 ID 或管理员插件。
+/** 游客功能/插件的固定键；不透传任意插件 ID 或管理员插件。
  * 表示当前游客上下文的可用性；节点/分享门禁仍由各资源独立表达。
  * 字段显隐、地图装饰、页脚链接等展示细项继续读 ThemeConfig，不作为独立功能。
  */
@@ -2137,11 +2137,11 @@ export interface PreviewValue {
     themeId: string | null;
     /** 是否仅本次访问生效，不改变全站已启用主题。 */
     isolated: boolean;
-    /** 数据来自真实游客视图（已移除运行时模拟引擎，`mock` 字段仅作类型向后兼容保留）。 */
+    /** 数据来自真实游客视图；mock 只为兼容老类型保留，不会出现。 */
     dataMode: 'live' | 'mock';
     /** 向后兼容占位类型，运行期恒为 null。 */
     mock: {
-        /** 历史模拟场景联合类型，运行期不再激活。 */
+        /** 模拟场景，只为兼容老类型保留。 */
         scenario: 'offline' | 'empty' | 'error' | 'disconnect' | 'nodes' | 'network-off' | 'warning' | 'expiring' | 'unlimited' | 'denied';
         /** 放大节点数；非 nodes null。 */
         nodeCount: number | null;
@@ -2183,16 +2183,16 @@ export interface ThemeConfig {
         links: FooterLink[];
         /** GitHub 开关。 */
         showGithub: boolean;
-        /** 官方公开 GitHub 地址；未提供 null，不得暴露私有仓地址。 */
+        /** 官方 GitHub 地址；未提供为 null。 */
         githubUrl: string | null;
         /** 版本开关。 */
         showVersion: boolean;
     };
-    /** 强制品牌规则必须遵守，服务端权益计算后的结果。 */
+    /** Nodelux 品牌链接，按站长的「页脚」设置来，主题要照着显示或隐藏。 */
     branding: {
-        /** 是否必须显示 Nodelux 链接。 */
+        /** 是否显示 Nodelux 链接。 */
         showNodeluxLink: boolean;
-        /** 品牌地址（配置页脚推广码时自动附带推广参数）。 */
+        /** 品牌地址。 */
         href: string;
         /** 品牌名称。 */
         text: string;
@@ -2416,13 +2416,13 @@ export interface PreferencesApi {
     homeNetwork: PreferenceStore<HomeNetworkMode>;
     /** 首页实时排序开关。 */
     homeRealtimeSort: PreferenceStore<boolean>;
-    /** 内存主值与明细。 */
+    /** 内存主值与明细；只在当前页面有效，刷新后恢复默认。 */
     homeMemory: PreferenceStore<HomeMemoryValue>;
     /** 分组菜单多选模式。 */
     homeGroupSelection: PreferenceStore<'single' | 'multiple'>;
-    /** 资产展示剩余/已创造。 */
+    /** 资产展示剩余/已创造；只在当前页面有效，刷新后恢复站点默认。 */
     assetDisplay: PreferenceStore<'remaining' | 'created'>;
-    /** 网络看板布局/曲线选择。 */
+    /** 网络看板布局/曲线选择；刷新后保留 view 和 groupBy，列数和选中的目标恢复默认。 */
     networkQuality: PreferenceStore<NetworkPreferencesValue>;
     /** 节点网络粒度偏好；当前范围有效性看 NodeNetworkHistoryValue.granularity。 */
     nodeNetworkGranularity: PreferenceStore<NetworkGranularity>;
@@ -2793,9 +2793,9 @@ export interface LazyModules {
 }
 /** 已接入能力的稳定键；mock/preview 只有实际实现并可用时才出现，不承诺 URL 语法。 */
 export type ThemeCapability = 'config' | 'configuration' | 'color-mode' | 'storage' | 'preferences' | 'appearance' | 'router' | 'format' | 'dom' | 'sparkline' | 'assets' | 'connection' | 'nodes' | 'overview' | 'network' | 'node' | 'asset-preview' | 'network-quality' | 'service-status' | 'features' | 'home-query' | 'theme-settings' | 'map' | 'icons' | 'mock' | 'preview' | 'experimental.routeMonitor';
-/** P2 路由监控只保留位置和可用性；不冻结目标/逐跳/快照形状，不接受任意接口调用。 */
+/** 路由监控（实验）：只告诉能不能用，数据形状还没定，不接受任意接口调用。 */
 export interface ExperimentalApi {
-    /** 本节点实验路由监控能力；仅定时公开投影，具体数据方法待独立版本契约，不承诺稳定。 */
+    /** 本节点的路由监控能力；没有数据方法，不承诺稳定。 */
     routeMonitor(sid: string): {
         /** 明确尚未接入或当前不可用，不用空快照冒充。 */
         availability: Availability;

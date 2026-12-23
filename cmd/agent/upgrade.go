@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"nodelux/internal/agentsig"
@@ -79,9 +80,14 @@ func upgradeSelf(ctx context.Context, panel string, u protocol.Upgrade, log *slo
 	}
 	h := sha256.New()
 	_, err = io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, 200<<20))
-	f.Close()
+	if e := f.Close(); err == nil {
+		err = e
+	}
 	if err != nil {
 		os.Remove(tmp)
+		if errors.Is(err, syscall.ENOSPC) { // 路由器存储小，最容易碰到
+			return "", fmt.Errorf("磁盘空间不足，%s 放不下新版本（升级时新旧两份要同时放得下）", filepath.Dir(exe))
+		}
 		return "", fmt.Errorf("下载中断：%w", err)
 	}
 	got := hex.EncodeToString(h.Sum(nil))

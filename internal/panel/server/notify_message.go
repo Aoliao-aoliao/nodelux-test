@@ -3,6 +3,7 @@ package server
 import (
 	"cmp"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -163,7 +164,7 @@ func checkMessage(act map[string]any) string {
 		c := mm(v)
 		for k, n := range map[string]int{"icon": 16, "title": 80, "body": 1000} {
 			if s, _ := c[k].(string); len([]rune(s)) > n {
-				return fmt.Sprintf("通知内容太长（图标 16 字、标题 80 字、正文 1000 字以内）")
+				return "通知内容太长（图标 16 字、标题 80 字、正文 1000 字以内）"
 			}
 		}
 	}
@@ -172,30 +173,127 @@ func checkMessage(act map[string]any) string {
 
 // ---------- 渠道限速 ----------
 
+// sendLine 一个收件人的发送情况。
+type sendLine struct {
+	sent  []time.Time   // 最近一分钟发出去的
+	until time.Time     // 对方限速，这之前都不发
+	wait  []*sendWaiter // 等着发的，按通知产生的先后排
+	push  []*sendWaiter // 外部推送另排一队
+}
+
+type sendWaiter struct {
+	at   time.Time
+	turn chan struct{} // 排到第一个时通知一声
+}
+
 var sendRate = struct {
 	sync.Mutex
-	at map[string][]time.Time
-}{at: map[string][]time.Time{}}
+	at map[string]*sendLine
+}{at: map[string]*sendLine{}}
 
-// waitSendSlot 一分钟内最多发 n 条，超出的排队等（最多等 10 分钟）。
-// 外部推送（push）只用四分之三的名额：推送刷屏时，掉线这类告警不用排在后面。
-func waitSendSlot(key string, n int, push bool) {
-	if push {
-		n -= n / 4
+// lineOf 取一个收件人的队伍（调用方已加锁）。
+func lineOf(key string) *sendLine {
+	l := sendRate.at[key]
+	if l == nil {
+		l = &sendLine{}
+		sendRate.at[key] = l
 	}
-	for i := 0; n > 0 && i < 600 && !takeSendSlot(key, n, time.Now()); i++ {
-		time.Sleep(time.Second)
+	return l
+}
+
+// next 还要等多久才能再发一条，0 = 现在就能发（调用方已加锁）。
+func (l *sendLine) next(n int, now time.Time) time.Duration {
+	l.sent = slices.DeleteFunc(l.sent, func(t time.Time) bool { return now.Sub(t) >= time.Minute })
+	if now.Before(l.until) {
+		return l.until.Sub(now)
 	}
+	if len(l.sent) < n {
+		return 0
+	}
+	return max(l.sent[len(l.sent)-n].Add(time.Minute).Sub(now), time.Millisecond)
 }
 
 func takeSendSlot(key string, n int, now time.Time) bool {
 	sendRate.Lock()
 	defer sendRate.Unlock()
-	keep := slices.DeleteFunc(sendRate.at[key], func(t time.Time) bool { return now.Sub(t) >= time.Minute })
-	free := len(keep) < n
-	if free {
-		keep = append(keep, now)
+	l := lineOf(key)
+	if l.next(n, now) > 0 {
+		return false
 	}
-	sendRate.at[key] = keep
-	return free
+	l.sent = append(l.sent, now)
+	return true
+}
+
+// holdSend 对方限速了：这个收件人的其它通知也先等着，不然只会继续被退回来，还可能被罚更久。
+// 多等半秒，让刚被退回来的那条先排到前面。
+func holdSend(key string, d time.Duration) {
+	sendRate.Lock()
+	defer sendRate.Unlock()
+	l := lineOf(key)
+	if t := time.Now().Add(d + 500*time.Millisecond); t.After(l.until) {
+		l.until = t
+	}
+}
+
+const sendWaitMax = time.Hour
+
+// waitSendSlot 一分钟内最多发 n 条，超出的按通知产生的先后（at）排队，不能让后来的「恢复」跑到「离线」前面；最多等一小时。
+// 外部推送（push）只用四分之三的名额，单独排队：推送刷屏时，掉线这类告警不用排在后面。
+func waitSendSlot(key string, n int, push bool, at time.Time) {
+	if n <= 0 { // 没设限速：不限条数，对方说发得太快时照样要等
+		n = math.MaxInt32
+	}
+	if push {
+		n -= n / 4
+	}
+	w := &sendWaiter{at: at, turn: make(chan struct{}, 1)}
+	sendRate.Lock()
+	l := lineOf(key)
+	q := &l.wait
+	if push {
+		q = &l.push
+	}
+	i := len(*q)
+	for i > 0 && (*q)[i-1].at.After(at) {
+		i--
+	}
+	*q = slices.Insert(*q, i, w)
+	sendRate.Unlock()
+	leave := func() { // 调用方已加锁
+		*q = slices.DeleteFunc(*q, func(x *sendWaiter) bool { return x == w })
+		if len(*q) > 0 {
+			select {
+			case (*q)[0].turn <- struct{}{}:
+			default:
+			}
+		}
+	}
+	limit := time.NewTimer(sendWaitMax)
+	defer limit.Stop()
+	for {
+		sendRate.Lock()
+		d := time.Duration(-1) // 没排到第一个：等前面的人叫
+		if (*q)[0] == w {
+			if d = l.next(n, time.Now()); d <= 0 {
+				l.sent = append(l.sent, time.Now())
+				leave()
+				sendRate.Unlock()
+				return
+			}
+		}
+		sendRate.Unlock()
+		var tick <-chan time.Time
+		if d > 0 {
+			tick = time.After(d)
+		}
+		select {
+		case <-w.turn:
+		case <-tick:
+		case <-limit.C:
+			sendRate.Lock()
+			leave()
+			sendRate.Unlock()
+			return
+		}
+	}
 }

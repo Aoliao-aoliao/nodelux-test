@@ -2965,7 +2965,9 @@ const Input = forwardRef(function ({ size = "md", mono = false, className = "", 
   const l = ["admin-input", size === "sm" ? "admin-input-sm" : "", mono ? "admin-mono" : "", className]
     .filter(Boolean)
     .join(" ");
-  return <input ref={o} type={type} className={l} {...rest} />;
+  // 等宽字体的框填的都是路径、命令、密钥这类：手机键盘不要自动大写、改字
+  const plain = mono ? { autoCapitalize: "none", autoCorrect: "off" } : null;
+  return <input ref={o} type={type} className={l} {...plain} {...rest} />;
 });
 function numericInputMode(min, step) {
   if (min === undefined || min === "" || !(Number(min) >= 0)) {
@@ -3884,9 +3886,9 @@ const SETTINGS_INDEX = [
     id: "brand-theme",
     domain: "appearance",
     title: "站点名称、品牌与配色",
-    description: "修改站点名称、页头 Logo、配色包与自定义颜色",
+    description: "修改站点名称、页头 Logo、分享封面、配色包与自定义颜色",
     href: "/admin/personalization#brand",
-    keywords: "站点名称 标题 logo 图标 favicon 配色 品牌 主题色",
+    keywords: "站点名称 标题 logo 图标 favicon 封面 分享 预览图 配色 品牌 主题色",
   },
   {
     id: "wallpaper",
@@ -3918,7 +3920,7 @@ const SETTINGS_INDEX = [
     title: "大屏主题（Orbit）",
     description: "配置独立全屏观测大屏风格、地球纹理与强调色",
     href: "/admin/personalization#screen",
-    keywords: "大屏 tron orbit 3d 地球 展示",
+    keywords: "大屏 orbit 3d 地球 展示",
   },
   {
     id: "home-fields",
@@ -3980,9 +3982,9 @@ const SETTINGS_INDEX = [
     id: "footer",
     domain: "appearance",
     title: "页脚与版权声明",
-    description: "配置页脚推广码、内建项、自定义外链与备案文字",
+    description: "配置页脚内建项、自定义外链与备案文字",
     href: "/admin/personalization#footer",
-    keywords: "页脚 版权 备案 链接 推广码",
+    keywords: "页脚 版权 备案 链接",
   },
   {
     id: "custom-css",

@@ -294,7 +294,7 @@ func (s *Server) installTheme(data []byte, replaceActive string) (themeMeta, str
 	// 先写到临时目录，再整体替换
 	tmp, err := os.MkdirTemp(s.themeDir(), ".up-")
 	if err != nil {
-		return themeMeta{}, "", errors.New("创建主题目录失败")
+		return themeMeta{}, "", errors.New(saveText("创建主题目录失败", err))
 	}
 	defer os.RemoveAll(tmp)
 	for rel, b := range files {
@@ -303,13 +303,13 @@ func (s *Server) installTheme(data []byte, replaceActive string) (themeMeta, str
 			continue
 		}
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			return themeMeta{}, "", errors.New("写入主题失败")
+			return themeMeta{}, "", errors.New(saveText("写入主题失败", err))
 		}
 		if rel == "theme.json" {
 			b, _ = json.MarshalIndent(meta, "", "  ")
 		}
 		if err := os.WriteFile(p, b, 0o644); err != nil {
-			return themeMeta{}, "", errors.New("写入主题失败")
+			return themeMeta{}, "", errors.New(saveText("写入主题失败", err))
 		}
 	}
 	action, err := s.swapThemeDir(tmp, meta.ID)

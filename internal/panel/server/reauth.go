@@ -57,9 +57,17 @@ func (s *Server) needReauth(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
+// identityKey 再验证身份、改密码、关两步验证按登录会话限次：来源地址在有的环境里能伪造，按地址算的话换着假地址就能一直猜。
+func (s *Server) identityKey(r *http.Request) string {
+	if sess := s.currentSession(r); sess != nil {
+		return "reauth:" + sess.ID
+	}
+	return "reauth:" + clientIP(r)
+}
+
 // verifyIdentity 用管理员密码、动态码或备用码验证身份，通过后 10 分钟内有效；没通过时返回状态码、错误码和说明（status 为 0 表示通过）。
 func (s *Server) verifyIdentity(r *http.Request, input string) (exp time.Time, status int, code, msg string) {
-	key := "reauth:" + clientIP(r)
+	key := s.identityKey(r)
 	if !s.loginLimit.take(key, loginMax) {
 		return exp, 429, "TOO_MANY_ATTEMPTS", "尝试次数过多，请稍后再试"
 	}

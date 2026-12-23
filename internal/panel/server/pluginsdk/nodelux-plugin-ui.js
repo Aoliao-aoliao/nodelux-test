@@ -5,7 +5,7 @@
  *   NodeluxPlugin.ready().then(async () => { const r = await NodeluxPlugin.api('GET', '/items'); ... });
  * 握手：脚本一加载就向父页面发 ready 事件并随手交出一个 MessagePort，之后所有请求与响应都走这个端口；
  *   端口属于本文档，页面一旦导航端口即失效，旧响应不会落到新文档。nonce 来自地址的 # 片段，只在握手时校验。
- * 契约：docs/开发/插件开发规范.md「界面贡献」。v1 冻结；破坏性改动走 v2 并行。
+ * v1 的接口只加不改；有不兼容的改动时另出 v2，两个版本一起提供。
  */
 (function (global) {
   'use strict';
@@ -107,9 +107,9 @@
   global.addEventListener('load', reportHeight);
 
   // 设计套件的下拉菜单（.ds-menu 里一个触发按钮加 .ds-menu__list，插件用 hidden 开合）由 SDK 定位：
-  // 留在原地的绝对定位会被表格（圆角裁切）和 .ds-table-wrap（横向滚动）裁掉，表格最后一行的菜单整块点不到（工单 37）。
+  // 留在原地的绝对定位会被表格（圆角裁切）和 .ds-table-wrap（横向滚动）裁掉，表格最后一行的菜单整块点不到。
   // 打开时改成贴着触发按钮的固定定位，下方放不下而上方更宽裕时向上弹，滚动、改尺寸时跟着按钮；
-  // Esc 与点菜单外只关菜单。判据与后台自己的下拉浮层一致（static/js/components/admin-dropdown-portal.js）。
+  // Esc 与点菜单外只关菜单，和后台自己的下拉菜单一样。
   var MENU_GAP = 4;
   var MENU_EDGE = 4;
   function clamp(value, min, max) { return max < min ? min : Math.min(Math.max(value, min), max); }

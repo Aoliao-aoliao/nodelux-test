@@ -5,12 +5,12 @@
   "url": "/",
   "logoUrl": "",
   "iconUrl": "",
-  "version": "2.27.0"
+  "version": ""
  },
  "viewer": {
   "admin": true,
-  "csrfToken": "06f05e4e767eab44cc4d2a7a3ca6180f2595ef8cb7ecd6b5247624ecda1c7a75",
-  "demoMode": true
+  "csrfToken": "",
+  "demoMode": false
  },
  "admin": {
   "pages": [

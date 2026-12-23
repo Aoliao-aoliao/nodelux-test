@@ -32,7 +32,7 @@ check "首页是网页不是脚本（浏览器访问）" '[[ $(get $S/) == *"<!D
 check "老价格页 /pricing 跳到全部功能；不存在的页面 404" '[[ $(curl -s -o /dev/null -w "%{http_code} %{redirect_url}" -A "$BR" $S/pricing) == "301 $S/features" && $(code $S/nope) == 404 ]]' ""
 check "页面用到的文件都在：路由地图数据、主题切换 10 张图" '[[ $(code $S/assets/route-map.FhsNPelo.js) == 200 && $(for m in dark light; do for i in 0 1 2 3 4; do code $S/img/th-$m-$i-800.webp; code $S/img/th-$m-$i.webp; done; done | grep -vc 200) == 0 ]]' ""
 P=$(get $S/features)
-check "全部免费：没有价格、优惠码、购买" '[[ $P == *全部功能* && $P != *立即购买* && $(get $S/) != *查看价格* ]]' ""
+check "官网没有价格和购买入口" '[[ $P == *全部功能* && $P != *立即购买* && $(get $S/) != *查看价格* ]]' ""
 I=$(get $S/)
 check "安装命令换成我们的官网地址" '[[ $I == *"curl -fsSL $IH | bash"* && $I != *"curl -fsSL nodelux.sh"* ]]' ""
 check "canonical / 分享图地址换成我们的" '[[ $I == *"<link rel=\"canonical\" href=\"$SU/\">"* ]]' ""

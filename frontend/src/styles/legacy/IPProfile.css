@@ -404,18 +404,22 @@
 }
 .ipp-gain,
 .ipp-ok {
+  --ipp-tone: var(--success-color);
   color: var(--success-color);
 }
 .ipp-loss,
 .ipp-no {
+  --ipp-tone: var(--error-color);
   color: var(--error-color);
 }
 .ipp-shift,
 .ipp-partial {
+  --ipp-tone: var(--warning-color);
   color: var(--warning-color);
 }
 .ipp-same,
 .ipp-unknown {
+  --ipp-tone: var(--secondary-text-color);
   color: var(--secondary-text-color);
 }
 .ipp-platforms {
@@ -594,9 +598,9 @@
 }
 .ipp-pill {
   padding: 0.125rem 0.5rem;
-  border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ipp-tone, var(--text-color)) 30%, transparent);
   border-radius: 9999px;
-  background: color-mix(in srgb, currentColor 10%, transparent);
+  background: color-mix(in srgb, var(--ipp-tone, var(--text-color)) 10%, transparent);
 }
 .ipp-badge i {
   width: 0.3125rem;
@@ -627,7 +631,7 @@
   flex: 1;
   height: 0.75rem;
   border-radius: 0.125rem;
-  background: color-mix(in srgb, currentColor 45%, transparent);
+  background: color-mix(in srgb, var(--ipp-tone, var(--text-color)) 45%, transparent);
 }
 .ipp-timeline i:last-child {
   background: currentColor;

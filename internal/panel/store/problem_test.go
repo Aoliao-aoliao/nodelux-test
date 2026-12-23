@@ -1,0 +1,117 @@
+package store
+
+import (
+	"context"
+	"database/sql/driver"
+	"errors"
+	"fmt"
+	"io/fs"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+// 硬盘满了要说得出原因：直接写、在事务里写、写完要取编号的都算。
+func TestWriteProblem(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { st.DB.Close(); lastFail.Store(nil) }()
+	if st.IsPG() {
+		t.Skip("用的是 SQLite 才有的设置；PostgreSQL 的用真的小硬盘测")
+	}
+	if WriteProblem() != "" {
+		t.Fatal("好好的不该有问题")
+	}
+	if _, err := st.DB.Exec(`PRAGMA max_page_count=1`); err != nil { // 不能再变大，和硬盘满了报的错一样
+		t.Fatal(err)
+	}
+	big := strings.Repeat("x", 1<<20)
+	if err := st.SetSetting("a", big); err == nil || !strings.Contains(WriteProblem(), "硬盘满了") {
+		t.Errorf("错误 %v，原因 %q", err, WriteProblem())
+	}
+	lastFail.Store(nil)
+	tx, err := st.DB.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = tx.Exec(`INSERT INTO settings(k,v) VALUES('b',?)`, big)
+	if err == nil {
+		err = tx.Commit()
+	}
+	_ = tx.Rollback()
+	if err == nil || !strings.Contains(WriteProblem(), "硬盘满了") {
+		t.Errorf("事务里：错误 %v，原因 %q", err, WriteProblem())
+	}
+	lastFail.Store(nil)
+	var id int64
+	if err := st.DB.QueryRow(`INSERT INTO merchants(name,admin_url,aff_url,created_at) VALUES(?,'','',1) RETURNING id`, big).Scan(&id); err == nil || !strings.Contains(WriteProblem(), "硬盘满了") {
+		t.Errorf("取编号的：错误 %v，原因 %q", err, WriteProblem())
+	}
+	for msg, want := range map[string]string{"attempt to write a readonly database (8)": "只读", "disk I/O error (10)": "读写出错",
+		"could not extend file: No space left on device": "硬盘满了", "UNIQUE constraint failed": "", "database is locked": ""} {
+		if got := WhyNot(errors.New(msg)); (want == "") != (got == "") || !strings.Contains(got, want) {
+			t.Errorf("%s → %q", msg, got)
+		}
+	}
+}
+
+// 分得清是哪边的硬盘。PostgreSQL 报错用的是它自己设的语言，要认错误码；写文件的也算。
+func TestWhyNot(t *testing.T) {
+	zh := &pgconn.PgError{Code: "53100", Message: "无法扩展文件 \"base/1/2\": 设备上没有空间"}
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{zh, "PostgreSQL 所在的硬盘满了"},
+		{fmt.Errorf("保存：%w", zh), "PostgreSQL 所在的硬盘满了"},
+		{&fs.PathError{Op: "write", Path: "x", Err: syscall.ENOSPC}, "面板所在的硬盘满了"},
+		{errors.New("database or disk is full (13)"), "面板所在的硬盘满了"},
+		{&pgconn.PgError{Code: "23505", Message: "重复键违反唯一约束"}, ""},
+		{nil, ""},
+	} {
+		if got := WhyNot(c.err); (c.want == "") != (got == "") || !strings.HasPrefix(got, c.want) || DiskFull(c.err) != (c.want != "") {
+			t.Errorf("%v → %q", c.err, got)
+		}
+	}
+}
+
+type fullConn struct{ driver.Conn }
+
+var errFull = errors.New("database or disk is full (13)")
+
+func (fullConn) ExecContext(context.Context, string, []driver.NamedValue) (driver.Result, error) {
+	return nil, errFull
+}
+func (fullConn) QueryContext(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+	return nil, errFull
+}
+
+// 只有写面板正在用的库才算：压缩数据库要临时占一倍空间，它不够不等于硬盘满了；读数据、写别的库也不算。
+func TestWriteProblemScope(t *testing.T) {
+	defer lastFail.Store(nil)
+	for _, c := range []struct {
+		q                 string
+		main, query, want bool
+	}{
+		{"UPDATE a SET b=1", true, false, true},
+		{"INSERT INTO a VALUES(1) RETURNING id", true, true, true},
+		{"VACUUM", true, false, false},
+		{"UPDATE a SET b=1", false, false, false},
+		{"SELECT * FROM a ORDER BY b", true, true, false},
+	} {
+		lastFail.Store(nil)
+		w := &wrapConn{inner: fullConn{}, gate: c.main}
+		if c.query {
+			_, _ = w.QueryContext(context.Background(), c.q, nil)
+		} else {
+			_, _ = w.ExecContext(context.Background(), c.q, nil)
+		}
+		if got := WriteProblem() != ""; got != c.want {
+			t.Errorf("%s（正在用的库 %v）：记下了 %v", c.q, c.main, got)
+		}
+	}
+}

@@ -1,4 +1,4 @@
-// Nodelux 插件页面 SDK v1 类型声明（docs/开发/插件开发规范.md「界面贡献」）
+// Nodelux 插件页面 SDK v1 类型声明
 export interface NodeluxPluginTheme {
   /** 稳定 token 名 → 当前值（已写到 :root） */
   tokens: Record<string, string>;

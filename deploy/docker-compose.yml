@@ -13,6 +13,5 @@ services:
       - nodelux-data:/data
     environment:
       TZ: Asia/Shanghai
-      # 面板放在 Nginx / Caddy 后面时，按需信任反向代理（与直装版相同的环境变量）
 volumes:
   nodelux-data:

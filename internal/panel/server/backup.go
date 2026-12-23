@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"nodelux/internal/panel/store"
 )
 
 // 数据库备份：用一条只读连接做 VACUUM INTO 拿一致的快照，不占主连接。
@@ -94,6 +96,14 @@ func gzipFile(src, dst string) error {
 	return os.Rename(tmp, dst)
 }
 
+// roomErr 备份、压缩数据库都要先写一份完整的副本：空间不够时说清楚要空出多少。
+func (s *Server) roomErr(err error) error {
+	if store.DiskFull(err) {
+		return fmt.Errorf("硬盘剩余空间不够，要先写一份完整的副本，请至少空出 %s", mb(s.dbBytes()))
+	}
+	return err
+}
+
 func stamp(t time.Time) string { return t.In(cst).Format("20060102-150405") }
 
 // ---------- 备份任务 ----------
@@ -127,7 +137,7 @@ func (s *Server) createBackup(syncWebDav, auto bool, j *backupJob) (name string,
 	bkRun.Lock()
 	defer bkRun.Unlock()
 	if err := os.MkdirAll(s.backupDir(), 0o700); err != nil {
-		return "", nil, err
+		return "", nil, s.roomErr(err)
 	}
 	pre := "nodelux-"
 	if auto {
@@ -143,13 +153,13 @@ func (s *Server) createBackup(syncWebDav, auto bool, j *backupJob) (name string,
 		setJob(j, func() { j.Progress, j.Message = 20, "正在生成快照" })
 	}
 	if err := s.snapshotDB(tmp); err != nil {
-		return "", nil, fmt.Errorf("生成快照失败：%w", err)
+		return "", nil, fmt.Errorf("生成快照失败：%w", s.roomErr(err))
 	}
 	if j != nil {
 		setJob(j, func() { j.Progress, j.Message = 60, "正在压缩" })
 	}
 	if err := gzipFile(tmp, filepath.Join(s.backupDir(), name)); err != nil {
-		return "", nil, fmt.Errorf("压缩失败：%w", err)
+		return "", nil, fmt.Errorf("压缩失败：%w", s.roomErr(err))
 	}
 	if syncWebDav {
 		if cfg := s.webdavCfg(); cfg.on() {
@@ -282,16 +292,16 @@ func (s *Server) pruneBackups(keep int, cleanDav, autoOnly bool) (deleted []stri
 // saveProtection 恢复前给当前库存一份保护副本，最多留 protectLimit 份。
 func (s *Server) saveProtection(kind string) (string, error) {
 	if err := os.MkdirAll(s.protectDir(), 0o700); err != nil {
-		return "", err
+		return "", s.roomErr(err)
 	}
 	name := "pre-" + kind + "-" + stamp(time.Now()) + ".db.gz"
 	tmp := filepath.Join(s.protectDir(), ".snap-"+randHex(6)+".db")
 	defer os.Remove(tmp)
 	if err := s.snapshotDB(tmp); err != nil {
-		return "", err
+		return "", s.roomErr(err)
 	}
 	if err := gzipFile(tmp, filepath.Join(s.protectDir(), name)); err != nil {
-		return "", err
+		return "", s.roomErr(err)
 	}
 	trimProtection(s.protectDir())
 	return name, nil
@@ -376,6 +386,27 @@ func davURL(cfg webdavConfig, parts ...string) string {
 	return u
 }
 
+// davError WebDAV 返回的错误状态。
+type davError struct {
+	code int
+	text string
+}
+
+func (e *davError) Error() string { return fmt.Sprintf("%s（HTTP %d）", e.text, e.code) }
+
+func davCode(err error) int {
+	var e *davError
+	if errors.As(err, &e) {
+		return e.code
+	}
+	return 0
+}
+
+// davTimeout 一次请求最多等多久：备份大、网速慢时按每秒 128 KB 算，不能一律 10 分钟就掐断。
+func davTimeout(size int64) time.Duration {
+	return 10*time.Minute + time.Duration(max(size, 0)>>17)*time.Second
+}
+
 // davDo 发一个请求；连不上或返回失败状态都算错误。
 func davDo(ctx context.Context, cfg webdavConfig, method, u string, body io.Reader, size int64) error {
 	req, err := http.NewRequestWithContext(ctx, method, u, body)
@@ -388,7 +419,7 @@ func davDo(ctx context.Context, cfg webdavConfig, method, u string, body io.Read
 	if cfg.Username != "" || cfg.Password != "" {
 		req.SetBasicAuth(cfg.Username, cfg.Password)
 	}
-	c := &http.Client{Timeout: 10 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	c := &http.Client{Timeout: davTimeout(size), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := c.Do(req)
 	if err != nil {
 		var ue *url.Error
@@ -398,52 +429,89 @@ func davDo(ctx context.Context, cfg webdavConfig, method, u string, body io.Read
 			}
 			err = ue.Err // 不带网址
 		}
-		return fmt.Errorf("连不上：%w", err)
+		return errors.New("连不上：" + zhNetErr(err))
 	}
 	resp.Body.Close()
-	switch c := resp.StatusCode; {
-	case c < 300:
+	c2 := resp.StatusCode
+	bad := func(text string) error { return &davError{c2, text} }
+	switch {
+	case c2 < 300, c2 == 404 && method == http.MethodDelete: // 要删的本来就没有
 		return nil
-	case c < 400:
-		return fmt.Errorf("地址跳转到了别处，请填跳转后的地址（HTTP %d）", c)
-	case c == 401:
-		return errors.New("用户名或密码不对（HTTP 401）")
-	case c == 403:
-		return errors.New("没有写入权限（HTTP 403）")
-	case c == 404 && method == http.MethodDelete:
-		return nil // 本来就没有
-	case c == 404 || c == 409:
-		return fmt.Errorf("远程目录不存在，也建不了，请核对地址和根目录（HTTP %d）", c)
-	case c == 405:
-		return errors.New("这个地址不能上传文件，请核对是不是 WebDAV 地址（HTTP 405）")
-	case c == 507:
-		return errors.New("远程空间不够（HTTP 507）")
-	default:
-		return fmt.Errorf("WebDAV 返回 HTTP %d", c)
+	case c2 < 400:
+		return bad("地址跳转到了别处，请填跳转后的地址")
+	case c2 == 401:
+		return bad("用户名或密码不对")
+	case c2 == 403:
+		return bad("没有写入权限")
+	case c2 == 404, c2 == 409:
+		return bad("远程目录不存在，也建不了（或者没有写入权限），请核对地址和根目录")
+	case c2 == 405:
+		return bad("这个地址不能上传文件，请核对是不是 WebDAV 地址，或者看看远程空间是不是满了")
+	case c2 == 413:
+		return bad("备份超过了服务器允许上传的大小，请把 WebDAV 服务（或它前面的 Nginx）的上传上限调大")
+	case c2 == 429:
+		return bad("登录失败次数太多，服务器暂时不让登录，过一阵再试")
+	case c2 == 500:
+		return bad("对方服务器出错，多半是目录没有写入权限或者空间满了")
+	case c2 == 507:
+		return bad("远程空间不够")
 	}
+	return fmt.Errorf("WebDAV 返回 HTTP %d", c2)
 }
 
-// davMkdirs 逐级创建远程目录；已经有的会返回失败状态，不用管。
-func davMkdirs(ctx context.Context, cfg webdavConfig) {
+// davPut 上传一个文件，先逐级创建远程目录（已经有的会返回失败状态，不用管）。
+// 密码不对就不再往下试：每个请求都算一次登录失败，几次就会被有的服务器（如 Nextcloud）封住，改对了也登不上。
+func davPut(ctx context.Context, cfg webdavConfig, name string, body io.Reader, size int64) error {
 	base := strings.TrimRight(cfg.BaseURL, "/")
+	var dirErr error
 	for _, p := range strings.Split(strings.Trim(cfg.RootPath, "/"), "/") {
 		if p != "" {
 			base += "/" + url.PathEscape(p)
-			_ = davDo(ctx, cfg, "MKCOL", base+"/", nil, 0)
+			dirErr = davDo(ctx, cfg, "MKCOL", base+"/", nil, 0)
+			if c := davCode(dirErr); c == 401 || c == 429 {
+				return dirErr
+			}
 		}
 	}
+	err := davDo(ctx, cfg, http.MethodPut, davURL(cfg, name), body, size)
+	if c, d := davCode(err), davCode(dirErr); (c == 404 || c == 409) && (d == 403 || d == 507) {
+		return dirErr // 目录没建成，真正的原因在建目录那一步
+	}
+	if err != nil {
+		return err
+	}
+	return davStored(ctx, cfg, davURL(cfg, name), size)
+}
+
+// davStored 对方说上传成功以后再看一眼远程的文件：地址打错时，有的网站对什么都回「成功」加一个网页，其实什么都没存。
+// 只有确实能看出不对才算失败；查不了的（跳转到网盘直链、不支持查询）当作传好了。
+func davStored(ctx context.Context, cfg webdavConfig, u string, size int64) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, u, nil)
+	if err != nil {
+		return nil
+	}
+	req.SetBasicAuth(cfg.Username, cfg.Password)
+	c := &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := c.Do(req)
+	if err != nil {
+		return nil
+	}
+	resp.Body.Close()
+	page := strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html")
+	if resp.StatusCode != http.StatusOK || !page && (resp.ContentLength < 0 || resp.ContentLength == size) {
+		return nil
+	}
+	return errors.New("对方说上传成功，但文件并没有存好，请核对是不是 WebDAV 地址")
 }
 
 // webdavCheck 真的连一次：在远程目录里写一个小文件再删掉。
 func webdavCheck(cfg webdavConfig) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	davMkdirs(ctx, cfg)
-	u := davURL(cfg, "nodelux-check.txt")
-	if err := davDo(ctx, cfg, http.MethodPut, u, strings.NewReader("nodelux"), 7); err != nil {
+	if err := davPut(ctx, cfg, "nodelux-check.txt", strings.NewReader("nodelux"), 7); err != nil {
 		return err
 	}
-	_ = davDo(ctx, cfg, http.MethodDelete, u, nil, 0)
+	_ = davDo(ctx, cfg, http.MethodDelete, davURL(cfg, "nodelux-check.txt"), nil, 0)
 	return nil
 }
 
@@ -458,9 +526,7 @@ func (s *Server) webdavPut(cfg webdavConfig, name string) error {
 	}
 	defer f.Close()
 	fi, _ := f.Stat()
-	ctx := context.Background()
-	davMkdirs(ctx, cfg)
-	if err := davDo(ctx, cfg, http.MethodPut, davURL(cfg, name), f, fi.Size()); err != nil {
+	if err := davPut(context.Background(), cfg, name, f, fi.Size()); err != nil {
 		s.setDavError(err.Error())
 		return err
 	}
@@ -560,7 +626,7 @@ func (s *Server) downloadCurrent(kind string) http.HandlerFunc {
 		tmp := filepath.Join(dir, ".dl-"+randHex(6)+".db")
 		defer os.Remove(tmp)
 		if err := s.snapshotDB(tmp); err != nil {
-			fail(w, 500, "BACKUP_FAILED", "生成快照失败："+err.Error())
+			fail(w, 500, "BACKUP_FAILED", "生成快照失败："+s.roomErr(err).Error())
 			return
 		}
 		name := "nodelux-" + stamp(time.Now())

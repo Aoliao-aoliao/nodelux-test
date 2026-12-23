@@ -166,6 +166,20 @@ type iperfJSON struct {
 	Error string `json:"error"`
 }
 
+// cmdErr 命令失败的原因：优先用它自己写在标准错误里的第一行。
+func cmdErr(err error) string {
+	if err == nil {
+		return ""
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		if l, _, _ := strings.Cut(strings.TrimSpace(string(ee.Stderr)), "\n"); l != "" {
+			return l
+		}
+	}
+	return err.Error()
+}
+
 func RunIperf(ctx context.Context, p IperfParams) (map[string]any, error) {
 	bin, err := exec.LookPath("iperf3")
 	if err != nil {
@@ -174,7 +188,7 @@ func RunIperf(ctx context.Context, p IperfParams) (map[string]any, error) {
 	if p.Host == "" || strings.HasPrefix(p.Host, "-") || strings.ContainsAny(p.Host, " \t\r\n") || p.Port < 1 || p.Port > 65535 || p.Time < 1 || p.Time > 3600 || p.Parallel < 1 || p.Parallel > 10 {
 		return nil, errors.New("参数无效")
 	}
-	args := []string{"-c", p.Host, "-p", strconv.Itoa(p.Port), "-t", strconv.Itoa(p.Time), "-P", strconv.Itoa(p.Parallel), "-J", "--connect-timeout", "10000"}
+	args := []string{"-c", p.Host, "-p", strconv.Itoa(p.Port), "-t", strconv.Itoa(p.Time), "-P", strconv.Itoa(p.Parallel), "-J"}
 	if p.Protocol == "udp" {
 		args = append(args, "-u", "-b", "0")
 	}
@@ -182,7 +196,11 @@ func RunIperf(ctx context.Context, p IperfParams) (map[string]any, error) {
 		args = append(args, "-R")
 	}
 	t0 := time.Now()
-	out, runErr := exec.CommandContext(ctx, bin, args...).Output()
+	out, runErr := exec.CommandContext(ctx, bin, append(args, "--connect-timeout", "10000")...).Output()
+	if strings.Contains(cmdErr(runErr), "connect-timeout") { // 3.2 以前的版本（Ubuntu 18.04、CentOS 7 自带的）没有这个参数
+		t0 = time.Now()
+		out, runErr = exec.CommandContext(ctx, bin, args...).Output()
+	}
 	took := time.Since(t0).Milliseconds()
 	var j iperfJSON
 	if err := json.Unmarshal(out, &j); err != nil {
@@ -190,7 +208,7 @@ func RunIperf(ctx context.Context, p IperfParams) (map[string]any, error) {
 			return nil, errors.New("测试超时")
 		}
 		if runErr != nil {
-			return nil, fmt.Errorf("iperf3 运行失败：%v", runErr)
+			return nil, errors.New("iperf3 运行失败：" + cmdErr(runErr))
 		}
 		return nil, errors.New("无法解析 iperf3 输出")
 	}
@@ -203,7 +221,7 @@ func RunIperf(ctx context.Context, p IperfParams) (map[string]any, error) {
 	for _, x := range j.Intervals {
 		stats = append(stats, map[string]any{"interval": iv(x.Sum.Start, x.Sum.End), "bitrate": mbps(x.Sum.BitsPerSecond), "transfer": x.Sum.Bytes})
 	}
-	total := map[string]any{}
+	var total map[string]any
 	if p.Protocol == "udp" {
 		s := j.End.Sum
 		bps, bytes := j.End.SumReceived.BitsPerSecond, j.End.SumReceived.Bytes // 新版 iperf3 会给出接收端实际收到的
