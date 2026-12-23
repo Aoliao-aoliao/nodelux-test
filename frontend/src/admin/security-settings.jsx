@@ -5070,7 +5070,7 @@ function CaptchaDrawer({ open, onClose, onUpdated }) {
   const [o, r] = useState(null);
   const [c, u] = useState("");
   const [b, k] = useState(false);
-  const [p, x] = useState(false);
+  const [p, x] = useState(true);
   const [y, f] = useState("");
   const [i, T] = useState(false);
   const [m, g] = useState(false);

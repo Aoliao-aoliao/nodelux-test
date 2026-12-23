@@ -15,7 +15,7 @@ case $1 in
   ios) xcrun simctl list devices available | grep -E "iPhone|iOS" | head -12; safaridriver -p 4444 & sleep 3; IOS=1 node "$S/safari.js" $B Test-Pass-123 || echo "FOUND [脚本] 退出码 $?" ;;
   ios-*) V=${1#ios-}; xcodebuild -version; for i in 1 2 3; do xcodebuild -downloadPlatform iOS -buildVersion "$V" 2>&1 | tr '\r' '\n' | tail -2; xcrun simctl list runtimes | grep -q "iOS $V" && break; done; xcrun simctl list runtimes
     R=$(xcrun simctl list runtimes | grep "iOS $V" | grep -oE 'com\.apple\.CoreSimulator\.SimRuntime\.iOS[0-9-]+' | head -1); export UDID=$(xcrun simctl create "iPhone X" com.apple.CoreSimulator.SimDeviceType.iPhone-X "$R") || { echo "FOUND [脚本] 建不了 iOS $V 的模拟器"; exit 0; }
-    xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b | tail -1; open -a Simulator; safaridriver -p 4444 & sleep 3; IOS=1 ONLY=${ONLY:-不崩溃} node "$S/safari.js" $B Test-Pass-123 || echo "FOUND [脚本] 退出码 $?" ;;
+    xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b | tail -1; open -a Simulator; node "$S/ios-old.js" $B || echo "FOUND [脚本] 退出码 $?" ;;
   *) sudo safaridriver --enable; safaridriver -p 4444 & sleep 3; node "$S/safari.js" $B Test-Pass-123 || echo "FOUND [脚本] 退出码 $?" ;;
 esac
 grep -E "panic|level=ERROR" /tmp/nlx-ui/panel.log | sort | uniq -c | head; pkill -x nodelux-panel; pkill -f nodelux-agent; exit 0

@@ -1,22 +1,9 @@
 // 真的 Safari（mac 自带的 safaridriver，IOS=1 时是 iPhone 模拟器里的 Safari）：每一页打开看报错、点开菜单，再把几样关键操作做一遍。
 // 用法：node safari.js <面板地址> <密码>（mac.sh 会先把 safaridriver 开在 4444 端口）；PAGES 换要看的页面，ONLY 只做名字对得上的几项（正则），不看页面
-const http = require('http'), net = require('net'), fs = require('fs'), { execFileSync, execSync } = require('child_process');
+const fs = require('fs'), { execFileSync, execSync } = require('child_process');
 const [,, BASE, PASS] = process.argv, IOS = !!process.env.IOS, OUT = process.env.OUT || 'out', ONLY = process.env.ONLY || '', ME = IOS ? 'iPhone 上的 Safari' : 'Safari';
 const SID = JSON.parse(fs.readFileSync('/tmp/nlx-ui/agent.json', 'utf8')).sid, sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-// safaridriver 不能在页面加载前塞脚本，所以隔一层转发，在网页最前面加上记录报错和实时数据帧数的脚本
-const HOOK = `window.__e=[];window.__f=0;window.__back=0;addEventListener('error',function(e){if(e.message)__e.push(e.message+' '+(e.filename||'').split('/').pop()+':'+e.lineno)});addEventListener('unhandledrejection',function(e){__e.push('没处理的错误 '+(e.reason&&e.reason.message||e.reason))});(function(c){console.error=function(){__e.push('控制台 '+[].join.call(arguments,' ').slice(0,200));c.apply(console,arguments)}})(console.error);addEventListener('pageshow',function(e){if(e.persisted)__back++});(function(W){window.WebSocket=function(u,p){var w=p?new W(u,p):new W(u);w.addEventListener('message',function(){__f++});return w};window.WebSocket.prototype=W.prototype;['CONNECTING','OPEN','CLOSING','CLOSED'].forEach(function(k){window.WebSocket[k]=W[k]})})(WebSocket);(function(f){window.fetch=function(u){return f.apply(this,arguments).then(function(r){if(r.status>=400)__e.push('接口 '+r.status+' '+r.url.replace(location.origin,''));return r})}})(window.fetch);`;
-const BLUR = '<!doctype html><meta name=viewport content="width=device-width"><style>body{margin:0;height:300px;background:repeating-linear-gradient(90deg,#000 0 6px,#fff 6px 12px)}div{position:absolute;inset:20px;-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px)}</style><div></div>';
-const up = new URL(BASE), PORT = 18150, U = `http://127.0.0.1:${PORT}`;
-const proxy = http.createServer((q, s) => {
-  if (q.url === '/__hook.js') { s.setHeader('Content-Type', 'text/javascript'); return s.end(HOOK); }
-  if (q.url === '/__blur') { s.setHeader('Content-Type', 'text/html'); return s.end(BLUR); }
-  const r = http.request({ host: up.hostname, port: up.port, method: q.method, path: q.url, agent: false /* 每次新开连接，不会碰上面板刚好关掉的旧连接 */, headers: { ...q.headers, 'accept-encoding': 'identity' } }, (a) => {
-    if (!/text\/html/.test(a.headers['content-type'] || '')) { s.writeHead(a.statusCode, a.headers); return a.pipe(s); }
-    const b = []; a.on('data', (x) => b.push(x)); a.on('end', () => { const h = { ...a.headers }; delete h['content-length']; delete h['transfer-encoding']; s.writeHead(a.statusCode, h); s.end(Buffer.concat(b).toString().replace('<head>', '<head><script src="/__hook.js"></script>')); });
-  });
-  r.on('error', (e) => { console.log(`  转发出错 ${q.url} ${e.message}`); s.destroy(); }); q.pipe(r);
-});
-proxy.on('upgrade', (q, a, head) => { const b = net.connect(up.port, up.hostname, () => { b.write(`${q.method} ${q.url} HTTP/1.1\r\n` + Object.entries(q.headers).map(([k, v]) => `${k}: ${v}\r\n`).join('') + '\r\n'); b.write(head); b.pipe(a); a.pipe(b); }); b.on('error', () => a.destroy()); a.on('error', () => b.destroy()); });
+const PORT = 18150, U = `http://127.0.0.1:${PORT}`;
 let S = '';
 const wd = async (method, path, body) => { const r = await fetch('http://127.0.0.1:4444' + path, { method, headers: { 'Content-Type': 'application/json' }, body: method === 'POST' ? JSON.stringify(body || {}) : undefined }); const j = await r.json(); if (j.value && j.value.error) throw new Error(`${j.value.error}：${String(j.value.message).slice(0, 200)}`); return j.value; };
 const cmd = (method, path, body) => wd(method, `/session/${S}${path}`, body);
@@ -47,14 +34,9 @@ const look = () => {
 const openers = () => [...([...document.querySelectorAll('[role=dialog],[aria-modal=true]')].filter((e) => e.getClientRects().length).pop() || document).querySelectorAll('button[aria-haspopup],[role=combobox],button[aria-expanded="false"]')].filter((e) => e.getClientRects().length && !e.disabled && !e.closest('[inert]')).slice(0, 6);
 const state = (e) => ({ open: e.getAttribute('aria-expanded') === 'true' || !!document.querySelector('[role=listbox],[role=menu],[role=dialog],dialog[open],.ds-popover,[aria-modal=true]'), name: (e.getAttribute('aria-label') || e.innerText || '').trim().slice(0, 24) });
 (async () => {
-  fs.mkdirSync(OUT, { recursive: true }); await new Promise((r) => proxy.listen(PORT, '127.0.0.1', r));
-  const caps = { browserName: 'Safari', ...(IOS ? { platformName: 'iOS', 'safari:useSimulator': true, ...(process.env.UDID ? { 'safari:deviceUDID': process.env.UDID } : { 'safari:deviceType': 'iPhone' }) } : {}) };
-  let s; for (let i = 0; !s; i++) try { s = await wd('POST', '/session', { capabilities: { alwaysMatch: caps } }); } catch (e) {
-    console.log('  还没开起来：' + e.message); if (i < 5) { await sleep(15000); continue; } if (!process.env.UDID) throw e;
-    // 旧系统的模拟器有时接不上 safaridriver，那就直接叫它打开几个不用登录的页面，看有没有崩溃报告
-    for (const u of ['/login', '/', `/stats/${SID}/#status`]) { const had = new Set(crashes()); execFileSync('xcrun', ['simctl', 'openurl', process.env.UDID, U + u]); await sleep(25000); await shot('直接打开 ' + u); const c = crashes().filter((f) => !had.has(f)); console.log(`  ${u.replace(SID, '@sid')} 崩溃报告 ${c.length} 份 ${c.slice(0, 3).join('、')}`); if (c.length) note('崩溃', u.replace(SID, '@sid'), c.join('、')); }
-    console.log(`结果：没接上 safaridriver，只直接打开了 3 页，发现 ${found.size} 条`); process.exit(0);
-  }
+  fs.mkdirSync(OUT, { recursive: true }); await require('./hook-proxy').open(BASE, PORT);
+  const caps = { browserName: 'Safari', ...(IOS ? { platformName: 'iOS', 'safari:useSimulator': true, 'safari:deviceType': 'iPhone' } : {}) };
+  let s; for (let i = 0; !s; i++) try { s = await wd('POST', '/session', { capabilities: { alwaysMatch: caps } }); } catch (e) { if (i > 4) throw e; console.log('  还没开起来：' + e.message); await sleep(15000); }
   S = s.sessionId; console.log(`${ME} ${s.capabilities.browserVersion}，${s.capabilities.platformName} ${s.capabilities['safari:platformVersion'] || ''} ${s.capabilities['safari:deviceName'] || ''}`);
   if (!IOS) await cmd('POST', '/window/rect', { x: 0, y: 0, width: 1440, height: 900 }).catch(() => {});
   await go('/__blur', 1500); await shot('毛玻璃');
