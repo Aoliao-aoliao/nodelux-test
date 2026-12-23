@@ -191,7 +191,7 @@ func (s *Server) serveThemeHome(w http.ResponseWriter, r *http.Request, id strin
 	if err != nil {
 		return false
 	}
-	base := `<base href="/theme-assets/` + id + `/">`
+	base := `<base href="/theme-assets/` + id + `/">` + s.shareTags(r)
 	low := bytes.ToLower(b)
 	if i := bytes.Index(low, []byte("<head")); i >= 0 {
 		if j := bytes.IndexByte(b[i:], '>'); j >= 0 {

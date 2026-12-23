@@ -1016,6 +1016,7 @@ function defaultSettings(t = "") {
     },
     branding: {
       logo: "",
+      cover: "",
       brandColor: "",
       surfaceColor: "",
       surfaceColorDark: "",
@@ -1192,6 +1193,7 @@ function normalizeSettings(t, a = "") {
     },
     branding: {
       logo: typeof c.logo === "string" ? c.logo : "",
+      cover: typeof c.cover === "string" ? c.cover : "",
       brandColor: typeof c.brandColor === "string" ? c.brandColor : "",
       surfaceColor: typeof c.surfaceColor === "string" ? c.surfaceColor : "",
       surfaceColorDark: typeof c.surfaceColorDark === "string" ? c.surfaceColorDark : "",
@@ -1476,6 +1478,7 @@ function settingsPatch(t, a, l) {
   }
   const v = (branding) => ({
     logo: branding.logo.trim(),
+    cover: branding.cover.trim(),
     brandColor: normalizeHex(branding.brandColor) || branding.brandColor.trim(),
     surfaceColor: normalizeHex(branding.surfaceColor) || branding.surfaceColor.trim(),
     surfaceColorDark: normalizeHex(branding.surfaceColorDark) || branding.surfaceColorDark.trim(),
@@ -1876,13 +1879,73 @@ const SCREEN_THEMES = [
     href: "/theme/orbit",
   },
 ];
+// 品牌图片：预览 + 地址 + 素材库（站点 Logo、分享封面共用）
+function BrandImageField({
+  label,
+  value,
+  boxClassName,
+  imgClassName,
+  placeholder,
+  emptyText,
+  filledText,
+  onChange,
+  onOpenMediaPicker,
+}) {
+  const [state, setState] = useState("idle");
+  useEffect(() => {
+    setState("idle");
+  }, [value]);
+  const src = value.trim();
+  const failed = src !== "" && state === "error";
+  const name = /[a-z]$/i.test(label) ? `${label} ` : label; // 英文后面空一格
+  return (
+    <Field label={label} tile>
+      <div className="flex items-center gap-3">
+        <div
+          className={`flex items-center justify-center ${boxClassName} border border-theme-light rounded-[10px] bg-theme-card overflow-hidden shrink-0`}
+        >
+          {src ? (
+            <img
+              src={src}
+              alt={`${name}预览`}
+              className={failed ? "hidden" : `w-full h-full ${imgClassName}`}
+              onLoad={() => setState("loaded")}
+              onError={() => setState("error")}
+            />
+          ) : null}
+          {!src || failed ? <I_2 name={failed ? "error" : "photo"} size="base" tone="muted" /> : null}
+        </div>
+        <p className="m-0 text-xs text-theme-secondary">
+          {failed ? "图片无法访问，检查地址是否有效" : src ? filledText : emptyText}
+        </p>
+      </div>
+      <div className="flex items-center gap-2 min-w-0">
+        <Input
+          aria-label={`${name}地址`}
+          placeholder={placeholder}
+          value={value}
+          onChange={(u) => onChange(u.target.value)}
+        />
+        <Button
+          icon="photo-search"
+          onClick={() =>
+            onOpenMediaPicker({
+              title: "素材库",
+              targetLabel: label,
+              accept: "image",
+              onSelect: onChange,
+            })
+          }
+        >
+          素材库
+        </Button>
+      </div>
+    </Field>
+  );
+}
 function BrandDrawer({ open, siteName, settings, onClose, onSiteNameChange, onUpdate, onOpenMediaPicker }) {
   const settings_branding = settings.branding;
   const m = brandingPreset(settings_branding);
-  const [d, g] = useState("idle");
-  useEffect(() => {
-    g("idle");
-  }, [settings_branding.logo]);
   const y = !siteName.trim();
   const f = B[0]?.brandColor || "";
   const c = (u) =>
@@ -2030,59 +2093,36 @@ function BrandDrawer({ open, siteName, settings, onClose, onSiteNameChange, onUp
             })}
           </div>
         </Field>
-        <Field label="站点 Logo" tile>
-          <div className="flex items-center gap-3">
-            <div className="flex items-center justify-center w-[52px] h-[52px] border border-theme-light rounded-[10px] bg-theme-card overflow-hidden shrink-0">
-              {settings_branding.logo.trim() ? (
-                <img
-                  src={settings_branding.logo.trim()}
-                  alt="站点 Logo 预览"
-                  className={d === "error" ? "hidden" : "w-full h-full object-contain"}
-                  onLoad={() => g("loaded")}
-                  onError={() => g("error")}
-                />
-              ) : null}
-              {!settings_branding.logo.trim() || d === "error" ? (
-                <I_2 name={d === "error" ? "error" : "photo"} size="base" tone="muted" />
-              ) : null}
-            </div>
-            <p className="m-0 text-xs text-theme-secondary">
-              {settings_branding.logo.trim()
-                ? d === "error"
-                  ? "图片无法访问，检查地址是否有效"
-                  : "已填入自定义 Logo。素材库里的 PNG、WebP、SVG，边长不小于 144 像素时，也用作手机桌面图标"
-                : "留空使用默认图标"}
-            </p>
-          </div>
-          <div className="flex items-center gap-2 min-w-0">
-            <Input
-              aria-label="站点 Logo 地址"
-              placeholder="https://your.cdn/logo.png"
-              value={settings_branding.logo}
-              onChange={(u) =>
-                c({
-                  logo: u.target.value,
-                })
-              }
-            />
-            <Button
-              icon="photo-search"
-              onClick={() =>
-                onOpenMediaPicker({
-                  title: "素材库",
-                  targetLabel: "站点 Logo",
-                  accept: "image",
-                  onSelect: (logo) =>
-                    c({
-                      logo,
-                    }),
-                })
-              }
-            >
-              素材库
-            </Button>
-          </div>
-        </Field>
+        <BrandImageField
+          label="站点 Logo"
+          value={settings_branding.logo}
+          boxClassName="w-[52px] h-[52px]"
+          imgClassName="object-contain"
+          placeholder="https://your.cdn/logo.png"
+          emptyText="留空使用默认图标"
+          filledText="已填入自定义 Logo。素材库里的 PNG、WebP、SVG，边长不小于 144 像素时，也用作手机桌面图标"
+          onChange={(logo) =>
+            c({
+              logo,
+            })
+          }
+          onOpenMediaPicker={onOpenMediaPicker}
+        />
+        <BrandImageField
+          label="分享封面"
+          value={settings_branding.cover}
+          boxClassName="w-[120px] h-[63px]"
+          imgClassName="object-cover"
+          placeholder="https://your.cdn/cover.png"
+          emptyText="把站点链接发到 Telegram 等聊天软件时显示的大图，建议 1200×630 的 PNG 或 JPG。留空不显示"
+          filledText="把站点链接发到 Telegram 等聊天软件时，会显示这张图。聊天软件会记住旧图，换图后可能要过一阵才更新"
+          onChange={(cover) =>
+            c({
+              cover,
+            })
+          }
+          onOpenMediaPicker={onOpenMediaPicker}
+        />
       </div>
     </Drawer>
   );
@@ -5850,7 +5890,7 @@ function PersonalizationPage(t) {
             />
             <SettingsCell
               title="恢复默认外观"
-              description="重置配色、壁纸、毛玻璃与卡片布局"
+              description="重置 Logo、分享封面、配色、壁纸、毛玻璃与卡片布局"
               loading={loading}
               loadingSlot="action"
               control={
@@ -5952,7 +5992,7 @@ function PersonalizationPage(t) {
           <div className="flex flex-col gap-2.5 text-13 leading-relaxed text-theme-main">
             <p className="m-0">
               <strong>将重置为默认：</strong>
-              Logo、配色、壁纸、毛玻璃、默认明暗、卡片字段、默认视图、访客默认排序与网络读数、顶部导航滚动方式；大屏主题和自定义
+              Logo、分享封面、配色、壁纸、毛玻璃、默认明暗、卡片字段、默认视图、访客默认排序与网络读数、顶部导航滚动方式；大屏主题和自定义
               CSS 将关闭（CSS 内容保留）。
             </p>
             <p className="m-0 text-theme-secondary">

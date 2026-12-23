@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 「添加到主屏幕」端到端测试：面板（18280）。清单跟着站点名称和 Logo 走、图标打得开；有 Chrome 时按手机的样子实际打开看提示。
+# 「添加到主屏幕」和「分享封面」端到端测试：面板（18280）。清单跟着站点名称和 Logo 走、图标打得开；有 Chrome 时按手机的样子实际打开看提示。
 set -u
 B=http://127.0.0.1:18280
 D=/tmp/nlx-pwa
@@ -46,7 +46,45 @@ logo() { post -d "{\"personalization\":{\"branding\":{\"logo\":\"$1\"}}}" $B/api
 logo /media/small.png; R=$(man); check "Logo 太小：改用自带的大图标" '[[ $R == *"/_nlx/assets/logo-"*"512x512 512x512 any"* && $R != *small.png* ]]' "$R"
 logo /media/big.png; R=$(man); check "Logo 够大：桌面图标就用它" '[[ $R == *"|/media/big.png 256x256 256x256 any" ]]' "$R"
 
-echo "== 2 手机上打开"
+# card：像聊天软件那样读页面，取出标题、说明、图片地址和卡片样式，再打开图片看看
+card() { python3 - "$B$1" <<'PY'
+import sys, urllib.error, urllib.request
+from html.parser import HTMLParser
+def get(u):
+    q = urllib.request.Request(u, headers={"User-Agent": "TelegramBot (like TwitterBot)", "Accept": "text/html"})
+    try: return urllib.request.urlopen(q)
+    except urllib.error.HTTPError as e: return e
+m = {}
+class P(HTMLParser):
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs); k = a.get("property") or a.get("name") or ""
+        if tag == "meta" and k.startswith(("og:", "twitter:")): m[k] = a["content"]
+P().feed(get(sys.argv[1]).read().decode())
+i = m.get("og:image", "")
+print("|".join([m.get("og:title", ""), m.get("og:description", ""), i, m.get("twitter:card", ""), get(i).headers["Content-Type"] if i else ""]))
+PY
+}
+set_brand() { post -d "{\"personalization\":{\"branding\":$1}}" $B/api/admin/personalization; }
+echo "== 2 分享封面"
+R=$(card /); check "没设封面：页面里什么都不加" '[[ $R == "||||" ]]' "$R"
+R=$(set_brand '{"cover":"javascript:alert(1)"}'); check "不正常的地址存不进去" '[[ $R == *不允许的地址* ]]' "$R"
+set_brand '{"cover":"/media/big.png"}' >/dev/null
+W="草地探针|服务器状态监控|$B/media/big.png|summary_large_image|image/png"
+for p in / /network-quality /service-status /login /nosuchpage; do R=$(card $p); check "聊天软件读 $p：有标题、说明和大图，图片打得开" '[[ $R == "$W" ]]' "$R"; done
+R=$(curl -s -b $J $B/admin/servers); check "后台页面不带" '[[ $R == *ds-bootstrap* && $R != *og:image* ]]' "${#R}"
+post -d '{"passphrase":"open-sesame-1","enable":true}' $B/api/admin/v1/access-control/passphrase >/dev/null
+R=$(card /); check "开了站点口令：分享出去照样有封面" '[[ $R == "$W" ]]' "$R"
+post -d '{"mode":"private"}' $B/api/admin/v1/access-control/mode >/dev/null
+R=$(card /); check "严格私有：也有封面" '[[ $R == "$W" ]]' "$R"
+post -d '{"mode":"public"}' $B/api/admin/v1/access-control/mode >/dev/null
+orbit() { post -d "{\"personalization\":{\"themeSettings\":{\"themes\":{\"orbit\":{\"enabled\":$1}}}}}" $B/api/admin/personalization >/dev/null; }
+orbit true; R=$(card /theme/orbit); H=$(curl -s $B/theme/orbit)
+check "大屏：也有封面，浏览器标签上的图标跟着 Logo 换" '[[ $R == "$W" && $H == *"<link rel=\"icon\" href=\"/media/big.png\" />"* && $H != *"<link rel=\"icon\" href=\"/_nlx/"* ]]' "$R"
+orbit false
+R=$(curl -s -b $J $B/api/admin/personalization); check "只改封面，Logo 不受影响" '[[ $R == *"\"logo\":\"/media/big.png\""* && $R == *"\"cover\":\"/media/big.png\""* ]]' "$(grep -o '"branding":{[^}]*' <<<"$R" | head -c 300)"
+set_brand '{"cover":""}' >/dev/null; R=$(card /); check "清空封面：又什么都不加" '[[ $R == "||||" ]]' "$R"
+
+echo "== 3 手机上打开"
 if command -v google-chrome >/dev/null && command -v xvfb-run >/dev/null && command -v npm >/dev/null; then
   HERE=$(cd "$(dirname "$0")" && pwd); mkdir -p $D/pw; (cd $D/pw && npm init -y >/dev/null 2>&1; npm i -s playwright-core@1.49 >/dev/null 2>&1)
   R=$(NODE_PATH=$D/pw/node_modules xvfb-run -a node $HERE/ui-crawl/pwa.js $B 草地探针 $D 2>&1); echo "$R"

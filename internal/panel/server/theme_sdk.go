@@ -463,7 +463,7 @@ func (s *Server) serveSDKTheme(w http.ResponseWriter, r *http.Request, m themeMe
 		mark = themeInjectLegacy
 	}
 	out := bytes.Replace(eb, []byte(mark), []byte(inj.String()), 1)
-	baseTag := []byte(`<base href="` + base + `">`)
+	baseTag := []byte(`<base href="` + base + `">` + s.shareTags(r))
 	low := bytes.ToLower(out)
 	if i := bytes.Index(low, []byte("<head")); i >= 0 {
 		if j := bytes.IndexByte(out[i:], '>'); j >= 0 {

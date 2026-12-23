@@ -39,13 +39,19 @@ func (s *Server) render(w http.ResponseWriter, tpl, title string, boot any, page
 
 var iconRe = regexp.MustCompile(`(?s)<!--ds:icon-->.*?<!--/ds:icon-->`)
 
+// withIcon 换过 Logo 时，浏览器标签页和苹果手机的桌面图标跟着换。
+func withIcon(tpl, logo string) string {
+	if logo == "" || logo == tabIcon {
+		return tpl
+	}
+	logo = html.EscapeString(logo)
+	return iconRe.ReplaceAllLiteralString(tpl, `<link rel="icon" href="`+logo+`" /><link rel="apple-touch-icon" href="`+logo+`" />`)
+}
+
 // renderStatus 同 render，可指定状态码（404 页用）。
 func (s *Server) renderStatus(w http.ResponseWriter, status int, tpl, title string, boot any, pageData string) {
 	b, _ := json.Marshal(boot)
-	if logo := fmtStr(mm(mm(boot)["site"])["iconUrl"]); logo != "" && logo != tabIcon { // 换过 Logo 时，浏览器标签页和苹果手机的桌面图标跟着换
-		logo = html.EscapeString(logo)
-		tpl = iconRe.ReplaceAllLiteralString(tpl, `<link rel="icon" href="`+logo+`" /><link rel="apple-touch-icon" href="`+logo+`" />`)
-	}
+	tpl = withIcon(tpl, fmtStr(mm(mm(boot)["site"])["iconUrl"]))
 	out := strings.Replace(tpl, "{{TITLE}}", html.EscapeString(title), 1)
 	out = strings.Replace(out, "{{BOOTSTRAP}}", string(b), 1)
 	out = strings.Replace(out, "{{PAGEDATA}}", pageData, 1)
@@ -307,7 +313,7 @@ func (s *Server) pageOrbit(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Cache-Control", "no-store")
-	_, _ = rep.WriteString(w, s.tplOrbit)
+	_, _ = rep.WriteString(w, s.withShareTags(withIcon(s.tplOrbit, fmtStr(mm(s.personalization()["branding"])["logo"])), r))
 }
 
 var orbitColorRe = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
@@ -337,8 +343,8 @@ func (s *Server) orbitSettings(r *http.Request) map[string]any {
 }
 
 // publicTpl 前台入口页（React 前端）。
-func (s *Server) publicTpl(_ http.ResponseWriter, _ *http.Request) string {
-	return s.tplNext
+func (s *Server) publicTpl(_ http.ResponseWriter, r *http.Request) string {
+	return s.withShareTags(s.tplNext, r)
 }
 
 // adminTpl 后台入口页（React 前端）。

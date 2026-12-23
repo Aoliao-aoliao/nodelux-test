@@ -82,7 +82,7 @@ func webpSize(b []byte) (w, h int) {
 func (s *Server) webManifest(w http.ResponseWriter, _ *http.Request) {
 	name := s.site().Name
 	b, _ := json.Marshal(map[string]any{
-		"id": "/", "name": name, "short_name": name, "description": "服务器状态监控", "lang": "zh-CN",
+		"id": "/", "name": name, "short_name": name, "description": siteDesc, "lang": "zh-CN",
 		"start_url": "/", "scope": "/", "display": "standalone", "background_color": "#000000", "theme_color": "#000000",
 		"icons": s.homeScreenIcons(fmtStr(mm(s.personalization()["branding"])["logo"])),
 	})

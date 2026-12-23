@@ -109,6 +109,8 @@ H=$(curl -s -c $D/jar2 "$SURL")
 check "关了访客看详情：凭分享链接打开的那台，启动数据说明能看" '[[ $H == *id=\"ds-theme\"* && $(echo "$H" | boot "d[\"viewer\"][\"access\"][\"kind\"]") == share && $(echo "$H" | boot "d[\"viewer\"][\"access\"][\"sid\"]") == "$SID" ]]' "$(echo "$H" | boot "d[\"viewer\"]")"
 check "首页不算分享访问；仅管理员的页面在启动数据里列出，管理员的是空" '[[ $(curl -s -b $D/jar2 $B/ | boot "d[\"viewer\"][\"access\"][\"kind\"]") == public && $(curl -s $B/ | boot "d[\"app\"][\"deniedPages\"]") == "['"'"'network-quality'"'"']" && $(curl -s -b $J $B/ | boot "d[\"app\"][\"deniedPages\"]") == "[]" ]]' "$(curl -s $B/ | boot "d[\"app\"].get(\"deniedPages\")")"
 pers '{"nodeDetail":{"guestVisible":true},"navigation":{"public":{"items":{"network-quality":"all"}}}}'
+pers '{"branding":{"cover":"/media/c.jpg"}}'; R=$(curl -s $B/)
+check "设了分享封面：主题接管的首页也带上，没设时不带" '[[ $R == *"<meta property=\"og:image\" content=\"$B/media/c.jpg\" />"* && $H != *og:image* ]]' "${R:0:700}"
 check "?nlx_theme=off 看官方页面" '[[ $(curl -s "$B/?nlx_theme=off") != *ds-theme* ]]' ""
 check "节点详情（声明了 node）由主题接管" '[[ $(curl -s $B/stats/$SID/) == *id=\"ds-theme\"* ]]' ""
 check "不存在的节点不交给主题：访客跳登录页" '[[ $(curl -s -o /dev/null -w "%{http_code} %{redirect_url}" $B/stats/nosuchnode/) == "302 "*/login ]]' ""
@@ -171,6 +173,7 @@ mkdir -p $D/pk/legacy && echo '{"id":"nlx-legacy","name":"旧格式","version":"
 R=$(upth $D/pk/legacy.zip); check "旧格式主题（带 PWA manifest.json）仍按旧格式安装" '[[ $(echo "$R" | J1 "d[\"data\"][\"action\"]") == installed && $(fv | J1 "[t[\"sdk\"] for t in d[\"data\"][\"themes\"] if t[\"id\"]==\"nlx-legacy\"]") == "[0]" ]]' "$R"
 put -d '{"id":"nlx-legacy"}' $B/api/admin/frontend-theme >/dev/null
 check "旧格式主题只换首页" '[[ $(curl -s $B/) == *LEGACY-HOME* && $(curl -s $B/) == *"/theme-assets/nlx-legacy/"* && $(curl -s $B/stats/$SID/) != *LEGACY-HOME* ]]' ""
+check "旧格式主题的首页也带分享封面" '[[ $(curl -s $B/) == *"content=\"$B/media/c.jpg\""* ]]' ""
 check "旧格式主题文件地址照常" '[[ $(curl -s $B/theme-assets/nlx-legacy/manifest.json) == *pwa* && $(curl -s -o /dev/null -w "%{http_code}" $B/theme-assets/nlx-aurora/dist/assets/app.js) == 404 ]]' ""
 R=$(del $B/api/admin/frontend-theme/nlx-aurora); check "停用后能删" '[[ $R == *已删除* && ! -e $D/data/themes/nlx-aurora ]]' "$R"
 for i in 01 02 03 04 05 06 07 08 09; do upth $(mk nlx-many-$i 1.0.0) >/dev/null; done
