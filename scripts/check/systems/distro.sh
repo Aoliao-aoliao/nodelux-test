@@ -133,7 +133,7 @@ site_stable "$V1"; dk(){ G "curl -fsSL $SITE/install.sh | bash -s -- $*"; }
 t0=$SECONDS; R=$(dk --ip); echo "    用时 $((SECONDS-t0)) 秒"
 if [[ $R == *Docker*安装失败* ]]; then
   ok "装不上 Docker：写明要自己装或用直装版"; echo "    $(tail -c 700 <<<"$R")"
-  echo "    用系统软件源装 Docker：$(pm docker-ce docker-compose-plugin docker 2>/dev/null; G 'command -v dnf >/dev/null && ! command -v docker >/dev/null && { dnf install -y -q dnf-plugins-core; dnf config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo; dnf install -y -q docker-ce docker-ce-cli containerd.io docker-compose-plugin; } >/dev/null 2>&1; command -v zypper >/dev/null && for p in docker docker-compose docker-compose-switch; do zypper -n -q in $p 2>&1 | tail -1; done; command -v pacman >/dev/null && pacman -Sy --noconfirm docker docker-compose >/dev/null 2>&1; docker --version; docker compose version')"
+  echo "    用系统软件源装 Docker：$(pm docker-ce docker-compose-plugin docker 2>/dev/null; G 'command -v apt-get >/dev/null && ! command -v docker >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends docker-ce docker-ce-cli containerd.io docker-compose-plugin >/dev/null 2>&1; command -v dnf >/dev/null && ! command -v docker >/dev/null && { dnf install -y -q dnf-plugins-core; dnf config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo; dnf install -y -q docker-ce docker-ce-cli containerd.io docker-compose-plugin; } >/dev/null 2>&1; command -v zypper >/dev/null && for p in docker docker-compose docker-compose-switch; do zypper -n -q in $p 2>&1 | tail -1; done; command -v pacman >/dev/null && pacman -Sy --noconfirm docker docker-compose >/dev/null 2>&1; docker --version; docker compose version')"
   R=$(dk --ip)
 fi
 if [[ $R == *Docker\ 没有运行* ]]; then # 刚装的 Docker 带来了新内核的模块，正在跑的还是旧内核：要重启机器
@@ -141,7 +141,8 @@ if [[ $R == *Docker\ 没有运行* ]]; then # 刚装的 Docker 带来了新内�
   echo "    Docker 起不来：$(G 'journalctl -u docker -n 60 --no-pager | grep -iE "level=(error|fatal)|failed to start" | tail -3; uname -r; rpm -q kernel-core kernel-modules-extra 2>/dev/null' | tr '\n' ' ' | cut -c1-1500)"
   [[ $LOCAL == 1 ]] || vm_reboot; echo "    重启机器后：$(G 'uname -r; systemctl is-active docker')"; R=$(dk --ip)
 fi
-check "Docker 版装好，给出登录码" '[[ $R == *安装完成* && $R == *首次登录码* ]]' "$R $(G 'docker ps -a; docker logs --tail 20 nodelux')"
+if [[ $R == *Docker*安装失败* ]]; then skip "Docker 版（这个系统的软件源装不上 Docker）"
+else check "Docker 版装好，给出登录码" '[[ $R == *安装完成* && $R == *首次登录码* ]]' "$R $(G 'docker ps -a; docker logs --tail 20 nodelux')"; fi
 if [[ $R == *安装完成* ]]; then
   echo "    $(G 'docker --version; docker info 2>/dev/null | grep -iE "security|selinux|cgroup|storage" ' | tr '\n' ' ')"
   R=$(U 'sudo nlx version'); check "Docker 版：普通账号 sudo nlx 能用" '[[ $R == "$V1" ]]' "$R"
