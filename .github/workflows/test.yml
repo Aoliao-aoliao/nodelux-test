@@ -18,7 +18,7 @@ env:
   COVER: ${{ github.event.inputs.cover }}
 
 concurrency:
-  group: test-${{ github.ref }}
+  group: test-${{ github.ref }}-${{ github.event.inputs.suites }}   # 跑不同的测试时互不打断
   cancel-in-progress: true
 
 jobs:
