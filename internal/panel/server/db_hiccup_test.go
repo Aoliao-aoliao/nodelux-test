@@ -431,3 +431,56 @@ func TestReadFailNotCached(t *testing.T) {
 		t.Error("能读到以后，「访客查看节点详情」应还是关着的")
 	}
 }
+
+// 数据库刚重启过，手里的连接是断的：流量要能接着查出来，不能变成 0。
+func TestTrafficAfterConnLoss(t *testing.T) {
+	s := fullServer(t)
+	lose := loseConn(t, s)
+	hour := time.Now().Truncate(time.Hour)
+	if _, err := s.store.DB.Exec(`INSERT INTO traffic_hourly(sid,ts,rx,tx) VALUES('a',?,?,0)`, hour.UnixMilli(), int64(5)<<30); err != nil {
+		t.Fatal(err)
+	}
+	lose()
+	if got := s.metrics.Usage("a", hour).In; got != 5<<30 {
+		t.Errorf("连接断开后流量读成了 %d", got)
+	}
+}
+
+// 流量读不出来时不能当成 0：首页先用上次的；流量告警不能退回没提醒过，恢复后又提醒一遍。
+func TestTrafficUnreadable(t *testing.T) {
+	s := fullServer(t)
+	turn, wait := hookSwitch(t, s)
+	turn(true)
+	v := &store.Server{SID: "a", Name: "hk", Status: 1, TrafficReset: 1, TrafficLimit: 100 << 30}
+	saveNode(t, s, v)
+	now, list := time.Now(), []*store.Server{v}
+	hour := now.Truncate(time.Hour).UnixMilli()
+	if trafficStart(v, now).UnixMilli() > hour {
+		t.Skip("正好跨月")
+	}
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := s.store.DB.Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO traffic_hourly(sid,ts,rx,tx) VALUES('a',?,?,0)`, hour, int64(85)<<30)
+	mustDo(t, s.saveRule(newRule("流量", "traffic-threshold", "", map[string]any{"mode": "all"}, map[string]any{"metric": "traffic.ratio"},
+		map[string]any{"thresholds": []any{80.0}, "forecast": false}, map[string]any{}, defActions(), true)))
+	run := func() { s.evalTraffic(s.rulesCached(), list, now) }
+	run()
+	wait(1)
+	if got := s.trafficAll(list, now)["a"].In; got != 85<<30 {
+		t.Fatalf("流量不对：%d", got)
+	}
+	exec(`ALTER TABLE traffic_hourly RENAME TO traffic_x`)
+	run()
+	if got := s.trafficAll(list, now.Add(10*time.Second))["a"].In; got != 85<<30 {
+		t.Errorf("读不出来时首页流量变成了 %d", got)
+	}
+	exec(`ALTER TABLE traffic_x RENAME TO traffic_hourly`)
+	run()
+	if n := count(t, s, `SELECT COUNT(*) FROM notify_events`); n != 1 {
+		t.Errorf("同一档流量告警提醒了 %d 次", n)
+	}
+}

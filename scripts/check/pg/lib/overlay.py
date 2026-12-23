@@ -40,6 +40,15 @@ patch(os.path.join(st, "driver.go"), [
 	rows, err := e.QueryContext(ctx, q2, args)
 	traceSQL(c.pg, q, q2, args, err, time.Since(t0))
 """, 1),
+    # 先预编译、再执行的：预编译时记下 SQL，执行时记下位置
+    ("""	return &wrapStmt{inner: st, pg: c.pg, write: c.gate && isWrite(q)}, nil
+""", """	traceSQL(c.pg, q, q2, nil, nil, 0)
+	return &wrapStmt{inner: st, pg: c.pg, write: c.gate && isWrite(q)}, nil
+""", 1),
+    ("""	if e, ok := s.inner.(driver.StmtQueryContext); ok {
+""", """	traceSQL(s.pg, "（预编译）", "（预编译）", args, nil, 0)
+	if e, ok := s.inner.(driver.StmtQueryContext); ok {
+""", 1),
 ], "driver.go")
 patch(os.path.join(st, "engine.go"), [
     ("""func LoadDBConfig(dir string) DBConfig {

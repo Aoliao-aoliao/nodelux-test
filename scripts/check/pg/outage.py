@@ -275,6 +275,7 @@ if on("lite"):
     print("== 8b SQLite：面板所在的硬盘写满", flush=True)
     sh(f"umount {W}/lt; mkdir -p {W}/lt; fallocate -l 60M {W}/limg; mkfs.ext4 -q {W}/limg; mount -o loop {W}/limg {W}/lt")
     os.makedirs(W + "/lt/tmp"); q = Panel(18503, W + "/lt/d", env={"TMPDIR": W + "/lt/tmp"}); q.log = W + "/lt.log"; check("小硬盘上面板启动", q.start(loop=True) and q.first(), q.tail()); q.reauth(); sid = q.add("写满前的节点")
+    u = q.post("/admin/db/restore/upload/init", {"filename": "a.db.gz", "size": 300000})  # 写满前就开始传的
     sh(f"dd if=/dev/zero of={W}/lt/zero bs=64K; dd if=/dev/zero of={W}/lt/zero2 bs=1K; sync"); note(sh(f"df -h {W}/lt | tail -1")); errs = []
     for i in range(300):  # 日志文件（WAL）里可能还有几 MB 早就占好的空间，要写够
         r = q.post("/admin/ssh_scripts/add", {"id": "", "name": "写满%d" % i, "category": "x", "tags": "", "content": os.urandom(20000).hex(), "variables": [], "examples": []}, timeout=20)
@@ -289,8 +290,8 @@ if on("lite"):
         c, t, h = q.raw("POST", "/api/admin/public-files/upload", raw=b, ctype="multipart/form-data; boundary=nlxb"); return c, t.decode("utf-8", "replace")
     for name, size in (("small.png", 300000), ("big.png", 9 << 20)):  # 超过 8 MB 的会先写到临时目录
         c, t = upload(name, size); check(f"写满时上传 {size >> 10} KB 的素材：说是硬盘满了", c == 500 and "面板所在的硬盘满了" in t, (c, t[:300]))
-    u = q.post("/admin/db/restore/upload/init", {"filename": "a.db.gz", "size": 300000}); c, t, h = q.raw("POST", f"/admin/db/restore/upload/chunk?uploadId={u.get('uploadId', '')}&index=0", raw=os.urandom(300000), ctype="application/octet-stream")
-    t = t.decode("utf-8", "replace"); check("写满时上传备份：说是硬盘满了", c == 500 and "面板所在的硬盘满了" in t, (c, t[:300], u))
+    c, t, h = q.raw("POST", f"/admin/db/restore/upload/chunk?uploadId={u.get('uploadId', '')}&index=0", raw=os.urandom(300000), ctype="application/octet-stream")
+    t = t.decode("utf-8", "replace"); check("传备份传到一半写满：说是硬盘满了", c == 500 and "面板所在的硬盘满了" in t, (c, t[:300], u))
     r = q.post("/admin/setting", {"site": {"name": "很长的站点名" * 5}}); note("保存站点名返回：", json.dumps(r, ensure_ascii=False)[:200])
     r = q.post("/login", {"originalPassword": PW}, headers={"Cookie": ""}); note("登录返回：", json.dumps(r, ensure_ascii=False)[:200])
     d, name = q.backup(); note("备份返回：", json.dumps(d, ensure_ascii=False)[:300]); check("写满时备份失败，说硬盘满了", not name and "硬盘" in json.dumps(d, ensure_ascii=False), d)

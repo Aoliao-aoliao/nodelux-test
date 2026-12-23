@@ -270,6 +270,9 @@ func (s *Server) sendEmail(c emailConfig, to []string, subject, text string) err
 	return err
 }
 
+// noRelay 邮件服务器不给转发时的说法：Postfix、Exim、Sendmail、Exchange。
+var noRelay = regexp.MustCompile(`(?i)relay(ing)? (access )?(denied|not (permitted|allowed))|unable to relay`)
+
 // mailErr 发信在哪一步没过：常见原因写成看得懂的话，后面附上服务器的原话。
 func mailErr(step string, err error) *sendErr {
 	e := classify(err)
@@ -288,6 +291,8 @@ func mailErr(step string, err error) *sendErr {
 		m = "服务器只收加密的邮件，但它的证书不受信任，要给它换上正规的证书（" + m + "）"
 	case code == 530:
 		m = "服务器要求先登录，请填用户名和密码（" + m + "）"
+	case code > 0 && noRelay.MatchString(m):
+		m = "服务器不给转发到外面的邮箱，要填用户名和密码，或者在邮件服务器上允许面板的地址转发（" + m + "）"
 	case code/100 == 4:
 		m = "服务器暂时不收，过一会再试（" + m + "）"
 	case code > 0:

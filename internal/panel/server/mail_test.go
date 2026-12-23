@@ -12,6 +12,7 @@ import (
 	"mime"
 	"net"
 	"net/mail"
+	"net/textproto"
 	"strings"
 	"sync"
 	"testing"
@@ -207,4 +208,18 @@ func TestMailOut(t *testing.T) {
 		t.Errorf("密码不对：%v", err)
 	}
 	got()
+}
+
+// 服务器不给转发时说清楚要怎么办，不能让人「过一会再试」。
+func TestMailRelayDenied(t *testing.T) {
+	for _, e := range []*textproto.Error{{Code: 454, Msg: "4.7.1 <a@b.test>: Relay access denied"}, {Code: 550, Msg: "5.7.1 Unable to relay"}, {Code: 550, Msg: "relay not permitted"}} {
+		if m := mailErr("收件人 a@b.test", e).Error(); !strings.Contains(m, "不给转发") || strings.Contains(m, "过一会再试") {
+			t.Errorf("%v：%s", e, m)
+		}
+	}
+	for _, e := range []*textproto.Error{{Code: 451, Msg: "4.7.1 Greylisted, try again later"}, {Code: 450, Msg: "4.2.0 <relay@b.test>: mailbox busy"}} {
+		if m := mailErr("收件人 a@b.test", e).Error(); !strings.Contains(m, "过一会再试") {
+			t.Errorf("这种还是说过一会再试：%s", m)
+		}
+	}
 }

@@ -271,9 +271,14 @@ def flat(v, p="", out=None):
     return out
 
 
+LAST = set()  # 只差末位的
+
+
 def same(x, y):
     if x == y:
         return True
+    if isinstance(x, float) and isinstance(y, float) and abs(x - y) < 0.0011 and round(x, 3) == x and round(y, 3) == y:
+        LAST.add((x, y)); return True  # 平均值正好卡在四舍五入的界线上：两边相加的先后不同，第三位小数会差 1
     if isinstance(x, (int, float)) and isinstance(y, (int, float)) and not isinstance(x, bool) and not isinstance(y, bool):
         return abs(x - y) <= 1e-6 * max(1, abs(x), abs(y))
     return False
@@ -360,6 +365,7 @@ for x in KNOWN:
 n4 = [f"{c} {x}" for x, c in codes.items() if c >= 400]
 T = [{b.get("dbType") for b in ((x.get("/api/admin/database-backups").get("data") or {}).get("backups") or [])} for x in (a, p)]
 check("备份列表里各写各的数据库类型", T == [{"sqlite"}, {"postgresql"}], T)
+note(f"只差第三位小数的 {len(LAST)} 处：", sorted(LAST)[:5])
 note(f"内容一样、只是先后不同的 {len(ORDER)} 个：", json.dumps({re.sub(r"[a-z0-9]{10,}", "…", k): str(v)[:120] for k, v in ORDER.items()}, ensure_ascii=False)[:3500])
 check(f"{len(dict.fromkeys(G)) + len(P)} 个请求两边返回一样", not bad, f"{len(bad)} 个不同")
 for k, d in bad.items():

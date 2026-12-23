@@ -819,11 +819,20 @@ func (r *Recorder) Usage(sid string, start time.Time) Traffic {
 // usage 从库里查各节点的流量。占住一个连接一口气查完：分开取的话，后台在清理旧数据时每台都要排一次队，首页要等很多秒。
 func (r *Recorder) usage(starts map[string]time.Time, today int64, out map[string]Traffic) error {
 	ctx := context.Background()
-	conn, err := r.db.Conn(ctx)
-	if err != nil {
-		return err
+	for again := false; ; again = true {
+		conn, err := r.db.Conn(ctx)
+		if err != nil {
+			return err
+		}
+		err = usageOn(ctx, conn, starts, today, out)
+		conn.Close()
+		if err == nil || again { // 数据库刚重启过时手里的连接是断的，占住的连接不会自动换：换个新的再查一次
+			return err
+		}
 	}
-	defer conn.Close()
+}
+
+func usageOn(ctx context.Context, conn *sql.Conn, starts map[string]time.Time, today int64, out map[string]Traffic) error {
 	q, err := conn.PrepareContext(ctx, `SELECT COALESCE(SUM(CASE WHEN ts>=? THEN rx ELSE 0 END),0), COALESCE(SUM(CASE WHEN ts>=? THEN tx ELSE 0 END),0),
 		COALESCE(SUM(CASE WHEN ts>=? THEN rx ELSE 0 END),0), COALESCE(SUM(CASE WHEN ts>=? THEN tx ELSE 0 END),0)
 		FROM traffic_hourly WHERE sid=? AND ts>=?`) // 按节点查才用得上主键，不用每次扫全表
@@ -842,7 +851,7 @@ func (r *Recorder) usage(starts map[string]time.Time, today int64, out map[strin
 	return nil
 }
 
-// UsageAll 一次查出全部节点的周期流量。
+// UsageAll 一次查出全部节点的周期流量。读不出来（数据库断开等）时返回 nil，不能当成没有流量。
 func (r *Recorder) UsageAll(starts map[string]time.Time) map[string]Traffic {
 	out := map[string]Traffic{}
 	if len(starts) == 0 {
@@ -851,6 +860,7 @@ func (r *Recorder) UsageAll(starts map[string]time.Time) map[string]Traffic {
 	now := time.Now()
 	if err := r.usage(starts, r.todayStart(now), out); err != nil {
 		r.log.Warn("read traffic", "err", err)
+		return nil
 	}
 	r.mu.Lock()
 	for sid, n := range r.nodes {

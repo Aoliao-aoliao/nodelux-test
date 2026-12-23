@@ -492,7 +492,7 @@ func (s *Server) saveMediaSettings(b map[string]any) string {
 	}
 	if changed {
 		if err := s.store.SetSetting("media.config", c); err != nil {
-			return saveText("保存失败")
+			return saveText("保存失败，请重试")
 		}
 	}
 	return ""
