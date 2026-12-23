@@ -27,7 +27,7 @@ for (const w0 of (W === 'all' ? ALL : W).split(/\s+/)) {
     const admin = ADMIN.join(',').split(','), n = Math.ceil(admin.length / 4);
     for (const p of O ? [O] : [...front, ...[0, 1, 2, 3].map((i) => admin.slice(i * n, i * n + n).join(','))]) task('open ' + p, { KIND: 'open', PAGES: p }, { weight: 2 });
   } else if (['tz', 'look', 'fill'].includes(k)) {
-    for (const [PART, SHARD] of O ? [['look', '']] : [['look', '1/3'], ['look', '2/3'], ['look', '3/3'], ['fill', '']].filter(([x]) => k === 'tz' || k === x)) task(`tz ${PART} ${b || 'chromium'} ${SHARD.replace('/', '-')}`, { KIND: 'tz', PART, SHARD, BROWSER: b || 'chromium', ONLY: O, DEBUG: O }, { weight: 4 });
+    for (const [PART, SHARD] of O ? [[k === 'fill' ? 'fill' : 'look', '']] : [['look', '1/3'], ['look', '2/3'], ['look', '3/3'], ['fill', '']].filter(([x]) => k === 'tz' || k === x)) task(`tz ${PART} ${b || 'chromium'} ${SHARD.replace('/', '-')}`, { KIND: 'tz', PART, SHARD, BROWSER: b || 'chromium', ONLY: O, DEBUG: O }, { weight: 4 });
   } else if (k === 'feat') {
     for (const n of b ? [b] : ['chromium', 'webkit', 'firefox']) for (const VIEW of ['', 'mobile']) task(`feat ${n} ${VIEW}`, { KIND: 'feat', BROWSER: n, VIEW, ONLY: O }, { weight: 2 });
   } else if (k === 'notch') {

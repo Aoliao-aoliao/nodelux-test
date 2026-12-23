@@ -10,7 +10,7 @@ module.exports = async ({ BASE, SID, ZONES, C, found, sh, wait, press, D, order 
     const [z, l] = ZONES[i], c = C[i], p = await c.newPage(), [exp, start] = DAYS[i], who = `${z} ${l}`; p.setDefaultTimeout(12000);
     p.on('pageerror', (e) => found('脚本错误', who, e.message));
     const get = async (u) => (await (await c.request.get(BASE + u)).json()).data;
-    const step = async (name, fn) => { try { const r = await fn(); done++; console.log(`  对 ${who} ${name}：${r}`); } catch (e) { found('填写', `${who} ${name}`, e.message.split('\nCall log')[0]); } };
+    const step = async (name, fn) => { if (process.env.ONLY && !name.includes(process.env.ONLY)) return; try { const r = await fn(); done++; console.log(`  对 ${who} ${name}：${r}`); } catch (e) { found('填写', `${who} ${name}`, e.message.split('\nCall log')[0]); await p.screenshot({ path: `${process.env.OUT || '.'}/${who}_${name}.png`.replace(/[^\p{L}\p{N}_./-]+/gu, '_') }).catch(() => {}); } };
     const eq = (a, b, what) => { if (String(a) !== String(b)) throw new Error(`${what}：应该是 ${b}，实际是 ${a}`); return a; };
     const fill = async (id, v) => { const x = p.locator(id); await x.scrollIntoViewIfNeeded(); await x.fill(v); await x.press('Tab'); };
     const btn = (re) => p.locator('button:visible').filter({ hasText: re }).last(), text = () => p.evaluate(() => document.body.innerText.replace(/\s+/g, ' '));
@@ -53,7 +53,8 @@ module.exports = async ({ BASE, SID, ZONES, C, found, sh, wait, press, D, order 
       const t = await text(); if (!/UTC\+8/.test(t)) throw new Error('没写明是北京时间'); return `22:${pad(10 + i)}–07:${pad(20 + i)}`;
     });
     await step('规则静默时段的 7 天预览', async () => {
-      await p.goto('about:blank'); await p.goto(`${BASE}/admin/notification#tasks`); await btn(/^\s*新建规则\s*$/).waitFor(); await p.waitForTimeout(1200); await btn(/^\s*新建规则\s*$/).click(); const d = p.locator('[role=dialog]:visible').last(), more = d.locator('summary').filter({ hasText: '静默时段' }); await d.locator('button.notif-type-tile').filter({ hasText: 'CPU 使用率' }).first().click(); await more.waitFor(); await p.waitForTimeout(800);
+      await p.goto('about:blank'); await p.goto(`${BASE}/admin/notification#tasks`); await btn(/^\s*新建规则\s*$/).waitFor(); await p.waitForTimeout(1200); await btn(/^\s*新建规则\s*$/).click(); const d = p.locator('[role=dialog]:visible').last(), more = d.locator('summary').filter({ hasText: '静默时段' }); await d.locator('button.notif-type-tile').filter({ hasText: '平均带宽超过阈值' }).first().click(); await more.waitFor(); // 只有带宽、流量两种规则能设静默时段
+      await p.waitForTimeout(800);
       await more.click(); await d.locator('button').filter({ hasText: '添加时段' }).click(); await p.waitForTimeout(400); const t = (await d.locator('[data-quiet-preview]').innerText()).replace(/\s+/g, ' '), ymd = bj(Date.now()).ymd, [, m, dd] = ymd.split('-').map(Number), w = `${m}/${dd} 周${'日一二三四五六'[new Date(ymd).getUTCDay()]} · UTC+8`;
       if (!t.includes(`${w} 静默 23:00–次日 08:00`)) throw new Error(`第一行应该是「${w} 静默 23:00–次日 08:00」：${t.slice(0, 160)}`); await p.goto('about:blank'); return w;
     });

@@ -26,7 +26,7 @@ case $1 in
     [[ -n $UDID ]] || { echo "FOUND [脚本] 建不了 iOS $V 的模拟器"; exit 0; }
     xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b | tail -1
     for i in $(seq 40); do L=$(sysctl -n vm.loadavg | awk '{print int($2)}'); [[ $L -lt 10 ]] && break; sleep 15; done; echo "模拟器刚开机很忙，等了 $((i * 15)) 秒，负载 $(sysctl -n vm.loadavg)"   # 太忙的时候点一下会变成长按
-    ps -Ao pcpu,comm -r | head -8; if [[ $1 == tap ]]; then mouse; node "$S/ios-tap.js" $B /tmp/mac-mouse || echo "FOUND [脚本] 退出码 $?"; else node "$S/ios.js" $B || echo "FOUND [脚本] 退出码 $?"; fi; kill $WD; xcrun simctl shutdown all & sleep 40; pkill -f CoreSimulator ;;   # 模拟器不关掉，后面传截图会卡住
+    ps -Ao pcpu,comm -r | head -8; if [[ $1 == tap ]]; then mouse; node "$S/ios-tap.js" $B /tmp/mac-mouse || echo "FOUND [脚本] 退出码 $?"; else safaridriver -p 4444 & node "$S/ios.js" $B || echo "FOUND [脚本] 退出码 $?"; fi; kill $WD; pkill -x safaridriver; xcrun simctl shutdown all & sleep 40; pkill -f CoreSimulator ;;   # 模拟器不关掉，后面传截图会卡住
   drag) drag ;;
   *) sudo safaridriver --enable; safaridriver -p 4444 & sleep 3; node "$S/safari.js" $B Test-Pass-123 || echo "FOUND [脚本] 退出码 $?"; [[ -n ${ONLY:-} ]] || drag
     if [[ -x bin/old/nodelux-panel ]]; then echo "== 换成修之前的面板，再开终端做对照"; pkill -x nodelux-panel; pkill -f nodelux-agent; pkill -f "18141"; sleep 3; rm -rf /tmp/nlx-ui
