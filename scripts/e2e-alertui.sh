@@ -53,6 +53,7 @@ ui first; check "页面上一步步配好" '[[ $R == *全部正常* ]]' "见上�
 check "测试消息收到了" 'waitfor 测试通知 5' "$(cat $D/tg.log)"
 W=$(( 90 - ($(date +%s) - STARTED) )); [[ $W -gt 0 ]] && sleep $W
 pkill -f nlx-aui-agent; check "节点掉线，Telegram 真的收到提醒" 'waitfor "离线" 70' "$(cat $D/tg.log)"
+check "通知里的时间写明是北京时间" '[[ $(cat $D/tg.log) == *离线*时间：20*（北京时间）* ]]' "$(cat $D/tg.log)"
 
 echo "== 2 关掉启用"
 ui off; check "页面说清楚告警发不出去" '[[ $R == *全部正常* ]]' "见上面的「不对」"

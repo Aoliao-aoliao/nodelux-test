@@ -3365,7 +3365,7 @@ const WEBHOOK_PRESETS = {
       title: "[{{site.name}}] {{title}}",
       desp: `{{message}}
 
-时间：{{time}}`,
+时间：{{time}}（北京时间）`,
     },
     "填写在 Server酱 获取的 SendKey",
   ),
@@ -3397,7 +3397,7 @@ const WEBHOOK_PRESETS = {
       queryParam: "pushkey",
       bodyPrefix: true,
     },
-    "text={{title}}&desp={{message}}%0A%0A{{time}}&type=markdown",
+    "text={{title}}&desp={{message}}%0A%0A{{time}}（北京时间）&type=markdown",
     "填写在 PushDeer 获取的 PushKey",
     {
       "Content-Type": "application/x-www-form-urlencoded",
@@ -3416,7 +3416,7 @@ const WEBHOOK_PRESETS = {
     {
       title: "[{{site.name}}] {{title}}",
       content: "{{content}}",
-      description: "{{time}}",
+      description: "{{time}}（北京时间）",
     },
     "填写 NotifyX 的 API Key",
   ),
@@ -3432,7 +3432,7 @@ const WEBHOOK_PRESETS = {
     {
       text: `*{{title}}*
 {{message}}
-_{{time}}_`,
+_{{time}}（北京时间）_`,
     },
     "粘贴 Slack Incoming Webhook 完整地址",
   ),
@@ -3455,7 +3455,8 @@ _{{time}}_`,
 };
 function sampleTemplateData(siteName) {
   const url = typeof window !== "undefined" ? window.location.origin : "https://status.example.com";
-  const n = new Date().toISOString().slice(0, 19).replace("T", " ");
+  // 和实际发出去的一样，用北京时间
+  const n = new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 19).replace("T", " ");
   const site = {
     name: siteName || "Nodelux",
     url,
@@ -3583,8 +3584,10 @@ function stripKeyPrefix(e, n) {
   const s = (n.urlStructure.queryParam || "key").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return e.replace(new RegExp(`^(?:${s}=[^&]*&)+`), "");
 }
+// 以前存的模板时间后面没有「（北京时间）」，一样认得出来
 function isPresetBody(body_template, n) {
-  return canonicalJson(stripKeyPrefix(toText(body_template), n)) === canonicalJson(n.bodyTemplate);
+  const plain = (e) => canonicalJson(toText(e).replaceAll("（北京时间）", ""));
+  return plain(stripKeyPrefix(toText(body_template), n)) === plain(n.bodyTemplate);
 }
 function detectPreset(e) {
   const n = String(e.url || "").trim();
@@ -4558,8 +4561,8 @@ function PolicyDrawer({ open, overview, sourceSite, onClose, onSaved, onSlotLoad
       : !S?.name || !S?.url
         ? "未填写站点名称和网址，可在「系统设置 → 常规设置」填写"
         : draft.sourceDisplay === "name"
-          ? `来源: ${S.name}`
-          : `来源: ${S.name} (${S.url})`;
+          ? `来源：${S.name}`
+          : `来源：${S.name} (${S.url})`;
   const U = [...draft.dndDays].sort((_, A) => _ - A).join(",");
   return (
     <Drawer
@@ -5557,7 +5560,7 @@ function WebhookDrawer({ open, overview, siteName, onClose, onSaved, onSlotLoade
                   label="消息体模板"
                   htmlFor="notif-wh-body"
                   error={A.bodyTemplate}
-                  hint="可用变量：{{type}} {{title}} {{message}} {{time}} {{serverName}} {{site.name}}"
+                  hint="可用变量：{{type}} {{title}} {{message}} {{time}} {{serverName}} {{site.name}}，{{time}} 是北京时间"
                   labelAction={
                     <div className="inline-flex items-center gap-1.5">
                       {draft.presetKey !== "generic" ? (

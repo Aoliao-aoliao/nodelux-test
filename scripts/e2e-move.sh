@@ -18,7 +18,7 @@ online(){ get http://127.0.0.1:18280/api/allnode_status | python3 -c "import jso
 up()   { local x; for i in $(seq 1 $1); do x=" $(online) "; for s in "${@:2}"; do [[ $x == *" $s "* ]] || { sleep 1; continue 2; }; done; return 0; done; return 1; }
 at()   { grep -oE '"panel": *"[^"]+"' $D/$1.json | cut -d'"' -f4; }           # 探针配置里的面板地址
 # 服务器列表里「还没切到新地址」的节点，如 "节点id=offline"；都切好了是空的
-pend() { get http://127.0.0.1:18280/api/admin/v1/servers/overview | python3 -c "import json,sys; d=json.load(sys.stdin); print(' '.join(sorted(s['sid']+'='+s['reportSwitch']['status'] for s in d['data']['servers'] if s.get('reportSwitch'))))" 2>/dev/null; }
+pend() { get $B/api/admin/v1/servers/overview | python3 -c "import json,sys; d=json.load(sys.stdin); print(' '.join(sorted(s['sid']+'='+s['reportSwitch']['status'] for s in d['data']['servers'] if s.get('reportSwitch'))))" 2>/dev/null || echo 读不到列表; }
 clear_() { for i in $(seq 1 $1); do [[ -z $(pend) ]] && return 0; sleep 1; done; return 1; }
 moved(){ for i in $(seq 1 $1); do [[ $(at $2) == "$3" ]] && return 0; sleep 1; done; return 1; }
 

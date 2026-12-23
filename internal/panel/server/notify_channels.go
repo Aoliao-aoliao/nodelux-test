@@ -157,18 +157,18 @@ func (m outMsg) text(sourceDisplay string) string {
 	if m.Body != "" {
 		b.WriteString("\n\n" + m.Body)
 	}
-	b.WriteString("\n\n时间：" + m.At.In(cst).Format("2006-01-02 15:04:05"))
+	b.WriteString("\n\n时间：" + m.At.In(cst).Format("2006-01-02 15:04:05") + "（北京时间）")
 	switch sourceDisplay {
 	case "none":
 	case "name":
 		if m.Site != "" {
-			b.WriteString("\n来源: " + m.Site)
+			b.WriteString("\n来源：" + m.Site)
 		}
 	default:
 		if m.Site != "" && m.SiteURL != "" {
-			b.WriteString("\n来源: " + m.Site + " (" + m.SiteURL + ")")
+			b.WriteString("\n来源：" + m.Site + " (" + m.SiteURL + ")")
 		} else if m.Site != "" {
-			b.WriteString("\n来源: " + m.Site)
+			b.WriteString("\n来源：" + m.Site)
 		}
 	}
 	return b.String()

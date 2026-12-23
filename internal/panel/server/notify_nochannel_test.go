@@ -329,3 +329,14 @@ func TestPluginStatusDefaultOn(t *testing.T) {
 		t.Errorf("取消勾选就不该发：%d", n)
 	}
 }
+
+// 通知末尾的时间按北京时间写，并且写明；来源按设置显示。
+func TestMessageText(t *testing.T) {
+	m := outMsg{Title: "测试机 离线", Body: "已离线 2 分钟", At: time.Date(2026, 12, 23, 5, 29, 11, 0, time.UTC), Site: "Nodelux", SiteURL: "https://a.example"}
+	base := "测试机 离线\n\n已离线 2 分钟\n\n时间：2026-12-23 13:29:11（北京时间）"
+	for show, want := range map[string]string{"none": base, "name": base + "\n来源：Nodelux", "": base + "\n来源：Nodelux (https://a.example)"} {
+		if got := m.text(show); got != want {
+			t.Errorf("%q：%q", show, got)
+		}
+	}
+}
