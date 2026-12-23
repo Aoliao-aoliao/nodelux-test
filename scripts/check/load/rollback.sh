@@ -26,6 +26,7 @@ pack() { # 把现在这一版做成安装包（Docker 版直接做成镜像；�
   if [[ $WHAT == native ]]; then local f=nodelux-$NEW-linux-amd64.tar.gz; tar czf "$REL/$NEW/$f" -C "$W/pkg" nodelux-panel agents; (cd "$REL/$NEW" && sha256sum "$f" > "$f.sha256")
   else cp "$SRC/Dockerfile.release" "$W/pkg/Dockerfile"; cp "$SRC/deploy/entrypoint.sh" "$W/pkg/"; mkdir -p "$W/pkg/data"; docker build -q -t "nodelux/nodelux:$NEW" "$W/pkg" > /dev/null; fi
 }
+auto() { local t; t=$(date +%s); systemctl start nodelux-update.service; journalctl -u nodelux-update --since "@$t" --no-pager -o cat; }   # 相当于到了每天自动更新的时间
 stable() { echo "{\"stable\":\"$1\",\"dev\":\"$1\"}" > "$REL/manifest.json"; }
 fresh; clean; mkdir -p "$REL/$OLD"
 
@@ -35,7 +36,8 @@ for f in "$F" "$F.sha256"; do curl -fsSL --retry 3 -o "$REL/$OLD/$f" "$LIVE/rele
 curl -fsSL --retry 3 "$LIVE/$SH" | sed "s#$LIVE#$S#g" > "$W/old-install.sh"
 curl -fsSL --retry 3 -o "$W/agent-old" "https://github.com/Aoliao-aoliao/nodelux/releases/download/v$OLD/nodelux-agent-linux-amd64" && chmod +x "$W/agent-old"
 stable "$OLD"; "$BIN/website" serve --listen 127.0.0.1:18131 --site-url $S --releases "$REL" > "$W/site.log" 2>&1 & sleep 1
-OUT=$(bash "$W/old-install.sh" --port=$PORT 2>&1); show "$OUT" 5; want "装好 $OLD" '[[ $OUT == *安装完成* && $(wait_up 30) != 没* && $(ver) == "$OLD" ]]' "$(ver)"
+AU=; [[ $WHAT == docker ]] && AU=--enable-watchtower   # Docker 版顺便开着自动更新
+OUT=$(bash "$W/old-install.sh" --port=$PORT $AU 2>&1); show "$OUT" 5; want "装好 $OLD" '[[ $OUT == *安装完成* && $(wait_up 30) != 没* && $(ver) == "$OLD" ]]' "$(ver)"
 rm -f "$J"; CODE=$(nlx login | grep -oE "[A-Z0-9]{4}-[A-Z0-9]{4}" | head -1); curl -s -o /dev/null -c "$J" -b "$J" -H "Content-Type: application/json" -d "{\"code\":\"$CODE\"}" "$B/login/first-code"; csrf
 api /admin/change-password "{\"newPassword\":\"$PASS\"}" > /dev/null; touch "$W/.haspass"; want "设好密码、登录" login
 add() { api /admin/servers/add "$1" | grep -oE '"sid": ?"[a-z0-9]+"' | head -1 | grep -oE '[a-z0-9]+"$' | tr -d '"'; }
@@ -46,9 +48,9 @@ TOK=$(api /api/admin/v1/node-enrollments "{\"validityMinutes\":30,\"sid\":\"$SID
 N=$(links); agent "$W/agent-old"; want "当时的探针 $("$W/agent-old" version) 连上" 'back $N' "$(tail -3 "$W/agent.log")"
 sleep 70; WAS=$(names); echo "节点：$WAS"
 
-say "2 用 nlx update 更新到 $NEW"
+say "2 更新到 $NEW（Docker 版等它自动更新，直装版用 nlx update）"
 pack; stable "$NEW"; N=$(links); [[ $WHAT == docker ]] && N=0
-OUT=$(nlx update 2>&1); show "$OUT"; want "更新到 $NEW" '[[ $(wait_up 60) != 没* && $(ver) == "$NEW" ]]' "$(ver)"
+if [[ $WHAT == docker ]]; then OUT=$(auto); else OUT=$(nlx update 2>&1); fi; show "$OUT"; want "更新到 $NEW" '[[ $(wait_up 60) != 没* && $(ver) == "$NEW" ]]' "$(ver)"
 want "原来的密码能登录，节点都在" '[[ $(login; echo $?) == 0 && $(names) == "$WAS" ]]' "$(names)"; login; want "旧探针自己连回来" 'back $N' "$(tail -3 "$W/agent.log")"
 N=$(links); agent "$BIN/nodelux-agent"; want "换成新探针 $("$BIN/nodelux-agent" version) 也连得上" 'back $N' "$(tail -3 "$W/agent.log")"
 add '{"name":"更新后加的","status":1}' > /dev/null; api "/admin/servers/$SID/edit" '{"name":"更新后改的名字","status":1}' > /dev/null; sleep 65; echo "节点：$(names)"
@@ -69,6 +71,7 @@ want "新探针连得上旧面板，有数据" 'back $N' "$(tail -3 "$W/agent.lo
 want "改了能存" '[[ $(api "/admin/servers/$SID/edit" "{\"name\":\"退回后改的\",\"status\":1}") != *rror* && $(names) == *退回后改的* ]]' "$(names)"
 api "/admin/servers/$SID/edit" '{"name":"旧节点-在线","status":1}' > /dev/null
 sleep 65; want "日志没有报错" '[[ -z $(errors) ]]' "$(errors)"; ls -ln $I/data | head -12
+[[ $WHAT == native ]] || { show "$(auto)"; want "指定过版本号，自动更新不会又把它升上去" '[[ $(ver) == "$OLD" ]]' "$(ver)"; }
 want "换下来的新数据库还留着" '[[ -s $I/data/broken/nodelux.db ]]'; want "数据库完好" '[[ $(sqlite3 -readonly "$DB" "PRAGMA quick_check") == ok ]]'
 
 say "4 等新版修好了再更新上来"

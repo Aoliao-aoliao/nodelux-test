@@ -1426,70 +1426,74 @@ function SettingsTab({ active, regions, targets, onRegionsChange, onReloadRegion
           </a>
         }
       >
-        <div className="flex flex-col gap-3">
-          <div
-            className="grid grid-cols-1 gap-2.5 sm:grid-cols-2"
-            role="radiogroup"
-            aria-label="公开状态页展示模式"
-          >
-            {[
-              {
-                value: "site",
-                title: "跟随站点",
-                desc: "包含站点主导航、主题与页脚",
-              },
-              {
-                value: "standalone",
-                title: "独立单页",
-                desc: "独立页头与纯粹背景，适合对外分享",
-              },
-            ].map((g) => {
-              const N = ae.service_status_page_mode === g.value;
-              return (
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={N}
-                  disabled={re}
-                  className="mon-mode-card"
-                  data-selected={N ? "true" : undefined}
-                  onClick={() =>
-                    void It({
-                      service_status_page_mode: g.value,
-                    })
-                  }
-                  key={g.value}
-                >
-                  <strong>{g.title}</strong>
-                  <span className="mon-meta-text">{g.desc}</span>
-                </button>
-              );
-            })}
+        {k.error && !k.data && !V ? (
+          <R_3 error={k.error} fallbackTitle="状态页设置读取失败" onRetry={() => void k.reload()} />
+        ) : (
+          <div className="flex flex-col gap-3">
+            <div
+              className="grid grid-cols-1 gap-2.5 sm:grid-cols-2"
+              role="radiogroup"
+              aria-label="公开状态页展示模式"
+            >
+              {[
+                {
+                  value: "site",
+                  title: "跟随站点",
+                  desc: "包含站点主导航、主题与页脚",
+                },
+                {
+                  value: "standalone",
+                  title: "独立单页",
+                  desc: "独立页头与纯粹背景，适合对外分享",
+                },
+              ].map((g) => {
+                const N = ae.service_status_page_mode === g.value;
+                return (
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={N}
+                    disabled={re}
+                    className="mon-mode-card"
+                    data-selected={N ? "true" : undefined}
+                    onClick={() =>
+                      void It({
+                        service_status_page_mode: g.value,
+                      })
+                    }
+                    key={g.value}
+                  >
+                    <strong>{g.title}</strong>
+                    <span className="mon-meta-text">{g.desc}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="flex items-center justify-between gap-2.5 text-13">
+              <span className="inline-flex flex-wrap items-center gap-2">
+                <span>在首页公开导航显示状态页入口</span>
+                <a className="mon-link" href="/admin/personalization#nav-public">
+                  前台导航设置
+                </a>
+                {ae.service_status_nav_mode === "admin" ? (
+                  <span className="mon-meta-text">
+                    现在是「仅管理员」：访客看不到入口，也打不开状态页。打开后所有人可见，关掉会恢复成「仅管理员」。
+                  </span>
+                ) : null}
+              </span>
+              <Switch
+                checked={ae.service_status_show_in_home_nav}
+                busy={re}
+                onChange={(service_status_show_in_home_nav) =>
+                  void It({
+                    service_status_show_in_home_nav,
+                  })
+                }
+                label="在首页公开导航显示状态页入口"
+              />
+            </div>
           </div>
-          <div className="flex items-center justify-between gap-2.5 text-13">
-            <span className="inline-flex flex-wrap items-center gap-2">
-              <span>在首页公开导航显示状态页入口</span>
-              <a className="mon-link" href="/admin/personalization#nav-public">
-                前台导航设置
-              </a>
-              {ae.service_status_nav_mode === "admin" ? (
-                <span className="mon-meta-text">
-                  现在是「仅管理员」：访客看不到入口，也打不开状态页。打开后所有人可见，关掉会恢复成「仅管理员」。
-                </span>
-              ) : null}
-            </span>
-            <Switch
-              checked={ae.service_status_show_in_home_nav}
-              busy={re}
-              onChange={(service_status_show_in_home_nav) =>
-                void It({
-                  service_status_show_in_home_nav,
-                })
-              }
-              label="在首页公开导航显示状态页入口"
-            />
-          </div>
-        </div>
+        )}
       </Card>
       <Card
         title="监控目标分组"

@@ -501,3 +501,19 @@ func TestTrafficUnreadable(t *testing.T) {
 		t.Errorf("同一档流量告警提醒了 %d 次", n)
 	}
 }
+
+// 账号偏好没读出来时要说没读到（null），不能给一个空的：浏览器会以为没存过，把本机的旧排序存上来，盖掉账号里的。
+func TestAccountPrefsUnread(t *testing.T) {
+	s := fullServer(t)
+	s.persDefaultsRaw = []byte(`{"homeSortOptions":[{"type":"cpu"}]}`) // 认识哪些排序方式，平时从网页文件里读
+	if err := s.store.SetSetting(settingAccountPrefs, map[string]accountPref{"home.sort": {Value: map[string]any{"type": "cpu", "direction": "desc"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if acc, _ := s.bootstrapPrefs(true)["account"].(map[string]any); acc["home.sort"] == nil {
+		t.Fatal("账号里存的排序没带上")
+	}
+	_ = s.store.DB.Close()
+	if acc := s.bootstrapPrefs(true)["account"]; acc != nil {
+		t.Fatalf("没读出来时应该是 null，实际是 %v", acc)
+	}
+}

@@ -33,8 +33,9 @@ jobs:
         with: { name: ui-bin, path: out, retention-days: 1 }
       - if: steps.plan.outputs.macs != '[]'
         run: |
-          mkdir -p mac && export GOOS=darwin GOARCH=arm64 CGO_ENABLED=0
+          mkdir -p mac/intel && export GOOS=darwin GOARCH=arm64 CGO_ENABLED=0
           go build -trimpath -o mac/nodelux-panel ./cmd/panel && go build -trimpath -o mac/nodelux-agent-linux-amd64 ./cmd/agent   # 名字沿用 seed.sh 里写的
+          GOARCH=amd64 go build -trimpath -o mac/intel/nodelux-panel ./cmd/panel && GOARCH=amd64 go build -trimpath -o mac/intel/nodelux-agent-linux-amd64 ./cmd/agent
           git fetch -q --depth 1 origin 8f8e971d6acdf0b632fb54f7b34bb52fcda29cb4 && { [ -d ../old ] || git worktree add -q ../old FETCH_HEAD; } && mkdir -p mac/old && cp mac/nodelux-agent-linux-amd64 mac/old/ && (cd ../old && go build -trimpath -o "$GITHUB_WORKSPACE/mac/old/nodelux-panel" ./cmd/panel) || true   # 修之前的面板，做对照
       - if: steps.plan.outputs.macs != '[]'
         uses: actions/upload-artifact@v4
@@ -67,25 +68,37 @@ jobs:
   mac:
     needs: build
     if: needs.build.outputs.macs != '' && needs.build.outputs.macs != '[]'
-    name: mac ${{ matrix.kind }}
+    name: mac ${{ matrix.m.kind }} ${{ matrix.m.os }}
     continue-on-error: true
-    runs-on: macos-latest
-    timeout-minutes: 60
+    runs-on: ${{ matrix.m.os }}
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       max-parallel: 2
-      matrix: { kind: "${{ fromJSON(needs.build.outputs.macs) }}" }
+      matrix: { m: "${{ fromJSON(needs.build.outputs.macs) }}" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: mac-bin, path: bin }
       - uses: actions/setup-node@v4   # 插件要 Node 26 才能运行
         with: { node-version: 26 }
-      - run: bash scripts/check/browser/mac.sh ${{ matrix.kind }}
+      - run: '[ "$(uname -m)" = arm64 ] || mv -f bin/intel/* bin/; chmod -R +x bin'
+      - if: "!startsWith(matrix.m.kind, 'ios')"
+        run: bash scripts/check/browser/mac.sh ${{ matrix.m.kind }}
         timeout-minutes: 48
         env: { ONLY: "${{ inputs.only }}" }
+      # iPhone 模拟器分几步，看完页面先传一次，不用等全部跑完
+      - { name: 模拟器开机, if: "startsWith(matrix.m.kind, 'ios')", timeout-minutes: 22, run: "bash scripts/check/browser/ios.sh ${{ matrix.m.kind }} boot" }
+      - { name: 逐页打开, if: "startsWith(matrix.m.kind, 'ios')", timeout-minutes: 26, run: "bash scripts/check/browser/ios.sh ${{ matrix.m.kind }} look", env: { ONLY: "${{ inputs.only }}" } }
+      - if: always() && startsWith(matrix.m.kind, 'ios')
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        timeout-minutes: 4
+        with: { name: "look-${{ matrix.m.kind }}-${{ matrix.m.os }}", path: out, retention-days: 5 }
+      - { name: 手指点, if: "startsWith(matrix.m.kind, 'ios')", timeout-minutes: 15, run: "bash scripts/check/browser/ios.sh ${{ matrix.m.kind }} tap", env: { TAP: "${{ inputs.only }}" } }
+      - { name: 关掉模拟器, if: "always() && startsWith(matrix.m.kind, 'ios')", timeout-minutes: 3, continue-on-error: true, run: "bash scripts/check/browser/ios.sh ${{ matrix.m.kind }} end" }
       - uses: actions/upload-artifact@v4
         if: always()
         continue-on-error: true
         timeout-minutes: 4   # 模拟器把机器拖垮时会传不动；整个任务超时的话连日志都拿不到
-        with: { name: "out-mac-${{ matrix.kind }}", path: out, retention-days: 5 }
+        with: { name: "out-mac-${{ matrix.m.kind }}-${{ matrix.m.os }}", path: out, retention-days: 5 }

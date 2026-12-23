@@ -707,10 +707,12 @@ func (s *Server) apiServerDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = readJSON(r, &req)
 	if req.Retain {
-		s.keepBillingHistory(v)
+		err = s.dropKeepingBill(v)
+	} else {
+		err = s.dropServer(sid)
 	}
-	if err := s.dropServer(sid); err != nil {
-		fail(w, 500, "INTERNAL", "删除失败")
+	if err != nil {
+		fail(w, 500, "INTERNAL", "删除失败，节点还在："+whyText(err))
 		return
 	}
 	s.audit(r, "server_deleted", map[string]any{"sid": sid, "server": v.Name, "retainHistory": req.Retain})

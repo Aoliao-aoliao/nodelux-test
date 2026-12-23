@@ -25,6 +25,7 @@ module.exports = {
     { u: tab('manual-diagnosis/iperf3'), path: [set(IPERF + ' .md-host input', '127.0.0.1')], only: /^开始测试$/ },
     { u: tab('mtr-monitor'), path: [re(/快速检测/), set('[aria-label="检测目标"]', '127.0.0.1')], only: /^开始检测$/ },
     { u: tab('mtr-monitor'), path: [re(/^(查看)?手动快照/)], only: /清理|删除|清空/, depth: 1 },
+    { u: tab('mtr-monitor'), path: [re(/^(查看)?手动快照/), re(/^原文/), re(/^删除快照$/)], only: /^确认删除$/ },
     { u: tab('ip-info'), path: [], only: /IP 信息$/ },
     { u: tab('terminal'), path: [re(/^连接设置$/)], depth: 1 },
     { u: tab('terminal'), path: [set('input[aria-label="单条命令"]', 'uptime')], only: /^(执行|运行|发送)/ },

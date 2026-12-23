@@ -7,18 +7,19 @@
 // 输出：OP 每个操作在各种故障下看到的提示；MISS 点了提交但没发出请求的（没测到）；API 拦到过的接口；FOUND 有问题的
 const { launch, context } = require('./browser');
 const fs = require('fs');
-const [,, BASE, PASS, PAGES] = process.argv;
+const [,, BASE0, PASS, PAGES] = process.argv, front = /^(home|stat|tell|admin\d+)$/.test(PAGES) && require(PAGES === 'tell' ? './fault-tell' : !PAGES.startsWith('admin') ? './fault-front' : Number(PAGES.slice(5)) > 6 ? './fault-more' : './fault-admin'), OPT = front?.opts?.[PAGES] || {}; // 这几组有专门的起点
+const BASE = OPT.localhost ? BASE0.replace('127.0.0.1', 'localhost') : BASE0; // 通行密钥不能用 IP 地址
 const LIMIT = Number(process.env.LIMIT_MS || 13 * 60000), T0 = Date.now(), left = () => LIMIT - (Date.now() - T0);
 const KINDS = (process.env.FAULT || 'abort e500 e502 slow expired').split(/\s+/).filter(Boolean), PROBE = KINDS.find((k) => k !== 'read' && k !== 'slow') || 'abort';
 const WORKERS = Number(process.env.WORKERS || 4), OUT = process.env.OUT || 'out', SLOW = 10000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const CN = { abort: '断网', e500: '面板报错', e502: '反代报错', slow: '很慢', expired: '登录过期', read: '读取失败' };
+const CN = { abort: '断网', e500: '面板报错', e502: '反代报错', slow: '很慢', expired: '登录过期', read: '读取失败', ok: '对' };
 const json = (status, o) => ({ status, contentType: 'application/json; charset=utf-8', body: JSON.stringify({ success: false, ...o, timestamp: new Date().toISOString() }) });
 const E500 = () => json(500, { message: '保存失败', errorCode: 'SAVE_FAILED' });
 const E502 = () => ({ status: 502, contentType: 'text/html', body: '<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n<body>\r\n<center><h1>502 Bad Gateway</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n' });
 const refresh = (r) => r.request().url().includes('/api/auth/refresh');
 // 不是 GET、其实只是查数据或试算影响范围的，不拦（「预估可清理量」是站长自己点的，照样拦）
-const QUERY = (r) => { const u = r.url(); let b = ''; try { b = r.postData() || ''; } catch {} return /\/api\/monitor\/batch-network-summary|\/traffic-preview(\?|$)|\/(orphan-)?stats(\?|$)|[?&]dryRun=true/.test(u) || (/"dryRun":\s*true/.test(b) && !/storage\/cleanup/.test(u)); };
+const QUERY = (r) => { const u = r.url(); let b = ''; try { b = r.postData() || ''; } catch {} return /\/verify-2fa\/status$|\/reauth\/status$|\/api\/monitor\/batch-network-summary|\/traffic-preview(\?|$)|\/(orphan-)?stats(\?|$)|[?&]dryRun=true/.test(u) || (/"dryRun":\s*true/.test(b) && !/storage\/cleanup/.test(u)); };
 const FAULTS = {
   abort: (r) => r.abort('internetdisconnected'),
   e500: (r) => r.fulfill(E500()),
@@ -73,13 +74,17 @@ const inpage = () => {
   const lines = () => document.body.innerText.split('\n').map(clean).filter((t) => t && t.length < 500);
   const offs = () => document.querySelectorAll('button:disabled,input:disabled,textarea:disabled,select:disabled,fieldset:disabled,[aria-disabled=true]').length;
   const spins = () => [...document.querySelectorAll('.animate-spin,[aria-busy=true]')].filter(vis), spin = () => spins().length;
+  const skel = () => [...document.querySelectorAll('[class*=skel],.ds-state-lines')].filter(vis).length;
   const sample = () => {
     const s = window.__s; if (!s) return;
     document.querySelectorAll('.ds-toast').forEach((e) => { const k = e.dataset.type + '|' + clean(e.querySelector('span')?.innerText || e.innerText); if (!s.toasts.includes(k)) s.toasts.push(k); });
     for (const t of lines()) if (!s.base.has(t)) s.fresh.add(t);
   };
+  // 页面发出去、还没等到结果的请求：按钮一直转圈时，分得清是界面没说，还是测试环境把请求弄丢了
+  const real = window.fetch, waits = new Map(); let no = 0;
+  window.fetch = function (x, o) { const id = ++no, q = real.apply(this, arguments), off1 = () => waits.delete(id); waits.set(id, String(o?.method || x?.method || 'GET').toUpperCase() + ' ' + String(x?.url || x).replace(location.origin, '').split('?')[0]); q.then(off1, off1); return q; };
   window.__f = {
-    look, fields,
+    look, fields, waits: () => [...waits.values()],
     click: (it) => { const e = find(it); if (!e) return false; box(e).scrollIntoView({ block: 'center' }); e.focus?.({ preventScroll: true }); window.__last = e; window.__exp = e.getAttribute('aria-expanded'); e.click(); return true; },
     again: () => { const e = window.__last; if (!e?.isConnected) return 'gone'; if (off(e)) return 'off'; const d = layer().d.at(-1); if (d && !d.contains(e)) return 'covered'; e.click(); return 'clicked'; }, // 被弹窗盖住的，真的用户点不到
     begin: () => { // 记下点之前的样子，之后每 0.2 秒看一次有没有新文字、新提示
@@ -87,14 +92,14 @@ const inpage = () => {
       clearInterval(window.__s?.timer);
       return new Promise((r) => setTimeout(() => {
         window.__s = { base: new Set(lines()), fresh: new Set(), toasts: [], spin: spin() }; window.__s.timer = setInterval(sample, 200);
-        r({ look: look(), fields: fields(), spin: window.__s.spin, offs: offs() });
+        r({ look: look(), fields: fields(), spin: window.__s.spin, offs: offs(), skel: skel() });
       }, 60));
     },
-    pending: () => { sample(); const e = window.__last; return { off: !!e?.isConnected && off(e), gone: !e?.isConnected, busy: spin(), offs: offs(), fresh: [...window.__s.fresh].slice(0, 40) }; },
+    pending: () => { sample(); const e = window.__last; return { off: !!e?.isConnected && off(e), gone: !e?.isConnected, busy: spin(), skel: skel(), offs: offs(), fresh: [...window.__s.fresh].slice(0, 40) }; },
     end: (it) => {
       sample(); const s = window.__s; clearInterval(s.timer);
       const e = window.__last?.isConnected ? window.__last : it && find(it, true), now = new Set(lines());
-      return { look: look(), fields: fields(), spin: spin(), toasts: s.toasts, fresh: [...s.fresh], still: [...s.fresh].filter((t) => now.has(t)), where: spins().map((x) => clean(x.closest('button,[role=dialog],section,tr,li')?.innerText || x.parentElement?.innerText || x.className).slice(0, 40)).slice(0, 3), stuck: [...document.querySelectorAll('[role=status],[role=alert],.ds-banner')].some((x) => vis(x) && !x.closest('.ds-toast') && /失败|未收到|未执行|没有完成/.test(x.innerText) && [...x.querySelectorAll('button')].some((y) => /重试/.test(y.innerText))), me: e ? { off: off(e), on: on(e), busy: e.getAttribute('aria-busy') === 'true' || !!e.querySelector('.animate-spin') } : null, url: location.pathname };
+      return { waits: [...waits.values()].filter((t) => !/^GET /.test(t)), look: look(), fields: fields(), spin: spin(), toasts: s.toasts, fresh: [...s.fresh], still: [...s.fresh].filter((t) => now.has(t)), where: spins().map((x) => clean(x.closest('button,[role=dialog],section,tr,li')?.innerText || x.parentElement?.innerText || x.className).slice(0, 40)).slice(0, 3), stuck: [...document.querySelectorAll('[role=status],[role=alert],.ds-banner')].some((x) => vis(x) && !x.closest('.ds-toast') && /失败|未收到|未执行|没有完成/.test(x.innerText) && [...x.querySelectorAll('button')].some((y) => /重试/.test(y.innerText))), me: e ? { off: off(e), on: on(e), busy: e.getAttribute('aria-busy') === 'true' || !!e.querySelector('.animate-spin') } : null, url: location.pathname };
     },
   };
 };
@@ -112,11 +117,12 @@ const judge = (kind, act, b, a, reqs, more) => {
   const said = words.filter((t) => FAIL.test(t) || toast.some((x) => x.text === t)), toLogin = a.url === '/login';
   if (kind === 'expired') { if (!toLogin && !said.some((t) => LOGIN.test(t))) bad.push([said.length ? '没说要重新登录' : '没有失败提示', said.slice(0, 3).join('；') || '什么都没显示']); }
   else if (!said.length) bad.push(['没有失败提示', '什么都没显示']);
-  else if ((kind === 'abort' || kind === 'e502') && !said.some((t) => NET.test(t))) bad.push(['没说是没连上', said.slice(0, 3).join('；')]);
+  else if ((kind === 'abort' || kind === 'e502') && !said.some((t) => NET.test(t) || /读取失败，可重试/.test(t))) bad.push(['没说是没连上', said.slice(0, 3).join('；')]);
   const ok = [...toast.filter((t) => t.type === 'success').map((t) => t.text), ...a.still.filter((t) => DONE.test(t) && !FAIL.test(t) && !/可能已|已(删除|停用|启用)的?(节点|服务器)|已[^，。；]{2,4}的|已(启用|停用|关闭|开启|绑定)/.test(t))]; // 后面几个是在说现在的状态，不是说刚才成功了
   if (ok.length) bad.push(['误报成功', [...new Set(ok)].slice(0, 3).join('；')]);
   const raw = [...new Set([...toast.map((t) => t.text), ...a.fresh])].filter((t) => RAW.test(t));
   if (raw.length) bad.push(['看不懂的提示', raw.slice(0, 2).join('；')]);
+  const odd = said.filter((t) => /失败失败|失败未加载|失败没有完成|失败未执行/.test(t)); if (odd.length) bad.push(['提示不通顺', odd.slice(0, 2).join('；')]);
   if (!a.stuck && act.x && TOGGLE.test(act.x.role) && a.me && a.me.on !== act.x.on) bad.push(['开关没退回', `原来 ${act.x.on}，失败后是 ${a.me.on}`]);
   if (!a.stuck && act.f && CONTROL.test(act.f.kind)) { const now = a.fields.find((f) => f.k === act.f.k); if (now && now.value !== act.f.value) bad.push(['开关没退回', `「${act.f.k}」原来 ${act.f.value}，失败后是 ${now.value}`]); }
   if (!toLogin && a.me && (a.me.busy || (a.me.off && !act.x?.off))) bad.push(['按钮一直点不了', a.me.busy ? '还在转圈' : '还是灰的']);
@@ -128,7 +134,7 @@ const judge = (kind, act, b, a, reqs, more) => {
   if (kind === 'slow') {
     const cnt = {}; for (const r of reqs) { const k = r.m + ' ' + r.path + ' ' + r.body; cnt[k] = (cnt[k] || 0) + 1; }
     const twice = Object.entries(cnt).filter(([, n]) => n > 1); if (twice.length) bad.push(['连点两次发了两次', twice.map(([k, n]) => `${k.slice(0, 160)} ×${n}`).join('；')]);
-    const w = more.pending; if (w && !w.off && !w.gone && w.busy <= b.spin && w.offs <= b.offs && !w.fresh.some((t) => /正在|即将|中…|中\.\.\.|稍候|稍等|加载|读取中/.test(t))) bad.push(['等的时候没有提示', '按钮没变灰，也没有「正在…」']);
+    const w = more.pending; if (w && !w.off && !w.gone && w.busy <= b.spin && w.skel <= b.skel && w.offs <= b.offs && !w.fresh.some((t) => /正在|即将|中…|中\.\.\.|稍候|稍等|加载|读取中/.test(t))) bad.push(['等的时候没有提示', '按钮没变灰，也没有「正在…」']);
   }
   return { said: said.slice(0, 4), toLogin, bad };
 };
@@ -140,22 +146,22 @@ const SEEDS = /香港机|东京机|离线机|公网机|二号机|上海电信|�
 const norm = (t) => t.replace(SEEDS, '#').replace(/\d+(\.\d+)?/g, '0').replace(/[↑↓]|升序|降序/g, '');
 const keyOf = (x) => x.role + '|' + norm(x.name);
 const sigOf = (s) => s.dialogs + '|' + s.pops + '|' + norm(s.title) + '|' + [...new Set(s.items.map(keyOf))].sort().join(',');
-const label = (path) => path.map((x) => (x.fill ? '填表' : x.file ? '选文件' : x.set ? '填 ' + (x.to || '勾选') : x.wait || x.ready ? '等内容出来' : x.re ? String(x.re).replace(/[\^$/]/g, '') : x.name || (x.css ? x.css.replace(/.*=|["\]]/g, '') : `(没有名字的 ${x.role})`))).join(' → ') || '整页';
+const label = (path) => path.map((x) => (x.fill ? '填表' : x.file ? '选文件' : x.set ? '填 ' + (typeof x.to === 'function' ? '新的登录码' : x.to || '勾选') : x.wait || x.ready ? '等内容出来' : x.pick ? '点 ' + x.pick : x.re ? String(x.re).replace(/[\^$/]/g, '') : x.name || (x.css ? x.css.replace(/.*=|["\]]/g, '') : `(没有名字的 ${x.role})`))).join(' → ') || '整页';
 const found = [], ops = [], miss = [], notes = [], apis = {}, doneKeys = new Set(), seenStates = new Set(); const states = []; let shots = 0, badShots = 0, clicks = 0;
 const FILE = { name: 'test.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64') };
 
 class Win { // 一个窗口：记着正在发的请求，出故障时拦请求
-  async init(b, state) {
-    this.ctx = await context(b, { viewport: { width: 1440, height: 1000 }, locale: 'zh-CN', timezoneId: 'Asia/Shanghai', permissions: ['clipboard-read', 'clipboard-write'], ...(state ? { storageState: state } : {}) });
+  async init(b, state, { base, key } = {}) { // base 另外起的面板；key 装一个虚拟的通行密钥，true 是空的
+    this.base = base || BASE; this.ctx = await context(b, { viewport: { width: 1440, height: 1000 }, locale: 'zh-CN', timezoneId: 'Asia/Shanghai', permissions: ['clipboard-read', 'clipboard-write'], ...(state ? { storageState: state } : {}) });
     await this.ctx.addInitScript(inpage);
-    const p = this.p = await this.ctx.newPage(); p.setDefaultTimeout(8000); this.fly = new Set(); this.reqs = []; this.at = ['', '打开页面'];
+    const p = this.p = await this.ctx.newPage(); p.setDefaultTimeout(8000); if (key) await this.key(key); this.fly = new Set(); this.reqs = []; this.at = ['', '打开页面'];
     this.ctx.on('page', (q) => { if (q !== p) q.close().catch(() => {}); });
     p.on('dialog', (d) => d.accept().catch(() => {}));
     p.on('filechooser', async (c) => { const ext = ((await c.element().getAttribute('accept').catch(() => '')) || '.png').match(/\.(zip|json|db|css|png|gz|sql|txt|nlxp?)\b/i)?.[0] || '.png'; await c.setFiles({ ...FILE, name: 'test' + ext, mimeType: ext === '.png' ? 'image/png' : 'application/octet-stream' }).catch(() => {}); });
     p.on('pageerror', (e) => found.push({ page: this.at[0], path: this.at[1], kind: '脚本错误', detail: e.message + ' ' + (e.stack || '').split('\n')[1] }));
     p.on('request', (r) => {
-      if (!/^(xhr|fetch|other|ping)$/.test(r.resourceType()) || !r.url().startsWith(BASE)) return;
-      this.fly.add(r); const m = r.method(), path = r.url().slice(BASE.length).split('?')[0];
+      if (!/^(xhr|fetch|other|ping)$/.test(r.resourceType()) || !r.url().startsWith(this.base)) return;
+      this.fly.add(r); const m = r.method(), path = r.url().slice(this.base.length).split('?')[0];
       if (!/^(GET|HEAD|OPTIONS)$/.test(m) && !refresh({ request: () => r }) && !QUERY(r) && !this.pass?.test(path)) { let body = ''; try { body = (r.postData() || '').slice(0, 3000); } catch {} this.reqs.push({ r, m, path, body, t: Date.now(), done: false }); }
     });
     const end = (r) => { this.fly.delete(r); const q = this.reqs.find((x) => x.r === r); if (q) { q.done = true; q.end = Date.now(); } };
@@ -163,12 +169,17 @@ class Win { // 一个窗口：记着正在发的请求，出故障时拦请求
     return this;
   }
   async arm(kind, reads) {
-    await this.p.route((u) => u.href.startsWith(BASE), async (route) => {
+    await this.p.route((u) => u.href.startsWith(this.base), async (route) => {
       const r = route.request(), read = /^(GET|HEAD|OPTIONS)$/.test(r.method()); if (this.pass?.test(r.url().split('?')[0])) return route.continue().catch(() => {});
       if (read ? !reads || !/^(xhr|fetch)$/.test(r.resourceType()) : !reads && QUERY(r)) return route.continue().catch(() => {});
       if (!reads) await sleep(300); // 真的网络也要等一下才失败
       await FAULTS[kind](route).catch(() => {});
     });
+  }
+  async key(cred) { // 虚拟的通行密钥：点了就当作按过指纹
+    const c = this.cdp = await this.ctx.newCDPSession(this.p); await c.send('WebAuthn.enable');
+    this.aid = (await c.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } })).authenticatorId;
+    if (cred !== true) await c.send('WebAuthn.addCredential', { authenticatorId: this.aid, credential: cred });
   }
   async disarm() { await this.p.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {}); }
   async quiet(ms, max = 3000) { // 等请求都结束
@@ -181,7 +192,7 @@ class Win { // 一个窗口：记着正在发的请求，出故障时拦请求
     await this.disarm(); this.fly.clear();
     if (!u.startsWith('/admin')) await this.run(() => { try { sessionStorage.clear(); localStorage.clear(); } catch {} }).catch(() => {});
     await this.p.goto('about:blank').catch(() => {});
-    await this.p.goto(BASE + u, { waitUntil: 'load', timeout: 30000 }).catch(() => {});
+    await this.p.goto(this.base + u, { waitUntil: 'load', timeout: 30000 }).catch(() => {});
     let last = '', same = 0; for (let i = 0; i < 40 && same < 3; i++) { await sleep(200); const s = await this.look(), k = sigOf(s); same = s.items.length && k === last && !this.fly.size ? same + 1 : 0; last = k; }
   }
   async go(u, path) {
@@ -190,10 +201,11 @@ class Win { // 一个窗口：记着正在发的请求，出故障时拦请求
       if (x.fill) { await this.arm('abort'); await this.fill(x.fill); await sleep(700); await this.disarm(); continue; } // 有的项一改就存，填表时也拦着
       if (x.wait) { await this.p.waitForFunction((r) => new RegExp(r).test(document.body.innerText), x.wait.source, { timeout: 12000 }).catch(() => {}); continue; }
       if (x.file) { await this.p.locator(x.file).first().setInputFiles(FILE, { timeout: 5000 }).catch(() => {}); await sleep(400); continue; }
-      if (x.set) { const e = this.p.locator(x.set).first(); await (x.check ? e.evaluate((n) => n.click()) : e.fill(x.to, { timeout: 5000 })).catch(() => {}); await sleep(200); continue; }
+      if (x.set) { const e = this.p.locator(x.set).first(); await (x.check ? e.evaluate((n) => n.click()) : e.fill(typeof x.to === 'function' ? x.to() : x.to, { timeout: 5000 })).catch(() => {}); await sleep(200); continue; }
+      if (x.pick) { await this.p.locator(x.pick).first().click({ timeout: 8000 }).catch(() => {}); await this.quiet(400); continue; }
       if (x.ready) { for (let i = 0; i < 24 && !(await this.look()).items.some((y) => !y.off && x.ready.test(y.name)); i++) await sleep(500); continue; }
       if (x.css) { const ok = await this.p.waitForSelector(x.css, { state: 'attached', timeout: 8000 }).then((e) => e.evaluate((n) => { n.click(); return true; })).catch(() => false); if (!ok) return this.lost(x); await this.quiet(400); continue; }
-      let it = x; if (x.re) for (let i = 0; i < 12; i++) { it = (await this.look()).items.find((y) => !y.off && x.re.test(y.name)); if (it) break; await sleep(500); } // 有的按钮要等数据回来才有
+      let it = x; if (x.re) for (let i = 0; i < 12; i++) { it = (await this.look()).items.filter((y) => !y.off && x.re.test(y.name))[x.nth || 0]; if (it) break; await sleep(500); } // 有的按钮要等数据回来才有
       if (!it || !(await this.run((y) => window.__f.click(y), it))) return this.lost(x);
       await this.quiet(250); if (await this.run(() => { const e = window.__last; if (!e?.isConnected || window.__exp !== 'false' || e.getAttribute('aria-expanded') !== 'false') return false; e.click(); return true; }).catch(() => false)) await this.quiet(250); // 菜单没打开（页面刚好重画）就再点一下
       await this.p.waitForFunction(() => !document.documentElement.dataset.dsTabTransition, null, { timeout: 1500 }).catch(() => {});
@@ -255,13 +267,13 @@ async function once(w, act, kind, more = {}) {
     const lazy = more.lazy || (!act.x || TOGGLE.test(act.x.role) ? 1100 : 450); let t = Date.now(), idle = 0; // 有些设置等一会儿才发；有些按钮先读再写
     while (!w.reqs.length && Date.now() - t < Math.max(4000, lazy + 500) && !(Date.now() - t > lazy && idle >= 200)) { await sleep(50); idle = w.fly.size ? 0 : idle + 50; }
     if (!w.reqs.length) { const a = await w.run((it) => window.__f.end(it), act.x || null).catch(() => null); return { none: true, b, a }; }
-    t = Date.now(); while (w.reqs.some((r) => !r.done) && Date.now() - t < (kind === 'slow' ? SLOW + 2500 : 4000)) await sleep(50);
+    for (let n = -1, k = 0; k < 6 && w.reqs.length > n; k++) { n = w.reqs.length; t = Date.now(); while (w.reqs.some((r) => !r.done) && Date.now() - t < (kind === 'slow' ? SLOW + 2500 : 4000)) await sleep(50); await sleep(kind === 'slow' ? 400 : 0); }
     await w.quiet(kind === 'slow' ? 1500 : 1000, 2500);
     await w.p.waitForLoadState('load', { timeout: 3000 }).catch(() => {});
     const a = await w.run((it) => window.__f.end(it), act.x || null).catch(() => null);
     const reqs = w.reqs.slice(); for (const r of reqs) { const k = r.m + ' ' + r.path.replace(/\/[0-9a-z]{8,}(?=\/|$)/g, (s) => (/\d/.test(s) ? '/:id' : s)).replace(/\/\d+(?=\/|$)/g, '/:n'); apis[k] = (apis[k] || 0) + 1; keep(r, k, w.at.join(' ')); }
     const j = a ? judge(kind, act, b, a, reqs, more) : (await w.p.url()).includes('/login') ? { said: ['跳到登录页'], toLogin: true, bad: [] } : { said: [], bad: [['页面没了', w.p.url()]] };
-    const res = { b, a, hung: kind !== 'slow' && reqs.some((r) => !r.done), reqs: reqs.map((r) => `${r.m} ${r.path}`), body: reqs[0].body.slice(0, 200), again: more.again, ...j };
+    const res = { b, a, hung: kind !== 'slow' && (reqs.some((r) => !r.done) || !!a?.waits.length), reqs: reqs.map((r) => `${r.m} ${r.path}`), body: reqs[0].body.slice(0, 200), again: more.again, ...j };
     if (j.bad.length) res.shot = await shot(w, kind);
     return res;
   } finally { await w.disarm(); }
@@ -272,16 +284,18 @@ const same = (r) => r && r.a && !r.toLogin && sigOf(r.a.look) === sigOf(r.b.look
 async function runOp(w, u, path, act, first, more) {
   const op = { page: u, path: label([...path, act.x || { name: act.d ? '拖动排序' : `改「${act.f.k}」` }]), api: first.reqs[0], body: first.body, res: {} };
   const put = (kind, r) => { op.res[kind] = { said: r.said, again: r.again, reqs: r.reqs.length, closed: r.a ? r.a.look.dialogs < r.b.look.dialogs : undefined, login: r.toLogin || undefined, bad: r.bad, shot: r.shot }; for (const [k, d] of r.bad) found.push({ page: u, path: op.path, kind: k, fault: kind, detail: d, api: op.api, shot: r.shot }); };
-  put(PROBE, first); let last = first;
+  const lost = (kind, r) => { if (r.hung) { op.hung = [...(op.hung || []), kind]; for (const x of r.bad) x[1] += `（页面还在等 ${r.a?.waits.join('、') || r.reqs[0]} 的结果）`; } return r; };
+  if (first.hung && (await w.go(u, path))) { const r = await once(w, act, PROBE, { ...more }); if (!r.gone && !r.none) { notes.push(`${u}：「${op.path}」${CN[PROBE]}那次请求没有回来（${first.a?.waits.join('、') || first.reqs[0]}），重点一次${r.hung ? '还是没有回来' : '就正常了'}`); first = r; } }
+  put(PROBE, lost(PROBE, first)); let last = first;
   for (const kind of KINDS) {
     if (kind === PROBE || kind === 'read') continue;
     if (left() < 25000) { op.cut = true; break; }
     if (!same(last) && !(await w.go(u, path))) { op.lost = kind; break; }
     w.at = [u, op.path + '（' + CN[kind] + '）'];
     let r = await once(w, act, kind, { ...more });
-    if (r.gone || r.none || r.hung) { if (await w.go(u, path)) r = await once(w, act, kind, { ...more }); }
+    if (r.gone || r.none || r.hung) { const h = r.hung && (r.a?.waits.join('、') || r.reqs[0]); if (await w.go(u, path)) r = await once(w, act, kind, { ...more }); if (h) notes.push(`${u}：「${op.path}」${CN[kind]}那次请求没有回来（${h}），重点一次${r.hung ? '还是没有回来' : '就正常了'}`); }
     if (r.gone || r.none) { op.lost = kind; last = null; continue; }
-    put(kind, r); last = r;
+    put(kind, lost(kind, r)); last = r;
   }
   ops.push(op); return last;
 }
@@ -293,18 +307,29 @@ const keep = (r, api, page) => {
     const buf = r.r.postDataBuffer(), type = r.r.headers()['content-type'] || '', bin = buf && /multipart|octet/.test(type), body = buf && !bin ? buf.toString('utf8') : '';
     let k = ''; try { k = Object.keys(JSON.parse(body)).sort().join(','); } catch {}
     if ((buf?.length || 0) > 300000 || sent.has(api + ' ' + k) || [...sent.values()].filter((x) => x.api === api).length >= 3) return;
-    sent.set(api + ' ' + k, { api, m: r.m, path: r.r.url().slice(BASE.length), type, page, ...(bin ? { b64: buf.toString('base64') } : { body }) });
+    sent.set(api + ' ' + k, { api, m: r.m, path: new URL(r.r.url()).pathname + new URL(r.r.url()).search, type, page, ...(bin ? { b64: buf.toString('base64') } : { body }) });
   } catch {}
 };
 
 const FIRST = /\/(generate|start-enable|preflight|options|location-lookup|get|use|reveal-secret)$/; // 只是第一步的请求：放行一次，好看到后面的界面
 const queue = [], later = [], queued = new Set();
 const MINOR = /筛选|排序|视图|列设置|时间范围|日期|^全部|每页|帮助|说明|预览|图表|移除条件|^查看|展开|详情|搜索|导出/;
-async function visit(w, { u, path, only, depth, lazy, guest, pass }) {
+// 同一个操作在每种故障下反复点 times 次，数一数有几次没提示；没提示的时候页面是不是还在等结果
+async function repeat(w, u, path, act, times, more) {
+  const cnt = {}, name = label([...path, act.x]);
+  for (let i = 0; i < times; i++) for (const kind of KINDS) {
+    if (kind === 'read' || kind === 'slow' || left() < 60000) continue;
+    if (!(await w.go(u, path))) continue; w.at = [u, name + '（第 ' + (i + 1) + ' 次，' + CN[kind] + '）']; const r = await once(w, act, kind, { ...more });
+    const c = cnt[kind] = cnt[kind] || { n: 0, said: 0, none: 0, wait: 0, bad: [] }; if (r.gone || r.none) { c.none++; continue; }
+    c.n++; if (r.hung) c.wait++; else if (r.bad.some(([k]) => /没有失败提示|一直转圈|一直点不了/.test(k))) c.bad.push(r.bad.map((x) => x.join('：')).join('；')); else c.said++;
+  }
+  for (const [kind, c] of Object.entries(cnt)) { console.log(`REPEAT ${u} | ${name} | ${CN[kind]}：发出 ${c.n} 次，有提示 ${c.said} 次，请求没回来 ${c.wait} 次，没发出请求 ${c.none} 次，没提示 ${c.bad.length} 次`); if (c.bad.length) found.push({ page: u, path: name, kind: '没有失败提示', fault: kind, detail: `点了 ${c.n} 次，${c.bad.length} 次没提示：${c.bad[0]}` }); }
+}
+async function visit(w, { u, path, only, depth, lazy, guest, pass, times, nth }) {
   w.why = ''; w.pass = pass || null; if (!(await w.go(u, path))) { notes.push(`${u}：回不到「${label(path)}」${w.why}`); return; }
-  const s = await w.look(), sig = u + '#' + sigOf(s) + (only ? '只点' + only.source : ''); if (seenStates.has(sig)) return; seenStates.add(sig); states.push({ page: u, path: label(path), items: s.items.map((x) => x.name + (x.off ? '（灰）' : '')) });
+  const s = await w.look(), sig = u + '#' + sigOf(s) + (only ? '只点' + only.source + (nth || '') + (pass?.source || '') : ''); if (seenStates.has(sig)) return; seenStates.add(sig); states.push({ page: u, path: label(path), items: s.items.map((x) => x.name + (x.off ? '（灰）' : '')) });
   const area = u.split('#')[0] + '|' + (s.dialogs || s.pops ? norm(s.title) + s.dialogs + s.pops : ''), first = await w.run(() => window.__f.fields()).catch(() => []);
-  const here = new Set(s.items.map(keyOf)), key = (x) => area + '|' + keyOf(x), want = (x) => !x.off && !SKIP.test(x.name) && x.nth < 1 && (only ? only.test(x.name) : !doneKeys.has(key(x))); // 指定了要点哪些的，别处点过也再点
+  const here = new Set(s.items.map(keyOf)), key = (x) => area + '|' + keyOf(x), want = (x) => !x.off && (only ? x.nth === (nth || 0) && only.test(x.name) : x.nth < 1 && !SKIP.test(x.name) && !doneKeys.has(key(x))); // 指定了要点哪些的，别处点过也再点
   const fresh = (t) => t.dialogs > s.dialogs || t.pops > s.pops || t.items.some((y) => !here.has(keyOf(y)));
   const push = (p, t) => {
     const x = p.at(-1), k = u + '#' + sigOf(t); if (x.role === 'combobox' || !fresh(t) || t.url !== s.url || seenStates.has(k) || queued.has(k)) return; // 下拉选项在下面逐个改
@@ -345,6 +370,7 @@ async function visit(w, { u, path, only, depth, lazy, guest, pass }) {
     if (left() < 45000) break; if (!want(x0)) continue; doneKeys.add(key(x0));
     if (dirty && !(await reset())) break;
     const x = (await w.look()).items.find((y) => y.role === x0.role && y.name === x0.name && y.nth === x0.nth && !y.off); if (!x) { dirty = true; continue; }
+    if (times) { await repeat(w, u, path, { x }, times, lazy ? { lazy } : {}); dirty = true; continue; }
     w.at = [u, label([...path, x])]; const r = await once(w, { x }, PROBE, lazy ? { lazy } : {}); if (r.gone) { dirty = true; continue; }
     if (r.none) { if (!r.a) { dirty = true; continue; } push([...path, x], r.a.look); dirty = !same(r); if (dirty && r.a.look.url === s.url && (r.a.look.dialogs > s.dialogs || r.a.look.pops > s.pops)) { await w.p.keyboard.press('Escape').catch(() => {}); await sleep(250); if (sigOf(await w.look()) === sigOf(s)) dirty = false; } }
     else { const last = await runOp(w, u, path, { x }, r, lazy ? { lazy } : {}); dirty = !same(last); if (FIRST.test(r.reqs[0])) { if (await w.go(u, [...path, x])) push([...path, x], await w.look()); dirty = true; } }
@@ -357,25 +383,32 @@ async function visit(w, { u, path, only, depth, lazy, guest, pass }) {
 }
 
 // ---------- 打开页面时读数据就失败 ----------
+// 从上到下滚一遍：有的卡片滚到了才开始读
+const scan = (w) => w.run(async () => { const all = [...document.querySelectorAll('main section,main [class*=card],main [class*=panel],section')].filter((e) => e.checkVisibility()), n = Math.max(1, Math.ceil(all.length / 40)); for (const e of all.filter((x, i) => i % n === 0)) { e.scrollIntoView({ block: 'center' }); await new Promise((r) => setTimeout(r, 60)); } window.scrollTo(0, 0); }).catch(() => {});
+const flat = (t) => t.replace(/\s+/g, ' ');
 async function reads(w, u) {
-  await w.open(u); const text0 = await w.run(() => (document.querySelector('main') || document.body).innerText).catch(() => ''), good = text0.length, rows = text0.split('\n').map((t) => t.trim()).filter(Boolean);
-  for (const kind of ['e500', 'abort', 'e502', 'expired']) {
-    if (left() < 30000) return; w.at = [u, '打开页面时' + CN[kind]];
-    await w.p.goto('about:blank').catch(() => {}); await w.arm(kind, true);
-    await w.p.goto(BASE + u, { waitUntil: 'load', timeout: 20000 }).catch(() => {}); await w.quiet(5000, 4000);
-    const get = () => w.run(() => { const m = document.querySelector('main') || document.body, vis = (e) => e.checkVisibility() && e.getClientRects().length > 0; return { url: location.pathname, text: m.innerText.replace(/\s+/g, ' '), all: document.body.innerText.split('\n').map((t) => t.trim()).filter(Boolean), retry: [...document.querySelectorAll('button')].filter((e) => vis(e) && /重试|重新加载|刷新/.test(e.innerText || e.getAttribute('aria-label') || '')).length, ...((s) => ({ spin: s.length, where: [...new Set(s.map((x) => x.closest('section,[class*=card],[class*=strip],tr')?.innerText?.split('\n')[0]?.slice(0, 20) || String(x.className).slice(0, 40)))].slice(0, 4) }))([...document.querySelectorAll('.animate-spin,[aria-busy=true],[class*=skel]')].filter(vis)) }; }).catch(() => null);
+  w.at = [u, '打开页面']; w.reqs = []; await w.open(u); await scan(w); await w.quiet(1200, 3000); const text0 = await w.run(() => (document.querySelector('main') || document.body).innerText).catch(() => ''), good = flat(text0).length, rows = text0.split('\n').map((t) => t.trim()).filter(Boolean);
+  const saved = (fault) => { const l = [...new Set(w.reqs.map((r) => `${r.m} ${r.path} ${r.body.slice(0, 120)}`))]; w.reqs = []; if (l.length) found.push({ page: u, path: '打开页面', kind: '没点就在保存', fault, detail: l.join('；') }); }; saved();
+  // 直接打开时，数据多半已经带在网页里；再试一遍「页面开着，点到这一页，数据读不回来」，断网时遇到的就是这种
+  for (const [kind, how] of [...['e500', 'abort', 'e502', 'expired'].map((k) => [k, '打开页面']), ...(/^\/(login|theme\/)/.test(u) ? [] : ['e500', 'abort'].map((k) => [k, '从别的页面点进来']))]) {
+    if (left() < 30000) return; w.at = [u, how + '时' + CN[kind]];
+    if (how === '打开页面') { await w.p.goto('about:blank').catch(() => {}); await w.arm(kind, true); await w.p.goto(BASE + u, { waitUntil: 'load', timeout: 20000 }).catch(() => {}); }
+    else { await w.open(!u.startsWith('/admin') ? (u === '/' ? '/network-quality' : '/') : /^\/admin\/groups/.test(u) ? '/admin/merchants' : '/admin/groups'); w.reqs = []; await w.arm(kind, true); await w.run((to) => { const a = document.createElement('a'); a.href = to; document.body.append(a); a.click(); a.remove(); }, u).catch(() => {}); }
+    await w.quiet(2500, 2000); await scan(w); await w.quiet(2500, 4000); saved(kind);
+    const get = () => w.run(() => { const m = document.querySelector('main') || document.body, vis = (e) => e.checkVisibility() && e.getClientRects().length > 0; return { auto: [...document.querySelectorAll('[title*="自动重试"],[data-tooltip*="自动重试"]')].flatMap((e) => e.innerText.split('\n').map((t) => t.trim())), url: location.pathname, text: m.innerText.replace(/\s+/g, ' '), all: document.body.innerText.split('\n').map((t) => t.trim()).filter(Boolean), retry: [...document.querySelectorAll('button')].filter((e) => vis(e) && /重试|重新加载|刷新/.test(e.innerText || e.getAttribute('aria-label') || '')).length + [...document.querySelectorAll('[title*="自动重试"],[data-tooltip*="自动重试"]')].filter(vis).length, ...((s) => ({ spin: s.length, where: [...new Set(s.map((x) => (x.closest('section,[class*=card],[class*=strip],tr')?.innerText?.split('\n')[0]?.slice(0, 20) || '') + ' .' + String(x.className?.baseVal ?? x.className).slice(0, 40)))].slice(0, 4) }))([...document.querySelectorAll('.animate-spin,[aria-busy=true],[class*=skel]')].filter((x) => vis(x) && !/失败|未收到/.test(x.closest('section,[class*=card],[class*=strip],tr')?.innerText || ''))) }; }).catch(() => null); // 同一块里已经写了失败的，占位图形还在也不算
     let a = await get(); for (let i = 0; i < 12 && a?.spin; i++) { await sleep(1000); a = await get(); } // 自己会再试几次的，等它试完
     const file = await shot(w, 'read-' + kind); await w.disarm();
-    const add = (k, d) => found.push({ page: u, path: '打开页面', kind: k, fault: kind, detail: d, shot: file });
+    const add = (k, d) => found.push({ page: u, path: how, kind: k, fault: kind, detail: d, shot: file });
     if (!a) { add('页面没了', w.p.url()); continue; }
-    const said = [...new Set(a.all.filter((t) => FAIL.test(t) && t.length < 200))], raw = a.all.filter((t) => RAW.test(t) && t.length < 300);
+    const said = [...new Set(a.all.filter((t) => FAIL.test(t) && t !== '异常' && !rows.includes(t) && t.length < 200))], raw = a.all.filter((t) => RAW.test(t) && t.length < 300);
     if (a.url !== '/login') {
       if (!a.text.trim() || (a.text.length < 20 && !said.length)) add('白屏', a.text); if (raw.length) add('看不懂的提示', raw.slice(0, 2).join('；'));
-      if (!said.length && a.text.length < good * 0.9) add('没说读取失败', `正常 ${good} 字，现在 ${a.text.length} 字，少了：${rows.filter((t) => !a.all.includes(t)).slice(0, 8).join('／')}；多了：${a.all.filter((t) => !rows.includes(t)).slice(0, 6).join('／')}`);
+      if (!said.length && a.text.length < good * (how === '打开页面' ? 0.9 : 0.97)) add('没说读取失败', `正常 ${good} 字，现在 ${a.text.length} 字，少了：${rows.filter((t) => !a.all.includes(t)).slice(0, 8).join('／')}；多了：${a.all.filter((t) => !rows.includes(t)).slice(0, 6).join('／')}`);
+      const none = [...new Set(a.all.filter((t) => /暂无|还没有|^没有|^无(数据|记录)/.test(t) && !/没有读取?到/.test(t) && !FAIL.test(t) && !rows.includes(t) && t.length < 80))]; if (none.length) add('没读到却说没有', none.slice(0, 4).join('；')); // 平时有内容的地方，读不到时不能写成「暂无」
       if (said.length && !a.retry) add('没有重试', said.slice(0, 2).join('；')); if (a.spin > 0) add('一直转圈', `${a.spin} 处：${a.where.join('／')}`);
     }
-    let back = ''; if (a.retry && a.url !== '/login') { for (let i = 0; i < 6; i++) { const n = await w.run(() => { const b = [...document.querySelectorAll('button')].find((e) => e.checkVisibility() && /重试|重新加载/.test(e.innerText)); if (b) b.click(); return !!b; }).catch(() => false); if (!n) break; await w.quiet(900, 2500); } const z = await get(), rest = z ? z.all.filter((t) => FAIL.test(t) && !/可重试/.test(t) && said.includes(t)) : []; back = z ? `重试后 ${z.text.length} 字` : '重试后页面没了'; if (rest.length && z.retry) add('重试了还是失败', rest.slice(0, 2).join('；')); }
-    ops.push({ page: u, path: '打开页面', api: 'GET', res: { [kind]: { said: said.slice(0, 4), reqs: 0, login: a.url === '/login', len: `${good} → ${a.text.length}`, retry: a.retry, back, shot: file, bad: [] } } });
+    let back = ''; if (a.retry && a.url !== '/login') { for (let i = 0; i < 6; i++) { const n = await w.run(() => { const b = [...document.querySelectorAll('button')].find((e) => e.checkVisibility() && /重试|重新加载/.test(e.innerText)); if (b) b.click(); return !!b; }).catch(() => false); if (!n) break; await w.quiet(900, 2500); } const z = await get(), rest = z ? z.all.filter((t) => FAIL.test(t) && !/可重试/.test(t) && !z.auto.includes(t) && said.includes(t)) : []; back = z ? `重试后 ${z.text.length} 字` : '重试后页面没了'; if (rest.length && z.retry) add('重试了还是失败', rest.slice(0, 2).join('；')); }
+    ops.push({ page: u, path: how, api: 'GET', res: { [kind]: { said: said.slice(0, 4), reqs: 0, login: a.url === '/login', len: `${good} → ${a.text.length}`, retry: a.retry, back, shot: file, bad: [] } } });
   }
 }
 
@@ -384,7 +417,7 @@ async function reads(w, u) {
   const b = await launch({ args: ['--disable-gpu-compositing', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] }), w0 = await new Win().init(b), p = w0.p;
   await p.goto(BASE + '/login'); await p.fill('input[type=password]', PASS); await p.click('button[type=submit]', { timeout: 60000 }); await p.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 60000 }); await p.waitForLoadState('load');
   const state = await w0.ctx.storageState(), svc = /@svc/.test(PAGES) ? (JSON.stringify(await (await w0.ctx.request.get(BASE + '/api/service-status')).json()).match(/"public_key":"([^"]+)"/) || [])[1] || 'none' : '';
-  const sid = JSON.parse(fs.readFileSync('/tmp/nlx-ui/agent.json', 'utf8')).sid, front = /^(home|stat|admin\d)$/.test(PAGES) && require(PAGES.startsWith('admin') ? './fault-admin' : './fault-front'); // 这几组有专门的起点
+  const sid = JSON.parse(fs.readFileSync('/tmp/nlx-ui/agent.json', 'utf8')).sid;
   const list = PAGES.replace(/@sid/g, sid).replace(/@svc/g, svc).split(',');
   const wins = [w0]; while (wins.length < WORKERS) wins.push(await new Win().init(b, state));
   const work = async (fn) => { let busy = 0; await Promise.all(wins.map(async (w) => { while (left() > 45000) { const t = queue.shift() || later.shift(); if (!t) { if (!busy) return; await sleep(200); continue; } busy++; await fn(w, t).catch((e) => notes.push(`脚本出错 ${JSON.stringify(t).slice(0, 200)}：${String(e.stack || e).slice(0, 400)}`)); busy--; } })); };
@@ -394,12 +427,14 @@ async function reads(w, u) {
     if (front) {
       const q = w0.ctx.request, csrf = ((await (await q.get(BASE + '/admin/servers')).text()).match(/"csrfToken":"([0-9a-f]{64})"/) || [])[1];
       const again = async () => { const r = await q.post(BASE + '/api/admin/v1/auth/reauth', { headers: { 'X-CSRF-Token': csrf }, data: { secret: PASS } }).catch(() => null); if (!r?.ok()) notes.push('再次验证身份没过'); };
-      if (PAGES.startsWith('admin')) { await again(); setInterval(again, 8 * 60000).unref(); } // 验证一次管 10 分钟，要先验证身份的操作才点得到
+      if (PAGES.startsWith('admin') && !OPT.noReauth) { await again(); setInterval(again, 8 * 60000).unref(); } // 验证一次管 10 分钟，要先验证身份的操作才点得到
       const api = async (method, path, data) => { const r = await q.fetch(BASE + path, { method, headers: { 'X-CSRF-Token': csrf }, data }), s = await r.text(); if (!r.ok()) notes.push(`准备数据没成功 ${path} ${r.status()} ${s.slice(0, 160)}`); try { return JSON.parse(s); } catch { return {}; } };
-      await front.setup(api, sid, PAGES);
-      one = async (w, t) => { if (!t.guest) return visit(w, t); const g = await new Win().init(b); g.before = front.guest && (() => front.guest(api)); try { await visit(g, t); } finally { await g.ctx.close().catch(() => {}); } }; // guest：在没登录的窗口里看
+      const tool = { w0, wins, q, csrf, api, notes, found, BASE, PASS, sleep, left, visit, FAULTS, KINDS, CN, win: (state1, o) => new Win().init(b, state1, o), seen: (n) => { ops.push(n); } };
+      const vars = { '@sid': sid, ...(await front.setup(api, sid, PAGES, tool)) }, fill = (u) => Object.entries(vars).reduce((t, [k, v]) => (typeof v === 'string' ? t.replace(k, v) : t), u);
+      if (front.checks) await front.checks(tool, sid);
+      one = async (w, t) => { if (t.win) { const g = vars[t.win]; while (g.taken) await sleep(300); g.taken = true; try { return await visit(g, t); } finally { g.taken = false; } } if (!t.guest) return visit(w, t); const g = await new Win().init(b, null, { key: vars.key }); g.before = front.guest && (() => front.guest(api)); try { await visit(g, t); } finally { await g.ctx.close().catch(() => {}); } }; // guest：在没登录的窗口里看
       if (PAGES === 'stat') { const w = await new Win().init(b, state); await front.terminal({ __proto__: w, open: (u) => w.open(u.replace('@sid', sid)) }, (k, t) => console.log(`终端 ${k}：${t || '（什么都没显示）'}`)).catch((e) => notes.push('终端检查没跑完 ' + e.message)); await w.ctx.close(); }
-      queue.push(...front[PAGES].map((t) => ({ depth: t.only ? 0 : 1, ...t, u: t.u.replace('@sid', sid) })));
+      queue.push(...front[PAGES].map((t) => ({ depth: t.only ? 0 : 1, ...t, u: fill(t.u) })));
     } else queue.push(...list.map((u) => ({ u, path: [] })));
     await work((w, t) => one(w, t));
   }
