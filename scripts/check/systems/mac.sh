@@ -8,15 +8,15 @@ V1=$(J1 "d['stable']" < "$PKG/releases/manifest.json"); V2=$(J1 "d['dev']" < "$P
 A1=$(sed -n 's/^var Version = "\(.*\)"/\1/p' "$HERE/../../../internal/protocol/protocol.go")
 LA=$HOME/Library/LaunchAgents/com.nodelux.agent.plist; LD=/Library/LaunchDaemons/com.nodelux.agent.plist; ME=$(id -u); N="[n]odelux-agent run"
 rm -rf "$D"; mkdir -p "$D/data"
-echo "######## $(sw_vers -productVersion) $ARCH，$(sysctl -n machdep.cpu.brand_string)，bash $BASH_VERSION"
+echo "######## $(sw_vers -productVersion) ${ARCH}，$(sysctl -n machdep.cpu.brand_string)，bash ${BASH_VERSION}，$(command -v bash)，语言 ${LC_ALL:-}/${LANG:-}"
 put(){ tar xzf "$PKG/releases/$1/nodelux-$1-linux-amd64.tar.gz" -C "$D/data" agents; }
 panel(){ [[ -z ${PANEL:-} ]] || { kill "$PANEL"; wait "$PANEL" 2>/dev/null; }; put "$1"; "$PKG/panel-$1-darwin-$ARCH" serve --listen :18160 --data "$D/data" >> "$D/panel.log" 2>&1 & PANEL=$!; wait_http "$B/health" 30; }
 trap 'kill $PANEL 2>/dev/null' EXIT
 panel "$V1" || { bad "面板没起来"; tail -20 "$D/panel.log"; done_; exit 1; }
 api_login "$("$PKG/panel-$V1-darwin-$ARCH" login --data "$D/data" | grep -oE '[A-Z0-9]{4}-[A-Z0-9]{4}')"; api_password || { bad "登录不了后台"; done_; exit 1; }
 TOK=$(enroll); U=$B/nodelux/install-nodelux-agent.sh
-inst(){ curl -fsSL "$U" | bash -s -- "$TOK" "$B" active-report 2>&1; }
-rinst(){ curl -fsSL "$U" | sudo NODELUX_INSTALL_SCOPE=system bash -s -- "$TOK" "$B" active-report 2>&1; }
+inst(){ curl -fsSL "$U" | /bin/bash -s -- "$TOK" "$B" active-report 2>&1; }
+rinst(){ curl -fsSL "$U" | sudo NODELUX_INSTALL_SCOPE=system /bin/bash -s -- "$TOK" "$B" active-report 2>&1; }
 pids(){ pgrep -f "$N" | tr '\n' ' '; }
 newpid(){ local i p; for i in $(seq 1 "${2:-25}"); do p=$(pids); [[ -n $p && $p != "$1" ]] && return 0; sleep 1; done; return 1; }   # 换了新进程
 sid(){ ${1:-} cat "$2" | J1 "d['sid']" 2>/dev/null; }
@@ -24,6 +24,7 @@ cmp_(){ stat_of "$1" > "$D/stat.json"; sh "$HERE/snap.sh" > "$D/snap.txt" 2>/dev
 
 echo "== 1 普通用户安装"
 R=$(curl -fsSL "$U" | sudo bash -s -- "$TOK" "$B" active-report 2>&1); check "直接用 sudo：拦下并写明怎么做" '[[ $R == *去掉\ sudo* && $R == *NODELUX_INSTALL_SCOPE=system* && -z $(pids) ]]' "$R"
+for L in C en_US.UTF-8 zh_CN.UTF-8; do R=$(curl -fsSL "$U" | LC_ALL=$L LANG=$L /bin/bash -s -- "$TOK" "$B" active-report 2>&1); check "系统语言是 $L 时能装" '[[ $R == *安装完成* ]]' "$R"; done
 R=$(inst); check "安装完成" '[[ $R == *安装完成* && $R == *当前用户下* ]]' "$R"
 S1=$(sid "" ~/.nodelux/agent.json); check "上线，launchd 在管（登录时启动、退出会拉起）" 'wait_online "$S1" 40 && launchctl print "gui/$ME/com.nodelux.agent" | grep -q "state = running" && plutil -lint "$LA" && [[ $(plutil -extract RunAtLoad raw "$LA")$(plutil -extract KeepAlive raw "$LA") == truetrue ]]' "$(launchctl print "gui/$ME/com.nodelux.agent" | head -30; tail -5 ~/.nodelux/agent.log)"
 sleep 12; echo "  （普通用户装的）"; cmp_ "$S1"
@@ -41,7 +42,7 @@ echo "== 2 root 安装（开机即运行）"
 inst >/dev/null; S1=$(sid "" ~/.nodelux/agent.json); wait_online "$S1" 30; NB=$(nodes)
 R=$(rinst); check "安装完成，普通用户那个自动停用" '[[ $R == *安装完成* && $R == *已停用账号* && ! -e ~/.nodelux && ! -e $LA ]]' "$R $(ls -d ~/.nodelux "$LA" 2>&1)"
 SID=$(sid sudo /etc/nodelux/agent.json); check "上线，以 root 运行，只有一个探针" 'wait_online "$SID" 40 && [[ $(pids | wc -w) -eq 1 && $(ps -o user= -p $(pids)) == root ]]' "$(pids) $(sudo tail -5 /var/log/nodelux-agent.log)"
-echo "    节点数 $NB → $(nodes)（普通用户的 $S1，系统级的 $SID）"
+echo "    节点数 $NB → $(nodes)（普通用户的 ${S1}，系统级的 ${SID}）"
 sleep 12; cmp_ "$SID"
 P=$(pids); sudo kill -9 $P; check "被强制结束后自动拉起" 'newpid "$P" && wait_online "$SID" 30' "$P → $(pids)"
 sudo launchctl bootout system/com.nodelux.agent; sleep 1; sudo launchctl bootstrap system "$LD"; check "重启电脑（重新加载配置）：自己起来" 'newpid "" && wait_online "$SID" 30' "$(pids)"

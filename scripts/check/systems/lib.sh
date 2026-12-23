@@ -1,4 +1,5 @@
 # 各测试共用：断言、面板接口、真虚拟机。用 source 引入。
+# 苹果自带的 bash 3.2 会把紧跟在变量名后面的中文当成变量名的一部分，变量后面是中文时要写成 ${名字}。
 # shellcheck shell=bash disable=SC2034
 PASS=0; FAILN=0; SKIPN=0
 LOGF=${LOGF:-/dev/null}
@@ -7,7 +8,7 @@ ok()   { PASS=$((PASS+1)); echo "  PASS $*"; }
 bad()  { FAILN=$((FAILN+1)); echo "  FAIL $*"; }
 skip() { SKIPN=$((SKIPN+1)); echo "  SKIP $*"; }
 check(){ if eval "$2"; then ok "$1"; else bad "$1 :: $(printf '%s' "${3:-}" | tail -c 1500)"; fi; }   # 名称 条件 失败时打印的内容
-done_(){ echo "结果：通过 $PASS，失败 $FAILN，跳过 $SKIPN"; [[ $FAILN == 0 ]]; }
+done_(){ echo "结果：通过 ${PASS}，失败 ${FAILN}，跳过 ${SKIPN}"; [[ $FAILN == 0 ]]; }
 J1()   { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
 
 # ---------- 面板接口（B=面板地址，J=cookie 文件） ----------

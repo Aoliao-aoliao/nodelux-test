@@ -12,6 +12,7 @@ case "$D" in
     t=$([[ $D == openwrt24 ]] && echo squashfs || echo ext4); IMG=$OW/$v/targets/x86/64/openwrt-$v-x86-64-generic-$t-combined.img.gz ;;
   freebsd14) v=$(latest $FB/CI-IMAGES/ '14\.[0-9]+-RELEASE'); IMG=$FB/CI-IMAGES/$v/amd64/Latest/$(latest $FB/CI-IMAGES/$v/amd64/Latest/ 'FreeBSD-14[A-Za-z0-9.-]*BASIC-CI-ufs\.raw\.xz') ;;
   freebsd15) v=$(latest $FB/VM-IMAGES/ '15\.[0-9]+-RELEASE'); IMG=$FB/VM-IMAGES/$v/amd64/Latest/FreeBSD-$v-amd64-BASIC-CLOUDINIT-zfs.qcow2.xz; MEM=1024 ;;
+  openwrtmips) v=$(latest $OW/ '24\.10\.[0-9]+'); MEM=256; U0=$OW/$v/targets/malta/le; IMG=$U0/$(latest $U0/ 'openwrt-[0-9.]+-malta-le-rootfs-ext4\.img\.gz'); KIMG=$U0/$(latest $U0/ 'openwrt-[0-9.]+-malta-le-vmlinux\.elf') ;;
   *) echo "不认识的系统：$D"; exit 2 ;;
 esac
 echo "######## $D（内存 ${MEM}MB） $IMG"
@@ -21,6 +22,12 @@ case "$D" in
   alpine) VM_USERDATA='runcmd: [ "sed -i s/^root:!/root:*/ /etc/shadow", "sed -i s/^tester:!/tester:*/ /etc/shadow" ]' ;;
   openwrt*) VM_NOSEED=1; VM_DISK=1G; VM_NET="-netdev user,id=lan,net=192.168.1.0/24,dhcpstart=192.168.1.100,hostfwd=tcp:127.0.0.1:$SP-192.168.1.1:22 -device virtio-net-pci,netdev=lan -netdev user,id=wan -device virtio-net-pci,netdev=wan" ;;
 esac
+if [[ $D == openwrtmips ]]; then # 小端 MIPS 路由器：整机模拟（没有 KVM，慢一些）
+  command -v qemu-system-mipsel >/dev/null || sudo apt-get install -y -qq qemu-system-mips >/dev/null; K0=$(vm_image "$KIMG") || { bad "下载内核 $KIMG"; done_; exit 1; }
+  vm_boot(){ N=$1; W=$VMROOT/$N; mkdir -p "$W"; PP=$((15500+$2)); qemu-img create -q -f qcow2 -b "$3" -F raw "$W/disk.qcow2" 512M
+    qemu-system-mipsel -M malta -m "$4" -kernel "$K0" -append "root=/dev/sda rootwait console=ttyS0" -drive "file=$W/disk.qcow2,if=ide,format=qcow2,cache=unsafe" ${VM_NET//virtio-net-pci/pcnet} \
+      -display none -serial "file:$W/console.log" -monitor "unix:$W/mon.sock,server,nowait" -daemonize -pidfile "$W/pid"; }
+fi
 if [[ $D == freebsd* ]]; then # 第一次开机时执行：允许 root 用钥匙登录
   vm_seed(){ printf '#!/bin/sh\nmkdir -p /root/.ssh; echo "%s" > /root/.ssh/authorized_keys; chmod 700 /root/.ssh; chmod 600 /root/.ssh/authorized_keys\necho "PermitRootLogin yes" >> /etc/ssh/sshd_config\nsysrc sshd_enable=YES; service sshd restart || service sshd start\n' "$K" > "$W/user-data"
     printf 'instance-id: i-1\nlocal-hostname: vm-%s\n' "$N" > "$W/meta-data"; genisoimage -quiet -output "$W/seed.img" -volid cidata -joliet -rock "$W/user-data" "$W/meta-data"; }
