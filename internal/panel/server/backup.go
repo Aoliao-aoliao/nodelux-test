@@ -377,6 +377,27 @@ func davURL(cfg webdavConfig, parts ...string) string {
 }
 
 // davDo 发一个请求；连不上或返回失败状态都算错误。
+// davError WebDAV 返回的错误状态。
+type davError struct {
+	code int
+	text string
+}
+
+func (e *davError) Error() string { return fmt.Sprintf("%s（HTTP %d）", e.text, e.code) }
+
+func davCode(err error) int {
+	var e *davError
+	if errors.As(err, &e) {
+		return e.code
+	}
+	return 0
+}
+
+// davTimeout 一次请求最多等多久：备份大、网速慢时按每秒 128 KB 算，不能一律 10 分钟就掐断。
+func davTimeout(size int64) time.Duration {
+	return 10*time.Minute + time.Duration(max(size, 0)>>17)*time.Second
+}
+
 func davDo(ctx context.Context, cfg webdavConfig, method, u string, body io.Reader, size int64) error {
 	req, err := http.NewRequestWithContext(ctx, method, u, body)
 	if err != nil {
@@ -388,7 +409,7 @@ func davDo(ctx context.Context, cfg webdavConfig, method, u string, body io.Read
 	if cfg.Username != "" || cfg.Password != "" {
 		req.SetBasicAuth(cfg.Username, cfg.Password)
 	}
-	c := &http.Client{Timeout: 10 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	c := &http.Client{Timeout: davTimeout(size), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := c.Do(req)
 	if err != nil {
 		var ue *url.Error
@@ -398,52 +419,63 @@ func davDo(ctx context.Context, cfg webdavConfig, method, u string, body io.Read
 			}
 			err = ue.Err // 不带网址
 		}
-		return fmt.Errorf("连不上：%w", err)
+		return errors.New("连不上：" + zhNetErr(err))
 	}
 	resp.Body.Close()
-	switch c := resp.StatusCode; {
-	case c < 300:
+	c2 := resp.StatusCode
+	bad := func(text string) error { return &davError{c2, text} }
+	switch {
+	case c2 < 300, c2 == 404 && method == http.MethodDelete: // 要删的本来就没有
 		return nil
-	case c < 400:
-		return fmt.Errorf("地址跳转到了别处，请填跳转后的地址（HTTP %d）", c)
-	case c == 401:
-		return errors.New("用户名或密码不对（HTTP 401）")
-	case c == 403:
-		return errors.New("没有写入权限（HTTP 403）")
-	case c == 404 && method == http.MethodDelete:
-		return nil // 本来就没有
-	case c == 404 || c == 409:
-		return fmt.Errorf("远程目录不存在，也建不了，请核对地址和根目录（HTTP %d）", c)
-	case c == 405:
-		return errors.New("这个地址不能上传文件，请核对是不是 WebDAV 地址（HTTP 405）")
-	case c == 507:
-		return errors.New("远程空间不够（HTTP 507）")
-	default:
-		return fmt.Errorf("WebDAV 返回 HTTP %d", c)
+	case c2 < 400:
+		return bad("地址跳转到了别处，请填跳转后的地址")
+	case c2 == 401:
+		return bad("用户名或密码不对")
+	case c2 == 403:
+		return bad("没有写入权限")
+	case c2 == 404, c2 == 409:
+		return bad("远程目录不存在，也建不了，请核对地址和根目录")
+	case c2 == 405:
+		return bad("这个地址不能上传文件，请核对是不是 WebDAV 地址，或者看看远程空间是不是满了")
+	case c2 == 413:
+		return bad("备份超过了服务器允许上传的大小，请把 WebDAV 服务（或它前面的 Nginx）的上传上限调大")
+	case c2 == 429:
+		return bad("登录失败次数太多，服务器暂时不让登录，过一阵再试")
+	case c2 == 507:
+		return bad("远程空间不够")
 	}
+	return fmt.Errorf("WebDAV 返回 HTTP %d", c2)
 }
 
-// davMkdirs 逐级创建远程目录；已经有的会返回失败状态，不用管。
-func davMkdirs(ctx context.Context, cfg webdavConfig) {
+// davPut 上传一个文件，先逐级创建远程目录（已经有的会返回失败状态，不用管）。
+// 密码不对就不再往下试：每个请求都算一次登录失败，几次就会被有的服务器（如 Nextcloud）封住，改对了也登不上。
+func davPut(ctx context.Context, cfg webdavConfig, name string, body io.Reader, size int64) error {
 	base := strings.TrimRight(cfg.BaseURL, "/")
+	var dirErr error
 	for _, p := range strings.Split(strings.Trim(cfg.RootPath, "/"), "/") {
 		if p != "" {
 			base += "/" + url.PathEscape(p)
-			_ = davDo(ctx, cfg, "MKCOL", base+"/", nil, 0)
+			dirErr = davDo(ctx, cfg, "MKCOL", base+"/", nil, 0)
+			if c := davCode(dirErr); c == 401 || c == 429 {
+				return dirErr
+			}
 		}
 	}
+	err := davDo(ctx, cfg, http.MethodPut, davURL(cfg, name), body, size)
+	if c, d := davCode(err), davCode(dirErr); (c == 404 || c == 409) && (d == 403 || d == 507) {
+		return dirErr // 目录没建成，真正的原因在建目录那一步
+	}
+	return err
 }
 
 // webdavCheck 真的连一次：在远程目录里写一个小文件再删掉。
 func webdavCheck(cfg webdavConfig) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	davMkdirs(ctx, cfg)
-	u := davURL(cfg, "nodelux-check.txt")
-	if err := davDo(ctx, cfg, http.MethodPut, u, strings.NewReader("nodelux"), 7); err != nil {
+	if err := davPut(ctx, cfg, "nodelux-check.txt", strings.NewReader("nodelux"), 7); err != nil {
 		return err
 	}
-	_ = davDo(ctx, cfg, http.MethodDelete, u, nil, 0)
+	_ = davDo(ctx, cfg, http.MethodDelete, davURL(cfg, "nodelux-check.txt"), nil, 0)
 	return nil
 }
 
@@ -458,9 +490,7 @@ func (s *Server) webdavPut(cfg webdavConfig, name string) error {
 	}
 	defer f.Close()
 	fi, _ := f.Stat()
-	ctx := context.Background()
-	davMkdirs(ctx, cfg)
-	if err := davDo(ctx, cfg, http.MethodPut, davURL(cfg, name), f, fi.Size()); err != nil {
+	if err := davPut(context.Background(), cfg, name, f, fi.Size()); err != nil {
 		s.setDavError(err.Error())
 		return err
 	}

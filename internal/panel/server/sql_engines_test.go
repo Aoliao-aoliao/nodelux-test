@@ -222,3 +222,36 @@ func TestCleanupEveryTable(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestSQLSSHCreds(t *testing.T) {
+	s := fullServer(t)
+	saveNode(t, s, &store.Server{SID: "a", Status: 1, Data: json.RawMessage(`{"ssh":{"host":"192.0.2.7","port":22,"username":"root"}}`)})
+	for _, q := range []string{`INSERT INTO ssh_host_keys(sid,addr,key,seen_at) VALUES('a','192.0.2.7:22','k',1)`, `INSERT INTO ssh_credentials(sid,updated_at) VALUES('a',1)`} {
+		if _, err := s.store.DB.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save, err := s.credFromForm(getNode(t, s, "a"), map[string]any{"host": "192.0.2.7"})
+	if err != nil || save == nil || save() != nil || count(t, s, `SELECT count(*) FROM ssh_credentials`) != 0 {
+		t.Errorf("密码和私钥都没有了，整条认证应删掉：%v", err)
+	}
+	if err := s.store.CreateSession(store.Session{ID: "raw", CSRF: "c", ExpiresAt: time.Now().Add(time.Hour).Unix()}, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	sess, err := s.store.Session("raw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reauthMu.Lock()
+	reauthMap[sess.ID] = time.Now().Add(time.Minute)
+	reauthMu.Unlock()
+	m := http.NewServeMux()
+	s.sshCredRoutes(func(p string, h http.HandlerFunc) { m.HandleFunc(p, h) })
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("DELETE", "/api/admin/v1/servers/a/ssh-host-key", nil)
+	r.AddCookie(&http.Cookie{Name: sessionCookie, Value: "raw"})
+	m.ServeHTTP(w, r)
+	if w.Code != 200 || count(t, s, `SELECT count(*) FROM ssh_host_keys`) != 0 {
+		t.Errorf("清除旧指纹：%d %s", w.Code, w.Body)
+	}
+}

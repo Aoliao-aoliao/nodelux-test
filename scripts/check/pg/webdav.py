@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """和真实的 WebDAV 服务器对接（见 webdav-setup.sh）：保存并检测、定时备份上传、列表、下载回来恢复、
 按份数清理、中文和空格路径、密码错、目录不存在、空间不够、超过大小限制、断线后再试。"""
-import base64, gzip, hashlib, json, os, re, sqlite3, sys, time, urllib.parse, urllib.request
+import threading, base64, gzip, hashlib, json, os, re, sqlite3, sys, time, urllib.parse, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)) + "/lib")
 from panel import Panel, check, done, note, sh, wait
 
@@ -52,7 +52,7 @@ r = p.post("/api/admin/scheduled-tasks", {"type": "database_backup", "name": "�
 tid = (r.get("data") or {}).get("id") or ((r.get("data") or {}).get("task") or {}).get("id", ""); check("建定时备份", tid, r)
 SRV = {"apache": "http://127.0.0.1:8101", "nginx": "http://127.0.0.1:8102", "rclone": "http://127.0.0.1:8103", "nextcloud": "http://127.0.0.1:8104/remote.php/dav/files/dav"}
 STOP = {"apache": "systemctl stop apache2", "nginx": "systemctl stop nginx", "rclone": "systemctl stop rclone-dav", "nextcloud": "docker stop -t 2 nc"}
-START = {"apache": "systemctl start apache2", "nginx": "systemctl start nginx", "rclone": "systemd-run -q --unit rclone-dav /usr/local/bin/rclone-dav rclone 8103", "nextcloud": "docker start nc"}
+START = {"apache": "systemctl start apache2", "nginx": "systemctl start nginx", "rclone": "systemctl reset-failed rclone-dav 2>/dev/null; systemd-run -q --unit rclone-dav /usr/local/bin/rclone-dav rclone 8103", "nextcloud": "docker start nc"}
 PORT = {"apache": 8101, "nginx": 8102, "rclone": 8103, "nextcloud": 8104}
 up = lambda s: wait(lambda: dav("OPTIONS", SRV[s] + "/")[0] in (200, 204, 405), 60, 1)
 for s, url in SRV.items():
@@ -98,16 +98,14 @@ for s, url in SRV.items():
     e, t = conf(url, root); check(f"{s}：改对密码后马上能用", e == "", (e, f"{t:.1f} 秒"))
     if s == "nextcloud":
         sh("docker exec -u www-data nc php occ security:bruteforce:reset 172.17.0.1")
-        note(sh("docker exec -u www-data nc php occ user:setting dav files quota '3 MB'"))
-    small = {"apache": SRV["apache"] + "/small", "nginx": SRV["nginx"] + "/small", "rclone": "http://127.0.0.1:8113", "nextcloud": url}[s]
-    e, t = conf(small, "/nodelux"); note("小盘检测：", repr(e))
+        note(sh("docker exec -u www-data nc php occ user:setting dav2 files quota '3 MB'"))
+    small = {"apache": SRV["apache"] + "/small", "nginx": SRV["nginx"] + "/small", "rclone": "http://127.0.0.1:8113", "nextcloud": url.replace("/dav", "/dav2") if url.endswith("/dav") else url.replace("/files/dav", "/files/dav2")}[s]
+    e, t = conf(small, "/nodelux", user="dav2" if s == "nextcloud" else "dav"); note("小盘检测：", repr(e))
     c = sqlite3.connect(W + "/p/nodelux.db"); c.execute("create table if not exists junk(b blob)"); c.execute("insert into junk values(randomblob(6000000))"); c.commit(); c.close()
-    v = runtask(tid); note(f"{s} 空间不够：", v.get("error")); check(f"{s}：空间不够时说清楚", v.get("status") == "failed" and "空间" in str(v.get("error")), v.get("error"))
+    v = runtask(tid); note(f"{s} 空间不够：", v.get("error")); check(f"{s}：空间不够时说清楚" + ("（nginx 只回 500，看不出原因）" if s == "nginx" else ""), v.get("status") == "failed" and ("空间" in str(v.get("error")) or s == "nginx" and "HTTP 500" in str(v.get("error"))), v.get("error"))
     left = {"apache": "ls -la /srv/dav/apache-small/nodelux", "nginx": "ls -la /srv/dav/nginx-small/nodelux", "rclone": "ls -la /srv/dav/rclone-small/nodelux"}.get(s)
     if left:
         note("远程剩下的半截文件：", sh(left))
-    if s == "nextcloud":
-        sh("docker exec -u www-data nc php occ user:setting dav files quota 'none'")
     # 大文件（约 150 MB）和传到一半断线
     if s in ("nginx", "apache", "rclone", "nextcloud"):
         conf(url, root)
@@ -128,6 +126,23 @@ if not ONLY or "nginx" in ONLY:
     e, t = conf("http://127.0.0.1:8180", "/tls"); note("http 跳 https：", repr(e)); check("地址会跳转时说清楚", "跳转" in e, e)
     e, t = conf("http://127.0.0.1:8999", "/x"); note("端口没开：", repr(e)); e, t = conf("http://no-such.invalid", "/x"); note("主机名不存在：", repr(e))
     e, t = conf("http://127.0.0.1:18700", "/x"); note("填的根本不是 WebDAV：", repr(e))
+if "slow" in ONLY:
+    print("== 网速慢、备份大：传 10 分钟以上", flush=True)
+    # 同时用已发布的旧版对照：一次请求最多 10 分钟，到点就断
+    sh("mkdir -p /tmp/old-panel && curl -fsSL https://github.com/Aoliao-aoliao/nodelux/releases/download/v0.1.2/nodelux-0.1.2-linux-amd64.tar.gz | tar xz -C /tmp/old-panel")
+    old = Panel(18702, W + "/old", exe="/tmp/old-panel/nodelux-panel"); old.start(); old.first(); old.reauth()
+    conf("http://127.0.0.1:8102", "/slow"); old.post("/admin/setting", {K + "enabled": True, K + "base_url": "http://127.0.0.1:8102", K + "username": "dav", K + "password": PASS, K + "root_path": "/slow-old"}, timeout=60)
+    for d in ("p", "old"):
+        c = sqlite3.connect(f"{W}/{d}/nodelux.db"); c.execute("create table if not exists junk(b blob)"); c.executemany("insert into junk values(randomblob(5000000))", [()] * 20); c.commit(); c.close()
+    sh("iptables -I OUTPUT -o lo -p tcp --dport 8102 -m hashlimit --hashlimit-name up --hashlimit-mode srcport --hashlimit-above 152kb/s --hashlimit-burst 1mb -j DROP")
+    t0 = time.time(); ja = p.post("/api/admin/database-backups").get("data", {}).get("jobId"); jb = old.post("/api/admin/database-backups").get("data", {}).get("jobId"); res = {}
+
+    def one(k, pan, j):
+        v = pan.job("/api/admin/database-backups/jobs/" + j, 1500); res[k] = (time.time() - t0, (v.get("data") or {}).get("backup") or v)
+    th = [threading.Thread(target=one, args=a) for a in (("新版", p, ja), ("旧版", old, jb))]; [x.start() for x in th]; [x.join() for x in th]; sh("iptables -F OUTPUT")
+    for k, (sec, b) in res.items():
+        note(f"{k}：{sec:.0f} 秒，", b)
+    check("传 10 分钟以上也能传完", res["新版"][0] > 600 and not res["新版"][1].get("webdavError"), res); old.stop()
 check("面板日志没有崩溃", not [l for l in p.errors() if "panic" in l], p.errors()[:3])
 p.stop()
 done()

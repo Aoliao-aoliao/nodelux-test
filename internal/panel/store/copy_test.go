@@ -63,3 +63,32 @@ func TestCopyAllKeepsForeignTables(t *testing.T) {
 		t.Error("别的程序的表不能动")
 	}
 }
+
+// 源库里没有的表（备份来自旧版本），目标库里对应的旧数据要清空。
+func TestCopyAllClearsMissingTables(t *testing.T) {
+	src, err := OpenSQLiteRaw(filepath.Join(t.TempDir(), "old.db"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	for _, q := range []string{`CREATE TABLE settings(k TEXT PRIMARY KEY, v TEXT NOT NULL)`, `INSERT INTO settings VALUES('mark','"旧版"')`} {
+		if _, err := src.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dst, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dst.DB.Close()
+	if _, err := dst.DB.Exec(`INSERT INTO ssh_host_keys(sid,addr,key,seen_at) VALUES('a','x','k',1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CopyAll(context.Background(), src, KindSQLite, dst.DB, dst.Kind, nil); err != nil {
+		t.Fatal(err)
+	}
+	var mark string
+	if ok, err := dst.GetSetting("mark", &mark); !ok || err != nil || mark != "旧版" || count(dst.DB, "ssh_host_keys") != 0 {
+		t.Errorf("复制后：%q %v，旧数据还剩 %d 条", mark, err, count(dst.DB, "ssh_host_keys"))
+	}
+}

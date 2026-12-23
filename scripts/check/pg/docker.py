@@ -45,8 +45,9 @@ sh("systemctl start docker")
 if "iperf" in WHICH:
     print("== 不同系统自带的 iperf3 版本", flush=True)
     p = Panel(18900, W + "/ip"); p.start(); p.first(); srv = subprocess.Popen(["iperf3", "-s", "-p", "15301"], stdout=subprocess.DEVNULL)
-    IMG = {"ubuntu:18.04": "apt", "ubuntu:20.04": "apt", "ubuntu:22.04": "apt", "debian:11": "apt", "debian:12": "apt", "debian:13": "apt", "alpine:latest": "apk", "almalinux:8": "dnf", "fedora:latest": "dnf"}
-    cmd = {"apt": "apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq iperf3 >/dev/null 2>&1", "apk": "apk add -q iperf3", "dnf": "dnf install -y -q iperf3 >/dev/null 2>&1"}
+    IMG = {"ubuntu:18.04": "apt", "centos:7": "yum7", "ubuntu:20.04": "apt", "ubuntu:22.04": "apt", "debian:12": "apt", "debian:13": "apt", "alpine:latest": "apk", "almalinux:8": "dnf", "fedora:latest": "dnf"}
+    cmd = {"apt": "apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq iperf3 >/dev/null 2>&1", "apk": "apk add -q iperf3", "dnf": "dnf install -y -q iperf3 >/dev/null 2>&1",
+           "yum7": "sed -i 's/mirrorlist/#mirrorlist/; s|#baseurl=http://mirror.centos.org|baseurl=http://vault.centos.org|' /etc/yum.repos.d/*.repo; yum install -y -q iperf3 >/dev/null 2>&1"}
     for i, (im, k) in enumerate(IMG.items()):
         n = f"ipf{i}"; sh(["docker", "rm", "-f", n]); sh(["docker", "run", "-d", "--name", n, "--network", "host", "-v", f"{AGENT}:/agent:ro", im, "sleep", "9999"], 300); sh(["docker", "exec", n, "sh", "-c", cmd[k]], 300)
         v = sh(["docker", "exec", n, "sh", "-c", "iperf3 --version | head -1"]); tok = p.enroll(); o = sh(["docker", "exec", n, "/agent", "register", "--panel", p.b, "--key", tok, "--config", "/a.json"]); m = re.search(r'"sid": "([a-z0-9]+)"', sh(["docker", "exec", n, "cat", "/a.json"]))

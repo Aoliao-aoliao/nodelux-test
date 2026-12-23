@@ -10,7 +10,7 @@ for w in $W; do
   V=${w#unit@}; RUN=""; [[ $V == *:* ]] && { RUN=${V#*:}; V=${V%%:*}; }
   if [ "$V" = sqlite ]; then # 对照：同样的测试用 SQLite 跑
     O="out-sqlite-unit"; mkdir -p "$O"; rm -f /etc/nodelux-pgtest
-    go test -count=1 ${RUN:+-run "$RUN"} ./internal/panel/... > "$O/unit.log" 2>&1 && echo "== SQLite：全部通过" || { bad=1; echo "== SQLite：有失败"; }
+    go test -count=1 ${RUN:+-run "$RUN"} ./internal/... > "$O/unit.log" 2>&1 && echo "== SQLite：全部通过" || { bad=1; echo "== SQLite：有失败"; }
     grep -vE '^(=== |--- PASS|PASS)|no test files' "$O/unit.log"; continue
   fi
   bash scripts/check/pg/setup-pg.sh "$V" || { bad=1; continue; }

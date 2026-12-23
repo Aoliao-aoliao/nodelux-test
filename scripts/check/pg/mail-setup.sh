@@ -134,7 +134,7 @@ C
 chmod 640 $T/*.key; chgrp postfix $T/*.key
 postconf -M >/dev/null
 systemctl restart dovecot || { doveconf -n; journalctl -u dovecot --no-pager | tail -20; exit 1; }
-systemctl restart postfix || true; systemctl is-active -q postfix@- || postfix start
+systemctl restart postfix || true; postfix status 2>/dev/null || postfix start
 printf 'POSTGREY_OPTS="--inet=127.0.0.1:10023 --delay=4 --auto-whitelist-clients=0 --whitelist-clients=/dev/null"\n' > /etc/default/postgrey; systemctl restart postgrey
 mkdir -p /tmp/sink; chmod 777 /tmp/sink; (cd /tmp/sink && nohup /usr/sbin/smtp-sink -u nobody -d "/tmp/sink/m." 127.0.0.1:2529 100 >/tmp/sink.log 2>&1 &)
 for p in 25 587 465 2525 2526 2527 2528 2529 2530 2587 2465 143; do for i in $(seq 1 20); do (exec 3<>/dev/tcp/127.0.0.1/$p) 2>/dev/null && break; sleep .5; done; (exec 3<>/dev/tcp/127.0.0.1/$p) 2>/dev/null && echo "端口 $p 好了" || echo "端口 $p 没起来"; done

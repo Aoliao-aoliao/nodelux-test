@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"io"
 	"log/slog"
 	"net/http"
@@ -19,6 +20,8 @@ type fakeDav struct {
 	mu       sync.Mutex
 	files    map[string]string
 	put, del int
+	mk       int // 建目录时返回的状态，0 是已经有了（405）
+	n        int // 收到的请求数
 }
 
 func (d *fakeDav) set(put, del int) {
@@ -38,9 +41,10 @@ func (d *fakeDav) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	name := path.Base(r.URL.Path)
+	d.n++
 	switch r.Method {
 	case "MKCOL":
-		w.WriteHeader(405) // 目录已经有了
+		w.WriteHeader(cmp.Or(d.mk, 405)) // 405：目录已经有了
 	case http.MethodPut:
 		b, _ := io.ReadAll(r.Body)
 		if d.put != 0 {
@@ -82,15 +86,42 @@ func TestWebdavCheck(t *testing.T) {
 	if d.has("nodelux-check.txt") {
 		t.Error("检测用的文件要删掉")
 	}
-	for code, want := range map[int]string{401: "用户名或密码不对", 403: "没有写入权限", 507: "空间不够", 302: "跳转", 409: "远程目录不存在", 405: "不是 WebDAV 地址"} {
+	for code, want := range map[int]string{401: "用户名或密码不对", 403: "没有写入权限", 507: "空间不够", 302: "跳转", 409: "远程目录不存在", 405: "不是 WebDAV 地址", 413: "允许上传的大小", 429: "过一阵再试"} {
 		d.set(code, 0)
 		if err := webdavCheck(cfg); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("HTTP %d：%v", code, err)
 		}
 	}
 	cfg.BaseURL = "http://127.0.0.1:1"
-	if err := webdavCheck(cfg); err == nil || strings.Contains(err.Error(), "http://") {
-		t.Errorf("连不上要报错，不带网址：%v", err)
+	if err := webdavCheck(cfg); err == nil || strings.Contains(err.Error(), "http://") || strings.Contains(err.Error(), "dial tcp") {
+		t.Errorf("连不上要报错，不带网址，写中文：%v", err)
+	}
+	// 自己签的证书
+	ts := httptest.NewTLSServer(d)
+	defer ts.Close()
+	cfg.BaseURL = ts.URL
+	if err := webdavCheck(cfg); err == nil || !strings.Contains(err.Error(), "证书不受信任") {
+		t.Errorf("自签证书：%v", err)
+	}
+}
+
+// 建目录时就知道的原因：密码不对只试一次（多试会被有的服务器封住）；空间满了不能说成目录不存在。
+func TestWebdavMkdirReason(t *testing.T) {
+	_, d, cfg := davServer(t)
+	for _, c := range []struct {
+		mk, put, reqs int
+		want          string
+	}{{401, 401, 1, "用户名或密码不对"}, {429, 429, 1, "过一阵再试"}, {507, 404, 3, "空间不够"}, {403, 409, 3, "没有写入权限"}, {404, 404, 3, "远程目录不存在"}} {
+		d.mu.Lock()
+		d.mk, d.n = c.mk, 0
+		d.mu.Unlock()
+		d.set(c.put, 0)
+		if err := webdavCheck(cfg); err == nil || !strings.Contains(err.Error(), c.want) || d.n != c.reqs {
+			t.Errorf("建目录 %d、上传 %d：%v，发了 %d 个请求（应 %d）", c.mk, c.put, err, d.n, c.reqs)
+		}
+	}
+	if a, b := davTimeout(7), davTimeout(1<<30); a < 10*time.Minute || b < 2*time.Hour {
+		t.Errorf("大备份要多等：%v %v", a, b)
 	}
 }
 

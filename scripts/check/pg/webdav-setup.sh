@@ -67,6 +67,7 @@ if command -v docker >/dev/null; then
   docker run -d --name nc -p 8104:80 -e SQLITE_DATABASE=nc -e NEXTCLOUD_ADMIN_USER=dav -e NEXTCLOUD_ADMIN_PASSWORD="$PASS" -e NEXTCLOUD_TRUSTED_DOMAINS="127.0.0.1 localhost" nextcloud:apache >/dev/null
   for i in $(seq 1 150); do curl -s http://127.0.0.1:8104/status.php | grep -q '"installed":true' && break; sleep 2; done
   curl -s http://127.0.0.1:8104/status.php; echo
+  docker exec -u www-data -e OC_PASS="$PASS" nc php occ user:add --password-from-env dav2 >/dev/null
   docker exec -u www-data nc php occ user:list
 fi
 apache2 -v | head -1; nginx -v
