@@ -17,7 +17,7 @@ func TestPrune(t *testing.T) {
 	run(`CREATE TABLE IF NOT EXISTS nq_5m (sid TEXT, tid TEXT, ts INTEGER, PRIMARY KEY (sid,tid,ts)) WITHOUT ROWID`)
 	run(`CREATE TABLE IF NOT EXISTS metrics_h (sid TEXT, ts INTEGER, PRIMARY KEY (sid,ts)) WITHOUT ROWID`)
 	run(`CREATE TABLE other (id INTEGER PRIMARY KEY, at INTEGER)`)
-	for _, sid := range []string{"a", "b", "节点", "节点2"} {
+	for _, sid := range []string{"", "a", "b", "节点"} {
 		for ts := 0; ts < 10; ts++ {
 			for _, tid := range []string{"t1", "t2", "没有这个目标了"} {
 				run(`INSERT INTO nq_5m VALUES(?,?,?)`, sid, tid, ts)

@@ -40,6 +40,9 @@ func Prune(db *sql.DB, table, col string, cut int64) (int64, error) {
 		err := del(cut, "")
 		return total, err
 	}
+	if err := del(cut, keys[0]+"='' AND "); err != nil { // 编号留空的是面板自己的记录，eachKey 不会给出来
+		return total, err
+	}
 	step := pruneStep[table]
 	err := eachKey(db, table, keys[0], "", nil, func(k string) error {
 		where, args, oldest := keys[0]+"=? AND ", []any{k}, cut
