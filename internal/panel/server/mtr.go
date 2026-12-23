@@ -1203,7 +1203,11 @@ func (s *Server) mtrRoutes(a func(string, http.HandlerFunc), m *http.ServeMux) {
 	a("GET /api/admin/v1/servers/{sid}/mtr/snapshots/board", board(true))
 	m.HandleFunc("GET /api/servers/{sid}/mtr/snapshots/board", board(false))
 	a("DELETE /api/admin/v1/servers/{sid}/mtr/snapshots/{id}", func(w http.ResponseWriter, r *http.Request) {
-		res, _ := s.store.DB.Exec(`DELETE FROM mtr_snapshots WHERE sid=? AND id=?`, r.PathValue("sid"), r.PathValue("id"))
+		res, err := s.store.DB.Exec(`DELETE FROM mtr_snapshots WHERE sid=? AND id=?`, r.PathValue("sid"), r.PathValue("id"))
+		if err != nil {
+			fail(w, 500, "INTERNAL", "删除失败，请稍后再试")
+			return
+		}
 		if n, _ := res.RowsAffected(); n == 0 {
 			fail(w, 404, "NOT_FOUND", "快照不存在")
 			return
@@ -1211,7 +1215,11 @@ func (s *Server) mtrRoutes(a func(string, http.HandlerFunc), m *http.ServeMux) {
 		okMsg(w, "已删除快照", nil)
 	})
 	a("DELETE /api/admin/v1/servers/{sid}/mtr/snapshots", func(w http.ResponseWriter, r *http.Request) {
-		res, _ := s.store.DB.Exec(`DELETE FROM mtr_snapshots WHERE sid=? AND trigger_type='manual'`, r.PathValue("sid"))
+		res, err := s.store.DB.Exec(`DELETE FROM mtr_snapshots WHERE sid=? AND trigger_type='manual'`, r.PathValue("sid"))
+		if err != nil {
+			fail(w, 500, "INTERNAL", "清理失败，请稍后再试")
+			return
+		}
 		n, _ := res.RowsAffected()
 		okMsg(w, "已清理手动快照", map[string]any{"deleted": n})
 	})
