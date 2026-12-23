@@ -1,6 +1,9 @@
 package server
 
 import (
+	"cmp"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -116,6 +119,159 @@ func TestDBDownAnswers(t *testing.T) {
 	full.ServeHTTP(w, r)
 	if w.Code != 503 || !strings.Contains(w.Body.String(), "正在自动重试") {
 		t.Errorf("私有站点的首页：%d %s", w.Code, w.Header().Get("Location"))
+	}
+}
+
+// 演示站：数据库刚好读不到时，不知道是不是演示访客，不能当成站长放行。
+func TestDemoGateDBDown(t *testing.T) {
+	t.Setenv("NODELUX_DEMO", "1")
+	s := fullServer(t)
+	now := time.Now()
+	if err := s.store.CreateSession(store.Session{ID: "raw", CSRF: "x", CreatedAt: now.Unix(), ExpiresAt: now.Add(time.Hour).Unix(), Demo: true}, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	passed := 0
+	gate := s.demoGate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { passed++; ok(w, nil) }))
+	call := func(method, path string) int {
+		r := httptest.NewRequest(method, path, nil)
+		r.AddCookie(&http.Cookie{Name: sessionCookie, Value: "raw"})
+		w := httptest.NewRecorder()
+		gate.ServeHTTP(w, r)
+		return w.Code
+	}
+	if c := call("POST", "/api/admin/v1/servers"); c != 403 || passed != 0 {
+		t.Fatalf("演示访客不能改东西：%d，放行 %d 次", c, passed)
+	}
+	s.store.DB.Close()
+	for _, m := range []string{"POST", "GET"} {
+		if c := call(m, "/api/admin/v1/servers"); c != 503 || passed != 0 {
+			t.Errorf("数据库读不到时 %s：%d，放行 %d 次", m, c, passed)
+		}
+	}
+	if c := call("GET", "/_nlx/app.js"); c != 200 {
+		t.Errorf("网页自身的文件不受影响：%d", c)
+	}
+}
+
+// 写不进数据库时（硬盘满了、正在切换数据库），撤销、删除要说没成功，不能让人以为分享链接、通行密钥已经没用了。
+func TestWriteFailNotSuccess(t *testing.T) {
+	s := fullServer(t)
+	saveNode(t, s, &store.Server{SID: "a", Status: 1})
+	now := time.Now()
+	for _, id := range []string{"raw", "other"} {
+		if err := s.store.CreateSession(store.Session{ID: id, CSRF: "x", CreatedAt: now.Unix(), ExpiresAt: now.Add(time.Hour).Unix()}, "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := s.Handler()
+	call := func(method, path, body string) map[string]any {
+		return do(func(w http.ResponseWriter, r *http.Request) {
+			r.Header.Set("Origin", "http://"+r.Host)
+			r.Header.Set("X-CSRF-Token", "x")
+			r.AddCookie(&http.Cookie{Name: sessionCookie, Value: "raw"})
+			h.ServeHTTP(w, r)
+		}, method, path, body)
+	}
+	share, msg := s.createShare("a", 3600, "")
+	rule := newRule("x", "metric", "", map[string]any{}, map[string]any{}, map[string]any{}, map[string]any{}, defActions(), true)
+	if err := errors.Join(
+		s.savePasskeys(passkeyStore{UserID: "u", Creds: []passkeyCred{{ID: "pk1", Name: "x"}, {ID: "pk2", Name: "y"}}}),
+		s.inboundSave(&inboundEP{ID: "in1", Name: "x", Kind: "webhook", Source: "json", Enabled: true}),
+		s.saveRule(rule),
+		s.store.SetSetting("billing.history", []histItem{{SID: "x"}, {SID: "y"}}),
+	); err != nil || msg != "" {
+		t.Fatal(err, msg)
+	}
+	s.saveMTRSchedules("a", []*mtrSchedule{{ID: "s1", TargetHost: "1.1.1.1", AddressFamily: "auto", IntervalType: "daily", MtrCount: 10, Enabled: true}})
+	other := ""
+	list, _ := mm(call("GET", "/api/admin/v1/security/sessions", "")["data"])["sessions"].([]any)
+	for _, x := range list {
+		if mm(x)["current"] != true {
+			other = fmt.Sprint(mm(x)["sessionId"])
+		}
+	}
+	defer store.PauseWrites(false)
+	for _, c := range [][3]string{
+		{"POST", "/api/admin/v1/stats-share-tokens/" + share.ID + "/actions/revoke", ""},
+		{"POST", "/api/admin/v1/security/sessions/" + other + "/revoke", ""},
+		{"DELETE", "/api/admin/v1/node-enrollments/x", ""},
+		{"PATCH", "/api/admin/v1/auth/passkeys/pk1", `{"name":"z"}`},
+		{"DELETE", "/api/admin/v1/auth/passkeys/pk1", ""},
+		{"DELETE", "/api/admin/v1/servers/a/ssh-credentials", ""},
+		{"DELETE", "/api/admin/v1/notification/inbound/endpoints/in1", ""},
+		{"DELETE", "/api/admin/v1/notification/alert-rules/" + fmt.Sprint(rule["id"]), ""},
+		{"DELETE", "/api/admin/billing-report/history/x", ""},
+		{"POST", "/api/admin/billing-report/history/clear-deleted", ""},
+		{"POST", "/api/admin/v1/servers/a/mtr/schedules", `{"targetHost":"8.8.8.8","addressFamily":"auto","intervalType":"daily","mtrCount":10}`},
+		{"PUT", "/api/admin/v1/servers/a/mtr/schedules/s1", `{"enabled":false}`},
+		{"PUT", "/api/admin/v1/servers/a/mtr/default-target", `{"targetHost":"1.1.1.1"}`},
+		{"POST", "/api/admin/v1/mtr/schedules/batch", `{"action":"enable","sids":["a"]}`},
+		{"DELETE", "/api/admin/v1/servers/a/mtr/schedules/s1", ""},
+		{"POST", "/api/admin/streaming-unlock/plans", `{"ids":["a"],"plan":{"groups":["ai"],"enabled":true,"cronExpr":"0 3 * * *"}}`},
+		{"PATCH", "/api/admin/streaming-unlock/enabled", `{"ids":["a"],"enabled":false}`},
+		{"PATCH", "/api/admin/streaming-unlock/blacklist", `{"changes":[{"sid":"a","excluded":true}]}`},
+	} {
+		store.PauseWrites(true)
+		r := call(c[0], c[1], c[2])
+		store.PauseWrites(false)
+		if r["_status"] != 500 || r["success"] == true {
+			t.Errorf("没写进去却说成功 %s %s：%v", c[0], c[1], r)
+		}
+		if r := call(c[0], c[1], c[2]); r["_status"] != 200 || r["success"] != true {
+			t.Errorf("能写时应该成功 %s %s：%v", c[0], c[1], r)
+		}
+	}
+}
+
+// 数据库读不到时，远程 MCP 客户端、节点、登录页看到的要是「暂时连不上」，不能是令牌失效、密钥无效、登录码不对：
+// 客户端看到令牌失效会丢掉授权，得有人去浏览器里重新点一遍。
+func TestDBDownCredentials(t *testing.T) {
+	s := fullServer(t)
+	saveNode(t, s, &store.Server{SID: "a", Status: 1})
+	h := s.Handler()
+	now := time.Now().UnixMilli()
+	const tok, oa = mcpTokenPrefix + "t", oauthAccessPre + "t"
+	if err := errors.Join(
+		s.saveAdminAuth(&AdminAuth{PasswordHash: hashPassword("pass-123")}),
+		s.store.SetSetting(settingMCP, mcpSettings{Enabled: true}),
+		s.store.SetSetting(settingMCPTokens, []mcpToken{{ID: "t1", Name: "x", Hash: mcpHash(tok), CreatedAt: now}}),
+		s.oauthSave(oauthData{Grants: []oauthGrant{{ID: "g1", ClientID: "c1", ClientName: "x", AccessHash: mcpHash(oa), AccessExp: now + 3600000, RefreshHash: mcpHash("r0"), CreatedAt: now}}}),
+	); err != nil {
+		t.Fatal(err)
+	}
+	call := func(path, bearer, typ, body string) map[string]any {
+		return do(func(w http.ResponseWriter, r *http.Request) {
+			r.Header.Set("Origin", "http://"+r.Host)
+			r.Header.Set("Content-Type", typ)
+			if bearer != "" {
+				r.Header.Set("Authorization", "Bearer "+bearer)
+			}
+			if path == "" {
+				s.agentWS(w, r)
+				return
+			}
+			h.ServeHTTP(w, r)
+		}, "POST", cmp.Or(path, "/ws"), body)
+	}
+	const js, form, ping = "application/json", "application/x-www-form-urlencoded", `{"jsonrpc":"2.0","id":1,"method":"ping"}`
+	for _, b := range []string{tok, oa} {
+		if r := call("/mcp", b, js, ping); r["_status"] != 200 {
+			t.Fatalf("令牌本来能用：%v", r)
+		}
+	}
+	s.accessConf()
+	s.store.DB.Close()
+	for _, c := range []struct{ name, path, bearer, typ, body string }{
+		{"MCP 令牌", "/mcp", tok, js, ping},
+		{"MCP 浏览器授权", "/mcp", oa, js, ping},
+		{"MCP 换新令牌", "/oauth/token", "", form, "grant_type=refresh_token&client_id=c1&refresh_token=r0"},
+		{"节点连接", "", "key-a", js, ""},
+		{"密码登录", "/login", "", js, `{"originalPassword":"pass-123"}`},
+		{"登录码", "/login/first-code", "", js, `{"code":"AAAA-BBBB"}`},
+	} {
+		if r := call(c.path, c.bearer, c.typ, c.body); r["_status"] != 503 || r["error"] == "invalid_grant" {
+			t.Errorf("%s：%v", c.name, r)
+		}
 	}
 }
 
