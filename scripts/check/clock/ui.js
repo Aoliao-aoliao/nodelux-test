@@ -14,6 +14,7 @@ const DATE = /\d{4}\s*[-/年.]\s*\d{1,2}|\d{1,2}\s*[-/月]\s*\d{1,2}|\d+\s*(天|
   out('时间', await p.evaluate(() => new Date().toString()));
   await p.goto(B + '/login'); await p.fill('input[type=password]', PASS); await p.click('button[type=submit]'); await p.waitForURL((u) => !u.pathname.startsWith('/login'));
   await p.evaluate(async () => { const t = (await (await fetch('/admin/servers')).text()).match(/"csrfToken":"([0-9a-f]{64})"/)[1]; await fetch('/api/admin/v1/auth/second-factor/reminder/actions/snooze', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': t }, body: '{}' }); });
+  await p.evaluate(() => localStorage.setItem('servers_list_view_' + (location.port || '3000'), 'resource'));
   errs = [];
   const texts = () => p.evaluate(() => {
     const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), seen = [];
@@ -22,11 +23,14 @@ const DATE = /\d{4}\s*[-/年.]\s*\d{1,2}|\d{1,2}\s*[-/月]\s*\d{1,2}|\d+\s*(天|
     return seen;
   });
   const shot = async (n) => { if (!job.shots) return; const x = (await p.screenshot({ type: 'jpeg', quality: 45 })).toString('base64'); for (let i = 0; i < x.length; i += 6000) out('图', n, i / 6000, x.slice(i, i + 6000)); };
-  for (const [name, path, act] of job.pages) {
+  for (const [name, path] of job.pages) {
     try {
       await p.goto(B + path, { waitUntil: 'load' }); await p.waitForTimeout(3500);
-      for (const t of act || []) { await p.getByText(t, { exact: true }).first().click(); await p.waitForTimeout(1500); }
       for (let y = 0; y < 4; y++) { await p.mouse.wheel(0, 900); await p.waitForTimeout(250); }
+      if (name === '账单报告') for (const t of ['30 天续费预计（CNY）', '12 个月续费预计（CNY）']) out('数', t, await p.getByText(t, { exact: true }).first().evaluate((e) => {
+        while (e.parentElement && !/[¥￥]\s*[\d,.]+/.test(e.innerText)) e = e.parentElement;
+        return e.innerText.match(/[¥￥]\s*[\d,.]+/)[0];
+      }));
       const ts = await texts();
       for (const t of [...new Set(ts.filter((t) => DATE.test(t)))].slice(0, 120)) out('字', name, t.slice(0, 160));
       out('页', name, ts.length); await p.mouse.wheel(0, -9000); await p.waitForTimeout(300); await shot(name);
@@ -43,5 +47,12 @@ const DATE = /\d{4}\s*[-/年.]\s*\d{1,2}|\d{1,2}\s*[-/月]\s*\d{1,2}|\d+\s*(天|
     } catch (e) { out('错', '编辑 ' + name, e.message.split('\n')[0]); }
     for (const e of new Set(errs)) out('错', '编辑 ' + name, e); errs = [];
   }
+  try { // 加一台新节点，只填价格，不填到期时间
+    await p.goto(B + '/admin/servers/add?mode=manual', { waitUntil: 'load' }); await p.fill('#srv-name', '页面新加');
+    await p.getByText('账单与流量', { exact: true }).first().click(); await p.fill('#srv-billing-price', '10'); await p.waitForTimeout(500);
+    out('字', '添加服务器', await p.locator('#srv-billing-expire-date').getAttribute('placeholder'));
+    await p.getByRole('button', { name: '添加服务器', exact: true }).last().click(); await p.waitForTimeout(3000);
+  } catch (e) { errs.push('没加上：' + e.message.split('\n')[0]); }
+  for (const e of new Set(errs)) out('错', '添加服务器', e);
   await b.close();
 })().catch((e) => { out('错', '没跑完', e.message.split('\n')[0]); process.exit(1); });

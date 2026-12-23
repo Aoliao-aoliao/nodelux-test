@@ -44,15 +44,15 @@ def last(day):
 # ---------- 系统时间 ----------
 
 class Clock:
-    """只往后拨；结束时按开机秒数算回真实时间。"""
+    """面板开着以后只往后拨；结束时按开机秒数算回真实时间。"""
 
     def __init__(self):
         subprocess.run("timedatectl set-ntp false; systemctl stop chrony systemd-timesyncd ntpsec 2>/dev/null", shell=True)
         self.base, self.up = time.time(), time.monotonic()
         self.tz = os.path.realpath("/etc/localtime")
 
-    def set(self, t):
-        assert t > time.time(), f"只能往后拨：现在 {cn(time.time())}，要拨到 {cn(t)}"
+    def set(self, t, start=False):
+        assert start or t > time.time(), f"只能往后拨：现在 {cn(time.time())}，要拨到 {cn(t)}"
         subprocess.run(["date", "-u", "-s", "@%d" % t], check=True, stdout=subprocess.DEVNULL)
 
     def zone(self, name):

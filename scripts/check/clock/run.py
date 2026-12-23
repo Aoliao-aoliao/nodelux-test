@@ -5,7 +5,7 @@ SQLite 和 PostgreSQL 各起一个面板，一起跨。每次把系统时间拨�
 所有期望的日期都是照着日历另外数好、写死在下面表里的，没有用面板的算法。
 用法（要 root；会改系统时间和时区，只能在专门的测试机上跑，跑完改回来）：run.py year|feb|leap
 """
-import collections, os, shutil, subprocess, sys, time
+import collections, os, secrets, shutil, subprocess, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lib
@@ -110,7 +110,7 @@ PLAN = {
                {DAILY: "2027-01-05", WEEKLY: "2027-01-11", FIRST: "2027-02-01", D31: "2027-01-31", NEWYEAR: "2028-01-01", LEAP: "2028-02-29"}],
         buttons=[("月付31", [("+1 期", "2027-02-28"), ("+1 期", "2027-03-31")]), ("季付31", [("+1 期", "2027-06-30"), ("+1 期", "2027-09-30")]),
                  ("年付31", [("+1 期", "2028-12-31")]), ("每45天", [("+1 期", "2027-03-31")]), ("提醒1月7日", [("+1 月", "2027-02-07"), ("+3 月", "2027-05-07"), ("+1 年", "2028-05-07")])],
-        ui=1),
+        forecast=(80, 1020), added="2027-02-01", ui=1),
     "feb": dict(
         zone="Etc/UTC",
         days=["2027-01-31", "2027-02-01", "2027-02-28", "2027-03-01"],
@@ -149,6 +149,9 @@ PLAN = {
             R("月付28", "2027-02-28", "monthly", ["2027-02-28", "2027-02-28", "2027-02-28", "2027-03-28"], ["2027-03-28"], (ONE, TODAY)),
             R("季付31", "2027-01-31", "quarterly", ["2027-01-31", "2027-04-30", "2027-04-30", "2027-04-30"], ["2027-04-30"], (ONE, TODAY)),
             R("年付31", "2027-01-31", "yearly", ["2027-01-31", "2028-01-31", "2028-01-31", "2028-01-31"], ["2028-01-31"], (ONE, TODAY)),
+            # 编辑页上从 1 月 31 日点「+1 期」保存的，和直接把日期填成 2 月 28 日的
+            R("页面顺延31", "2027-01-31", "monthly", ["2027-02-28", "2027-02-28", "2027-02-28", "2027-03-31"], ["2027-03-31"], (ONE, TODAY), edit=("2027-02-28", 31)),
+            R("页面填28", "2027-01-31", "monthly", ["2027-02-28", "2027-02-28", "2027-02-28", "2027-03-28"], ["2027-03-28"], (ONE, TODAY), edit=("2027-02-28", 0)),
             R("年付28", "2027-02-28", "yearly", ["2027-02-28", "2027-02-28", "2027-02-28", "2028-02-28"], ["2028-02-28"], (ONE, TODAY)),
             R("年付2月29起", "2024-02-29", "yearly", ["2027-02-28", "2027-02-28", "2027-02-28", "2028-02-29"], ["2028-02-29"], (ONE, TODAY), before=["1y"] * 3),
             R("半年付8月31起", "2026-08-31", "semiannual", ["2027-02-28", "2027-02-28", "2027-02-28", "2027-08-31"], ["2027-08-31"], (ONE, TODAY), before=["6m"]),
@@ -179,7 +182,7 @@ PLAN = {
                {DAILY: "2027-03-02", WEEKLY: "2027-03-08", FIRST: "2027-04-01", D31: "2027-03-31", NEWYEAR: "2028-01-01", LEAP: "2028-02-29"}],
         buttons=[("月付31", [("+1 期", "2027-03-31"), ("+1 期", "2027-04-30"), ("+1 期", "2027-05-31")]), ("月付30", [("+1 月", "2027-03-30")]), ("月付28", [("+1 期", "2027-03-28")]),
                  ("年付2月29起", [("+1 期", "2028-02-29")]), ("半年付8月31起", [("+1 期", "2027-08-31")])],
-        ui=2),
+        forecast=(500, 4850), added="2027-03-28", ui=2),
     "leap": dict(
         zone="Pacific/Kiritimati",  # UTC+14，比北京时间早 6 小时换日
         days=["2027-05-01", "2028-02-29", "2028-03-01"],
@@ -235,8 +238,10 @@ PLAN = {
                {DAILY: "2028-03-02", WEEKLY: "2028-03-06", FIRST: "2028-04-01", D31: "2028-03-31", NEWYEAR: "2029-01-01", LEAP: "2032-02-29"}],
         buttons=[("年付29", [("+1 年", "2029-02-28"), ("+1 年", "2030-02-28"), ("+1 年", "2031-02-28"), ("+1 年", "2032-02-29")]), ("月付31", [("+1 期", "2028-03-31")]),
                  ("月付29", [("+1 期", "2028-03-29")]), ("季付29", [("+1 期", "2028-05-29")]), ("月付28", [("+1 期", "2028-04-28")])],
-        ui=1),
+        forecast=(170, 810), added="2028-03-29", ui=1),
 }[SEG]
+r31 = next(x for x in PLAN["traffic"] if x["name"] == "重置31")  # 按量付费、没填到期时间的：账期跟着流量重置日走
+PLAN["traffic"].append(dict(r31, name="按量付费31", paygo=True))
 DAYS = PLAN["days"]
 SPECS = PLAN["traffic"] + PLAN["renew"] + PLAN["quota"]
 SEED_FROM = ts("2026-01-01 12:00")
@@ -270,6 +275,7 @@ def prepare(p, fleet):
         "version": 2, "enabled": True, "url": f"http://127.0.0.1:{HOOK}/", "method": "GET", "bodyType": "json", "expectedStatus": [], "assertion": {"operator": "", "value": ""},
         "followRedirects": True, "publicStatusEnabled": True}})
     p.sid, p.sims, p.fee = {}, {}, {}
+    p.post("/admin/merchants/add", {"name": "测试商家"})  # 有商家时，账单报告才按商家汇总续费预计
     rows = []
     for x in SPECS:
         data = {}
@@ -284,17 +290,22 @@ def prepare(p, fleet):
             if x.get("strict"):
                 b["offlineAsNoRenew"] = True
             data["billing"] = b
+        if x.get("paygo"):
+            data["billing"] = {"billingMode": "paygo", "currency": "CNY", "cycle": "monthly", "paygo": {"pricePerGiBCents": 100}}
+        key = secrets.token_hex(24)
+        data["api"] = {"mode": False, "key": key}
         form = {"name": x["name"], "status": 1, "traffic_limit": x.get("limit", 0), "traffic_reset_day": x.get("reset", 1), "data": data}
         if x.get("first"):
             form["expire_time"] = last(x["first"])
         sid = p.sid[x["name"]] = p.post("/admin/servers/add", form)["data"]["sid"]
+        if x.get("edit"):
+            day, orig = x["edit"]
+            p.post(f"/admin/servers/{sid}/edit", {"expire_time": last(day), "renew_day": orig, "data": {"billing": data["billing"]}})
         for per in x.get("before", []):
             p.post(f"/api/admin/servers/{sid}/renew", {"period": per})
         if x.get("status") == 0:
             p.post(f"/admin/servers/{sid}/edit", {"status": 0})
         elif x.get("online", True):
-            r = p.post(f"/admin/servers/{sid}/rotate-api-key")
-            key = lib.re.search(r"[0-9a-f]{48}", lib.json.dumps(r)).group(0)
             n = p.sims[x["name"]] = Node(p.port, sid, key, x["name"])
             n.full = 700_000 if "per" in x else 0  # 每次上报涨多少
         if "per" in x:
@@ -338,11 +349,15 @@ def starts(p, i, when):
         title = f"{p.name} {x['name']}：{'过零点前' if when == 0 else '过零点后'}本期从 {want or '一开始'} 算起"
         if not same(title, cn(s["period_start"]), cn(got)):
             continue
-        sim = p.sims[x["name"]]
         base = sum(seeded(d) for d in range(SEED_FROM, ts(DAYS[0]) - 86400, 86400) if d >= got)
-        exp = base + sim.moved(got, now + 1)
-        if abs(s["used"] - exp) > NEAR:
-            check(f"{p.name} {x['name']}：本期用量", False, f"页面 {s['used'] / MB:.1f} MB，应该是 {exp / MB:.1f} MB（其中刚上报的 {(exp - base) / MB:.1f}）")
+        exp = base + p.sims[x["name"]].moved(got, now + 1)
+        used = s["used"]
+        if x.get("paygo"):
+            b = summary(p, x["name"])
+            same(f"{p.name} {x['name']}：账期的起点", cn(b["period_start"]), cn(got))
+            used = b["used_bytes"]
+        if abs(used - exp) > NEAR:
+            check(f"{p.name} {x['name']}：本期用量", False, f"页面 {used / MB:.1f} MB，应该是 {exp / MB:.1f} MB（其中刚上报的 {(exp - base) / MB:.1f}）")
         else:
             lib.PASS += 1
 
@@ -413,6 +428,19 @@ def billing(p, i):
             same(f"{p.name} 续费日历：{name} 以后每次续费的日子", got, want)
 
 
+def forecast(p):
+    """账单报告里商家汇总的续费预计。"""
+    r = p.get("/api/admin/billing-report/summary")
+    m = [m for m in (r.get("data") or r)["merchants"] if m["key"] == "ungrouped"]
+    same(f"{p.name} 账单报告：以后 30 天、360 天要续多少钱", [round(m[0][k]["cny"] or 0) for k in ("renewal_30d", "renewal_360d")] if m else [], list(PLAN["forecast"]))
+
+
+def rolled(p):
+    """网络质量按天汇总：跨月、跨年都接得上，一天不少。"""
+    want = sorted({cn(ts(d) - k * 86400, "%Y-%m-%d") for d in DAYS for k in (0, 1)} - {DAYS[-1]})
+    same(f"{p.name} 网络质量按天汇总了哪些天", [cn(r[0], "%Y-%m-%d") for r in p.sql("SELECT DISTINCT ts FROM nq_d ORDER BY ts")], want)
+
+
 def links(p, i, late):
     """登录、分享链接、安装授权：零点前开的过了零点照常能用，到期了就不能用。"""
     def usable():
@@ -451,7 +479,7 @@ def daily(p, i):
     day = DAYS[i]
     svc = p.get("/api/service-status")["data"]["services"]
     h = svc[0]["history"] if svc else []
-    same(f"{p.name} 服务状态：90 天，最后一格是今天", (len(h), cn(h[-1]["start_at"]) if h else ""), (90, day + " 00:00"))
+    same(f"{p.name} 服务状态：90 天，最后一格是今天，昨天那格有数据", (len(h), cn(h[-1]["start_at"]) if h else "", bool(h) and h[-2]["availability"] is not None), (90, day + " 00:00", True))
     for path, name, n in (("/api/admin/v1/dashboard/trends?metric=traffic_usage&range=7d", "控制台流量趋势", 7), ("/api/admin/v1/dashboard/trends?metric=load&range=30d", "控制台负载趋势", 30),
                           ("/api/admin/v1/dashboard/trends?metric=uptime&range=90d", "控制台在线率", 90)):
         pts = p.get(path)["data"]["points"]
@@ -459,9 +487,9 @@ def daily(p, i):
     b = p.get("/api/network-quality/nodes-overview?view=board&timeRange=30d")["data"]
     same(f"{p.name} 网络质量 30 天：最后一格从今天零点开始", cn(b["start"] + 29 * 86400), day + " 00:00")
     same(f"{p.name} 今天的登录次数从 0 开始", p.get("/api/admin/security/stats")["todayLogins"], 0)
-    logs = sorted(os.listdir(p.dir + "/data/logs"))
-    y = cn(ts(day) - 3600, "%Y-%m-%d")
-    check(f"{p.name} 日志：昨天的已归档成 system-{y}.log", f"system-{y}.log" in logs, logs)
+    logs, y = p.dir + "/data/logs/", cn(ts(day) - 3600, "%Y-%m-%d")
+    if os.path.getmtime(logs + "system.log") >= ts(day):  # 过了零点第一次写日志时才归档
+        check(f"{p.name} 日志：昨天的已归档成 system-{y}.log", os.path.exists(f"{logs}system-{y}.log"), sorted(os.listdir(logs)))
 
 
 def beat(p, i, early):
@@ -518,7 +546,7 @@ def cross(clock, fleet, panels, i):
         same(f"{p.name} 状态汇总：零点发一次", n, 1)
 
 
-PAGES = [("首页", "/"), ("网络质量", "/network-quality"), ("服务状态", "/service-status"), ("控制台", "/admin/dashboard"), ("服务器列表", "/admin/servers", ["资源"]),
+PAGES = [("首页", "/"), ("网络质量", "/network-quality"), ("服务状态", "/service-status"), ("控制台", "/admin/dashboard"), ("服务器列表", "/admin/servers"),
          ("账单报告", "/admin/billing-report"), ("定时任务", "/admin/scheduled-tasks"), ("日志", "/admin/log-management"), ("审计", "/admin/audit"),
          ("通知", "/admin/notification#events"), ("数据与存储", "/admin/settings#tab-storage")]
 
@@ -526,21 +554,24 @@ PAGES = [("首页", "/"), ("网络质量", "/network-quality"), ("服务状态",
 def browser(p, i):
     """元旦当天、2 月 28 日、29 日：各页面有没有报错，日期的字对不对，编辑页点「+1 期」算到哪天。"""
     say(f"\n==== 浏览器打开各页（{p.name}，{cn(time.time())}）")
-    if not (shutil.which("google-chrome") and shutil.which("npm")):
-        say("  跳过：这台机器没有 Chrome")
+    if not os.path.exists(ROOT + "/node_modules/playwright-core"):
+        say("  跳过：这台机器没有 Chrome 或装不上 playwright-core")
         return
     job = ROOT + "/job.json"
     pages = [list(x) for x in PAGES] + [["节点详情", "/stats/" + p.sid["重置1"]], ["到期节点详情", "/stats/" + p.sid["月付31"]]]
     renew = [[n, p.sid[n], [c for c, _ in w]] for n, w in PLAN["buttons"]]
     lib.json.dump({"pages": pages, "renew": renew, "shots": bool(os.environ.get("SHOTS"))}, open(job, "w"))
-    subprocess.run(f"cd {ROOT} && npm init -y && npm i -s playwright-core@1.49", shell=True, capture_output=True)
     r = subprocess.run(["node", HERE + "/ui.js", p.base, p.PW, job], capture_output=True, text=True, env=dict(os.environ, NODE_PATH=ROOT + "/node_modules"), timeout=400)
     rows = [l.split("\t") for l in r.stdout.splitlines()]
     for x in rows:
-        if x[0] in ("时间", "字", "页", "图"):
+        if x[0] in ("时间", "字", "页", "图", "数"):
             say("   ", "\t".join(x))
-    bad = ["：".join(x[1:]) for x in rows if x[0] == "错"]
+    bad = ["：".join(x[1:]) for x in rows if x[0] == "错"] + ["钟点写成 24 点：" + "：".join(x[1:]) for x in rows if x[0] == "字" and lib.re.search(r"\b24:\d\d", x[2])]
     check(f"{p.name} 浏览器：各页面没有报错", not bad and r.returncode == 0, "；".join(bad) + r.stderr[-300:])
+    money = [float(lib.re.sub(r"[^\d.]", "", x[2]) or 0) for x in rows if x[0] == "数"]
+    same(f"{p.name} 账单报告页：30 天、12 个月续费预计", money, [float(n) for n in PLAN["forecast"]])
+    e = p.sql("SELECT expire_time FROM servers WHERE name='页面新加'")
+    same(f"{p.name} 添加页：填了价格没填到期时间的，自动填成一个月后那天的最后一秒", cn(e[0][0], "%Y-%m-%d %H:%M:%S") if e else "没加上", PLAN["added"] + " 23:59:59")
     got = {x[1]: (x[2], x[3]) for x in rows if x[0] == "续"}
     for n, w in PLAN["buttons"]:
         same(f"{p.name} 编辑页 {n}：依次点 {'、'.join(c for c, _ in w)}", got.get(n, ("", ""))[1], " ".join(d for _, d in w))
@@ -584,7 +615,7 @@ def notices(p):
         if "exps" in x:
             got = collections.Counter(a[len(name) + 1:] for t, a, b in mine if a.endswith("到期"))
             same(f"{p.name} {name}：到期提醒", dict(got), dict(collections.Counter(x["tell"])))
-            old = x.get("held") or (x["exps"][0] if x.get("before") else x["first"])
+            old = x.get("held") or (x["exps"][0] if x.get("before") or x.get("edit") else x["first"])
             want = list(zip([old] + x["steps"], x["steps"]))
             got = [tuple(lib.re.findall(r"\d{4}-\d\d-\d\d", b)[:2]) for t, a, b in mine if "已自动顺延" in a]
             same(f"{p.name} {name}：每次顺延一条通知，写明从哪天到哪天", got, want)
@@ -609,10 +640,13 @@ def main():
     subprocess.run(["systemctl", "start", "postgresql"])
     subprocess.run(["su", "postgres", "-c", f"psql -q -c 'DROP DATABASE IF EXISTS nlxclock' -c 'DROP ROLE IF EXISTS nlxclock' -c \"CREATE ROLE nlxclock LOGIN PASSWORD '{pw}'\" -c 'CREATE DATABASE nlxclock OWNER nlxclock'"],
                    capture_output=True)
+    if shutil.which("google-chrome") and shutil.which("npm"):  # 拨了时间以后证书会过期，下载不了
+        subprocess.run(f"cd {ROOT} && npm init -y && npm i -s playwright-core@1.49", shell=True, capture_output=True)
     clock, fleet = Clock(), Fleet()
     panels = []
     try:
         clock.zone(PLAN["zone"])
+        clock.set(ts(DAYS[0]) - 4 * 3600, start=True)  # 从第一个零点前那天晚上 8 点开始准备：哪天跑结果都一样
         say("机器时区", time.strftime("%Z %z", time.localtime()) , open("/etc/timezone").read().strip() if os.path.exists("/etc/timezone") else "", "现在", cn(time.time()))
         panels = [Panel("sqlite", 18310, ROOT), Panel("pg", 18320, ROOT, f"postgresql://nlxclock:{pw}@127.0.0.1:5432/nlxclock")]
         for p in panels:
@@ -626,7 +660,12 @@ def main():
         for i in range(len(DAYS)):
             cross(clock, fleet, panels, i)
             if i == PLAN["ui"]:
+                for p in panels:
+                    forecast(p)
                 browser(panels[SEG != "leap"], i)
+        wait_until(ts(DAYS[-1]) + 170)  # 一天过完一分半以后才汇总
+        for p in panels:
+            rolled(p)
         say("\n==== 通知总账")
         for p in panels:
             notices(p)
