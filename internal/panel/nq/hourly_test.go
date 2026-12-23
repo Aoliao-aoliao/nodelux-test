@@ -204,7 +204,8 @@ func TestRollupAfterClockJump(t *testing.T) {
 			t.Errorf("%s：汇总到 %d，现在 %d", g.Name, wm, now)
 		}
 	}
-	if after := last(); after <= before || after < now-900 {
+	closed := bucketStart(now-90, Gran5m.Bucket) == bucketStart(now, Gran5m.Bucket) // 每 5 分钟的头 90 秒里，上一格还在等晚到的数据，下次才汇总
+	if after := last(); closed && (after <= before || after < now-900) {
 		t.Errorf("改回来以后应该有新的 5 分钟数据：%d → %d，现在 %d", before, after, now)
 	}
 	if e.DataGen() == gen {

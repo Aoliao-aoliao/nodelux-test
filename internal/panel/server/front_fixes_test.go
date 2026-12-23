@@ -42,7 +42,7 @@ func TestDenyAfterPassphrase(t *testing.T) {
 
 // 三网目标的可选列表里只放这台节点真的在测的。
 func TestISPAvailableTargets(t *testing.T) {
-	s := testServer(t)
+	s := fullServer(t)
 	saveNode(t, s, &store.Server{SID: "a", Status: 1})
 	saveNode(t, s, &store.Server{SID: "b", Status: 1})
 	mustDo(t, s.nq.SaveTarget(&nq.Target{Name: "都测", Host: "1.1.1.1", Port: 80, TestType: "tcping", Mode: "all"}, nil))
@@ -61,7 +61,7 @@ func TestISPAvailableTargets(t *testing.T) {
 
 // 路由变更后，看板要带上变更前的那条路径（地图上画虚线对比）。
 func TestRouteGhost(t *testing.T) {
-	s := testServer(t)
+	s := fullServer(t)
 	now := time.Now().Unix()
 	const before, after = `[{"hop":1,"host":"10.0.0.1","asn":"AS1"},{"hop":2,"host":"10.0.0.2","asn":"AS2"}]`, `[{"hop":1,"host":"10.0.0.1","asn":"AS1"},{"hop":2,"host":"10.0.0.3","asn":"AS3"}]`
 	for i, x := range []string{before, after, after} { // 连着两次才算变更：第 3 次检测时记下
