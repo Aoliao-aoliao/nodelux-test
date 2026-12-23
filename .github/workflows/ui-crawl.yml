@@ -38,6 +38,7 @@ jobs:
     timeout-minutes: 40
     strategy:
       fail-fast: false
+      max-parallel: ${{ inputs.modes == 'fix' && 8 || 40 }}   # 只跑 fix 时最多同时占 8 台机器
       matrix: { j: "${{ fromJSON(needs.build.outputs.jobs) }}" }
     steps:
       - uses: actions/checkout@v4

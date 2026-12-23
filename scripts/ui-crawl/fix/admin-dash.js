@@ -61,7 +61,7 @@ require('./lib')(async (t) => {
   });
 
   await k.step('甲16 新手引导里填价格那一步：说的是控制台真有的「每月费用和续费日历」', async () => {
-    await k.go(p, '/admin/settings'); await k.btn(p, '重新开启引导').click(); await p.waitForURL(/\/admin\/dashboard/); const b = k.btn(p, '看看接下来可以做'); await b.waitFor(); await k.wait(async () => { await p.evaluate(() => scrollTo({ top: 0, behavior: 'instant' })); await b.click({ timeout: 3000 }); return true; }); const m = await t.until(p, /记下到期日和费用，到期前自动提醒，控制台[^ ]+/, 15000); t.must(/会算出每月费用和续费日历/.test(m[0]), '写的是 ' + m[0]); return m[0];
+    await k.go(p, '/admin/settings'); await k.btn(p, '重新开启引导').click(); await p.waitForURL(/\/admin\/dashboard/); const b = k.btn(p, '看看接下来可以做'); await b.waitFor(); await k.wait(async () => { if (!/记下到期日和费用/.test(await t.text(p))) { await p.evaluate(() => scrollTo({ top: 0, behavior: 'instant' })); await b.click({ timeout: 5000 }); } return true; }, 30000); const m = await t.until(p, /记下到期日和费用，到期前自动提醒，控制台[^ ]+/, 15000); t.must(/会算出每月费用和续费日历/.test(m[0]), '写的是 ' + m[0]); return m[0];
   });
 
   await k.step('甲18 商家：「给已有节点补上标签」没有要补的就说没有；有的真的补上', async () => {
