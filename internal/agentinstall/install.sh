@@ -121,7 +121,7 @@ uninstall() {
     rm -f /usr/local/bin/nodelux-agent /usr/local/bin/nodelux-agent.old /usr/local/bin/nodelux-agent.new /usr/local/bin/nlxa \
       /var/log/nodelux-agent.log /etc/init.d/$SVC /usr/local/etc/rc.d/nodelux-agent.sh \
       /boot/config/plugins/nodelux-agent.plg /Library/LaunchDaemons/com.nodelux.agent.plist
-    [ "$(readlink /usr/bin/nlxa 2>/dev/null)" != /usr/local/bin/nodelux-agent ] || rm -f /usr/bin/nlxa
+    [ ! -L /usr/bin/nlxa ] || [ -e /usr/bin/nlxa ] || rm -f /usr/bin/nlxa   # 链到上面删掉的程序的：断了就删
     rm -rf /etc/nodelux /boot/config/plugins/nodelux-agent
   fi
   rm -f "$HOME/Library/LaunchAgents/com.nodelux.agent.plist"
