@@ -77,6 +77,17 @@ func deliveryFilter(q url.Values, since int64) (where string, args []any) {
 	return
 }
 
+// unsentEvents 这段时间里因为没有能用的渠道、一个地方都没发到的通知有几条；测试的不算。
+func (s *Server) unsentEvents(since int64) (n int) {
+	err := s.store.DB.QueryRow(`SELECT COUNT(*) FROM (SELECT d.event_id FROM notify_deliveries d JOIN notify_events e ON e.id=d.event_id
+		WHERE d.created_at>=? AND e.target_key<>'test' GROUP BY d.event_id
+		HAVING SUM(CASE WHEN d.status='skipped' AND d.reason_code IN ('NOTIFICATION_UNAVAILABLE','EMAIL_NOT_CONFIGURED','WEBHOOK_NOT_CONFIGURED','GROUP_SKIPPED') THEN 0 ELSE 1 END)=0) AS u`, since).Scan(&n)
+	if err != nil {
+		s.log.Warn("统计没发出去的通知失败", "err", err, "source", "notification")
+	}
+	return
+}
+
 func incRange(r string) (string, int64) {
 	switch r {
 	case "24h":
@@ -301,7 +312,8 @@ func (s *Server) notifyRecordRoutes(a func(string, http.HandlerFunc)) {
 			a4 = append(a4, map[string]any{"day": k[0], "channel": k[1], "status": k[2], "count": v})
 		}
 		sort.Slice(a4, func(i, j int) bool { return a4[i].(map[string]any)["day"].(string) < a4[j].(map[string]any)["day"].(string) })
-		okMsg(w, "获取投递统计成功", map[string]any{"totalsByStatus": a1, "totalsByChannelStatus": a2, "topReasons": a3, "dailyByChannelStatus": a4})
+		okMsg(w, "获取投递统计成功", map[string]any{"totalsByStatus": a1, "totalsByChannelStatus": a2, "topReasons": a3, "dailyByChannelStatus": a4,
+			"unsentEvents": s.unsentEvents(args[0].(int64)), "channelReady": s.anyReady(notifyChannels)})
 	})
 }
 

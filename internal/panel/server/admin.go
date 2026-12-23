@@ -460,6 +460,7 @@ func (s *Server) applyForm(v *store.Server, f *serverForm) {
 				f.hostErr = "Agent API 地址只填 IP 或域名，不要带 http:// 和路径"
 			}
 		}
+		noDays := noCustomDays(mm(f.Data["billing"])) && !noCustomDays(v.Billing()) // 以前就这样存着的，不影响改别的
 		v.Data = mustJSON(f.Data)
 		if okA {
 			f.agentConf = ac
@@ -467,6 +468,9 @@ func (s *Server) applyForm(v *store.Server, f *serverForm) {
 		}
 		if msg := s.takeAPIKey(v); msg != "" {
 			f.confErr = msg
+		}
+		if noDays {
+			f.confErr = customDaysMsg
 		}
 		if f.hostErr != "" {
 			f.confErr, f.sshErr = f.hostErr, nil

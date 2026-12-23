@@ -120,6 +120,9 @@ func (s *Server) mtrStubRoutes(a func(string, http.HandlerFunc)) {
 				state, attn = "mixed", []string{}
 			}
 			sup, _ := s.taskSupport(n.v)
+			if slices.ContainsFunc(scs, func(sc *mtrSchedule) bool { return sc.Enabled && sc.LastError != "" }) {
+				attn = append(attn, "agent_error")
+			}
 			if en > 0 { // 有启用的计划却测不了，或最近一次没测通
 				switch {
 				case !n.Online:
@@ -153,8 +156,9 @@ func (s *Server) mtrStubRoutes(a func(string, http.HandlerFunc)) {
 					oc = "partial"
 				}
 				lastAt = ss[0].CreatedAt
-				result = map[string]any{"lastOutcome": oc, "observedAt": lastAt, "source": ss[0].Trigger, "reason": nil, "endpointConfirmed": ss[0].Reached, "eligible": true}
+				result = map[string]any{"lastOutcome": oc, "observedAt": lastAt, "source": ss[0].Trigger, "reason": nilIfEmpty(snapWhy(ss[0])), "endpointConfirmed": ss[0].Reached, "eligible": true}
 			}
+			s.routeProblem(it["sid"].(string), result)
 			it["resultSummary"], it["lastAttemptAt"], it["lastResultAt"] = result, lastAt, lastAt
 		}
 		now := time.Now().UTC().Format(time.RFC3339)
@@ -163,6 +167,30 @@ func (s *Server) mtrStubRoutes(a func(string, http.HandlerFunc)) {
 	})
 	a("POST /api/servers/{sid}/ip-location/refresh", s.apiIPRefresh)
 	a("GET /api/admin/v1/notification/alert-events", s.apiAlertEvents) // 网络质量详情弹框里的告警标记
+}
+
+// routeProblem 把「为什么没测成」写进一台节点的最近结果：全部计划都没测成才算失败。
+func (s *Server) routeProblem(sid string, result map[string]any) {
+	on, bad, at, why := 0, 0, int64(0), ""
+	for _, sc := range s.mtrSchedules(sid) {
+		if !sc.Enabled {
+			continue
+		}
+		on++
+		if sc.LastError != "" {
+			bad, at, why = bad+1, max(at, sc.LastRunAt), mtrWhy(sc.LastError)
+		}
+	}
+	switch v, err := s.store.Server(sid); {
+	case bad > 0:
+		if result["reason"] = why; bad == on {
+			result["lastOutcome"], result["observedAt"] = "failed", at
+		}
+	case on > 0 && err == nil && result["observedAt"] == nil: // 一次都没测过：离线、探针版本太旧
+		if _, w := s.taskSupport(v); w != "" {
+			result["reason"] = w
+		}
+	}
 }
 
 // nodeAddr 节点能被别人连到的地址：填了主机地址就用它，没填就用探针报上来的公网 IP。
@@ -193,7 +221,7 @@ func (s *Server) apiMonitorNodes(w http.ResponseWriter, r *http.Request) {
 			gid = n.v.GroupIDs[0]
 		}
 		out = append(out, map[string]any{"id": n.SID, "sid": n.SID, "name": safeText(n.Name), "group_id": gid, "group_ids": n.v.GroupIDs,
-			"host": s.nodeAddr(n.v), "tags": tags, "country": n.Country, "region": countryZh[n.Country], "status": n.v.Status, "online": n.Online})
+			"host": s.nodeAddr(n.v), "tags": tags, "country": n.Country, "region": countryZh[n.Country], "status": n.v.Status, "online": n.Online, "windows": n.v.Platform == "windows"})
 	}
 	ok(w, out)
 }

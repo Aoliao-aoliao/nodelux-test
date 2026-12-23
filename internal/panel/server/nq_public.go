@@ -383,7 +383,7 @@ func (s *Server) nqBoard(w http.ResponseWriter, admin bool, rng string, spec boa
 			"online": n.Online, "c": cells, "h": string(h)})
 	}
 	ok(w, map[string]any{"v": 1, "range": rng, "at": spec.end * 1000, "start": spec.start, "end": spec.end,
-		"slotSec": spec.slotSec, "slots": spec.slots, "peak": []int{20, 24}, "peakSupported": true,
+		"slotSec": spec.slotSec, "slots": spec.slots, "peak": []int{20, 24}, "peakSupported": spec.end-spec.start <= int64(nq.KeepDays(spec.gran))*86400,
 		"targets": tj, "nodes": nj, "granularity": spec.gran.Name, "refreshSec": spec.refresh, "dataAsOf": spec.end})
 }
 
@@ -549,6 +549,10 @@ func (s *Server) apiMonitorTargets(w http.ResponseWriter, r *http.Request) {
 	}
 	targets := s.nq.Targets()
 	if sid == "" && s.currentSession(r) == nil {
+		if s.adminOnly("/network-quality") { // 全站的线路清单和「网络质量」页一起收起来；单台的跟着节点详情的标签走
+			fail(w, 403, "NAV_ADMIN_ONLY", "这项内容只对管理员开放")
+			return
+		}
 		targets = s.usedTargets(targets, s.nqNodes(false))
 	}
 	for i, t := range targets {
@@ -677,6 +681,7 @@ func (s *Server) apiBatchNetworkSummary(w http.ResponseWriter, r *http.Request) 
 	_ = readJSON(r, &req)
 	ids := uniqIDs(append(req.ServerIDs, req.NodeIDs...), 1000)
 	admin := s.currentSession(r) != nil
+	avgOnly := !admin && s.adminOnly("/network-quality")
 	visible := map[string]bool{}
 	if admin || s.accessOpen(r, s.accessConf()) {
 		for _, n := range s.nqNodes(admin) {
@@ -703,10 +708,26 @@ func (s *Server) apiBatchNetworkSummary(w http.ResponseWriter, r *http.Request) 
 				mine = append(mine, t)
 			}
 		}
-		out[sid] = s.nodeSummary(sid, mine, now, from, req.ISP, req.ISPTrend)
+		m := s.nodeSummary(sid, mine, now, from, req.ISP && !avgOnly, req.ISPTrend)
+		if avgOnly {
+			hideLines(m)
+		}
+		out[sid] = m
 	}
 	writeJSON(w, 200, map[string]any{"success": true, "generatedAt": now, "data": out,
 		"summary": map[string]any{"requestedServers": len(ids), "returnedServers": len(out)}})
+}
+
+// hideLines 「网络质量」只给管理员看时，访客在首页、大屏只拿到这台的平均延迟、丢包和总走势，不带线路名、逐条数值和回程线路。
+func hideLines(m map[string]any) {
+	scope := mm(m["scope"])
+	name := any("全部目标")
+	if scope["mode"] != "aggregate" { // 指定了只看某一条：数字照样显示，不说是哪一条
+		name = nil
+	}
+	m["scope"] = map[string]any{"mode": "aggregate", "requestedTargetId": nil, "resolved": true, "targetId": nil, "targetName": name,
+		"eligibleTargetCount": scope["eligibleTargetCount"], "reason": nil}
+	m["targetStatuses"], m["isps"] = []map[string]any{}, map[string]any{}
 }
 
 func addHour(m map[int64]*nq.HourSum, b int64, h *nq.HourSum) {

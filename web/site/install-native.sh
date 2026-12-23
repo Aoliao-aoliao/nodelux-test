@@ -199,8 +199,8 @@ case "${1:-help}" in
   status / start / stop / restart
   logs [-f|行数]       查看日志
   login               生成首次登录码
-  reset-password      救援：重置密码 / 恢复 /login / 关闭 2FA / 查看状态
-  reset-admin         清空管理员密码和 2FA，回到首次登录（再用 nlx login 取登录码）
+  reset-password      救援：重置密码 / 恢复 /login / 关闭 2FA / 关闭强制 HTTPS / 查看状态
+  reset-admin         清空管理员密码、2FA、通行密钥和 GitHub 绑定，回到首次登录（再用 nlx login 取登录码）
   ip [on|off]         允许 / 禁止用 IP:端口 直接访问
   update              升级
   uninstall           卸载（保留数据）

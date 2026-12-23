@@ -94,6 +94,23 @@ func (s *Server) sendChanCode(ch, code, purpose string) error {
 	return s.sendEmail(c, c.DefaultTo, "["+site+"] "+purpose+"验证码", msg.text("none"))
 }
 
+// codeChannelWarning 两步验证正在用这个渠道、它现在却发不了验证码时的提醒；没问题返回空。
+func (s *Server) codeChannelWarning(ch string) string {
+	a, _ := s.adminAuth()
+	if a == nil {
+		return ""
+	}
+	on, ready, name := a.TGEnabled, s.tgPrivateReady(), " Telegram 私聊"
+	if ch == "email" {
+		on, name = a.MailEnabled, "邮件"
+		ready, _ = s.channelReady("email")
+	}
+	if !on || ready {
+		return ""
+	}
+	return "登录两步验证正在用" + name + "，现在这样会收不到登录验证码。请确认有备用码，或先换一种验证方式"
+}
+
 // askEnableTelegram 开启前先确认消息收得到：发一条带按钮的消息，点「是我」或输入验证码都行。
 func (s *Server) askEnableTelegram(code, ip string) (nonce string, err error) {
 	if ok, _ := s.channelReady("telegram"); !ok {

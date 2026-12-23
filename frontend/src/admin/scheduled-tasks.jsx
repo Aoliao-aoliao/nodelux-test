@@ -538,6 +538,10 @@ function nodeLabel(t, n) {
   }
   return "节点已删除";
 }
+// WebDAV 没启用（选项还没读到时当作启用）
+function webdavOff(taskTypeOptions) {
+  return taskTypeOptions?.database_backup?.webdavEnabled === false;
+}
 function taskSubtitle(t, taskTypes, taskTypeOptions) {
   const s = t.typeLabel || taskTypeLabel(t.type, taskTypes);
   if (t.type === "agent_script") {
@@ -548,7 +552,13 @@ function taskSubtitle(t, taskTypes, taskTypeOptions) {
   if (t.type === "database_backup") {
     const r = t.params || {};
     const i = [s];
-    i.push(r.syncWebDav !== false ? "同步 WebDAV" : "仅本地备份");
+    i.push(
+      r.syncWebDav === false
+        ? "仅本地备份"
+        : webdavOff(taskTypeOptions)
+          ? "只存本机（WebDAV 未启用）"
+          : "同步 WebDAV",
+    );
     if (r.retention?.mode === "none") {
       i.push("不自动清理");
     } else {
@@ -1589,6 +1599,12 @@ function RunHistory({ task, runs }) {
                     ) : null}
                   </div>
                 ) : null}
+                {c.result?.note ? (
+                  <div className="st-run-log-note" data-tone="warning">
+                    <I name="warning" size="xs" tone="warning" />
+                    <span>{c.result.note}</span>
+                  </div>
+                ) : null}
                 {P ? (
                   <div className="st-run-inline-err" role="alert" data-tooltip={F ? E : undefined}>
                     <I name="error" size="xs" tone="danger" />
@@ -2023,7 +2039,18 @@ function TaskDrawer({
                   checked={h.syncWebDav}
                   disabled={saving}
                   label="同步 WebDAV"
-                  description="沿用数据维护页的 WebDAV 配置"
+                  description={
+                    webdavOff(taskTypeOptions) ? (
+                      <>
+                        WebDAV 还没启用：现在只存在本机，启用后会自动同步。
+                        <a href="/admin/settings#tab-database" className="text-link">
+                          去启用
+                        </a>
+                      </>
+                    ) : (
+                      "沿用数据维护页的 WebDAV 配置"
+                    )
+                  }
                   onChange={(syncWebDav) =>
                     v((l) => ({
                       ...l,
@@ -2037,7 +2064,11 @@ function TaskDrawer({
                   checked={h.retentionEnabled}
                   disabled={saving}
                   label="自动保留最近备份"
-                  description="只清理由本定时任务生成的备份"
+                  description={
+                    h.syncWebDav
+                      ? "只清理由本定时任务生成的备份，WebDAV 上的也会一起清理"
+                      : "只清理由本定时任务生成的备份"
+                  }
                   onChange={(retentionEnabled) =>
                     v((l) => ({
                       ...l,
@@ -2158,6 +2189,9 @@ function TaskDrawer({
                 />
                 <p className="st-field-hint">
                   使用 bash（节点没装就用 sh）非交互执行，UTF-8 编码大小上限 32 KiB。到点时面板没在运行，超过 5 分钟就跳过这次，不补跑
+                </p>
+                <p className="st-field-hint">
+                  执行失败不会发通知。重要任务请到「通知管理 → 接收入口」建一个心跳入口，脚本最后请求一次它的地址，没按时收到就会提醒
                 </p>
               </div>
             </div>
@@ -3115,9 +3149,14 @@ function ScheduledTasksPage(t) {
                 _.delete(u);
                 return _;
               });
+              const note = y.status === "completed" && y.result?.note;
               n_1(
-                y.status === "completed" ? "已完成任务执行" : y.error || "任务执行失败",
-                y.status === "completed" ? "success" : "error",
+                note
+                  ? `已完成，但${note}`
+                  : y.status === "completed"
+                    ? "已完成任务执行"
+                    : y.error || "任务执行失败",
+                note ? "warning" : y.status === "completed" ? "success" : "error",
               );
               invalidatePageData("/admin/scheduled-tasks");
               D({

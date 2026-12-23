@@ -123,7 +123,7 @@ type alertState struct {
 	RecoveredAt int64   `json:"r,omitempty"`
 	EscIdx      int     `json:"e,omitempty"` // 已发到第几级升级通知
 	Since       int64   `json:"b,omitempty"` // 从什么时候开始离线
-	Silent      bool    `json:"q,omitempty"` // 告警时处于静默，还没通知到人
+	Silent      bool    `json:"q,omitempty"` // 告警时处于静默或没有能用的渠道，还没通知到人
 	RecSince    int64   `json:"-"`           // 从什么时候起低于恢复线
 
 	EscTo []string `json:"c,omitempty"` // 升级通知发到过的渠道，恢复时也要通知
@@ -141,6 +141,8 @@ type notifier struct {
 	bw      map[string][]bwSample  // 近一小时的带宽采样
 	rules   []map[string]any
 	loaded  bool
+
+	pathUnsent bool // 上次发登录入口没发成功，管理员不用等 10 分钟就能再发
 }
 
 func (s *Server) nt() *notifier {
@@ -272,7 +274,7 @@ func (s *Server) evaluate(now time.Time) {
 		case r["type"] == "stats":
 			s.evalStats(rules, r, servers, live, now)
 		case r["type"] == "monitor":
-			s.evalMonitor(r, servers, now)
+			s.evalMonitor(rules, r, servers, now)
 		}
 	}
 }
@@ -286,7 +288,9 @@ func (s *Server) step(r map[string]any, key string, met bool, level float64, val
 func (s *Server) stepSample(r map[string]any, key string, met bool, level float64, value float64, recovered bool, sample int64, now time.Time) (string, *alertState) {
 	n := s.nt()
 	id := fmt.Sprint(r["id"]) + "|" + key
-	quiet := n.firing(id) && s.quietFor(r, key, now)
+	sup, ts := mm(r["suppression_json"]), now.Unix()
+	// 要再发一条时才去看渠道：没有能用的渠道和静默一样处理
+	quiet := n.firing(id) && s.quietFor(r, key, now) || n.wants(id, sup, met, level, ts) && !s.anyReady(s.ruleChannels(r))
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	st := n.state[id]
@@ -295,8 +299,6 @@ func (s *Server) stepSample(r map[string]any, key string, met bool, level float6
 		n.state[id] = st
 	}
 	st.Value = value
-	sup := mm(r["suppression_json"])
-	ts := now.Unix()
 	if !st.Firing {
 		if !met {
 			st.CondSince, st.Hits = 0, 0
@@ -327,10 +329,10 @@ func (s *Server) stepSample(r map[string]any, key string, met bool, level float6
 		n.dirty = true
 		return "recovered", st
 	}
-	if quiet { // 静默期间不发，也不占用重复和升级的次数
+	if quiet { // 静默期间、没有能用的渠道时不发，也不占用重复和升级的次数
 		return "", st
 	}
-	if st.Silent { // 静默结束了还没恢复：补发
+	if st.Silent { // 静默结束了、渠道能用了还没恢复：补发
 		st.Silent, st.LastSent, st.Level = false, ts, max(st.Level, level)
 		n.dirty = true
 		return "repeated", st
@@ -340,16 +342,28 @@ func (s *Server) stepSample(r map[string]any, key string, met bool, level float6
 		n.dirty = true
 		return "escalated", st
 	}
-	if rp := mm(sup["repeat"]); rp["enabled"] == true {
-		iv := int64(fnum(rp["intervalSec"], 0))
-		if iv >= 60 && ts-st.LastSent >= iv && st.Repeats < int(fnum(rp["maxCount"], 3)) {
-			st.LastSent = ts
-			st.Repeats++
-			n.dirty = true
-			return "repeated", st
-		}
+	if st.repeatDue(sup, ts) {
+		st.LastSent = ts
+		st.Repeats++
+		n.dirty = true
+		return "repeated", st
 	}
 	return "", st
+}
+
+// repeatDue 到没到重复提醒的时间。
+func (st *alertState) repeatDue(sup map[string]any, ts int64) bool {
+	rp := mm(sup["repeat"])
+	iv := int64(fnum(rp["intervalSec"], 0))
+	return rp["enabled"] == true && iv >= 60 && ts-st.LastSent >= iv && st.Repeats < int(fnum(rp["maxCount"], 3))
+}
+
+// wants 正在告警的对象现在要不要再发一条：还没通知到人、又高了一档，或到了重复提醒的时间。
+func (n *notifier) wants(id string, sup map[string]any, met bool, level float64, ts int64) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	st := n.state[id]
+	return st != nil && st.Firing && (st.Silent || met && level > st.Level || st.repeatDue(sup, ts))
 }
 
 func (s *Server) evalOffline(r map[string]any, servers []*store.Server, live map[string]hub.Live, now time.Time) {
@@ -603,14 +617,35 @@ func rulePriority(r map[string]any) int {
 }
 
 // takenOver 这台服务器是否由更具体的同类规则负责（避免同一件事通知两遍）。
+// 延迟规则要每个监控目标、续费规则要每一类通知都有别的规则负责，才算整条被接管。
 func takenOver(rules []map[string]any, r map[string]any, v *store.Server) bool {
-	p := rulePriority(r)
-	for _, o := range rules {
-		if o["type"] == r["type"] && (r["type"] != "stats" || sameMetric(o, r)) && ruleEnabled(o) && rulePriority(o) > p && inScope(mm(o["scope_json"]), v) {
-			return true
-		}
+	sig := mm(r["signal_json"])
+	switch r["type"] {
+	case "stats":
+		return ownedByOther(rules, r, v, func(o map[string]any) bool { return sameMetric(o, r) })
+	case "monitor":
+		ids := strs(sig["targetIds"])
+		return len(ids) > 0 && !slices.ContainsFunc(ids, func(tid string) bool { return !monitorTaken(rules, r, v, tid) })
+	case "mtr-route-change":
+		only, _ := sig["scheduleId"].(string)
+		return routeTaken(rules, r, v, routeHost(r), only)
+	case "server-renewal":
+		return !slices.ContainsFunc(renewalEvents(r), func(kind string) bool { return !renewalTaken(rules, r, v, kind) })
 	}
-	return false
+	return ownedByOther(rules, r, v, func(map[string]any) bool { return true })
+}
+
+// ownedByOther 有没有更具体、启用着的同类规则也管这台服务器；same 判断两条规则管的是不是同一件事。
+func ownedByOther(rules []map[string]any, r map[string]any, v *store.Server, same func(o map[string]any) bool) bool {
+	p := rulePriority(r)
+	return slices.ContainsFunc(rules, func(o map[string]any) bool {
+		return o["type"] == r["type"] && ruleEnabled(o) && rulePriority(o) > p && inScope(mm(o["scope_json"]), v) && same(o)
+	})
+}
+
+// monitorTaken 延迟规则按监控目标分开算：这台服务器到这个目标有没有更具体的规则负责。
+func monitorTaken(rules []map[string]any, r map[string]any, v *store.Server, tid string) bool {
+	return ownedByOther(rules, r, v, func(o map[string]any) bool { return slices.Contains(strs(mm(o["signal_json"])["targetIds"]), tid) })
 }
 
 // sameMetric 两条性能规则看的是不是同一项指标；组合条件各算各的。
@@ -657,7 +692,8 @@ func (s *Server) evalTraffic(rules []map[string]any, servers []*store.Server, no
 	_, _ = s.store.GetSetting("notify.traffic_marks", &marks)
 	changed := false
 	for _, r := range rules {
-		if !ruleEnabled(r) || r["type"] != "traffic-threshold" || inQuiet(mm(mm(r["suppression_json"])["quietHours"]), now) { // 静默时段里先不判断，结束后照常
+		// 静默时段里、没有能用的渠道时先不判断，之后照常
+		if !ruleEnabled(r) || r["type"] != "traffic-threshold" || inQuiet(mm(mm(r["suppression_json"])["quietHours"]), now) || !s.reachable(r) {
 			continue
 		}
 		cond, scope := mm(r["condition_json"]), mm(r["scope_json"])
@@ -741,7 +777,7 @@ func (s *Server) evalTraffic(rules []map[string]any, servers []*store.Server, no
 // trafficRemind 用量还在告警线以上：按规则设的间隔重复提醒、逐级升级。ev 已经有标题（刚到新的一档）时只更新状态。
 func (s *Server) trafficRemind(r map[string]any, ev *nEvent, level, ratio float64, now time.Time) {
 	sup := map[string]any{"repeat": mm(r["suppression_json"])["repeat"]}
-	phase, _ := s.step(map[string]any{"id": r["id"], "suppression_json": sup}, ev.TargetKey, level > 0, level, ratio, level == 0, now)
+	phase, _ := s.step(map[string]any{"id": r["id"], "suppression_json": sup, "actions_json": r["actions_json"]}, ev.TargetKey, level > 0, level, ratio, level == 0, now)
 	if level == 0 || ev.Title != "" {
 		return
 	}
@@ -811,7 +847,7 @@ func (s *Server) evalService(rules []map[string]any, r map[string]any, now time.
 		if !fresh {
 			continue
 		}
-		r2 := map[string]any{"id": r["id"], "suppression_json": map[string]any{"sustainSec": mins * 60, "quietHours": mm(r["suppression_json"])["quietHours"]}}
+		r2 := map[string]any{"id": r["id"], "actions_json": r["actions_json"], "suppression_json": map[string]any{"sustainSec": mins * 60, "quietHours": mm(r["suppression_json"])["quietHours"]}}
 		met := !okAny
 		phase, st2 := s.step(r2, key, met, 1, 0, okAny, now)
 		switch phase {
@@ -835,7 +871,7 @@ func (s *Server) evalService(rules []map[string]any, r map[string]any, now time.
 // alertFresh 多久以内的探测结果还能拿来判断告警（秒）。
 func alertFresh(e *nq.Engine) int64 { return max(600, 2*e.FreshSec()) }
 
-func (s *Server) evalMonitor(r map[string]any, servers []*store.Server, now time.Time) {
+func (s *Server) evalMonitor(rules []map[string]any, r map[string]any, servers []*store.Server, now time.Time) {
 	if s.nq == nil {
 		return
 	}
@@ -846,7 +882,7 @@ func (s *Server) evalMonitor(r map[string]any, servers []*store.Server, now time
 	if sup["sustainSec"] == nil { // 旧规则的持续时长存在 signal 里
 		sup = joinMap(sup, map[string]any{"sustainSec": fnum(sig["durationSec"], 0)})
 	}
-	r2 := map[string]any{"id": r["id"], "suppression_json": sup}
+	r2 := map[string]any{"id": r["id"], "suppression_json": sup, "actions_json": r["actions_json"]}
 	for _, tid := range strs(sig["targetIds"]) {
 		t := s.nq.Target(tid)
 		if t == nil {
@@ -855,7 +891,7 @@ func (s *Server) evalMonitor(r map[string]any, servers []*store.Server, now time
 		lat := s.nq.LatestFor(tid)
 		for _, v := range servers {
 			l := lat[v.SID]
-			if l == nil || v.Status == 0 || !inScope(scope, v) {
+			if l == nil || v.Status == 0 || !inScope(scope, v) || monitorTaken(rules, r, v, tid) {
 				continue
 			}
 			if now.Unix()-l.At > alertFresh(s.nq) { // 很久没有新结果，「持续多久」重新算
@@ -928,7 +964,7 @@ func (s *Server) runSummary(r map[string]any, now time.Time) {
 	}
 	marks := map[string]string{}
 	_, _ = s.store.GetSetting("notify.summary_marks", &marks)
-	if !summaryDue(strs(mm(cond["params"])["times"]), marks, int64(fnum(r["updated_at"], 0)), now) {
+	if !summaryDue(strs(mm(cond["params"])["times"]), marks, int64(fnum(r["updated_at"], 0)), now) || !s.reachable(r) { // 没有能用的渠道时不记「发过」
 		return
 	}
 	_ = s.store.SetSetting("notify.summary_marks", marks)
@@ -956,9 +992,14 @@ func (s *Server) runSummary(r map[string]any, now time.Time) {
 	s.emit(r, nEvent{TargetKey: "summary", Phase: "notice", Category: "summary", Title: "状态汇总", Body: body, Type: "statusSummary"})
 }
 
+// renewalMark 「这个到期日、提前这么多天」提醒过的标记。
+func renewalMark(r map[string]any, sid string, exp int64, days float64) string {
+	return fmt.Sprintf("%v|%s|%d|%v", r["id"], sid, exp, days)
+}
+
 func (s *Server) runRenewal(r map[string]any, now time.Time) {
 	cond, scope := mm(r["condition_json"]), mm(r["scope_json"])
-	if !slices.Contains(renewalEvents(r), "reminder") {
+	if !slices.Contains(renewalEvents(r), "reminder") || !s.reachable(r) { // 没有能用的渠道时不记「提醒过」
 		return
 	}
 	days := nums(cond["reminderDays"])
@@ -979,7 +1020,7 @@ func (s *Server) runRenewal(r map[string]any, now time.Time) {
 			exp /= 1000
 		}
 		left := daysLeft(exp, now.Unix())
-		if exp <= now.Unix() {
+		if exp <= now.Unix() || renewalTaken(rules, r, v, "reminder") {
 			continue
 		}
 		when := fmt.Sprintf("将在 %d 天后到期", left)
@@ -990,7 +1031,7 @@ func (s *Server) runRenewal(r map[string]any, now time.Time) {
 			if left != int(d) {
 				continue
 			}
-			k := fmt.Sprintf("%v|%s|%d|%v", r["id"], v.SID, exp, d)
+			k := renewalMark(r, v.SID, exp, d)
 			if marks[k] {
 				continue
 			}
@@ -1150,24 +1191,23 @@ func (s *Server) emit(r map[string]any, e nEvent) string {
 	held := !e.Test && !dndExempt(e.Category) && s.inDND(now)
 	quiet := !e.Test && r != nil && inQuiet(mm(mm(r["suppression_json"])["quietHours"]), now)
 	mutedNode := !e.Test && e.SID != "" && e.Category != "billing" && s.muted(e.SID, now)
-	if firing && (quiet || mutedNode) { // 记下还没通知到人，静默结束仍然异常再发
-		s.nt().setSilent(e.RuleID + "|" + e.TargetKey)
-	}
+	reached := false // 至少有一个渠道能用
 	for _, ch := range chans {
 		if !slices.Contains(notifyChannels, ch) {
 			continue
 		}
 		list := s.recipients(ch, e.ForceChatIDs)
 		for _, rc := range list {
-			if ch == "telegram" && e.Category == "security" && !e.Test && rc.unavailable == "" && len(privateChats([]string{strings.TrimPrefix(rc.key, "chat:")})) == 0 {
+			if ch == "telegram" && e.Category == "security" && rc.unavailable == "" && len(privateChats([]string{strings.TrimPrefix(rc.key, "chat:")})) == 0 {
 				rc.unavailable = "GROUP_SKIPPED" // 安全通知只发私聊，不发群和频道
 			}
+			reached = reached || rc.unavailable == ""
 			d := delivery{ID: newUUID(), EventID: e.ID, Channel: ch, RecipientKey: rc.key, RecipientDisplay: rc.display, CreatedAt: e.At}
 			switch {
 			case rc.unavailable != "":
 				d.Status, d.ReasonCode = "skipped", rc.unavailable
 			case unsent: // 告警本身没发出去过，单独来一条「已恢复」只会让人疑惑
-				d.Status, d.ReasonCode, d.ReasonText = "skipped", "NOT_NOTIFIED", "告警时处于静默，恢复不再通知"
+				d.Status, d.ReasonCode, d.ReasonText = "skipped", "NOT_NOTIFIED", notToldText
 			case mutedNode:
 				d.Status, d.ReasonCode, d.ReasonText = "skipped", "MUTED", "节点通知已静默"
 			case quiet && firing:
@@ -1185,8 +1225,14 @@ func (s *Server) emit(r map[string]any, e nEvent) string {
 			}
 		}
 	}
+	if firing && (quiet || mutedNode || !reached && e.Phase == "triggered") { // 记下还没通知到人，静默结束、渠道能用时仍然异常再发
+		s.nt().setSilent(e.RuleID + "|" + e.TargetKey)
+	}
 	return e.ID
 }
+
+// notToldText 恢复时跳过的原因：告警本身因为静默或没有能用的渠道，一直没发出去。
+const notToldText = "告警时没有通知到人，恢复不再通知"
 
 type recipient struct{ key, display, unavailable string }
 
@@ -1431,25 +1477,47 @@ func (s *Server) loginSucceeded(ip string) {
 	s.securityEvent("loginSuccess", "后台登录成功", "管理员从 "+ip+" 登录了后台")
 }
 
-// sendLoginPath 把当前登录入口发到 Telegram 和邮件（不经过规则，全站 10 分钟一次），返回这次发没发。
+// loginPathReady 有没有能收登录入口的渠道：Telegram 私聊或邮箱。
+func (s *Server) loginPathReady() bool {
+	okE, _ := s.channelReady("email")
+	return okE || s.tgPrivateReady()
+}
+
+// sendLoginPath 把当前登录入口发到 Telegram 私聊和邮箱（不经过规则，全站 10 分钟一次），返回没发的原因，发了返回空。
+// 管理员点的要等结果，没发成功可以马上再试；别人点的只管发，不等。
 // 谁都能触发，所以不能用请求里带的域名拼地址，不然会把管理员引到假网站。
-func (s *Server) sendLoginPath() bool {
+func (s *Server) sendLoginPath(admin bool) string {
+	e := GetLoginEntry(s.store)
+	if !e.Enabled || e.Path == "" { // 地址就是 /login，不用发
+		return "请先启用动态登录入口"
+	}
+	if !s.loginPathReady() {
+		return "没有可用的渠道，请先在「通知管理」配好 Telegram 私聊或邮件"
+	}
 	n := s.nt()
 	n.mu.Lock()
-	last := n.failIP["sendpath"]
 	now := time.Now().Unix()
-	if len(last) > 0 && now-last[0] < 600 {
+	if last := n.failIP["sendpath"]; len(last) > 0 && now-last[0] < 600 && !(admin && n.pathUnsent) {
 		n.mu.Unlock()
-		return false
+		return "10 分钟内已经发过一次，请查看 Telegram 私聊或邮箱"
 	}
-	n.failIP["sendpath"] = []int64{now}
+	n.failIP["sendpath"], n.pathUnsent = []int64{now}, false
 	n.mu.Unlock()
-	p := "/login"
-	if e := GetLoginEntry(s.store); e.Enabled && e.Path != "" {
-		p = e.Path
+	push := func() bool {
+		sent := s.pushLoginPath("", e.Path) > 0
+		n.mu.Lock()
+		n.pathUnsent = !sent
+		n.mu.Unlock()
+		return sent
 	}
-	go func() { _ = s.pushLoginPath("", p) }()
-	return true
+	if !admin {
+		go push()
+		return ""
+	}
+	if !push() {
+		return "没能发到 Telegram 或邮箱，请到「通知管理」点「发送测试」检查"
+	}
+	return ""
 }
 
 // pushLoginPath 把登录入口发到已配置的 Telegram 私聊和邮箱，返回发成功了几个。

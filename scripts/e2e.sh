@@ -78,12 +78,15 @@ R=$(post -H "X-CSRF-Token: $CSRF" -d '{"allowRandomize":true}' $B/admin/login-pa
 echo ok > $D/tg.mode
 R=$(post -H "X-CSRF-Token: $CSRF" -d '{"allowRandomize":true}' $B/admin/login-path/config); check "后台开启动态入口" '[[ $R == *'"'"'"allowRandomize":true'"'"'* ]]' "$R"
 EP=$(curl -s -b $J $B/admin/login-path | grep -oE '"currentPath":"/[a-z0-9]+"' | cut -d'"' -f4); check "生成随机入口路径" '[[ ${#EP} -ge 10 && $EP != /login ]]' "$EP"
+check "从授权页这类链接跳过来的，提示登录后重新打开" '[[ $(curl -s "$B/login?redirect=%2Foauth%2Fauthorize") == *登录后请重新打开刚才的链接* ]]' ""
 C=$(curl -s $B/login | grep -c '"mode":"hint"'); check "开启后 /login 只显示访问受限" '[[ $C -ge 1 && $(curl -s $B/login | grep -c '"'"'"mode":"form"'"'"') == 0 ]]' "$C"
 R=$(curl -s -c /dev/null -b /dev/null -H "Content-Type: application/json" -H "Origin: $B" -d '{"originalPassword":"Test-Pass-123"}' $B/login); check "没走入口直接调登录接口被拒" '[[ $R == *LOGIN_ENTRY_REQUIRED* ]]' "$R"
 C=$(curl -s -o /dev/null -w %{http_code} $B/wrongentry123); check "错误入口返回 404" '[[ $C == 404 ]]' "$C"
 EJ=$D/entry.jar; C=$(curl -s -c $EJ $B$EP | grep -c '"mode":"form"'); check "正确入口显示登录表单" '[[ $C -ge 1 ]]' "$C"
 R=$(curl -s -b $EJ -c $EJ -H "Content-Type: application/json" -H "Origin: $B" -d '{"originalPassword":"Test-Pass-123"}' $B/login); check "经入口后可登录" '[[ $R == *accessToken* ]]' "$R"
 check "新入口发到了私聊、没发到群" 'grep -q "$EP" $D/tg.log && ! grep -q "100200" $D/tg.log' "$(tail -2 $D/tg.log)"
+R=$(post -H "X-CSRF-Token: $CSRF" -d '{}' $B/send-login-path); R2=$(post -H "X-CSRF-Token: $CSRF" -d '{}' $B/send-login-path)
+check "发送入口：真发了才说已发送，10 分钟内再点说明原因" '[[ $R == *登录入口已发送，请查看* && $R2 == *分钟内已经发过一次* ]]' "$R $R2"
 OUT=$(/opt/nodelux/nodelux-panel login-path --data $D/data); check "命令行能查看入口" '[[ $OUT == *"$EP"* ]]' "$OUT"
 R=$(post -H "X-CSRF-Token: $CSRF" -d '{"newPath":"/admin"}' $B/admin/login-path); check "占用路径被拒" '[[ $R == *INVALID_PATH* ]]' "$R"
 R=$(post -H "X-CSRF-Token: $CSRF" -d '{"allowRandomize":false}' $B/admin/login-path/config); C=$(curl -s $B/login | grep -c '"mode":"form"'); check "关闭后恢复 /login" '[[ $C -ge 1 ]]' "$R"

@@ -152,13 +152,18 @@ func renewalEvents(r map[string]any) []string {
 	return []string{"reminder"}
 }
 
+// renewalTaken 续费规则按通知的种类分开算：这台服务器的这一类有没有更具体的规则负责，对方没勾这一类的不算。
+func renewalTaken(rules []map[string]any, r map[string]any, v *store.Server, kind string) bool {
+	return ownedByOther(rules, r, v, func(o map[string]any) bool { return slices.Contains(renewalEvents(o), kind) })
+}
+
 // renewalRules 对这台服务器负责、并勾选了 kind 的续费规则。
 func (s *Server) renewalRules(kind string, v *store.Server) []map[string]any {
 	rules := s.rulesCached()
 	var out []map[string]any
 	for _, r := range rules {
 		if ruleEnabled(r) && (r["type"] == "server-renewal" || builtinKey(r) == "renewal") &&
-			slices.Contains(renewalEvents(r), kind) && inScope(mm(r["scope_json"]), v) && !takenOver(rules, r, v) {
+			slices.Contains(renewalEvents(r), kind) && inScope(mm(r["scope_json"]), v) && !renewalTaken(rules, r, v, kind) {
 			out = append(out, r)
 		}
 	}
@@ -184,7 +189,7 @@ func (s *Server) graceNotice(v *store.Server, exp, deadline int64, now time.Time
 	for _, r := range rules {
 		k := fmt.Sprintf("%v|%s|%d", r["id"], v.SID, exp)
 		every := int64(max(fnum(mm(r["condition_json"])["graceIntervalHours"], 24), 1) * 3600)
-		if now.Unix()-marks[k] < every {
+		if now.Unix()-marks[k] < every || !s.reachable(r) { // 没有能用的渠道时不记「提醒过」
 			continue
 		}
 		marks[k], changed = now.Unix(), true

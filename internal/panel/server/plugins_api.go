@@ -993,16 +993,9 @@ func (s *Server) pluginNotify(r *plugRec, ev, title, text string, test bool) (ma
 
 // pluginStatusAlert 插件进失败态：按系统通知规则里的「插件故障」发
 func (s *Server) pluginStatusAlert(id, name, body string) {
-	for _, x := range s.rulesCached() {
-		if builtinKey(x) != "system-notice" || !ruleEnabled(x) {
-			continue
-		}
-		if mm(mm(x["condition_json"])["events"])["pluginStatus"] != true {
-			return
-		}
-		s.emit(x, nEvent{TargetKey: "plugin-status:" + id, Phase: "notice", Severity: "warning", Category: "other",
+	if r := s.systemRule("pluginStatus"); r != nil {
+		s.emit(r, nEvent{TargetKey: "plugin-status:" + id, Phase: "notice", Severity: "warning", Category: "other",
 			Title: "插件故障：" + name, Body: body, Type: "pluginStatus"})
-		return
 	}
 }
 

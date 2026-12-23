@@ -119,6 +119,7 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 	a("POST /api/admin/monitor/targets/{id}/nodes/unbind", bind(false))
 	a("GET /api/admin/monitor/targets/{id}/http-history", s.apiHTTPHistory)
 	a("POST /api/admin/monitor/http-test", s.apiHTTPTest)
+	a("GET /api/admin/monitor/alert-owner", func(w http.ResponseWriter, r *http.Request) { ok(w, s.serviceAlertOwner(r.URL.Query().Get("id"))) })
 
 	// 分组
 	a("GET /api/admin/monitor/regions", func(w http.ResponseWriter, r *http.Request) {
@@ -214,15 +215,21 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 	a("GET /api/admin/monitor/status-page-settings", func(w http.ResponseWriter, r *http.Request) { ok(w, s.statusPageSettings()) })
 	a("PUT /api/admin/monitor/status-page-settings", func(w http.ResponseWriter, r *http.Request) {
 		c := s.statusPageSettings()
+		now, was := c.NavMode, c.NavWas
 		_ = readJSON(r, &c)
+		c.NavMode, c.NavWas = now, was // 这两项由面板记，不听页面的
 		if c.Mode != "site" && c.Mode != "standalone" {
 			c.Mode = "site"
 		}
-		if c.ShowInNav != s.statusInNav() { // 和「前台导航」里的「服务状态」是同一个开关
+		if c.ShowInNav != (now == "all") { // 和「前台导航」里的「服务状态」是同一个开关
 			mode := "hidden"
-			if c.ShowInNav {
-				mode = "all"
+			switch {
+			case c.ShowInNav:
+				mode, c.NavWas = "all", now
+			case was == "admin": // 打开之前是「仅管理员」，关掉要恢复成它，不能变成知道地址就能看
+				mode, c.NavWas = "admin", ""
 			}
+			c.NavMode = mode
 			if _, msg := s.savePers(map[string]any{"navigation": map[string]any{"public": map[string]any{"items": map[string]any{"service-status": mode}}}}, false); msg != "" {
 				fail(w, 500, "INTERNAL", msg)
 				return
@@ -353,19 +360,17 @@ func (s *Server) scheduleJSON() map[string]any {
 type statusPageCfg struct {
 	ShowInNav bool   `json:"service_status_show_in_home_nav"`
 	Mode      string `json:"service_status_page_mode"`
+	NavMode   string `json:"service_status_nav_mode"`          // 「前台导航」里现在的可见范围
+	NavWas    string `json:"service_status_nav_was,omitempty"` // 打开入口之前的可见范围
 }
 
 func (s *Server) statusPageSettings() statusPageCfg {
 	c := statusPageCfg{Mode: "site"}
 	s.nq.GetKV("status_page", &c)
-	c.ShowInNav = s.statusInNav()
-	return c
-}
-
-// statusInNav 前台导航里是否对所有人显示「服务状态」。
-func (s *Server) statusInNav() bool {
 	nav := mm(s.personalization()["navigation"])
-	return mm(mm(nav["public"])["items"])["service-status"] == "all"
+	c.NavMode, _ = mm(mm(nav["public"])["items"])["service-status"].(string)
+	c.ShowInNav = c.NavMode == "all" // 前台导航里对所有人显示
+	return c
 }
 
 type curveCfg struct {
@@ -432,6 +437,9 @@ func (s *Server) targetJSON(t *nq.Target, withStates bool) map[string]any {
 		"isp_resolved": ispOf(t), "isp_source": map[bool]string{true: "manual", false: "auto"}[t.ISP != ""],
 		"alert_enabled": t.AlertEnabled, "alert_owner": nil,
 	}
+	if t.TestType == "http" {
+		m["alert_owner"] = s.serviceAlertOwner(t.ID)
+	}
 	now := time.Now().Unix()
 	latest := s.nq.LatestFor(t.ID)
 	var srs, lats []float64
@@ -485,6 +493,8 @@ func (s *Server) targetJSON(t *nq.Target, withStates bool) map[string]any {
 		switch {
 		case okVotes == 0:
 			ds, dt, dm, result = "offline", "无响应", "所有节点都无法连通该目标", "offline"
+		case failVotes > 0: // 平均丢包可能很低，也要说出来
+			ds, dt, dm, result = "warning", "部分异常", itoa(failVotes)+" 台节点完全不通", "warning"
 		case loss >= lossWarn:
 			ds, dt, dm, result = "warning", "轻微抖动", "最近存在轻微丢包或短暂抖动", "warning"
 		default:
@@ -1112,7 +1122,7 @@ func (s *Server) apiHTTPTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 选一台在线节点执行
-	var pick string
+	var pick, name string
 	for _, n := range s.nqNodes(true) {
 		if s.agent(n.SID) == nil { // 以探针连接为准，刚连上还没上报指标也能用
 			continue
@@ -1120,7 +1130,7 @@ func (s *Server) apiHTTPTest(w http.ResponseWriter, r *http.Request) {
 		if f.Mode == "specific" && !contains(f.NodeIDs, n.SID) {
 			continue
 		}
-		pick = n.SID
+		pick, name = n.SID, safeText(n.Name)
 		break
 	}
 	if pick == "" {
@@ -1138,7 +1148,7 @@ func (s *Server) apiHTTPTest(w http.ResponseWriter, r *http.Request) {
 	if res.Recv == 0 {
 		rs = "offline"
 	}
-	ok(w, map[string]any{"mode": "direct", "sid": pick, "outcome": map[string]any{"result_status": rs, "success": res.Recv > 0,
+	ok(w, map[string]any{"mode": "direct", "sid": pick, "nodeName": name, "outcome": map[string]any{"result_status": rs, "success": res.Recv > 0,
 		"statusCode": nilIfZero(res.StatusCode), "latencyMs": numOrNil(res.Avg, r2), "failure_kind": nilIfEmpty(res.FailureKind),
 		"failure_message": nilIfEmpty(res.Error)}})
 }
@@ -1274,7 +1284,7 @@ func (s *Server) apiHTTPHistory(w http.ResponseWriter, r *http.Request) {
 		summary["avg_latency_ms"] = math.Round(all.LatSum / float64(all.LatN))
 	}
 	ok(w, map[string]any{"range": rng, "granularity": gran, "bucket_summary": sum, "buckets": buckets, "summary": summary,
-		"runs": runs, "latest_by_agent": tj["latest_by_agent"], "http_health": tj["http_health"], "alert_owner": nil})
+		"runs": runs, "latest_by_agent": tj["latest_by_agent"], "http_health": tj["http_health"], "alert_owner": tj["alert_owner"]})
 }
 
 // ---------- 系统健康 ----------

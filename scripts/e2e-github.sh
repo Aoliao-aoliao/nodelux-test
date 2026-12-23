@@ -123,12 +123,17 @@ post -d '{"passwordLoginDisabled":true}' $B/api/admin/security/auth-settings >/d
 /opt/nodelux/nodelux-panel reset-admin --data $D/data >/dev/null 2>&1
 check "命令行重置管理员后，密码登录自动恢复" '[[ $(curl -s $B/api/admin/github/config -o /dev/null -w "%{http_code}") == 401 && $(curl -s $B/login) != *"display:none!important"* ]]' ""
 
-echo "== 7 解绑"
+echo "== 7 重置和解绑"
 CODE=$(/opt/nodelux/nodelux-panel login --data $D/data | grep -oE "[A-Z0-9]{4}-[A-Z0-9]{4}")
 rm -f $J; curl -s -c $J -b $J -H "Content-Type: application/json" -d "{\"code\":\"$CODE\"}" $B/login/first-code >/dev/null; csrf
 CS=$(post -d '{"newPassword":"Test-Pass-123"}' $B/admin/change-password | grep -oE "[0-9a-f]{64}")
 post -H "X-CSRF-Token: $CS" -d '{"newPassword":"Test-Pass-123"}' $B/admin/change-password >/dev/null
 curl -s -c $J -b $J -H "Content-Type: application/json" -d '{"originalPassword":"Test-Pass-123"}' $B/login >/dev/null; csrf
+R=$(curl -s -b $J $B/api/admin/github/binding/status)
+check "命令行重置管理员后，GitHub 绑定也解除了，应用配置还在" '[[ $R == *"\"bound\":false"* && $(curl -s -b $J $B/api/admin/github/config) == *"\"configured\":true"* ]]' "$R"
+post -d '{"secret":"Test-Pass-123"}' $B/api/admin/v1/auth/reauth >/dev/null
+S=$(state "$(curl -s -b $J $B/api/admin/github/bind/start)"); R=$(cb $S c-1001-alice -b $J)
+check "可以重新绑定" '[[ $R == *github:bind:success* ]]' "${R:0:300}"
 R=$(post -d '{}' $B/api/admin/github/binding/unbind)
 check "解绑成功，登录页的 GitHub 按钮消失" '[[ $R == *"\"status\":1"* && $(curl -s -b $J $B/api/admin/github/binding/status) == *"\"bound\":false"* && $(curl -s $B/login) != *github-login\"* ]]' "$R"
 S=$(state "$(curl -s "$B/github/login?popup=1" | J1 'd["data"]["authUrl"]')")

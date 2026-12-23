@@ -844,7 +844,7 @@ function networkTooltip(e, n) {
               ? r
                 ? `${l} · 近 1 小时均值，下方为各探测节点最新结果`
                 : "近 1 小时平均延迟 · 下方为最新探测"
-              : "";
+              : "近 1 小时平均值";
   return {
     plain: o || `${s.length} 条线路`,
     structured: {

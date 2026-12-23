@@ -25,7 +25,7 @@ rm -f $J; curl -s -c $J -b $J -H "Content-Type: application/json" -d '{"original
 CSRF=$(curl -s -b $J $B/admin/servers | grep -oE '"csrfToken":"[0-9a-f]{64}"' | cut -d'"' -f4)
 
 echo "== 1 设置中心"
-R=$(curl -s -b $J $B/api/admin/settings/overview); check "设置概览" '[[ $R == *panelUpdate* && $R == *webdav* ]]' "$(echo $R | head -c 200)"
+R=$(curl -s -b $J $B/api/admin/settings/overview); check "设置概览" '[[ $R == *panelUpdate* && $R == *webdav* && $R == *'"'"'"autoBackup":true'"'"'* ]]' "$(echo $R | head -c 200)"
 R=$(post -d '{"site":{"name":"备份前"}}' $B/admin/setting); check "保存站点名" '[[ $R == *site.name* ]]' "$R"
 R=$(post -d '{"site":{"name":"<b>x"}}' $B/admin/setting); check "站点名含尖括号被拒" '[[ $R == *INVALID_NAME* ]]' "$R"
 R=$(post -d '{"site":{"url":"javascript:alert(1)"}}' $B/admin/setting); check "站点网址只能 http(s)" '[[ $R == *INVALID_URL* ]]' "$R"
@@ -102,6 +102,9 @@ R=$(post -d '{"type":"agent_script","name":"脚本","enabled":false,"cronExpr":"
 for i in 1 2 3; do R=$(post -X POST $B/api/admin/scheduled-tasks/$TID/run-now); RJ=$(echo "$R" | J1 "d['data']['jobId']"); waitjob $B/api/admin/scheduled-tasks/jobs/$RJ >/dev/null; sleep 1; done
 R=$(curl -s -b $J $B/api/admin/database-backups); N=$(echo "$R" | J1 "len(d['data']['backups'])"); check "立即执行 3 次后自动备份只留 2 份（手动备份不动）" '[[ $N == 3 && $R == *nodelux-auto-* ]]' "$N"
 R=$(curl -s -b $J "$B/api/admin/scheduled-tasks?runLimit=50"); check "执行记录与上次状态" '[[ $(echo "$R" | J1 "len(d[\"data\"][\"runs\"])") == 3 && $R == *'"'"'"lastStatus":"completed"'"'"'* ]]' "$(echo $R | head -c 300)"
+post -X PATCH -d '{"params":{"syncWebDav":true,"retention":{"mode":"count","keepCount":2}}}' $B/api/admin/scheduled-tasks/$TID >/dev/null
+R=$(post -X POST $B/api/admin/scheduled-tasks/$TID/run-now); R=$(waitjob $B/api/admin/scheduled-tasks/jobs/$(echo "$R" | J1 "d['data']['jobId']"))
+check "勾着同步、WebDAV 没启用：照常成功，写明没有同步" '[[ $R == *'"'"'"status":"completed"'"'"'* && $R == *没有同步：WebDAV* ]]' "$R"
 R=$(post -X PATCH -d '{"enabled":false}' $B/api/admin/scheduled-tasks/$TID); check "停用任务" '[[ $R == *'"'"'"enabled":false'"'"'* && $R == *'"'"'"nextRunAt":null'"'"'* ]]' "$R"
 R=$(post -X PATCH -d '{"cronExpr":"bad"}' $B/api/admin/scheduled-tasks/$TID); check "修改为非法 Cron 被拒" '[[ $R == *INVALID_TASK* ]]' "$R"
 R=$(post -X DELETE $B/api/admin/scheduled-tasks/$TID); check "删除任务" '[[ $R == *deleted* ]]' "$R"
@@ -153,7 +156,7 @@ check "恢复后进程退出等待拉起" '! pgrep -f "listen :18085" >/dev/null
 touch $D/data/restore/stage-dead.db $D/data/restore/upload-dead.part $D/data/backups/.snap-dead.db $D/data/.switch-dead.db   # 上次中断留下的
 start   # 模拟 systemd 拉起
 check "启动时清掉中断留下的临时文件" '[[ -z $(ls -a $D/data $D/data/restore $D/data/backups | grep dead) ]]' "$(ls -a $D/data $D/data/restore $D/data/backups)"
-R=$(curl -s "$B/api/db/restore-status?restoreId=$RID"); check "恢复状态：已重启" '[[ $R == *'"'"'"found":true'"'"'* && $R == *'"'"'"restarted":true'"'"'* ]]' "$R"
+R=$(curl -s "$B/api/db/restore-status?restoreId=$RID"); check "恢复状态：已重启，存着的密码都能解开" '[[ $R == *'"'"'"found":true'"'"'* && $R == *'"'"'"restarted":true'"'"'* && $R == *'"'"'"unreadable":[]'"'"'* && $R == *'"'"'"uncheckable":false'"'"'* ]]' "$R"
 R=$(curl -s "$B/api/db/restore-status?restoreId=deadbeef00"); check "未知恢复 ID 不透露信息" '[[ $R == *'"'"'"found":false'"'"'* ]]' "$R"
 rm -f $J; curl -s -c $J -b $J -H "Content-Type: application/json" -d '{"originalPassword":"Test-Pass-123"}' $B/login >/dev/null
 CSRF=$(curl -s -b $J $B/admin/servers | grep -oE '"csrfToken":"[0-9a-f]{64}"' | cut -d'"' -f4)

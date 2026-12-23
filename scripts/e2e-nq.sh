@@ -98,7 +98,7 @@ IDS=$(get $B/api/admin/monitor/targets | pj 'import json; print(json.dumps([t["i
 put -d "{\"ids\":$IDS}" $B/api/admin/v1/monitor/targets/order | pj 'print("order", d["success"])'
 post -d "{\"ids\":[\"$TID\"]}" $B/api/admin/monitor/targets/batch-delete | pj 'print("batch-delete", d)'
 echo "== 其他页面接口"
-for p in /api/admin/monitor/regions /api/admin/monitor/scheduler-settings /api/admin/monitor/status-page-settings /admin/advanced-settings/network-quality /api/admin/v1/monitor/target-catalog /api/admin/v1/mtr/policies /api/admin/v1/mtr/nodes /api/admin/streaming-unlock/nodes /api/monitor/nodes; do
+for p in /api/admin/monitor/regions /api/admin/monitor/scheduler-settings /api/admin/monitor/status-page-settings /api/admin/monitor/alert-owner /admin/advanced-settings/network-quality /api/admin/v1/monitor/target-catalog /api/admin/v1/mtr/policies /api/admin/v1/mtr/nodes /api/admin/streaming-unlock/nodes /api/monitor/nodes; do
   C=$(curl -s -o /dev/null -w %{http_code} -b $J $B$p); echo "  $C $p"; done
 grep -E "ERROR|panic" $D/panel.log | head -5
 check "面板没有报错" '! grep -qE "level=ERROR|panic" $D/panel.log' ""

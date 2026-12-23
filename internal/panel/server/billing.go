@@ -29,6 +29,14 @@ func bnum(b map[string]any, k string) (float64, bool) {
 	return 0, false
 }
 
+const customDaysMsg = "账单周期选「自定义」时要填天数"
+
+// noCustomDays 付款周期选了「自定义」却没有天数：算不出下一期，自动续期不会执行。
+func noCustomDays(b map[string]any) bool {
+	days, _ := bnum(b, "periodDays")
+	return b["cycle"] == "custom" && days < 1
+}
+
 // billingPeriod 现在所处的账期。填了到期时间就从它往前一期一期推：提前续了几期也不会跳到以后的账期，
 // 过期没续的停在最后一期。没填的从账单开始日往后推；都没填就取到本流量周期结束为止的一个付款周期。
 func billingPeriod(v *store.Server, b map[string]any, now time.Time) (start, end int64, ptype string) {

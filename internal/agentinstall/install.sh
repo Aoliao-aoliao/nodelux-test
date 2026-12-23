@@ -143,7 +143,9 @@ if [ "$SCOPE" = user ] && [ -e /usr/local/bin/nodelux-agent ]; then   # /etc/nod
   [ "$PLATFORM" = macos ] && die "这台机器已经装了系统级探针，重装要 root：把安装命令里的 bash 换成 sudo NODELUX_INSTALL_SCOPE=system bash 再运行"
   die "这台机器已经装了系统级探针，当前账号权限不足：请用 root（sudo -i）重新运行"
 fi
-if [ "$SCOPE" = user ] && [ "$PLATFORM" != macos ]; then
+if [ "$SCOPE" = user ] && [ "$PLATFORM" = macos ]; then
+  warn "探针装在当前用户下（$CONF_DIR），登录后运行。路由检测要装成系统级：把安装命令里的 bash 换成 sudo NODELUX_INSTALL_SCOPE=system bash 再运行"
+elif [ "$SCOPE" = user ]; then
   warn "不是 root：探针装在当前用户下（$CONF_DIR），基础监控正常；开机自启、网络质量检测和 nlxa 命令受限。用 root 重装会自动转成系统级"
 fi
 

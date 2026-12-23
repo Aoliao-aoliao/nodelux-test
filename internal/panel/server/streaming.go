@@ -251,6 +251,43 @@ func (s *Server) unlockNodeView(v *store.Server, plans map[string]*unlockPlan, b
 		"ipv6UpgradeRequired": false}
 }
 
+// unlockDue 到点该检测的节点，取出来就记为跑过。离线的先不取也不记，连回来后再补这一次。
+func (s *Server) unlockDue(now time.Time) []string {
+	unlockMu.Lock()
+	defer unlockMu.Unlock()
+	black := s.unlockBlacklist()
+	last := map[string]int64{}
+	if _, err := s.store.GetSetting("unlock.last_sched", &last); err != nil { // 读不到上次的时间，跑了会变成全部重测
+		s.log.Warn("读取流媒体检测时间失败", "err", err)
+		return nil
+	}
+	var due []string
+	for sid, p := range s.unlockPlans() {
+		if !p.Enabled || black[sid] || s.agent(sid) == nil {
+			continue
+		}
+		c, err := parseCron(p.CronExpr)
+		if err != nil {
+			continue
+		}
+		from := max(last[sid], p.SavedAt)
+		if from == 0 {
+			from = now.Add(-time.Minute).Unix()
+		}
+		if n := c.next(time.Unix(from, 0)); !n.IsZero() && !n.After(now) {
+			due = append(due, sid)
+			last[sid] = now.Unix()
+		}
+	}
+	if len(due) > 0 {
+		if err := s.store.SetSetting("unlock.last_sched", last); err != nil { // 没记下来就先不跑，不然每分钟都会再跑一次
+			s.log.Warn("保存流媒体检测时间失败", "err", err)
+			return nil
+		}
+	}
+	return due
+}
+
 // RunUnlockScheduler 每分钟检查到点的自动检测。
 func (s *Server) RunUnlockScheduler(ctx context.Context) {
 	tk := time.NewTicker(time.Minute)
@@ -265,35 +302,7 @@ func (s *Server) RunUnlockScheduler(ctx context.Context) {
 		if !s.pluginEnabled("streaming-unlock") { // 插件停用：不再定时检测
 			continue
 		}
-		now := time.Now()
-		unlockMu.Lock()
-		plans := s.unlockPlans()
-		black := s.unlockBlacklist()
-		last := map[string]int64{}
-		_, _ = s.store.GetSetting("unlock.last_sched", &last)
-		var due []string
-		for sid, p := range plans {
-			if !p.Enabled || black[sid] {
-				continue
-			}
-			c, err := parseCron(p.CronExpr)
-			if err != nil {
-				continue
-			}
-			from := max(last[sid], p.SavedAt)
-			if from == 0 {
-				from = now.Add(-time.Minute).Unix()
-			}
-			if n := c.next(time.Unix(from, 0)); !n.IsZero() && !n.After(now) {
-				due = append(due, sid)
-				last[sid] = now.Unix()
-			}
-		}
-		if len(due) > 0 {
-			_ = s.store.SetSetting("unlock.last_sched", last)
-		}
-		unlockMu.Unlock()
-		for _, sid := range due {
+		for _, sid := range s.unlockDue(time.Now()) {
 			if v, err := s.store.Server(sid); err == nil {
 				if err := s.runUnlock(v, "schedule"); err != nil {
 					s.log.Info("流媒体定时检测跳过", "sid", sid, "reason", err.Error(), "source", "system")

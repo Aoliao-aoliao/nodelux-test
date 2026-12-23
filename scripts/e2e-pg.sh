@@ -118,7 +118,9 @@ R=$(post -d '{"name":"脚本B","category":"custom","content":"df -h"}' $B/admin/
 check "新增脚本：自增编号接在原来的后面" '[[ $(pq "SELECT COUNT(DISTINCT id) FROM ssh_scripts") == 2 && $(pq "SELECT MAX(id) FROM ssh_scripts") == 2 ]]' "$R $(pq 'SELECT id,name FROM ssh_scripts')"
 post -d '{"site":{"name":"PG站点"}}' $B/admin/setting >/dev/null
 R=$(curl -s -b $J $B/api/admin/settings/overview)
-check "改设置（INSERT … ON CONFLICT）" '[[ $R == *PG站点* ]]' "${R:0:200}"
+check "改设置（INSERT … ON CONFLICT）；写明更新前不会自动备份" '[[ $R == *PG站点* && $R == *'"'"'"autoBackup":false'"'"'* ]]' "${R:0:200}"
+R=$(curl -s -b $J $B/api/admin/v1/notifications/stats)
+check "通知投递统计（含没发出去的条数）能查" '[[ $R == *'"'"'"unsentEvents":'"'"'* ]] && ! grep -q 统计没发出去的通知失败 $D/panel.log' "${R:0:300} $(grep 统计没发出去的通知失败 $D/panel.log | tail -1)"
 R=$(curl -s -b $J "$B/api/storage/status")
 check "存储占用：后端 postgresql，库大小有数" '[[ $R == *'"'"'"storageBackend":"postgresql"'"'"'* && $(echo "$R" | J1 "d[\"data\"][\"dbSizeBytes\"]>0") == True ]]' "${R:0:300}"
 R=$(curl -s -b $J -o $D/lite -w %{http_code} $B/admin/db/backup-lite)

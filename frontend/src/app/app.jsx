@@ -2550,6 +2550,7 @@ function homeSkeletonShape(e, n) {
   const toolbarFlat = readToolbarExpanded();
   const networkIsp =
     readHomeNetwork(e?.preferences?.site?.["home.network"]) === "isp" &&
+    !e?.app?.deniedPages?.includes("network-quality") &&
     (!e || e.home.fields.latency || e.home.fields.packetLoss);
   if (!e) {
     return {

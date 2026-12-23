@@ -4,6 +4,7 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -193,6 +194,28 @@ func polMatch(p *mtrPolicy, v *store.Server) bool {
 	return true
 }
 
+// polWindows 在方案范围内、但因为是 Windows 而测不了的节点数。
+func polWindows(p *mtrPolicy, servers []*store.Server) int {
+	n := 0
+	for _, v := range servers {
+		if v.Platform == "windows" {
+			c := *v
+			if c.Platform = ""; polMatch(p, &c) {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// skipNote 有目标没排上时的说明：节点计划数已满，或已经有相同目标的计划。
+func skipNote(n int) any {
+	if n == 0 {
+		return nil
+	}
+	return map[string]any{"message": fmt.Sprintf("%d 个被跳过：节点已满 %d 个，或已有相同目标；这些不会按本方案的周期和通知设置执行", n, mtrMaxSchedules)}
+}
+
 // syncPolicy 让节点上的受管计划与方案一致。dry=true 只统计不写入。调用方需持有 mtrMu。
 func (s *Server) syncPolicy(p *mtrPolicy, deleted bool, dry bool, all map[string][]*mtrSchedule, servers []*store.Server) (syncStat, int) {
 	var st syncStat
@@ -315,7 +338,9 @@ func (s *Server) policyView(p *mtrPolicy, all map[string][]*mtrSchedule, servers
 		}
 	}
 	hs := map[string]int{"ok": 0, "warn": 0, "err": 0, "noResult": 0, "changed30d": 0}
-	active := 0
+	rank := map[string]int{"noResult": 1, "ok": 2, "warn": 3, "err": 4}
+	health := map[string]string{} // 每个目标在各台节点里最差的状态
+	active, why := 0, ""
 	changes := s.changeCounts(time.Now().Unix() - 30*86400)
 	for sid, list := range all {
 		for _, sc := range list {
@@ -324,18 +349,23 @@ func (s *Server) policyView(p *mtrPolicy, all map[string][]*mtrSchedule, servers
 			}
 			active++
 			hs["changed30d"] += changes[sid+"|sch:"+sc.ID]
-			if ss := s.snaps(`sid=? AND target_key=? ORDER BY created_at DESC LIMIT 1`, sid, "sch:"+sc.ID); len(ss) == 0 {
-				hs["noResult"]++
+			state := "warn"
+			if sc.Enabled && sc.LastError != "" {
+				state, why = "err", mtrWhy(sc.LastError)
+			} else if ss := s.snaps(`sid=? AND target_key=? ORDER BY created_at DESC LIMIT 1`, sid, "sch:"+sc.ID); len(ss) == 0 {
+				state = "noResult"
 			} else if ss[0].Reached {
-				hs["ok"]++
-			} else {
-				hs["warn"]++
+				state = "ok"
+			}
+			hs[state]++
+			if k := sc.TargetHost + "|" + sc.AddressFamily; rank[state] > rank[health[k]] {
+				health[k] = state
 			}
 		}
 	}
 	return map[string]any{"id": p.ID, "name": p.Name, "enabled": p.Enabled, "intervalType": p.IntervalType, "mtrCount": p.MtrCount,
 		"targets": p.Targets, "targetCount": len(p.Targets), "scope": p.Scope, "alertOnChange": p.AlertOnChange,
-		"matchedNodeCount": matched, "activeScheduleCount": active, "healthSummary": hs,
+		"matchedNodeCount": matched, "activeScheduleCount": active, "healthSummary": hs, "targetHealth": health, "failReason": nilIfEmpty(why),
 		"createdAt": p.CreatedAt * 1000, "updatedAt": p.UpdatedAt * 1000}
 }
 
@@ -350,15 +380,18 @@ func (s *Server) mtrPolicyRoutes(a func(string, http.HandlerFunc)) {
 		servers, _ := s.store.Servers()
 		return all, servers
 	}
-	result := func(st syncStat, matched, targets int, dry bool) map[string]any {
-		out := map[string]any{"matchedNodeCount": matched, "totalTargets": targets, "willCreate": st.Created, "willUpdate": st.Updated,
-			"willRemove": st.Removed, "willSkip": st.Skipped, "dryRun": dry}
+	result := func(p *mtrPolicy, servers []*store.Server, st syncStat, matched, windows int, dry bool) map[string]any {
+		out := map[string]any{"matchedNodeCount": matched, "windowsNodeCount": windows, "totalTargets": len(p.Targets), "willCreate": st.Created, "willUpdate": st.Updated,
+			"willRemove": st.Removed, "willSkip": st.Skipped, "capacityWarning": skipNote(st.Skipped), "alertOwner": s.routeAlertOwner(p, servers), "dryRun": dry}
 		if !dry {
 			out["sync"] = map[string]any{"created": st.Created, "updated": st.Updated, "removed": st.Removed, "skipped": st.Skipped}
 		}
 		return out
 	}
 	isDry := func(r *http.Request, b map[string]any) bool { return b["dryRun"] == true || r.URL.Query().Get("dryRun") == "true" }
+	onlyWindows := func(w http.ResponseWriter) {
+		fail(w, 400, "WINDOWS_ONLY", "选中的都是 Windows 节点，Windows 探针暂不支持路由检测，没有保存")
+	}
 
 	a("GET /api/admin/v1/mtr/policies", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
@@ -407,6 +440,11 @@ func (s *Server) mtrPolicyRoutes(a func(string, http.HandlerFunc)) {
 		p.ID, p.CreatedAt, p.UpdatedAt = "pol_"+randHex(6), now, now
 		all, servers := load()
 		st, matched := s.syncPolicy(p, false, dry, all, servers)
+		win := polWindows(p, servers)
+		if !dry && matched == 0 && win > 0 {
+			onlyWindows(w)
+			return
+		}
 		if !dry {
 			if err := s.saveMTRPolicies(append(pols, p)); err != nil {
 				fail(w, 500, "SAVE_FAILED", "保存失败")
@@ -415,7 +453,7 @@ func (s *Server) mtrPolicyRoutes(a func(string, http.HandlerFunc)) {
 			_ = s.store.SetSetting("mtr.schedules", all)
 			s.audit(r, "mtr_policy_created", map[string]any{"id": p.ID, "name": p.Name, "nodes": matched, "created": st.Created})
 		}
-		out := result(st, matched, len(p.Targets), dry)
+		out := result(p, servers, st, matched, win, dry)
 		out["policy"] = s.policyView(p, all, servers)
 		out["id"] = p.ID
 		okMsg(w, "方案已创建", out)
@@ -444,6 +482,11 @@ func (s *Server) mtrPolicyRoutes(a func(string, http.HandlerFunc)) {
 		p.UpdatedAt = time.Now().Unix()
 		all, servers := load()
 		st, matched := s.syncPolicy(p, false, dry, all, servers)
+		win := polWindows(p, servers)
+		if !dry && b["scope"] != nil && matched == 0 && win > 0 {
+			onlyWindows(w)
+			return
+		}
 		if !dry {
 			pols[i] = p
 			if err := s.saveMTRPolicies(pols); err != nil {
@@ -453,7 +496,7 @@ func (s *Server) mtrPolicyRoutes(a func(string, http.HandlerFunc)) {
 			_ = s.store.SetSetting("mtr.schedules", all)
 			s.audit(r, "mtr_policy_updated", map[string]any{"id": p.ID, "name": p.Name, "nodes": matched})
 		}
-		out := result(st, matched, len(p.Targets), dry)
+		out := result(p, servers, st, matched, win, dry)
 		out["policy"] = s.policyView(p, all, servers)
 		okMsg(w, "方案已更新", out)
 	}
@@ -514,6 +557,17 @@ func (s *Server) mtrPolicyRoutes(a func(string, http.HandlerFunc)) {
 		defer mtrMu.Unlock()
 		pols := s.mtrPolicies()
 		all, servers := load()
+		windows := 0
+		if b.Mode != "remove" { // Windows 探针测不了路由，不加入
+			n := len(b.SIDs)
+			b.SIDs = slices.DeleteFunc(b.SIDs, func(sid string) bool {
+				return slices.ContainsFunc(servers, func(v *store.Server) bool { return v.SID == sid && v.Platform == "windows" })
+			})
+			if windows = n - len(b.SIDs); len(b.SIDs) == 0 {
+				onlyWindows(w)
+				return
+			}
+		}
 		total := syncStat{}
 		results := []map[string]any{}
 		updated := 0
@@ -524,7 +578,7 @@ func (s *Server) mtrPolicyRoutes(a func(string, http.HandlerFunc)) {
 				continue
 			}
 			cp := *pols[i]
-			p := &cp
+			p, fixed := &cp, false
 			for _, sid := range b.SIDs {
 				if b.Mode == "remove" {
 					p.Scope.SIDs = slices.DeleteFunc(slices.Clone(p.Scope.SIDs), func(x string) bool { return x == sid })
@@ -547,7 +601,7 @@ func (s *Server) mtrPolicyRoutes(a func(string, http.HandlerFunc)) {
 						}
 					}
 					if !slices.Contains(matched, sid) {
-						p.Scope = polScope{Mode: "sids", SIDs: append(matched, sid), TagMatch: "any"}
+						p.Scope, fixed = polScope{Mode: "sids", SIDs: append(matched, sid), TagMatch: "any"}, true
 					}
 				}
 			}
@@ -559,20 +613,22 @@ func (s *Server) mtrPolicyRoutes(a func(string, http.HandlerFunc)) {
 			total.Created += st.Created
 			total.Removed += st.Removed
 			total.Updated += st.Updated
+			total.Skipped += st.Skipped
 			if !b.DryRun {
 				p.UpdatedAt = time.Now().Unix()
 				pols[i] = p
 			}
 			updated++
-			results = append(results, map[string]any{"policyId": id, "ok": true})
+			results = append(results, map[string]any{"policyId": id, "ok": true, "becomesFixed": fixed}) // 从动态范围变成了固定名单
 		}
 		if !b.DryRun && updated > 0 {
 			_ = s.saveMTRPolicies(pols)
 			_ = s.store.SetSetting("mtr.schedules", all)
 			s.audit(r, "mtr_policy_bind_nodes", map[string]any{"policies": b.PolicyIDs, "nodes": len(b.SIDs), "mode": b.Mode})
 		}
-		okMsg(w, "已更新方案节点", map[string]any{"updatedPolicies": updated, "nodeCount": len(b.SIDs), "results": results,
-			"sync": map[string]any{"created": total.Created, "updated": total.Updated, "removed": total.Removed}, "dryRun": b.DryRun})
+		okMsg(w, "已更新方案节点", map[string]any{"updatedPolicies": updated, "nodeCount": len(b.SIDs), "windowsNodeCount": windows, "results": results,
+			"sync":            map[string]any{"created": total.Created, "updated": total.Updated, "removed": total.Removed, "skipped": total.Skipped},
+			"capacityWarning": skipNote(total.Skipped), "dryRun": b.DryRun})
 	})
 
 	a("POST /api/admin/v1/mtr/schedules/batch", func(w http.ResponseWriter, r *http.Request) {

@@ -90,7 +90,7 @@ func (s *Server) pruneAlertState(rules []map[string]any, servers []*store.Server
 	}
 	covers := func(r map[string]any, sid string) bool {
 		v := nodes[sid]
-		return v != nil && v.Status != 0 && inScope(mm(r["scope_json"]), v) && !takenOver(rules, r, v)
+		return v != nil && v.Status != 0 && inScope(mm(r["scope_json"]), v)
 	}
 	target := func(tid string) bool { return s.nq != nil && s.nq.Target(tid) != nil }
 	gone := func(k string) bool {
@@ -103,10 +103,10 @@ func (s *Server) pruneAlertState(rules []map[string]any, servers []*store.Server
 		switch kind {
 		case "sid":
 			sid, _, _ := strings.Cut(rest, ":")
-			return !covers(r, sid)
-		case "monitor":
+			return !covers(r, sid) || takenOver(rules, r, nodes[sid])
+		case "monitor": // 按监控目标分开算，和判断告警时一致
 			tid, sid, _ := strings.Cut(rest, ":")
-			return !target(tid) || !covers(r, sid)
+			return !target(tid) || !covers(r, sid) || monitorTaken(rules, r, nodes[sid], tid)
 		case "target":
 			return !target(rest)
 		case "route":

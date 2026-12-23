@@ -112,6 +112,45 @@ func (s *Server) unseal(enc string) (string, error) {
 	return string(p), nil
 }
 
+// lockedSecrets 存着、但用现在的 data/ssh.key 解不开的有哪几类。换了服务器又没带上原来的 ssh.key，恢复备份后就会这样。
+func (s *Server) lockedSecrets() ([]string, error) {
+	locked := func(q string) (bool, error) {
+		rows, err := s.store.DB.Query(q)
+		if err != nil {
+			return false, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var enc string
+			if err := rows.Scan(&enc); err != nil {
+				return false, err
+			}
+			if _, err := s.unseal(enc); err != nil {
+				return true, nil
+			}
+		}
+		return false, rows.Err()
+	}
+	out := []string{}
+	if c := s.accessConf(); c.Passphrase != "" && s.passphrase(c) == "" {
+		out = append(out, "站点口令")
+	}
+	for _, x := range [][2]string{
+		{"SSH 密码和私钥", `SELECT password FROM ssh_credentials UNION ALL SELECT private_key FROM ssh_credentials UNION ALL SELECT passphrase FROM ssh_credentials`},
+		{"插件密钥", `SELECT enc FROM plugin_secrets`},
+		{"接收入口的地址（原地址照常能用，要复制时再重新生成）", `SELECT token_enc FROM inbound_endpoints`},
+	} {
+		bad, err := locked(x[1])
+		if err != nil {
+			return out, err
+		}
+		if bad {
+			out = append(out, x[0])
+		}
+	}
+	return out, nil
+}
+
 // sshAuth 一次连接需要的全部信息。
 type sshAuth struct {
 	Host       string `json:"host"`

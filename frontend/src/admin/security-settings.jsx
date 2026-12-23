@@ -611,20 +611,19 @@ async function fetchSecurityStats() {
     timestamp: typeof t.timestamp === "string" ? t.timestamp : undefined,
   };
 }
-async function fetchAlertRules() {
-  try {
-    const t = await apiGet("/api/admin/v1/notification/alert-rules?limit=200&offset=0", {
-      raw: true,
-    });
-    const n = (Array.isArray(t?.data) ? t.data : []).find((a) => a && a.source_id === "security:builtin");
-    if (!n || !n.enabled) {
-      return false;
-    }
-    const s = (n.effectiveCondition || n.condition_json || {}).events || {};
-    return !!(s.loginSuccess || s.loginFailure || s.accountLocked);
-  } catch {
-    return false;
+function loginNoticeBadge(notice) {
+  const on = [
+    notice.loginSuccess ? "登录成功" : "",
+    notice.loginFailure ? "登录失败" : "",
+    notice.accountLocked ? "登录锁定" : "",
+  ].filter(Boolean);
+  if (on.length === 0) {
+    return ["neutral", "登录通知 未启用"];
   }
+  if (!notice.reachable) {
+    return ["warning", "登录通知 没有可用的通知渠道"];
+  }
+  return ["success", `${on.join("、")}提醒 已启用`];
 }
 const fetchSecurityContext = () =>
   apiGet("/api/admin/v1/security/context", {
@@ -795,11 +794,12 @@ const setAccessMode = (mode) =>
       fallbackError: "保存访问模式失败",
     },
   );
-const setPassphrase = (passphrase) =>
+const setPassphrase = (passphrase, enable) =>
   apiPost(
     "/api/admin/v1/access-control/passphrase",
     {
       passphrase,
+      enable,
     },
     {
       fallbackError: "保存口令失败",
@@ -1588,7 +1588,23 @@ const ACCESS_LOG_COLUMNS = [
     render: (t) => t.userAgent || "—",
   },
 ];
-function SiteTokensPanel({ reloadSignal = 0, allowQueryPrefill = true }) {
+const SHARE_BLOCKED_TEXT = {
+  private: "当前是严格私有，分享链接打不开。到「站点访问」换成公开或口令模式后才能用",
+  disabled: "节点已停用，启用后分享链接才能打开",
+};
+function shareStatus(t, mode) {
+  if (t.status === "expired") {
+    return ["warning", "已过期"];
+  }
+  if (t.status !== "active") {
+    return ["danger", "已撤销"];
+  }
+  if (mode === "private" || t.blocked === "disabled") {
+    return ["warning", "打不开"];
+  }
+  return ["success", "生效中"];
+}
+function SiteTokensPanel({ mode, reloadSignal = 0, allowQueryPrefill = true }) {
   const { confirm, dialog } = useConfirm();
   const [l, o] = useState("active");
   const [r, c] = useState("");
@@ -1677,7 +1693,7 @@ function SiteTokensPanel({ reloadSignal = 0, allowQueryPrefill = true }) {
             };
             $(ke ? `已预选节点，可直接生成分享链接（来源：${ke}）` : "已预选节点，可直接生成分享链接");
           } else {
-            N(`节点不存在或已删除：${selectedSid}，请重新选择`);
+            N(`节点已停用或已删除：${selectedSid}，请重新选择`);
           }
         }
       }
@@ -1788,7 +1804,11 @@ function SiteTokensPanel({ reloadSignal = 0, allowQueryPrefill = true }) {
           } catch {}
         }
       }
-      n_2("已生成分享链接", "success");
+      if (ce.blocked) {
+        n_2(`已生成，但${SHARE_BLOCKED_TEXT[ce.blocked]}`, "warning");
+      } else {
+        n_2("已生成分享链接", "success");
+      }
       await Ee(l);
     } catch (error) {
       const re = d_1(error, "创建分享链接", {
@@ -1877,6 +1897,13 @@ function SiteTokensPanel({ reloadSignal = 0, allowQueryPrefill = true }) {
               {E.remark ? (
                 <TruncatedText as="div" text={E.remark} className="admin-setting-row-desc" />
               ) : null}
+              {E.blocked === "disabled" ? (
+                <TruncatedText
+                  as="div"
+                  text={SHARE_BLOCKED_TEXT.disabled}
+                  className="admin-setting-row-desc"
+                />
+              ) : null}
               {re ? (
                 <TruncatedText
                   as="div"
@@ -1900,11 +1927,10 @@ function SiteTokensPanel({ reloadSignal = 0, allowQueryPrefill = true }) {
         title: "状态",
         width: "82px",
         nowrap: true,
-        render: (E) => (
-          <Badge tone={E.status === "active" ? "success" : E.status === "expired" ? "warning" : "danger"}>
-            {E.status === "active" ? "生效中" : E.status === "expired" ? "已过期" : "已撤销"}
-          </Badge>
-        ),
+        render: (E) => {
+          const [tone, text] = shareStatus(E, mode);
+          return <Badge tone={tone}>{text}</Badge>;
+        },
       },
       {
         key: "count",
@@ -1964,8 +1990,10 @@ function SiteTokensPanel({ reloadSignal = 0, allowQueryPrefill = true }) {
         },
       },
     ],
-    [pe, Me, ye],
+    [pe, Me, ye, mode],
   );
+  const blockedBanner =
+    mode === "private" ? <Banner tone="warning">{SHARE_BLOCKED_TEXT.private}</Banner> : null;
   return (
     <div id="security-section-share-tokens">
       <Card
@@ -1984,6 +2012,7 @@ function SiteTokensPanel({ reloadSignal = 0, allowQueryPrefill = true }) {
         }
       >
         <div className="admin-form-stack">
+          {blockedBanner}
           <SubTabs
             items={items}
             value={l}
@@ -2052,6 +2081,7 @@ function SiteTokensPanel({ reloadSignal = 0, allowQueryPrefill = true }) {
         )}
       >
         <div className="admin-form-stack">
+          {blockedBanner}
           {q ? <Banner tone="info">{q}</Banner> : null}
           <FormField
             label="绑定节点"
@@ -2246,6 +2276,13 @@ const GUEST_VISIBILITY_ITEMS = [
 ];
 function GuestVisibilityToggles({ guestVisible, isPrivate, compact = false, asCells = false, onChange }) {
   const [o, r] = useState("");
+  const previewOff = guestVisible.assetPreviewOn === false;
+  const descOf = (u) => {
+    if (u.uiKey === "assetAmount" && previewOff) {
+      return "首页「资产预览」还没开，到「外观与前台」开启后才会显示金额";
+    }
+    return compact && u.uiKey !== "purchasePremium" ? undefined : u.desc;
+  };
   const c = async (uiKey, apiKey, k) => {
     r(uiKey);
     try {
@@ -2256,9 +2293,11 @@ function GuestVisibilityToggles({ guestVisible, isPrivate, compact = false, asCe
             successMessage:
               k && uiKey === "purchasePremium"
                 ? "已保存，开启资产预览并公开资产金额后生效"
-                : k
-                  ? "已对访客显示"
-                  : "已对访客隐藏",
+                : k && uiKey === "assetAmount" && previewOff
+                  ? "已保存，开启资产预览后生效"
+                  : k
+                    ? "已对访客显示"
+                    : "已对访客隐藏",
           })
         ).ok
       ) {
@@ -2281,7 +2320,7 @@ function GuestVisibilityToggles({ guestVisible, isPrivate, compact = false, asCe
         {GUEST_VISIBILITY_ITEMS.map((u) => (
           <SettingsCell
             title={compact ? u.shortTitle : u.title}
-            description={compact && u.uiKey !== "purchasePremium" ? undefined : u.desc}
+            description={descOf(u)}
             disabled={isPrivate}
             control={
               <Switch
@@ -2309,7 +2348,7 @@ function GuestVisibilityToggles({ guestVisible, isPrivate, compact = false, asCe
         <SettingRow
           icon={u.icon}
           title={compact ? u.shortTitle : u.title}
-          description={compact && u.uiKey !== "purchasePremium" ? undefined : u.desc}
+          description={descOf(u)}
           control={
             <Switch
               label={u.switchLabel}
@@ -2332,6 +2371,7 @@ function AccessControlPanel({
   embeddedInDrawer = false,
   onPolicyUpdated,
   onGuestVisibleChange,
+  onDirtyChange,
 }) {
   const { confirm, dialog } = useConfirm();
   const [u, b] = useState(policy?.mode ?? "public");
@@ -2358,6 +2398,11 @@ function AccessControlPanel({
   const ne = policy?.currentPassphrase ?? "";
   const S = u !== G;
   const I = x !== ne || f !== ne;
+  const unsaved = !!policy && (S || (u === "passphrase" && I));
+  useEffect(() => {
+    onDirtyChange?.(unsaved);
+    return () => onDirtyChange?.(false);
+  }, [unsaved, onDirtyChange]);
   const N = async () => {
     if (!S || k) {
       return;
@@ -2408,22 +2453,26 @@ function AccessControlPanel({
     if (currentPassphrase !== d) {
       return m("两次输入不一致");
     }
+    const done = S ? "站点口令已保存，已切到口令模式" : "站点口令已保存";
     w(true);
     try {
-      await setPassphrase(currentPassphrase);
+      await setPassphrase(currentPassphrase, S);
       y(currentPassphrase);
       i(currentPassphrase);
       onPolicyUpdated({
-        mode: G,
+        mode: u,
         guestSessionTtlSec: policy?.guestSessionTtlSec ?? 86400,
         hasPassphrase: true,
         currentPassphrase,
       });
-      n_2("站点口令已保存", "success");
+      n_2(done, "success");
     } catch (error) {
       const U = await c_1(error, "保存站点口令", {
         method: "POST",
-        readBack: async () => (await fetchAccessControl()).currentPassphrase === currentPassphrase,
+        readBack: async () => {
+          const Y = await fetchAccessControl();
+          return Y.currentPassphrase === currentPassphrase && Y.mode === u;
+        },
       });
       if (U.kind === "done") {
         const Y = await fetchAccessControl().catch(() => null);
@@ -2432,7 +2481,7 @@ function AccessControlPanel({
           y(Y.currentPassphrase || "");
           i(Y.currentPassphrase || "");
         }
-        n_2("站点口令已保存", "success");
+        n_2(done, "success");
       } else {
         n_2(U.message || "保存口令失败", U.kind === "unknown" ? "warning" : "error");
       }
@@ -2492,6 +2541,9 @@ function AccessControlPanel({
           },
         );
         if (d.ok) {
+          if (d.value.blocked) {
+            n_2(SHARE_BLOCKED_TEXT[d.value.blocked], "warning");
+          }
           ee(d.value.shareUrl);
           M("");
           X((_) => _ + 1);
@@ -2580,7 +2632,9 @@ function AccessControlPanel({
                 hint={
                   policy?.passphraseUnreadable
                     ? "原来的口令读不出来（data/ssh.key 换过），访客现在进不来，请重新设置"
-                    : "至少 4 个字符"
+                    : S
+                      ? "至少 4 个字符，保存后马上切到口令模式"
+                      : "至少 4 个字符"
                 }
                 error={T || undefined}
               >
@@ -2697,7 +2751,9 @@ function AccessControlPanel({
           </div>
         </Card>
       ) : null}
-      {u === "passphrase" ? <SiteTokensPanel reloadSignal={reloadSignal} allowQueryPrefill={false} /> : null}
+      {u === "passphrase" ? (
+        <SiteTokensPanel mode={G} reloadSignal={reloadSignal} allowQueryPrefill={false} />
+      ) : null}
       {dialog}
     </div>
   );
@@ -3697,6 +3753,12 @@ function McpDrawer({ open, onClose, requestReauth, onUpdated }) {
                 </Button>
               </div>
             </div>
+            {/^http:\/\/(?!localhost\b|127\.)/.test(r.endpoint || "") ? (
+              <Banner tone="warning">
+                现在的接入地址是 http，外部 AI 一般只能连 https。请先给后台配好 https，再用 https
+                打开后台来接入
+              </Banner>
+            ) : null}
             {N ? (
               <>
                 {r.bootstrap?.userPrompt ? (
@@ -6058,7 +6120,12 @@ function DomainSplitDrawer({ open, onClose }) {
               ["backendDomain", "sec-ds-back", "后台域名", "admin.example.com"],
               ["sourceOrigin", "sec-ds-origin", "源站地址:端口", "127.0.0.1:5555"],
             ].map(([g, w, label, placeholder]) => (
-              <FormField label={label} htmlFor={w} key={g}>
+              <FormField
+                label={label}
+                htmlFor={w}
+                hint={g === "sourceOrigin" ? "Docker 部署填宿主机映射的端口" : undefined}
+                key={g}
+              >
                 <Input
                   id={w}
                   mono
@@ -6167,6 +6234,7 @@ const PROXY_ENVS = [
     domains: ["https://browser.sentry-cdn.com"],
   },
 ];
+const CSP_OFF_TEXT = "已保存，打开「启用白名单」后才生效";
 function CspDrawer({ open, onClose }) {
   const { data, setData, loading, error, reload } = useDrawerData(open, fetchCspDomains, "读取 CSP 白名单");
   const { busy, run } = useAsyncAction();
@@ -6204,7 +6272,7 @@ function CspDrawer({ open, onClose }) {
     if (data.domains.length >= 20) {
       return n_2("最多支持 20 个域名", "error");
     }
-    await p(data.enabled, [...data.domains, f], "已添加并保存");
+    await p(data.enabled, [...data.domains, f], data.enabled ? "已添加并保存" : CSP_OFF_TEXT);
     k("");
   };
   const y = data?.source === "env";
@@ -6246,7 +6314,7 @@ function CspDrawer({ open, onClose }) {
           <FormField
             label="添加域名"
             htmlFor="sec-csp-input"
-            hint="仅支持 HTTPS 域名，最多 20 个，变更立即生效"
+            hint={`仅支持 HTTPS 域名，最多 20 个，${data.enabled ? "变更立即生效" : "打开「启用白名单」后才生效"}`}
           >
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 min-w-0">
               <Input
@@ -6281,7 +6349,7 @@ function CspDrawer({ open, onClose }) {
                   if (i.length > 20) {
                     return n_2("超出 20 个域名上限", "error");
                   }
-                  p(data.enabled, i, "已添加预置域名");
+                  p(data.enabled, i, data.enabled ? "已添加预置域名" : CSP_OFF_TEXT);
                 }}
                 key={f.key}
               >
@@ -6519,7 +6587,8 @@ function RevokeAllDrawer({ open, onClose, onDone }) {
             ))}
           </div>
           <p className="admin-setting-row-desc m-0">
-            探针上报、定时任务、SSH 配置、密码、2FA 设置不变；历史操作可在{" "}
+            探针上报、定时任务、SSH 配置、密码、2FA、通行密钥和 GitHub 绑定不变。要停用 GitHub
+            登录，到「GitHub 登录与密码登录」里解绑。历史操作可在{" "}
             <Button
               variant="ghost"
               size="sm"
@@ -7638,7 +7707,6 @@ function SecuritySettingsPage({ route }) {
     sessionsError: "",
     context: f?.context ?? null,
     githubConfigured: false,
-    notificationEnabled: false,
     loginPathStatus: null,
     loginPathConfig: null,
     captchaSummary: null,
@@ -7654,6 +7722,7 @@ function SecuritySettingsPage({ route }) {
   const [W, X] = useState(false);
   const [F, G] = useState(null);
   const [open, S] = useState(false);
+  const [accessDirty, setAccessDirty] = useState(false);
   const [I, N] = useState({});
   const [autoEnableTarget, $] = useState(() => {
     if (typeof location === "undefined") {
@@ -7737,14 +7806,13 @@ function SecuritySettingsPage({ route }) {
         M(true);
       }
       try {
-        const [j, Ae, tt, qe, gt, on, ln, cn, dn, un, wt] = await Promise.allSettled([
+        const [j, Ae, tt, qe, gt, on, cn, dn, un, wt] = await Promise.allSettled([
           fetchSecurityStats(),
           fetchSecondFactor(),
           fetchAccessControl(),
           fetchSessions(),
           fetchSecurityContext(),
           fetchGithubConfig(),
-          fetchAlertRules(),
           fetchLoginPath(),
           fetchLoginPathConfig(),
           fetchCaptchaSettings(),
@@ -7783,11 +7851,6 @@ function SecuritySettingsPage({ route }) {
           ...(on.status === "fulfilled"
             ? {
                 githubConfigured: on.value.configured,
-              }
-            : {}),
-          ...(ln.status === "fulfilled"
-            ? {
-                notificationEnabled: ln.value,
               }
             : {}),
           ...(cn.status === "fulfilled"
@@ -8019,7 +8082,6 @@ function SecuritySettingsPage({ route }) {
     sessionsError,
     context,
     githubConfigured,
-    notificationEnabled,
     loginPathStatus,
     loginPathConfig,
     captchaSummary,
@@ -8090,7 +8152,8 @@ function SecuritySettingsPage({ route }) {
       !websshEnabled &&
       !(await confirm({
         title: "关闭网页终端",
-        message: "关闭后网页终端、终端文件管理及 MCP 命令执行均不可用，已打开的终端将断开。",
+        message:
+          "关闭后网页终端、终端文件管理及 MCP 命令执行均不可用，已打开的终端将断开。定时任务里的节点脚本不受影响，照常执行。",
         confirmLabel: "确认",
         tone: "danger",
       }))
@@ -8168,6 +8231,7 @@ function SecuritySettingsPage({ route }) {
     );
   };
   const et = accessControl?.mode ?? "public";
+  const [noticeTone, noticeText] = context?.loginNotice ? loginNoticeBadge(context.loginNotice) : [];
   const Et = stats?.securityScore ?? 0;
   const checked = !!(loginPathConfig?.allowRandomize ?? loginPathStatus?.randomizeEnabled);
   const ia = loginPathStatus
@@ -8324,7 +8388,7 @@ function SecuritySettingsPage({ route }) {
           }
         />
       ) : null}
-      {p === "stats-share-tokens" ? <SiteTokensPanel allowQueryPrefill /> : null}
+      {p === "stats-share-tokens" ? <SiteTokensPanel mode={accessControl?.mode} allowQueryPrefill /> : null}
       {p === "main" ? (
         <>
           <section className="flex flex-col gap-2 min-w-0" aria-label="安全概览">
@@ -8351,10 +8415,11 @@ function SecuritySettingsPage({ route }) {
                         {"GitHub OAuth "}
                         {githubConfigured ? "已配置" : "未配置"}
                       </Badge>
-                      <Badge tone={notificationEnabled ? "success" : "neutral"} dot>
-                        {"登录通知 "}
-                        {notificationEnabled ? "已启用" : "未启用"}
-                      </Badge>
+                      {noticeText ? (
+                        <Badge tone={noticeTone} dot>
+                          {noticeText}
+                        </Badge>
+                      ) : null}
                       <Badge
                         tone={et === "private" ? "danger" : et === "passphrase" ? "info" : "success"}
                         dot
@@ -8686,11 +8751,12 @@ function SecuritySettingsPage({ route }) {
           {rn}
         </SettingsLayout>
       )}
-      <Drawer open={F === "access-control"} title="站点访问控制" size="wide" onClose={oe}>
+      <Drawer open={F === "access-control"} title="站点访问控制" size="wide" dirty={accessDirty} onClose={oe}>
         <AccessControlPanel
           policy={accessControl}
           loading={!accessControl}
           embeddedInDrawer
+          onDirtyChange={setAccessDirty}
           onPolicyUpdated={(v) =>
             m((A) => ({
               ...A,

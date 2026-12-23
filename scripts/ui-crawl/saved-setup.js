@@ -1,0 +1,43 @@
+// 照普通用户的点法在后台填设置、点保存；是不是真的生效，由 e2e-savedui.sh 接着查。
+// 用法：node saved-setup.js <面板地址> <后台密码> passphrase <口令>
+//                                                 | task                       新建定时备份，什么都不改直接保存
+//                                                 | webdav <地址> <用户名> <密码>  不动启用开关，填好点「保存并检测」
+//                                                 | storage                    看「数据与存储」页怎么写
+const { chromium } = require('playwright-core');
+const [B, PASS, MODE, ...ARG] = process.argv.slice(2);
+let bad = 0; const must = (ok, name, got) => { if (!ok) bad++; console.log(`  ${ok ? '对' : '不对'} ${name}${ok || got === undefined ? '' : '：' + String(got).replace(/\s+/g, ' ').slice(0, 300)}`); };
+(async () => {
+  const b = await chromium.launch({ executablePath: process.env.CHROME || '/usr/bin/google-chrome' });
+  const p = await (await b.newContext({ viewport: { width: 1440, height: 1000 }, locale: 'zh-CN' })).newPage(); p.setDefaultTimeout(15000);
+  const errs = []; p.on('pageerror', (e) => errs.push(e.message));
+  await p.goto(B + '/login'); await p.fill('input[type=password]', PASS); await p.click('button[type=submit]'); await p.waitForURL((u) => !u.pathname.startsWith('/login'));
+  const seen = async (t, ms = 15000) => p.getByText(t).first().waitFor({ timeout: ms }).then(() => true, () => false);
+  const btn = (name) => p.getByRole('button', { name });
+  const tab = async (name) => { await p.goto(B + '/admin/settings'); await p.getByRole('tab', { name, exact: true }).first().click(); await p.waitForTimeout(1200); };
+  const drawer = () => p.getByRole('dialog').last();
+  if (MODE === 'passphrase') {
+    await tab('安全与访问');
+    const mode = p.getByRole('radio', { name: /口令模式/ }), entry = p.getByText('站点访问', { exact: true });
+    for (let i = 0; i < await entry.count() && !await mode.isVisible(); i++) { await entry.nth(i).click().catch(() => {}); await p.waitForTimeout(1200); }
+    await mode.click();
+    await p.fill('#sec-ac-passphrase', ARG[0]); await p.fill('#sec-ac-passphrase-confirm', ARG[0]);
+    await btn('保存口令').click(); must(await seen('已切到口令模式'), '提示已经切到口令模式');
+  } else if (MODE === 'task') {
+    await p.goto(B + '/admin/scheduled-tasks'); await btn(/新建任务/).first().click();
+    const box = p.locator('#st-webdav-input'); await box.waitFor();
+    must(await box.isChecked().catch(async () => (await box.getAttribute('aria-checked')) === 'true'), '「同步 WebDAV」默认勾着');
+    must(await seen(/WebDAV 还没启用/), '旁边写明 WebDAV 还没启用，现在只存在本机', await drawer().innerText());
+    await drawer().getByRole('button', { name: /^(创建|保存|新建)/ }).last().click(); await p.waitForTimeout(2000);
+    must(await seen(/只存本机/), '任务列表写明只存本机', await p.locator('main').innerText().catch(() => ''));
+  } else if (MODE === 'webdav') {
+    await tab('数据与存储'); await btn(/备份管理/).first().click();
+    if (!await p.locator('#st-webdav-url').isVisible().catch(() => false)) await p.getByText('WebDAV 连接设置').first().click();
+    await p.locator('#st-webdav-url').waitFor(); await p.waitForTimeout(800);
+    await p.fill('#st-webdav-url', ARG[0]); await p.fill('#st-webdav-user', ARG[1]); await p.fill('#st-webdav-pass', ARG[2]);
+    await btn('保存并检测').click(); must(await seen('WebDAV 连接正常'), '提示 WebDAV 连接正常', await p.locator('body').innerText());
+  } else {
+    await tab('数据与存储'); console.log('页面：' + (await p.locator('main').innerText()).replace(/\s+/g, ' ').slice(0, 1500));
+  }
+  must(!errs.length, '页面没有报错', errs.join('；'));
+  await b.close(); console.log(bad ? `有 ${bad} 项不对` : '全部正常');
+})().catch((e) => { console.log('没跑完：' + e.message.split('\n')[0]); process.exit(1); });

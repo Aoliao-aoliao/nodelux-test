@@ -4561,20 +4561,24 @@ function RouteWorkspace({
                     等待首次探测 ({board.pendingTargets.length})
                   </div>
                   {board.pendingTargets.map((s) => (
-                    <div
-                      className="rk-dir-row rk-dir-pending"
-                      key={s.targetKey}
-                    >
-                      <span className="rk-dir-left">
-                        <span className="rk-dot" data-tone="home" />
-                        <span className="rk-dir-name">
-                          {maskHost(s.displayName, masked)}
+                    <Fragment key={s.targetKey}>
+                      <div className="rk-dir-row rk-dir-pending">
+                        <span className="rk-dir-left">
+                          <span className="rk-dot" data-tone="home" />
+                          <span className="rk-dir-name">
+                            {maskHost(s.displayName, masked)}
+                          </span>
                         </span>
-                      </span>
-                      <span className="rk-dir-right">
-                        <span className="rk-dir-ms">待测</span>
-                      </span>
-                    </div>
+                        <span className="rk-dir-right">
+                          <span className="rk-dir-ms">
+                            {s.reason ? "没测成" : "待测"}
+                          </span>
+                        </span>
+                      </div>
+                      {s.reason ? (
+                        <div className="rk-pending-head">{s.reason}</div>
+                      ) : null}
+                    </Fragment>
                   ))}
                 </div>
               ) : null}

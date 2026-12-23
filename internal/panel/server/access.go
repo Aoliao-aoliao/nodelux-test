@@ -198,7 +198,26 @@ func (s *Server) shareView(r *http.Request, t shareToken) map[string]any {
 	}
 	return map[string]any{"id": t.ID, "sid": t.SID, "tokenValue": t.Token, "shareUrl": s.shareURL(r, t), "remark": t.Remark,
 		"createdAt": ms(t.CreatedAt), "expiresAt": ms(t.ExpiresAt), "revokedAt": ms(t.RevokedAt), "status": t.status(),
-		"accessCount": t.Count, "lastAccessAt": ms(t.LastAccess)}
+		"blocked": s.shareBlocked(t), "accessCount": t.Count, "lastAccessAt": ms(t.LastAccess)}
+}
+
+// shareBlocked 链接没过期也没撤销，但现在打不开的原因：disabled 节点停用着，private 严格私有；能打开时为空。
+func (s *Server) shareBlocked(t shareToken) string {
+	if t.status() != "active" {
+		return ""
+	}
+	if t.SID != siteSID {
+		v, err := s.store.Server(t.SID)
+		if err != nil {
+			s.log.Error("share link node", "err", err)
+		} else if v.Status == 0 {
+			return "disabled"
+		}
+	}
+	if s.accessConf().Mode == "private" {
+		return "private"
+	}
+	return ""
 }
 
 // detailSID 节点详情页和它的数据接口对应哪台节点；不是这类地址时为空。
@@ -526,7 +545,10 @@ func (s *Server) accessRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 		okMsg(w, "已保存", view())
 	})
 	a("POST /api/admin/v1/access-control/passphrase", func(w http.ResponseWriter, r *http.Request) {
-		var b struct{ Passphrase string }
+		var b struct {
+			Passphrase string
+			Enable     bool // 同时切到口令模式
+		}
 		_ = readJSON(r, &b)
 		p := strings.TrimSpace(b.Passphrase)
 		if n := len([]rune(p)); n < 4 || n > 64 {
@@ -539,12 +561,19 @@ func (s *Server) accessRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 			return
 		}
 		c := s.accessConf()
+		old := c.Mode
 		c.Passphrase, c.Secret = sealed, randHex(32) // 换口令后，旧口令登录的访客需重新输入
+		if b.Enable {
+			c.Mode = "passphrase"
+		}
 		if err := s.saveAccess(c); err != nil {
 			fail(w, 500, "SAVE_FAILED", "保存失败")
 			return
 		}
 		s.audit(r, "access_passphrase_changed", nil)
+		if c.Mode != old {
+			s.audit(r, "access_mode_changed", map[string]any{"from": old, "to": c.Mode})
+		}
 		okMsg(w, "站点口令已保存", view())
 	})
 	a("DELETE /api/admin/v1/access-control/passphrase", func(w http.ResponseWriter, r *http.Request) {

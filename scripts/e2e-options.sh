@@ -94,6 +94,9 @@ R=$(curl -s $B/api/network-quality/overview); C=$(curl -s -o /dev/null -w %{http
 check "设为仅管理员后访客打不开" '[[ $R == *NAV_ADMIN_ONLY* && $C == 302 && $C2 == 403 ]]' "$R $C $C2"
 C=$(get -o /dev/null -w %{http_code} $B/network-quality); check "管理员照常能打开" '[[ $C == 200 ]]' "$C"
 check "访客页面不影响首页" '[[ $(curl -s -o /dev/null -w %{http_code} $B/) == 200 ]]' ""
+nav(){ post -X PUT -d "{\"service_status_show_in_home_nav\":$1}" $B/api/admin/monitor/status-page-settings; }
+R=$(nav true); R2=$(nav false); C=$(curl -s -o /dev/null -w %{http_code} $B/api/service-status)
+check "状态页入口打开再关掉，恢复成原来的仅管理员" '[[ $R == *'"'"'nav_mode":"all"'"'"'* && $R2 == *'"'"'nav_mode":"admin"'"'"'* && $C == 403 ]]' "$R $R2 $C"
 
 echo "== 7 三网回程线路"
 NOW=$(date +%s)

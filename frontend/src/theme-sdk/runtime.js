@@ -9453,7 +9453,13 @@ function createPreferences(e) {
       () =>
         Preferences.normalize("home.network", e.bootstrap()?.preferences?.site["home.network"]) ??
         prefKey("homeNetwork").builtin,
-      r(["aggregate", "isp"]),
+      // 「网络质量」只给管理员看时，访客拿不到三网明细，本机选过三网也按综合显示
+      (a) =>
+        r(
+          e.bootstrap()?.app?.deniedPages?.includes("network-quality")
+            ? ["aggregate"]
+            : ["aggregate", "isp"],
+        )(a),
       (a) => a,
       true,
     ),

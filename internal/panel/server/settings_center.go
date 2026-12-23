@@ -63,11 +63,21 @@ func (s *Server) applyDebug() {
 	logs.Level.Set(l)
 }
 
+// releaseChannel 按版本号看是哪个通道：带 - 的（0.2.0-dev.1）是开发版，和发布时的规则一致。
+func releaseChannel(v string) string {
+	if strings.Contains(v, "-") {
+		return "dev"
+	}
+	return "stable"
+}
+
 func (s *Server) panelUpdateInfo() map[string]any {
-	return map[string]any{"currentVersion": AppVersion, "currentChannel": "stable", "currentBaseVersion": AppVersion,
+	base, _, _ := strings.Cut(AppVersion, "-")
+	return map[string]any{"currentVersion": AppVersion, "currentChannel": releaseChannel(AppVersion), "currentBaseVersion": base,
 		"localCompat": map[string]any{"schemaVersion": store.SchemaVersion()}, "helperVersion": nil, "mode": "command",
 		"canSwitchChannel": false, "demoMode": false, "command": "nlx update", "commandByChannel": nil,
-		"running": false, "pending": false, "status": nil}
+		"autoBackup": !s.store.IsPG(), // 换版本后第一次启动会先备份；PostgreSQL 不会，见 BackupBeforeUpgrade
+		"running":    false, "pending": false, "status": nil}
 }
 
 func (s *Server) settingsOverview() map[string]any {
@@ -218,9 +228,9 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	// WebDAV
 	const dp = davKey
 	dav := s.webdavCfg()
-	davChanged := false
+	oldDav, davChanged, davOn := dav, false, false // davOn：这次动了开关或地址
 	if v, okk := bln(dp + "enabled"); okk {
-		dav.Enabled, davChanged = v, true
+		dav.Enabled, davChanged, davOn = v, true, true
 	}
 	if v, okk := str(dp + "base_url"); okk {
 		v = strings.TrimRight(v, "/")
@@ -228,7 +238,7 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 			legacyFail(w, 400, "INVALID_URL", "WebDAV 地址需以 http:// 或 https:// 开头，且不能包含用户名密码")
 			return
 		}
-		dav.BaseURL, davChanged = v, true
+		dav.BaseURL, davChanged, davOn = v, true, true
 	}
 	if v, okk := str(dp + "username"); okk {
 		dav.Username, davChanged = v, true
@@ -249,14 +259,17 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		dav.RootPath, davChanged = root, true
 	}
 	if davChanged {
-		if dav.Enabled && dav.BaseURL == "" {
+		if davOn && dav.Enabled && dav.BaseURL == "" {
 			legacyFail(w, 400, "INVALID_URL", "启用 WebDAV 需要填写地址")
+			return
+		}
+		if !dav.samePlace(oldDav) && !saved("backup.webdav_synced", s.forgetSynced()) {
 			return
 		}
 		if !save("backup.webdav", dav) {
 			return
 		}
-		if dav.Enabled {
+		if dav.on() {
 			if err := webdavCheck(dav); err != nil {
 				davErr = err.Error()
 			}

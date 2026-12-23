@@ -324,7 +324,8 @@ func (s *Server) withMoney(n map[string]any, v *store.Server, admin bool) map[st
 }
 
 func (s *Server) apiVersion(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, map[string]any{"success": true, "version": AppVersion, "channel": "stable", "baseVersion": AppVersion,
+	base, _, _ := strings.Cut(AppVersion, "-")
+	writeJSON(w, 200, map[string]any{"success": true, "version": AppVersion, "channel": releaseChannel(AppVersion), "baseVersion": base,
 		"format": "semver", "gitSha": "", "buildTime": "", "buildDate": ""})
 }
 

@@ -123,6 +123,16 @@ func ResetAdmin(st *store.Store) error {
 	if err := st.DeleteSetting(settingAuth); err != nil {
 		return err
 	}
+	var g githubConf // 解除 GitHub 绑定，原来的账号不能再登录；应用配置留着，重新授权就能用
+	if _, err := st.GetSetting(settingGitHub, &g); err != nil {
+		return err
+	}
+	if g.BoundID != "" {
+		g.BoundID, g.BoundLogin = "", ""
+		if err := st.SetSetting(settingGitHub, g); err != nil {
+			return err
+		}
+	}
 	_ = st.DeleteSetting(settingAuthOpts) // 恢复密码登录
 	_ = st.DeleteSetting(settingPasskeys) // 通行密钥也一起清掉
 	_, _ = rescueSplitOff(st)             // 关闭前后台分离，防止域名配错进不了后台

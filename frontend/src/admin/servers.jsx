@@ -116,6 +116,7 @@ import {
   edgeAutoScroll,
 } from "./touch-drag-sort";
 import { getMtrNodes } from "./mtr-api";
+import { RULE_NEEDS, inRuleScope, ruleCoverage } from "./rule-scope";
 import "../app/runtime";
 import "../app/traffic-libs";
 import "../app/shared-libs";
@@ -2699,7 +2700,8 @@ const uninstallCommand = (t, installScriptUrl) => {
   return linuxUninstallCommand(installScriptUrl);
 };
 const NODE_RULE_BUILTINS = new Set(["node-status", "system-notice"]);
-function ruleCoversServer(t, sid) {
+// 开着的、范围里有这台服务器的通知规则；server 见 rule-scope
+function ruleCoversServer(t, server) {
   if (!t || !t.enabled) {
     return false;
   }
@@ -2707,14 +2709,7 @@ function ruleCoversServer(t, sid) {
   if (t.type === "builtin" && (!n || !NODE_RULE_BUILTINS.has(n))) {
     return false;
   }
-  const s = t.scope_json || {};
-  if (Array.isArray(t.coverage?.sids)) {
-    return t.coverage.sids.includes(sid);
-  }
-  if ((s.excludeSids || []).includes(sid)) {
-    return false;
-  }
-  return s.mode === "all" || (Array.isArray(s.sids) && s.sids.includes(sid));
+  return inRuleScope(t, server);
 }
 function formatMinutesLeft(t, a = Math.floor(Date.now() / 1000)) {
   const n = Math.ceil(Math.max(0, Number(t) - a) / 60);
@@ -14083,23 +14078,41 @@ ${tt.message}`
     if (Sn) {
       return Sn;
     }
-    if (We === null) {
+    if (We === null || !H?.server) {
       return "读取中…";
     }
-    const i = We.filter((C) => ruleCoversServer(C, sid));
+    const d = {
+      sid,
+      groupIds: groupIdsOf(H.server),
+      traffic_limit: H.server.traffic_limit,
+      expire_time: H.server.expire_time,
+      disabled: H.server.status === 0,
+    };
+    const C = We.filter((L) => ruleCoversServer(L, d));
+    // 只列真的会提醒这台的：有更具体的同类规则负责的不算，缺上限、到期时间的在后面写明
+    const i = C.filter((L) => ruleCoverage(L, We, [d]).sids.length > 0);
+    const lack = Object.entries(RULE_NEEDS)
+      .map(([type, L]) => {
+        const re = C.filter((me) => me.type === type && !(d[L.field] > 0));
+        return re.length > 0
+          ? `。${re.map((me) => `「${me.name}」`).join("")}不会提醒：这台${L.lack}`
+          : "";
+      })
+      .concat(d.disabled ? "。这台已停用，只有续费会提醒" : "")
+      .join("");
     if (i.length === 0) {
-      return "没有启用的规则覆盖这台服务器";
+      return `没有启用的规则覆盖这台服务器${lack}`;
     }
     const length = i.filter(
-      (C) => (C.scope_json?.mode || "sids") === "sids",
+      (L) => (L.scope_json?.mode || "sids") === "sids",
     ).length;
     const u = i
       .slice(0, MAX_LISTED_ITEMS)
-      .map((C) => C.name)
+      .map((L) => L.name)
       .join("、");
     const w = i.length > MAX_LISTED_ITEMS ? ` 等 ${i.length} 条` : "";
-    return `${u}${w}${length > 0 ? `；其中 ${length} 条单独指定了这台` : ""}`;
-  }, [isEdit, We, Sn, sid]);
+    return `${u}${w}${length > 0 ? `；其中 ${length} 条单独指定了这台` : ""}${lack}`;
+  }, [isEdit, We, Sn, sid, H?.server]);
   const zs = useMemo(() => {
     const i = Math.floor(Date.now() / 1000);
     const d = Number(yn?.mute_until || 0);
@@ -17937,10 +17950,13 @@ function BulkEditDrawer({ open, targets, groups, onClose, onSaved }) {
       }
       y.manualRateCNY = ye;
     }
-    if (
-      c.cycle &&
-      ((y.cycle = c.cycle), c.cycle === "custom" && c.periodDays.trim())
-    ) {
+    if (c.cycle) {
+      y.cycle = c.cycle;
+    }
+    if (c.cycle === "custom") {
+      if (!c.periodDays.trim()) {
+        return void P("账单周期选「自定义」时要填天数");
+      }
       const ye = Number(c.periodDays);
       if (!Number.isInteger(ye) || ye < 1 || ye > 3650) {
         return void P("自定义周期天数范围 1–3650");
@@ -18497,13 +18513,14 @@ function BulkEditDrawer({ open, targets, groups, onClose, onSaved }) {
                     <FormField
                       label="自定义周期天数"
                       htmlFor="bulk-period-days"
+                      required
                     >
                       <NumberInput
                         id="bulk-period-days"
                         min={1}
                         max={3650}
                         value={c.periodDays}
-                        placeholder="30"
+                        placeholder="填写天数"
                         onChange={(y) =>
                           A({
                             periodDays: y.target.value,

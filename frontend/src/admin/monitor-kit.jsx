@@ -30,6 +30,7 @@ import {
   Switch,
   FormDrawerFooter,
   Drawer,
+  useConfirm,
 } from "./admin-core";
 import { invalidateResources } from "./admin-router";
 import { Icon as I_2 } from "../app/Icon";
@@ -41,6 +42,7 @@ import {
   createMtrPlan,
   updateNodePlanBinding,
   emitDataChanged,
+  planNotes,
 } from "./mtr-api";
 import { countryName as c_2 } from "../app/country-names";
 import { NetworkTargetIsp as i_2 } from "../app/network-target-isp";
@@ -549,6 +551,36 @@ const saveProbeSchedule = (e) =>
   apiPut("/api/admin/monitor/schedule-config", e, {
     fallbackError: "保存探测调度参数失败",
   });
+const getServiceAlertOwner = () =>
+  apiGet("/api/admin/monitor/alert-owner", {
+    fallbackError: "读取通知规则失败",
+  });
+export { getServiceAlertOwner };
+// 告警由哪条规则通知；规则停用或没有包含时写黄字
+function RuleOwner({ owner, on }) {
+  if (!owner?.ruleId) {
+    return null;
+  }
+  let off = "";
+  if (on && !owner.enabled) {
+    off = "规则已停用，现在不会通知";
+  } else if (on && owner.excluded) {
+    off = "规则排除了这项服务，现在不会通知";
+  } else if (on && owner.excludedCount > 0) {
+    off = `规则没有包含其中 ${owner.excludedCount} 台节点，这些不会通知`;
+  }
+  return (
+    <a
+      className={off ? "text-xs text-theme-warning" : "mon-link"}
+      href={`/admin/notification?rule=${encodeURIComponent(owner.ruleId)}#tasks`}
+    >
+      {off
+        ? `「${owner.name}」${off}`
+        : `由「${owner.name}」规则通知${owner.failureMinutes ? ` · 连续失败约 ${owner.failureMinutes} 分钟` : ""}`}
+    </a>
+  );
+}
+export { RuleOwner };
 const getCurveSettings = (e) =>
   apiGet("/admin/advanced-settings/network-quality", {
     signal: e,
@@ -2192,6 +2224,7 @@ function dedupeTargets(e) {
   return n;
 }
 const NO_NODES = [];
+const MAX_TARGETS = 20; // 一个方案最多几个检测目标，和后端一致
 function RoutePlanAssignDrawer({
   open,
   mode,
@@ -2259,6 +2292,7 @@ function RoutePlanAssignDrawer({
   const [rn, We] = useState(false);
   const Qe = useRef(0);
   const Ve = useAsyncAction();
+  const { confirm, dialog } = useConfirm();
   const ot = useQuery(loadMtrCatalog, [], {
     enabled: open,
     keepPrevious: true,
@@ -2486,8 +2520,8 @@ function RoutePlanAssignDrawer({
           addressFamily: j,
         },
       ]);
-      if (Ne.length > 50) {
-        v("单个方案最多包含 20 个检测目标");
+      if (Ne.length > MAX_TARGETS) {
+        v(`单个方案最多包含 ${MAX_TARGETS} 个检测目标`);
         return T;
       }
       return Ne;
@@ -2511,8 +2545,8 @@ function RoutePlanAssignDrawer({
       v("");
       M((c) => {
         const p = dedupeTargets([...c, ...d]);
-        if (p.length > 50) {
-          v("单个方案最多包含 20 个检测目标");
+        if (p.length > MAX_TARGETS) {
+          v(`单个方案最多包含 ${MAX_TARGETS} 个检测目标`);
           return c;
         }
         return p;
@@ -2540,8 +2574,8 @@ function RoutePlanAssignDrawer({
           addressFamily: j,
         },
       ]);
-      if (T.length > 50) {
-        v("单个方案最多包含 20 个检测目标");
+      if (T.length > MAX_TARGETS) {
+        v(`单个方案最多包含 ${MAX_TARGETS} 个检测目标`);
         return C;
       }
       return T;
@@ -2558,6 +2592,17 @@ function RoutePlanAssignDrawer({
     Z(String(a.mtrCount || 10));
     n_1(`已填入「${a.name}」的 ${a.targets.length} 个目标`, "info");
   };
+  // 加进目标列表，放不下的不加，按实际加了几个来提示
+  const addTargets = (list, verb, noun) => {
+    const all = dedupeTargets([...$, ...list]);
+    const next = all.slice(0, MAX_TARGETS);
+    const cut = all.length - next.length;
+    M(next);
+    n_1(
+      `已${verb} ${next.length - $.length} 个${noun}${cut > 0 ? `，${cut} 个没加：单个方案最多 ${MAX_TARGETS} 个` : ""}`,
+      cut > 0 ? "warning" : "success",
+    );
+  };
   const dn = () => {
     if (!ot_data || re.length === 0) {
       return;
@@ -2571,10 +2616,9 @@ function RoutePlanAssignDrawer({
         addressFamily: c.addressFamily,
         sourceMonitorTargetId: c.id,
       }));
-    M((c) => dedupeTargets([...c, ...d]).slice(0, 20));
+    addTargets(d, "导入", "网络质量监控目标");
     nt([]);
     _("none");
-    n_1(`已导入 ${d.length} 个网络质量监控目标`, "success");
   };
   const un = () => {
     const a = parseTargetLines(yt);
@@ -2600,10 +2644,9 @@ function RoutePlanAssignDrawer({
       return;
     }
     v(d.length > 0 ? `已忽略 ${d.length} 条格式不合法的目标` : "");
-    M((p) => dedupeTargets([...p, ...c]).slice(0, 20));
+    addTargets(c, "添加", "检测目标");
     at("");
     _("none");
-    n_1(`已添加 ${c.length} 个检测目标`, "success");
   };
   const fe = (a, d, c) => {
     c(a.includes(d) ? a.filter((p) => p !== d) : [...a, d]);
@@ -2631,6 +2674,8 @@ function RoutePlanAssignDrawer({
   const ge = Math.min(an, pe);
   const he = (ge - 1) * me;
   const Tt = useMemo(() => O.slice(he, he + me), [O, he]);
+  const pickable = O.filter((a) => !a.windows); // Windows 探针测不了路由
+  const windowsCount = (ot_data?.nodes ?? []).filter((a) => a.windows).length;
   const mn = () => {
     const a = xt
       .split(/[\r\n,，;；]+/)
@@ -2697,11 +2742,30 @@ function RoutePlanAssignDrawer({
       }
       Ve.run(
         async () => {
-          const c = await updateNodePlanBinding({
+          const plan = {
             policyIds: H,
             sids,
             mode: "add",
+          };
+          const preview = await updateNodePlanBinding({
+            ...plan,
+            dryRun: true,
           });
+          const fixed = (preview.results ?? [])
+            .filter((C) => C.becomesFixed)
+            .map((C) => J.find((T) => T.id === C.policyId)?.name || C.policyId);
+          if (
+            fixed.length > 0 &&
+            !(await confirm({
+              title: "方案会改成固定名单",
+              message: `「${fixed.join("」「")}」现在按分组、标签或地区选节点，选中的节点不在这个范围里。加入后会改成固定名单，以后新加进分组的节点不会自动加入。`,
+              confirmLabel: "仍然加入",
+              tone: "primary",
+            }))
+          ) {
+            return;
+          }
+          const c = await updateNodePlanBinding(plan);
           if (c.updatedPolicies === 0) {
             const C = c.results?.find((T) => !T.ok)?.reason;
             v(
@@ -2714,7 +2778,11 @@ function RoutePlanAssignDrawer({
           invalidateResources("mtr:policies:");
           emitDataChanged("mtr_policy_upsert");
           const p = c.sync?.created ?? 0;
-          n_1(`已将 ${c.nodeCount} 台节点加入 ${c.updatedPolicies} 个方案（新增 ${p} 条计划）`, "success");
+          const notes = planNotes(c);
+          n_1(
+            `已将 ${c.nodeCount} 台节点加入 ${c.updatedPolicies} 个方案（新增 ${p} 条计划）${notes ? `。${notes}` : ""}`,
+            notes ? "warning" : "success",
+          );
           await onSaved?.();
           onClose();
         },
@@ -2753,9 +2821,10 @@ function RoutePlanAssignDrawer({
           const p = c.sync?.created ?? 0;
           const C = c.sync?.updated ?? 0;
           const T = c.sync?.removed ?? 0;
+          const notes = planNotes(c);
           n_1(
-            `${editingPolicy ? "方案已更新" : "方案已创建"}：覆盖 ${c.matchedNodeCount} 台节点（新增 ${p} · 更新 ${C} · 移除 ${T}）`,
-            "success",
+            `${editingPolicy ? "方案已更新" : "方案已创建"}：覆盖 ${c.matchedNodeCount} 台节点（新增 ${p} · 更新 ${C} · 移除 ${T}）${notes ? `。${notes}` : ""}`,
+            notes ? "warning" : "success",
           );
           await onSaved?.();
           onClose();
@@ -2791,7 +2860,7 @@ function RoutePlanAssignDrawer({
       return "请完善适用节点范围以预览覆盖影响";
     }
     const a = [
-      `覆盖 ${G.matchedNodeCount} 台节点`,
+      `覆盖 ${G.matchedNodeCount} 台节点${G.windowsNodeCount > 0 ? `（不含 Windows ${G.windowsNodeCount} 台）` : ""}`,
       `${G.totalTargets ?? $.length} 个目标`,
       `预计新增 ${G.willCreate ?? 0}`,
     ];
@@ -2974,7 +3043,7 @@ function RoutePlanAssignDrawer({
               <div className="flex items-center justify-between flex-wrap gap-2">
                 <span className="mon-form-section-title">
                   检测目标（{$.length}
-                  {" / 50）"}
+                  {` / ${MAX_TARGETS}）`}
                 </span>
                 <div className="inline-flex items-center gap-1.5">
                   <Button
@@ -3190,6 +3259,7 @@ function RoutePlanAssignDrawer({
                   <span className="text-13">路由变化时发送告警</span>
                   <span className="mon-meta-text">（在通知规则中统一管理送达渠道）</span>
                 </label>
+                <RuleOwner owner={G?.alertOwner} on={Me} />
               </div>
             </section>
             {u ? null : (
@@ -3205,7 +3275,7 @@ function RoutePlanAssignDrawer({
                 </div>
                 {ce === "all" ? (
                   <div className="surface-block p-3 flex flex-col gap-2">
-                    <span className="text-13">{`自动覆盖当前及未来新增的所有节点${ot_data ? `（共 ${ot_data.nodes.length} 台）` : ""}。`}</span>
+                    <span className="text-13">{`自动覆盖当前及未来新增的所有节点${ot_data ? `（共 ${ot_data.nodes.length - windowsCount} 台${windowsCount > 0 ? `，不含 Windows ${windowsCount} 台：Windows 探针暂不支持路由检测` : ""}）` : ""}。`}</span>
                     <div>
                       <Button size="sm" variant="ghost" onClick={() => Le((a) => !a)}>
                         {Ge ? "收起排除列表" : `排除特定节点${q.length ? ` (已排除 ${q.length})` : ""}`}
@@ -3362,9 +3432,11 @@ function RoutePlanAssignDrawer({
                         <Button
                           size="sm"
                           variant="ghost"
-                          onClick={() => ue((a) => Array.from(new Set([...a, ...O.map((d) => d.sid)])))}
+                          onClick={() =>
+                            ue((a) => Array.from(new Set([...a, ...pickable.map((d) => d.sid)])))
+                          }
                         >
-                          全选当前筛选 ({O.length})
+                          全选当前筛选 ({pickable.length})
                         </Button>
                         {Ee.length > 0 ? (
                           <Button size="sm" variant="ghost" onClick={() => ue([])}>
@@ -3454,8 +3526,13 @@ function RoutePlanAssignDrawer({
                               key={a.sid}
                             >
                               <div className="flex items-center gap-2 min-w-0">
-                                <Checkbox checked={Ee.includes(a.sid)} onChange={() => fe(Ee, a.sid, ue)} />
+                                <Checkbox
+                                  checked={Ee.includes(a.sid)}
+                                  disabled={a.windows && !Ee.includes(a.sid)}
+                                  onChange={() => fe(Ee, a.sid, ue)}
+                                />
                                 <span className="text-13 truncate">{a.name}</span>
+                                {a.windows ? <Badge tone="neutral">Windows 不支持</Badge> : null}
                                 {a.tags.slice(0, 2).map((d) => (
                                   <Badge tone="neutral" key={d}>
                                     {d}
@@ -3506,6 +3583,7 @@ function RoutePlanAssignDrawer({
           </>
         ) : null}
       </div>
+      {dialog}
     </Drawer>
   );
 }

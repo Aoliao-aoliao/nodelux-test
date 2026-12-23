@@ -17,6 +17,9 @@ get()  { curl -s -b $J "$@"; }
 online(){ get http://127.0.0.1:18280/api/allnode_status | python3 -c "import json,sys; d=json.load(sys.stdin); print(' '.join(sorted(k for k,v in d['data'].items() if isinstance(v.get('stat'),dict) and not v['stat'].get('offline'))))" 2>/dev/null; }
 up()   { local x; for i in $(seq 1 $1); do x=" $(online) "; for s in "${@:2}"; do [[ $x == *" $s "* ]] || { sleep 1; continue 2; }; done; return 0; done; return 1; }
 at()   { grep -oE '"panel": *"[^"]+"' $D/$1.json | cut -d'"' -f4; }           # 探针配置里的面板地址
+# 服务器列表里「还没切到新地址」的节点，如 "节点id=offline"；都切好了是空的
+pend() { get http://127.0.0.1:18280/api/admin/v1/servers/overview | python3 -c "import json,sys; d=json.load(sys.stdin); print(' '.join(sorted(s['sid']+'='+s['reportSwitch']['status'] for s in d['data']['servers'] if s.get('reportSwitch'))))" 2>/dev/null; }
+clear_() { for i in $(seq 1 $1); do [[ -z $(pend) ]] && return 0; sleep 1; done; return 1; }
 moved(){ for i in $(seq 1 $1); do [[ $(at $2) == "$3" ]] && return 0; sleep 1; done; return 1; }
 
 pkill -f "nlx-mv" 2>/dev/null; pkill -f "listen 127.0.0.1:18280" 2>/dev/null; sleep 1
@@ -64,23 +67,33 @@ echo "== 1 节点离线时改地址（没设全局地址，用新地址打开后
 halt d; for i in $(seq 1 40); do [[ " $(online) " != *" ${SID[d]} "* ]] && break; sleep 1; done
 B=$NEW; R=$(post -d "{\"data\":{\"agentConfig\":{\"reportServer\":\"$NEW\"}}}" $B/admin/servers/${SID[d]}/edit); B=$OLD
 check "保存成功" '[[ $R == *success*true* ]]' "$R"
+check "列表里写明这台还没切，等它连上" '[[ $(pend) == "${SID[d]}=offline" ]]' "$(pend)"
 start d; check "节点回来后自动换到新地址" 'moved 40 d "$NEW"' "$(at d) / $(tail -2 $D/d.log)"
+check "切好后列表里的提示消失" 'clear_ 20' "$(pend)"
 
 echo "== 2 先填全局上报地址，再批量改成同一个地址"
 R=$(conf $NEW); check "接入设置填好新地址" '[[ $R == *success*true* ]]' "$R"
 R=$(post -d '{"data":{"price":3}}' $B/admin/servers/${SID[a]}/edit); sleep 6
 check "只改别的设置，不会切换地址" '[[ $R == *success*true* && $(at a) == "$OLD" ]]' "$(at a) $R"
 halt c; for i in $(seq 1 40); do [[ " $(online) " != *" ${SID[c]} "* ]] && break; sleep 1; done
-R=$(bulk "\"${SID[a]}\",\"${SID[b]}\",\"${SID[c]}\"" $NEW); echo "  批量结果：${R:0:900}"
+R=$(bulk "\"${SID[a]}\",\"${SID[b]}\",\"${SID[c]}\"" $NEW)
+check "批量改完说实话：2 台切换中，1 台离线" '[[ $R == *"2 台切换中"* && $R == *"1 台离线"* ]]' "${R:0:600}"
 check "在线的 a 换到新地址" 'moved 40 a "$NEW"' "$(at a) / $(tail -2 $D/a.log)"
 check "在线的 b 换到新地址" 'moved 40 b "$NEW"' "$(at b) / $(tail -2 $D/b.log)"
 start c; check "当时离线的 c 回来后也换到新地址" 'moved 40 c "$NEW"' "$(at c) / $(tail -2 $D/c.log)"
+check "都切好后列表里没有提示" 'clear_ 20' "$(pend)"
 
 echo "== 3 关掉旧地址"
 up 20 ${SID[a]} ${SID[b]} ${SID[c]} ${SID[d]}; pkill -f nlx-mv-old; sleep 20
 check "4 台节点都还在线" 'up 20 ${SID[a]} ${SID[b]} ${SID[c]} ${SID[d]}' "在线：$(online)；地址：$(for n in a b c d; do echo -n "$n=$(at $n) "; done)"
 B=$NEW; R=$(bulk "\"${SID[a]}\"" $NEW); sleep 5
-check "已经在用这个地址的，再改一次也不会断" '[[ $R == *success*true* ]] && up 5 ${SID[a]}' "$R"
+check "已经在用这个地址的，再改一次也不会断" '[[ $R == *success*true* && $R == *"1 台已经在用"* ]] && up 5 ${SID[a]}' "$R"
+
+echo "== 4 填错地址"
+R=$(bulk "\"${SID[b]}\"" http://$IP:18289); for i in $(seq 1 60); do [[ $(pend) == *failed* ]] && break; sleep 1; done
+check "连不上的地址：列表写明没切成，节点还在原来的地址上" '[[ $(pend) == "${SID[b]}=failed" && $(at b) == "$NEW" ]] && up 5 ${SID[b]}' "$(pend) / $(at b) / $(tail -2 $D/b.log)"
+R=$(post -d '{}' $B/api/admin/servers/${SID[b]}/report-server-rollout/cancel)
+check "点「不再提示」后消失，设置回到能用的地址" '[[ -z $(pend) && $R != *18289* && $R == *"\"connected\":\"$NEW\""* ]]' "$(pend) / ${R:0:600}"
 check "面板日志没有报错" '! grep -qE "level=ERROR|panic" $D/panel.log' "$(grep -E 'level=ERROR|panic' $D/panel.log | head -3)"
 
 for n in a b c d; do touch $D/$n.stop; done; pkill -f "nlx-mv"; pkill -f "listen 127.0.0.1:18280"; sleep 1; rm -rf $D

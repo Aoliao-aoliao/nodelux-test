@@ -31,6 +31,20 @@ func (s *Server) ruleChannels(r map[string]any) []string {
 	return s.policy().DefaultChannels
 }
 
+// anyReady 这些渠道里有没有现在能用的。
+func (s *Server) anyReady(chans []string) bool {
+	return slices.ContainsFunc(chans, func(ch string) bool { okC, _ := s.channelReady(ch); return okC })
+}
+
+// reachable 这条规则的通知现在发不发得出去；开了升级通知的，升级用的渠道也算。
+func (s *Server) reachable(r map[string]any) bool {
+	chans := s.ruleChannels(r)
+	for _, lv := range s.escLevels(r) {
+		chans = mergeStrs(chans, strs(mm(lv)["channels"]))
+	}
+	return s.anyReady(chans)
+}
+
 // mergeStrs 合并两份名单，去掉重复的。
 func mergeStrs(a, b []string) []string {
 	out := []string{}

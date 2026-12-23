@@ -135,3 +135,34 @@ func TestNotApplicable(t *testing.T) {
 		}
 	}
 }
+
+// 探针没有 Ping 权限：按不适用处理，不算丢包；同样是报错，真发不出去的还是故障。TCPing 不受影响。
+func TestPingPermission(t *testing.T) {
+	e, _ := hourlyEngine(t, 0, 0)
+	ping := &Target{Name: "ping", Host: "1.1.1.1", TestType: "ping", Mode: "all"}
+	tcp := &Target{Name: "tcp", Host: "1.1.1.1", Port: 443, TestType: "tcping", Mode: "all"}
+	for _, x := range []*Target{ping, tcp} {
+		if err := e.SaveTarget(x, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now().Unix()
+	for _, c := range []struct {
+		sid, msg, why string
+		tg            *Target
+	}{
+		{"user", "Ping 失败：socket: permission denied", "探针没有 Ping 权限，需要用 root 安装", ping},
+		{"box", "Ping 失败：listen ip4:icmp : socket: operation not permitted", "容器没有 Ping 权限，需要加上 NET_RAW", ping},
+		{"fw", "Ping 失败：sendto: operation not permitted", "", ping},
+		{"tcp", "socket: permission denied", "", tcp},
+	} {
+		e.Ingest(c.sid, protocol.ProbeReport{Round: now, Results: []protocol.ProbeResult{{ID: c.tg.ID, At: now, Sent: 4, FailureKind: "error", Error: c.msg}}}, false)
+		var n int
+		if err := e.db.QueryRow(`SELECT COUNT(*) FROM nq_m WHERE sid=?`, c.sid).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if got := e.NotApplicable(c.tg.ID)[c.sid]; got != c.why || (n == 0) != (c.why != "") {
+			t.Errorf("%s：不适用原因 %q，记了 %d 行丢包", c.sid, got, n)
+		}
+	}
+}

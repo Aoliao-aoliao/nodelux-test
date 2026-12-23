@@ -55,6 +55,7 @@ post -X PUT -d '{"enabled":true}' $B/api/admin/v1/mtr/policies/$PID >/dev/null
 R=$(post -X PUT -d '{"targets":[{"host":"bj-ct-v4.ip.zstaticcdn.com","label":"北京电信"}]}' $B/api/admin/v1/mtr/policies/$PID); check "减少目标会移除多余计划" '[[ $R == *'"'"'"removed":2'"'"'* && $(nsch $SA $PID) == 1 ]]' "$R"
 
 echo "== 4 绑定节点 / 排除"
+R=$(post -d "{\"policyIds\":[\"$PID\"],\"sids\":[\"$SC\"],\"mode\":\"add\",\"dryRun\":true}" $B/api/admin/v1/mtr/policies/actions/bind-nodes); check "加入分组外节点前先说会变成固定名单，不落库" '[[ $R == *'"'"'"becomesFixed":true'"'"'* && $(nsch $SC $PID) == 0 ]]' "$R"
 R=$(post -d "{\"policyIds\":[\"$PID\"],\"sids\":[\"$SC\"],\"mode\":\"add\"}" $B/api/admin/v1/mtr/policies/actions/bind-nodes); check "把分组外节点加入方案" '[[ $R == *'"'"'"updatedPolicies":1'"'"'* && $(nsch $SC $PID) == 1 ]]' "$R"
 R=$(post -d "{\"policyIds\":[\"$PID\"],\"sids\":[\"$SA\"],\"mode\":\"remove\"}" $B/api/admin/v1/mtr/policies/actions/bind-nodes); check "从方案移出节点" '[[ $(nsch $SA $PID) == 0 && $(nsch $SB $PID) == 1 ]]' "$R"
 R=$(post -d "{\"policyIds\":[\"nope\"],\"sids\":[\"$SA\"],\"mode\":\"add\"}" $B/api/admin/v1/mtr/policies/actions/bind-nodes); check "不存在的方案" '[[ $R == *POLICY_NOT_FOUND* ]]' "$R"
@@ -62,6 +63,7 @@ R=$(post -d "{\"policyIds\":[\"nope\"],\"sids\":[\"$SA\"],\"mode\":\"add\"}" $B/
 echo "== 5 全部节点 + 动态同步 + 批量"
 R=$(post -d "{\"name\":\"全网\",\"targets\":[{\"host\":\"gd-cm-v4.ip.zstaticcdn.com\",\"label\":\"广东移动\"}],\"scope\":{\"mode\":\"all\"}}" $B/api/admin/v1/mtr/policies)
 P2=$(echo "$R" | J1 "d['data']['id']"); check "全部节点方案" '[[ $R == *'"'"'"matchedNodeCount":3'"'"'* ]]' "$R"
+R=$(post -d '{"targets":[{"host":"gd-cm-v4.ip.zstaticcdn.com"}],"scope":{"mode":"all"},"dryRun":true}' $B/api/admin/v1/mtr/policies); check "已有相同目标：预览写明几个被跳过" '[[ $R == *'"'"'"willSkip":3'"'"'* && $R == *3\ 个被跳过* ]]' "$R"
 SD=$(post -d '{"name":"d"}' $B/admin/servers/add | grep -oE '"sid":"[a-z0-9]+"' | cut -d'"' -f4)
 check "新节点暂未覆盖（等定期同步）" '[[ $(nsch $SD $P2) == 0 ]]' ""
 post -X PUT -d '{}' $B/api/admin/v1/mtr/policies/$P2 >/dev/null

@@ -18,10 +18,34 @@ func (s *Server) adminExtraRoutes(a func(string, http.HandlerFunc)) {
 	// 安全访问
 	a("GET /api/admin/security/stats", s.apiSecurityStats)
 	a("GET /api/admin/v1/security/context", func(w http.ResponseWriter, r *http.Request) {
-		ok(w, map[string]any{"websshEnabled": !s.misc().WebSSHOff,
+		ap := mm(s.personalization()["assetPreview"])
+		ok(w, map[string]any{"websshEnabled": !s.misc().WebSSHOff, "loginNotice": s.loginNotice(),
 			"guestVisible": map[string]any{"nodeDetail": s.guestVisible("nodeDetail"), "tags": s.guestVisible("tags"),
-				"assetAmount": s.guestVisible("assetAmount"), "purchasePremium": s.guestVisible("purchasePremium")}})
+				"assetAmount": s.guestVisible("assetAmount"), "purchasePremium": s.guestVisible("purchasePremium"),
+				"assetPreviewOn": ap["enabled"] == true}}) // 资产预览关着时，金额对谁都不显示
 	})
+}
+
+// loginNotice 登录通知现在的状态：勾了哪几种、有没有渠道能收到（群和频道收不到安全通知，不算）。
+func (s *Server) loginNotice() map[string]any {
+	out := map[string]any{"loginSuccess": false, "loginFailure": false, "accountLocked": false, "reachable": false}
+	for _, r := range s.rulesCached() {
+		if builtinKey(r) != "security" || !ruleEnabled(r) {
+			continue
+		}
+		ev := mm(mm(r["condition_json"])["events"])
+		for _, k := range []string{"loginSuccess", "loginFailure", "accountLocked"} {
+			out[k] = ev[k] == true
+		}
+		for _, ch := range s.ruleChannels(r) {
+			okC, _ := s.channelReady(ch)
+			if okC && (ch != "telegram" || s.tgPrivateReady()) {
+				out["reachable"] = true
+			}
+		}
+		break
+	}
+	return out
 }
 
 func (s *Server) apiAgentVersions(w http.ResponseWriter, r *http.Request) {

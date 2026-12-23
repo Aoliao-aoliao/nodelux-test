@@ -99,11 +99,12 @@ func (s *Server) onboardingState() map[string]any {
 	items := map[string]any{
 		"billing":        map[string]any{"done": hasBilling},
 		"notification":   map[string]any{"done": notifyOK},
+		"backup":         map[string]any{"done": s.autoBackupOn()},
 		"twoFactor":      map[string]any{"done": au.anyTwoFA(), "preferredMethod": tfMethod},
 		"networkQuality": map[string]any{"done": viewedNQ},
 	}
 	pending := 0
-	for _, k := range []string{"billing", "notification", "twoFactor", "networkQuality"} {
+	for _, k := range []string{"billing", "notification", "backup", "twoFactor", "networkQuality"} {
 		if d, _ := items[k].(map[string]any)["done"].(bool); !d {
 			pending++
 		}

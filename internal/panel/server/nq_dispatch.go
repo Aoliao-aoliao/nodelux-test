@@ -152,19 +152,28 @@ var stateLabels = map[string][2]string{
 	"degraded":    {"部分异常", "最近一轮部分节点访问失败"},
 	"outage":      {"服务中断", "最近一轮所有节点都无法访问"},
 	"unknown":     {"暂无数据", "等待首轮观测结果"},
+	"paused":      {"已暂停监测", "管理员暂停了这项监测"},
+	"offline":     {"监测节点离线", "监测节点恢复连接后继续"},
 }
 
-func (s *Server) serviceCurrent(t *nq.Target) (string, any, any) {
+// serviceCurrent 服务现在的状态，以及给访客看的说法（stateLabels 的键）：没有结果时分清是暂停了、节点离线还是刚建好。
+func (s *Server) serviceCurrent(t *nq.Target) (state, label string, checked, lat any) {
+	if en, okE := t.ProbeConfig["enabled"].(bool); okE && !en {
+		return "unknown", "paused", nil, nil
+	}
 	tj := s.targetJSON(t, false)
 	switch tj["result_status"] {
 	case "online":
-		return "operational", tj["checked_at"], numOrNilAny(tj["latest_avg_time"])
+		return "operational", "operational", tj["checked_at"], numOrNilAny(tj["latest_avg_time"])
 	case "warning":
-		return "degraded", tj["checked_at"], numOrNilAny(tj["latest_avg_time"])
+		return "degraded", "degraded", tj["checked_at"], numOrNilAny(tj["latest_avg_time"])
 	case "offline":
-		return "outage", tj["checked_at"], nil
+		return "outage", "outage", tj["checked_at"], nil
 	}
-	return "unknown", nil, nil
+	if tj["has_runtime_nodes"] == false {
+		return "unknown", "offline", nil, nil
+	}
+	return "unknown", "unknown", nil, nil
 }
 
 func numOrNilAny(v any) any {
@@ -177,12 +186,12 @@ func numOrNilAny(v any) any {
 func dayStart(ts int64) int64 { return (ts+8*3600)/86400*86400 - 8*3600 }
 
 func (s *Server) serviceJSON(t *nq.Target, withHistory bool) map[string]any {
-	state, checked, lat := s.serviceCurrent(t)
+	state, label, checked, lat := s.serviceCurrent(t)
 	now := time.Now().Unix()
 	from := dayStart(now) - 89*86400
 	buckets, sum := s.httpBuckets(t, from, now+1, 86400)
 	m := map[string]any{"public_key": t.PublicStatusKey, "name": t.Name, "description": t.Description, "state": state,
-		"state_label": stateLabels[state][0], "state_message": stateLabels[state][1], "checked_at": checked, "latency_ms": lat,
+		"state_label": stateLabels[label][0], "state_message": stateLabels[label][1], "checked_at": checked, "latency_ms": lat,
 		"availability_90d": sum["availability"], "coverage_90d": sum["coverage"], "avg_latency_90d": sum["avg_latency_ms"]}
 	if withHistory {
 		h := make([]map[string]any, 0, len(buckets))
@@ -266,7 +275,10 @@ func (s *Server) apiServiceStatus(w http.ResponseWriter, r *http.Request) {
 	case counts["degraded"] > 0:
 		overall = map[string]any{"state": "degraded", "title": "部分服务异常", "message": "有服务在最近一轮观测中部分节点访问失败"}
 	case counts["unknown"] == len(svcs):
-		overall = map[string]any{"state": "unknown", "title": "暂无数据", "message": "等待首轮观测结果"}
+		overall = map[string]any{"state": "unknown", "title": list[0]["state_label"], "message": list[0]["state_message"]}
+		if slices.ContainsFunc(list, func(j map[string]any) bool { return j["state_label"] != overall["title"] }) { // 原因不一样，逐个看各自的说明
+			overall["title"], overall["message"] = "暂无数据", "各项服务都没有新的观测结果"
+		}
 	case counts["unknown"] > 0:
 		overall["title"], overall["message"] = "已检测的服务运行正常", "有服务还没有观测结果"
 	}

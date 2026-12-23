@@ -2,7 +2,7 @@
 //
 //	nodelux-panel serve        启动面板（默认）
 //	nodelux-panel login        生成首次登录码（30 分钟有效）
-//	nodelux-panel reset-admin  清空管理员密码与两步验证，回到首次登录
+//	nodelux-panel reset-admin  清空管理员密码、两步验证、通行密钥和 GitHub 绑定，回到首次登录
 package main
 
 import (
@@ -139,7 +139,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, "重置失败:", err)
 			os.Exit(1)
 		}
-		fmt.Println("已清空管理员密码和两步验证。执行 nlx login 获取登录码重新登录。")
+		fmt.Println("已清空管理员密码、两步验证和通行密钥，解除了 GitHub 绑定。执行 nlx login 获取登录码重新登录。")
 		return
 	case "demo-seed":
 		// 演示站模拟节点：建 / 更新 15 台演示节点，把模拟上报清单（含通信密钥）打到标准输出。

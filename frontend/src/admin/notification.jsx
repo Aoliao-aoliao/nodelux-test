@@ -58,6 +58,15 @@ import {
 import { toast as n_2, Dialog as D_2 } from "../app/ui-core";
 import { StateLines as CA_2, ErrorState as R_2, StateView as S_3 } from "../app/State";
 import { TimeInput } from "./AdminDateTimeInput";
+import {
+  RULE_NEEDS,
+  inRuleScope,
+  ruleApplies,
+  ruleCoverage,
+  ruleTopics,
+  sameTopic,
+  scopePriority,
+} from "./rule-scope";
 import { copyText as c_1 } from "../app/clipboard";
 import "../app/traffic-libs";
 import "../app/shared-libs";
@@ -72,15 +81,15 @@ const SKIP_REASONS = {
   NO_RECIPIENTS: "无收件人",
   MUTED: "节点通知已静默",
   DND: "免打扰时段，结束后补发",
-  NOT_NOTIFIED: "告警时处于静默，恢复不再通知",
+  NOT_NOTIFIED: "告警时没有通知到人，恢复不再通知",
   GROUP_SKIPPED: "安全通知只发私聊，不发到群和频道",
   PANEL_RESTARTED: "面板重启，没有发完",
   DEDUP: "重复通知，已合并",
   QUIET_HOURS: "处于静默时段",
   MAINTENANCE: "处于维护时段",
-  NOTIFICATION_UNAVAILABLE: "渠道不可用",
-  EMAIL_NOT_CONFIGURED: "邮件未配置",
-  WEBHOOK_NOT_CONFIGURED: "Webhook 未配置",
+  NOTIFICATION_UNAVAILABLE: "渠道没有配好或没有启用",
+  EMAIL_NOT_CONFIGURED: "邮件没有配好或没有启用",
+  WEBHOOK_NOT_CONFIGURED: "没有启用的 Webhook 端点",
   RATE_LIMITED: "触发频率限制",
   TIMEOUT: "请求超时",
   PROVIDER_ERROR: "通道调用失败",
@@ -123,7 +132,7 @@ const BUILTIN_RULES = {
     name: "服务异常",
     group: "探测",
     icon: "world-www",
-    description: "HTTP 服务持续检测失败后通知，恢复时成对发送",
+    description: "HTTP 服务在所有监测节点上都持续失败后通知，恢复时成对发送",
     events: toEventList([["httpAvailability", "服务异常与恢复"]]),
     params: {
       failureMinutes: 5,
@@ -216,6 +225,7 @@ const BUILTIN_RULES = {
     scope: false,
   },
 };
+const SERVICE_DOWN_HINT = "所有监测节点都失败才算异常，只要有一个节点能打开就不通知";
 const PARAM_LABELS = {
   offlineDelaySec: {
     label: "被动模式离线判定（秒，5–300）",
@@ -234,6 +244,7 @@ const PARAM_LABELS = {
     name: "异常判定时长",
     unit: "分钟",
     scale: 1,
+    hint: SERVICE_DOWN_HINT,
   },
   times: {
     label: "每日发送时间（HH:MM，逗号分隔，最多 10 个）",
@@ -437,7 +448,7 @@ const RULE_TYPES = [
     id: "service-status",
     label: "服务状态",
     group: "探测",
-    description: "指定 HTTP 服务单独设置判定与渠道",
+    description: "指定 HTTP 服务单独设置判定与渠道，所有监测节点都失败才算异常",
     icon: "world-www",
     apiType: "service-status",
     metric: "http.availability",
@@ -741,8 +752,21 @@ function parseDelivery(e) {
     clearEventOverrides: false,
   };
 }
-function deliveryLabel(e, n = []) {
-  const s = (i) => i.map((a) => CHANNEL_LABELS[a] || a).join("、");
+// 现在用不了的渠道和原因；配置还没读到的不算
+function channelProblems(overview) {
+  const n = channelFilled(overview);
+  const s = {};
+  for (const e of CHANNEL_KEYS) {
+    if (isSlotLoaded(overview, e === "webhook" ? "webhooks" : e) && !overview.availability[e]) {
+      s[e] = n[e] ? "未启用" : "未配置";
+    }
+  }
+  return s;
+}
+const channelNames = (e, problems = {}) =>
+  e.map((n) => `${CHANNEL_LABELS[n] || n}${problems[n] ? `（${problems[n]}）` : ""}`).join("、");
+function deliveryLabel(e, n = [], problems = {}) {
+  const s = (i) => channelNames(i, problems);
   if (e.mode === "only") {
     if (e.channels.length) {
       return `只发 ${s(e.channels)}`;
@@ -757,6 +781,28 @@ function deliveryLabel(e, n = []) {
     return "跟随默认";
   }
   return "跟随默认";
+}
+// 规则列表里「发到哪」那一行：单独选的渠道用不了就标出来，一个能用的都没有就写明发不出去
+function deliveryState(rule, overview) {
+  const e = parseDelivery(rule.actions_json);
+  const n = overview.policy.defaultChannels || [];
+  const problems = channelProblems(overview);
+  const own = e.mode === "only" ? e.channels : e.channels.filter((c) => !n.includes(c));
+  const levels = asObject(asObject(rule.suppression_json).escalation).enabled
+    ? asObject(rule.actions_json).escalationLevels
+    : null;
+  const later = (Array.isArray(levels) ? levels : []).flatMap((c) => uniqueStrings(c?.channels));
+  const all = [...(e.mode === "only" ? [] : n), ...own, ...later];
+  const dead = (e.mode === "only" || isSlotLoaded(overview, "policy")) && all.every((c) => problems[c]);
+  let text = deliveryLabel(e, n, problems);
+  if (dead) {
+    // 默认渠道选的不全时写出是哪几个，不然看不出为什么
+    text = `${!own.length && n.length && n.length < CHANNEL_KEYS.length ? `默认只发 ${channelNames(n, problems)}` : text}，发不出去`;
+  }
+  return {
+    text,
+    tone: dead || own.some((c) => problems[c]) ? "warning" : undefined,
+  };
 }
 function formatSeconds(e) {
   const n = Math.max(0, Number(e) || 0);
@@ -827,7 +873,7 @@ function ruleConditionText(e) {
     if (n.key === "service-status") {
       return {
         primary: `连续失败约 ${Number(p.failureMinutes ?? 5)} 分钟后通知`,
-        secondary: "恢复时成对发送",
+        secondary: "所有监测节点都失败才算，恢复时成对发送",
       };
     }
     const r = n.events.filter((h) => g[h.key] !== false);
@@ -849,7 +895,7 @@ function ruleConditionText(e) {
   if (s === "service-status") {
     return {
       primary: `连续失败约 ${Number(i.failureMinutes ?? 5)} 分钟后通知`,
-      secondary: "恢复时成对发送",
+      secondary: "所有监测节点都失败才算，恢复时成对发送",
     };
   }
   if (s === "stats-bandwidth") {
@@ -980,6 +1026,10 @@ function ruleScopeText(e, servers, groups, httpTargets, rules, l) {
     if (_ > 0) {
       A.push(`${_} 个由「服务状态」规则接管`);
     }
+    const k = httpTargets.filter((L) => L.alertEnabled === false && !U.has(L.id) && !C.has(L.id)).length;
+    if (k > 0) {
+      A.push(`${k} 个关了告警`);
+    }
     return `全部服务（${A.join("，")}）`;
   }
   if (o && !o.scope) {
@@ -994,21 +1044,18 @@ function ruleScopeText(e, servers, groups, httpTargets, rules, l) {
           : "all"),
   );
   const m = uniqueStrings(c.excludeSids);
-  const b = Number(e.coverage?.takenOver ?? e.coverage?.takenOverCount ?? 0) || 0;
-  const p =
-    e.coverage && Array.isArray(e.coverage.sids)
-      ? e.coverage.sids.length
-      : (e.coverage?.count ?? e.coverage?.total ?? null);
+  const b = ruleCoverage(e, rules || [], servers);
+  const p = RULE_NEEDS[e.type];
+  const notes = [
+    m.length && `排除 ${m.length} 台`,
+    b.lacking && u !== "all" && `${b.lacking} 台${p.lack}`,
+    b.disabled && `${b.disabled} 台已停用`,
+    b.takenOver && `${b.takenOver} 台由单独的规则负责`,
+  ].filter(Boolean);
   if (u === "all") {
-    const S = e.type === "traffic-threshold" ? "设了流量上限的服务器" : "全部服务器";
-    const U = [`${p ?? Math.max(0, servers.length - m.length)} 台`];
-    if (m.length) {
-      U.push(`排除 ${m.length} 台`);
-    }
-    if (b > 0) {
-      U.push(`${b} 台由单独规则接管`);
-    }
-    return `${S}（${U.join("，")}）`;
+    const S = p ? p.all : "全部服务器";
+    const U = l?.serversLoaded === false ? notes : [`${b.inRange - b.lacking} 台`, ...notes];
+    return U.length ? `${S}（${U.join("，")}）` : S;
   }
   if (u === "groups") {
     const S = uniqueStrings(c.groupIds);
@@ -1016,20 +1063,8 @@ function ruleScopeText(e, servers, groups, httpTargets, rules, l) {
     const _ = `分组：${S.map((k) => groups.find((L) => L.id === k)?.name || C)
       .slice(0, 2)
       .join("、")}${S.length > 2 ? ` 等 ${S.length} 组` : ""}`;
-    const A = [];
-    if (p !== null) {
-      A.push(`${p} 台`);
-    }
-    if (m.length) {
-      A.push(`排除 ${m.length} 台`);
-    }
-    if (b > 0) {
-      A.push(`${b} 台由单独规则接管`);
-    }
-    if (A.length) {
-      return `${_}（${A.join("，")}）`;
-    }
-    return _;
+    const A = l?.serversLoaded === false ? notes : [`${b.inRange} 台`, ...notes];
+    return A.length ? `${_}（${A.join("，")}）` : _;
   }
   const g = uniqueStrings(c.sids);
   if (!g.length) {
@@ -1042,131 +1077,27 @@ function ruleScopeText(e, servers, groups, httpTargets, rules, l) {
       : g.length === 2
         ? `服务器：${r[0]}、${r[1]}`
         : `服务器：${r.slice(0, 2).join("、")} 等 ${g.length} 台`;
-  if (b > 0) {
-    return `${h}（${b} 台由单独规则接管）`;
-  }
-  return h;
+  return notes.length ? `${h}（${notes.join("，")}）` : h;
 }
-const SCOPED_SYSTEM_TYPES = new Set(["server-renewal", "mtr-route-change"]);
-const SINGLE_SCOPE_KINDS = new Set(["renewal", "mtr", "traffic"]);
-function parseScope(e) {
-  const n = asObject(e.scope_json);
-  const s = String(n.mode || "");
-  if (s === "all" || s === "groups" || s === "sids") {
-    const sids =
-      s === "sids"
-        ? uniqueStrings([...(Array.isArray(n.sids) ? n.sids : []), ...(n.sid !== undefined ? [n.sid] : [])])
-        : [];
-    return {
-      mode: s,
-      sids,
-      groupIds: s === "groups" ? uniqueStrings(n.groupIds) : [],
-      excludeSids: uniqueStrings(n.excludeSids),
-    };
+const EMPTY_SCOPE_TEXT = "范围里没有服务器，不会提醒";
+// 规则开着也不会提醒的原因：范围里没有服务器，或者没填它要看的那一项。没有问题返回空
+function ruleIdleReason(e, servers) {
+  const n = ruleBuiltinDef(e);
+  if (!servers.length || e.type === "service-status" || (n && (!n.scope || n.scopeSubject === "service"))) {
+    return "";
   }
-  const i = uniqueStrings([
-    ...(Array.isArray(n.sids) ? n.sids : []),
-    ...(n.sid !== undefined ? [n.sid] : []),
-  ]);
-  if (SCOPED_SYSTEM_TYPES.has(String(e.type || "")) && i.length === 0) {
-    return {
-      mode: "all",
-      sids: [],
-      groupIds: [],
-      excludeSids: uniqueStrings(n.excludeSids),
-    };
+  const s = servers.filter((o) => inRuleScope(e, o));
+  if (!s.length) {
+    return EMPTY_SCOPE_TEXT;
   }
-  return {
-    mode: "sids",
-    sids: i,
-    groupIds: [],
-    excludeSids: uniqueStrings(n.excludeSids),
-  };
-}
-function scopeMatches(e, n) {
-  if (!e || !n.sid) {
-    return false;
+  if (s.some((o) => ruleApplies(e, o))) {
+    return "";
   }
-  const s = parseScope(e);
-  if (s.excludeSids.includes(n.sid)) {
-    return false;
+  const i = RULE_NEEDS[e.type];
+  if (!i || s.some((o) => o[i.field] > 0)) {
+    return "范围里的服务器都停用了，不会提醒";
   }
-  if (s.mode === "sids") {
-    return s.sids.includes(n.sid);
-  }
-  if (
-    s.mode === "groups" &&
-    !(n.groupIds.length ? n.groupIds : ["default"]).some((a) => s.groupIds.includes(a))
-  ) {
-    return false;
-  }
-  if (e.type === "traffic-threshold") {
-    const i = Number(asObject(e.signal_json).limitBytes);
-    return (typeof n.traffic_limit === "number" && n.traffic_limit > 0) || (Number.isFinite(i) && i > 0);
-  }
-  if (e.type === "server-renewal") {
-    return typeof n.expire_time === "number" && n.expire_time > 0;
-  }
-  return true;
-}
-function scopePriority(e) {
-  if (
-    e.type === "traffic-threshold" &&
-    e.source_type === "server" &&
-    String(e.source_id || "").startsWith("traffic:")
-  ) {
-    return 0.5;
-  }
-  if (e.source_type === "system") {
-    return 0;
-  }
-  const mode = parseScope(e).mode;
-  switch (mode) {
-    case "sids":
-      return 3;
-    case "groups":
-      return 2;
-    default:
-      return 1;
-  }
-}
-function ruleSignature(e) {
-  const n = asObject(e.signal_json);
-  const s = asObject(e.condition_json);
-  switch (e.type) {
-    case "stats": {
-      const i = String(n.metric ?? s.metric ?? "")
-        .trim()
-        .toLowerCase();
-      const a = i === "memory" ? "mem" : i;
-      if (!a) {
-        return null;
-      }
-      if (a === "combo") {
-        const l = (Array.isArray(s.items) ? s.items : [])
-          .filter(isPlainObject)
-          .map((o) => `${String(o.metric)}:${String(o.op)}:${Number(o.value)}`)
-          .sort()
-          .join("|");
-        return `stats:combo:${s.combine === "any" ? "any" : "all"}:${l}`;
-      }
-      return `stats:${a}`;
-    }
-    case "traffic-threshold":
-      return "traffic";
-    case "monitor": {
-      const i = n.targetIds || asObject(e.scope_json).targetIds || n.targetId || [];
-      return `monitor:${uniqueStrings(Array.isArray(i) ? i : [i])
-        .sort()
-        .join(",")}`;
-    }
-    case "server-renewal":
-      return "renewal";
-    case "mtr-route-change":
-      return "mtr";
-    default:
-      return null;
-  }
+  return s.length === servers.length ? i.none : `范围里的服务器都${i.lack}，不会提醒`;
 }
 function overlapWarning(e, editingRule, s, allRules, servers) {
   if (e.uiType === "service-status") {
@@ -1177,13 +1108,26 @@ function overlapWarning(e, editingRule, s, allRules, servers) {
     if (!A?.scope || A.scopeSubject === "service") {
       return null;
     }
-    const k = new Set(e.scope.excludeSids);
-    const L = servers.filter((M) => !k.has(M.sid)).map((M) => M.sid);
+    const k = {
+      type: "builtin",
+      signal_json: {
+        builtin: e.builtinKey,
+      },
+      scope_json: {
+        mode: "all",
+        excludeSids: e.scope.excludeSids,
+      },
+    };
+    const L = ruleCoverage(k, [], servers).sids;
     return {
       count: L.length,
       takenOver: 0,
+      lacking: 0,
+      disabled: 0,
       candidates: new Set(servers.map((M) => M.sid)),
       effectiveSids: L,
+      idle: ruleIdleReason(k, servers),
+      replaced: [],
     };
   }
   const l = draftToPayload(e, editingRule, s);
@@ -1201,39 +1145,21 @@ function overlapWarning(e, editingRule, s, allRules, servers) {
     source_id: o ? editingRule.source_id : null,
   };
   const m = allRules.filter((A) => String(A.id) !== c);
-  const b = [u, ...m];
-  const p = ruleSignature(u);
-  const g = !p || !SINGLE_SCOPE_KINDS.has(p);
-  const r = servers.filter((A) => scopeMatches(u, A));
-  let count = 0;
-  let takenOver = 0;
-  const C = [];
-  for (const A of r) {
-    if (!g || !p) {
-      count += 1;
-      C.push(A.sid);
-      continue;
-    }
-    const L = b
-      .filter((M) => M.enabled !== false && scopeMatches(M, A) && ruleSignature(M) === p)
-      .reduce((acc, item) => Math.max(acc, scopePriority(item)), -1);
-    if (scopePriority(u) === L) {
-      count += 1;
-      C.push(A.sid);
-    } else {
-      takenOver += 1;
-    }
-  }
-  if (e.scope.mode === "sids") {
-    const A = new Set(r.map((L) => L.sid));
-    const k = e.scope.sids.filter((L) => !A.has(L)).length;
-    return {
-      count: count + k,
-      takenOver,
-      candidates: null,
-      effectiveSids: C,
-    };
-  }
+  const b = ruleCoverage(u, m, servers);
+  const p = ruleTopics(u);
+  // 范围没它具体、盯的事又有重叠的同类规则，会被它代替
+  const replaced = m
+    .filter((A) => A.type === u.type && A.enabled !== false && scopePriority(A) < scopePriority(u))
+    .map((rule) => {
+      const A = ruleTopics(rule);
+      const topics = A.filter((k) => p.some((L) => sameTopic(L, k)));
+      return {
+        rule,
+        topics,
+        partial: topics.length < A.length,
+      };
+    })
+    .filter((A) => A.topics.length > 0);
   const U = {
     ...u,
     scope_json: {
@@ -1241,12 +1167,22 @@ function overlapWarning(e, editingRule, s, allRules, servers) {
       excludeSids: [],
     },
   };
-  const candidates = new Set(servers.filter((A) => scopeMatches(U, A)).map((A) => A.sid));
   return {
-    count,
-    takenOver,
-    candidates,
-    effectiveSids: C,
+    count: servers.length ? b.sids.length : e.scope.sids.length,
+    takenOver: b.takenOver,
+    lacking: b.lacking,
+    disabled: b.disabled,
+    candidates:
+      e.scope.mode === "sids"
+        ? null
+        : new Set(
+            servers
+              .filter((A) => inRuleScope(U, A) && ruleApplies(U, { ...A, disabled: false }))
+              .map((A) => A.sid),
+          ),
+    effectiveSids: b.sids,
+    idle: ruleIdleReason(u, servers),
+    replaced,
   };
 }
 function monitorLinkInfo(e, monitorTargets) {
@@ -1324,6 +1260,49 @@ function bindingLabel(e) {
     label: "未绑节点",
     empty: true,
   };
+}
+const ALERT_SWITCH_NAME = "「服务异常告警」";
+// 「服务状态」规则选的监测里，哪些现在不会通知
+function serviceIssues(ids, httpTargets) {
+  const n = new Map(httpTargets.map((i) => [String(i.id), i]));
+  const s = {
+    found: 0,
+    missing: 0,
+    paused: [],
+    unbound: [],
+    muted: [],
+  };
+  for (const i of ids) {
+    const a = n.get(i);
+    if (!a) {
+      s.missing += 1;
+      continue;
+    }
+    s.found += 1;
+    if (a.enabled === false) {
+      s.paused.push(a.name);
+    } else if (a.bindingMode === "manual" && (a.bindingNodeIds?.length ?? 0) === 0) {
+      s.unbound.push(a.name);
+    }
+    if (a.alertEnabled === false) {
+      s.muted.push(a.name);
+    }
+  }
+  return s;
+}
+// 规则列表里「服务状态」规则的提示，都正常时返回空
+function serviceRuleIssue(e, metadata) {
+  if (e.type !== "service-status" || metadata.monitorTargetsLoaded === false) {
+    return "";
+  }
+  const n = serviceIssues(uniqueStrings(asObject(e.scope_json).targetIds), metadata.httpTargets);
+  const s = [
+    n.missing && `${n.missing} 个监测已删除`,
+    n.paused.length && `${n.paused.length} 个监测已暂停`,
+    n.unbound.length && `${n.unbound.length} 个监测没有绑定节点`,
+    n.muted.length && `${n.muted.length} 个监测关了${ALERT_SWITCH_NAME}`,
+  ].filter(Boolean);
+  return s.length ? `${s.join("，")}，不会通知` : "";
 }
 function coverageHint(e, n, servers, monitorTargets, httpTargets, monitorTargetsLoaded, o) {
   if (e.builtinKey) {
@@ -1501,25 +1480,8 @@ function coverageHint(e, n, servers, monitorTargets, httpTargets, monitorTargets
     if (c.length === 0) {
       return null;
     }
-    const u = new Map(httpTargets.map((r) => [String(r.id), r]));
-    const m = [];
-    const b = [];
-    let p = 0;
-    let g = 0;
-    for (const r of c) {
-      const h = u.get(r);
-      if (!h) {
-        p += 1;
-        continue;
-      }
-      g += 1;
-      if (h.enabled === false) {
-        m.push(h.name);
-      } else if (h.bindingMode === "manual" && (h.bindingNodeIds?.length ?? 0) === 0) {
-        b.push(h.name);
-      }
-    }
-    if (g === 0) {
+    const { found, missing, paused, unbound, muted } = serviceIssues(c, httpTargets);
+    if (found === 0) {
       return {
         tone: "danger",
         headline: "所选 HTTP 监测已删除，保存后不会触发",
@@ -1529,21 +1491,33 @@ function coverageHint(e, n, servers, monitorTargets, httpTargets, monitorTargets
         actionLabel: "前往网络监控",
       };
     }
-    if (m.length > 0 || b.length > 0 || p > 0) {
-      const r = [];
-      if (m.length > 0) {
-        r.push(`${m.slice(0, 2).join("、")} 已暂停探测`);
-      }
-      if (b.length > 0) {
-        r.push(`${b.slice(0, 2).join("、")} 未绑定探测节点`);
-      }
-      if (p > 0) {
-        r.push(`${p} 个已选服务已删除`);
-      }
+    const u = [];
+    if (paused.length > 0) {
+      u.push(`${paused.slice(0, 2).join("、")} 已暂停探测`);
+    }
+    if (unbound.length > 0) {
+      u.push(`${unbound.slice(0, 2).join("、")} 未绑定探测节点`);
+    }
+    if (missing > 0) {
+      u.push(`${missing} 个已选服务已删除`);
+    }
+    const m = u.length > 0 ? `${u.join("；")}。规则不会自动恢复或分配监测节点。` : "";
+    if (muted.length > 0) {
+      const b = muted.length > 2 ? ` 等 ${muted.length} 个` : "";
+      return {
+        tone: "warning",
+        headline: `${muted.length} 个监测关了${ALERT_SWITCH_NAME}，不会通知`,
+        detail: `「${muted.slice(0, 2).join("、")}${b}」的告警开关在「网络监控」里是关着的，这条规则也不会发，打开后才会通知。${m}`,
+        recommendedSids: null,
+        actionHref: "/admin/monitor#monitor-targets",
+        actionLabel: "去网络监控打开",
+      };
+    }
+    if (m) {
       return {
         tone: "warning",
         headline: "部分所选 HTTP 监测当前不会产生数据",
-        detail: `${r.join("；")}。规则不会自动恢复或分配监测节点。`,
+        detail: m,
         recommendedSids: null,
         actionHref: "/admin/monitor#monitor-targets",
         actionLabel: "去网络监控处理",
@@ -1551,7 +1525,7 @@ function coverageHint(e, n, servers, monitorTargets, httpTargets, monitorTargets
     }
     return {
       tone: "success",
-      headline: `已联动 ${g} 个运行中的 HTTP 监测`,
+      headline: `已联动 ${found} 个运行中的 HTTP 监测`,
       detail: "规则仅监听已有 HTTP 监测，不自动新增探测任务。",
       recommendedSids: null,
       actionHref: "/admin/monitor#monitor-targets",
@@ -1561,8 +1535,8 @@ function coverageHint(e, n, servers, monitorTargets, httpTargets, monitorTargets
   if (e.uiType === "mtr-route-change") {
     if (o && o.kind === "mtr-route-change") {
       return {
-        tone: o.status === "linked" ? "success" : o.status === "unbound" ? "danger" : "warning",
-        headline: o.summary,
+        tone: o.status === "ok" ? "success" : o.status === "unbound" ? "danger" : "warning",
+        headline: o.summary || "检测计划正常",
         detail: "MTR 路由变化告警仅监听「网络监控 → 路由监控」中已开启的定时 MTR 计划，不会自动新建计划。",
         recommendedSids: null,
         actionHref: "/admin/monitor#monitor-route-detection",
@@ -2665,7 +2639,7 @@ function draftSummary(e, metadata, s = []) {
     } else if (i.key === "status-summary") {
       main = `每天 ${(Array.isArray(e.params.times) ? e.params.times : []).join("、") || "—"} 发送全部节点在线汇总`;
     } else if (i.key === "service-status") {
-      main = `HTTP 服务连续失败约 ${e.params.failureMinutes ?? 5} 分钟后通知，恢复时成对发送`;
+      main = `HTTP 服务在所有监测节点上连续失败约 ${e.params.failureMinutes ?? 5} 分钟后通知，恢复时成对发送`;
     } else {
       const r = i.events.filter((h) => e.events[h.key] === true);
       main = r.length
@@ -2676,7 +2650,7 @@ function draftSummary(e, metadata, s = []) {
         : "未勾选通知事件";
     }
   } else if (e.uiType === "service-status") {
-    main = `所选服务连续失败约 ${e.failureMinutes || "—"} 分钟后通知，恢复时成对发送`;
+    main = `所选服务在所有监测节点上连续失败约 ${e.failureMinutes || "—"} 分钟后通知，恢复时成对发送`;
   } else if (e.uiType === "stats-bandwidth") {
     main = `${e.direction === "in" ? "入站" : e.direction === "out" ? "出站" : "入站或出站"}近 ${Math.round(e.window / 60)} 分钟平均带宽达到 ${e.thresholds[0] || "—"} Mbps 时通知；降至 ${e.recoveryMbps || "—"} Mbps ${e.notifyRecovery ? "时通知恢复" : "时恢复"}`;
   } else if (THRESHOLD_TYPES.has(e.uiType)) {
@@ -2832,6 +2806,10 @@ function channelFilled({ telegram, email, webhooks }) {
   };
 }
 const TEST_ONLY_HINT = "没打开时只能发测试，真正的告警不会发";
+function webhookTested(status, enabled) {
+  const n = `测试成功${status ? `（HTTP ${status}）` : ""}`;
+  n_2(enabled ? n : `${n}，但「启用此端点」没打开，告警还不会发`, enabled ? "success" : "warning");
+}
 const fetchPolicy = (e) =>
   notifyGet(`${NOTIFICATION_API}/policy`, "读取通知策略失败", e).then((n) => n || {});
 const savePolicy = (e) => notifyPost(`${NOTIFICATION_API}/policy`, "保存通知策略失败", e).then((n) => n || e);
@@ -2849,6 +2827,16 @@ const testTelegram = (chatIds) =>
         }
       : {},
   );
+let dropCodeWarning = null;
+// 两步验证正用着这个渠道、改完收不到验证码了，保存接口会带一句提醒；一直留着，到用户关掉或改好为止
+function codeWarning(e) {
+  dropCodeWarning?.();
+  dropCodeWarning = e?.warning
+    ? n_2(e.warning, "warning", {
+        sticky: true,
+      })
+    : null;
+}
 const fetchEmailConfig = (e) =>
   notifyGet(`${NOTIFICATION_API}/email/config`, "读取邮件配置失败", e).then((n) => n || {});
 const saveEmailConfig = (e) =>
@@ -3040,6 +3028,7 @@ function normalizeServers(data) {
           groupIds: i.map(String).filter(Boolean),
           traffic_limit: typeof n.traffic_limit === "number" ? n.traffic_limit : null,
           expire_time: typeof n.expire_time === "number" ? n.expire_time : null,
+          disabled: n.status === 0,
         };
       })
       .filter((n) => !!(n.sid && n.name));
@@ -3137,6 +3126,7 @@ function splitTargets(data) {
         id: l,
         name: o,
         enabled: isProbeEnabled(a),
+        alertEnabled: a.alert_enabled !== false,
         bindingMode,
         bindingNodeIds,
       });
@@ -3194,6 +3184,7 @@ async function fetchMessageCatalog(e) {
       return {
         ...n,
         sourceSite: normalizeSourceSite(n.sourceSite),
+        siteName: String(n.sourceSite?.name || "").trim(),
       };
     }
   } catch {}
@@ -3252,6 +3243,7 @@ async function fetchMetadata(e) {
     monitorTargets,
     messageCatalog: a,
     sourceSite: a ? normalizeSourceSite(a.sourceSite) : undefined,
+    siteName: a?.siteName,
     serversLoaded: n.ok,
     groupsLoaded: s.ok,
     monitorTargetsLoaded: i.ok,
@@ -3332,10 +3324,12 @@ const WEBHOOK_PRESETS = {
       text: {
         content: `{{title}}
 
-{{message}}`,
+{{message}}
+
+{{site.name}}`,
       },
     },
-    "填写钉钉机器人地址中的 access_token",
+    "填写钉钉机器人地址中的 access_token。安全设置用「自定义关键词」时，关键词填站点名称",
   ),
   wecom: webhookPreset(
     "wecom",
@@ -3459,11 +3453,11 @@ _{{time}}_`,
     "填写接收通知的完整 HTTP/HTTPS 地址（可用于飞书、Gotify 等自定义端点）",
   ),
 };
-function sampleTemplateData() {
+function sampleTemplateData(siteName) {
   const url = typeof window !== "undefined" ? window.location.origin : "https://status.example.com";
   const n = new Date().toISOString().slice(0, 19).replace("T", " ");
   const site = {
-    name: "Nodelux",
+    name: siteName || "Nodelux",
     url,
   };
   const i = (a, l, o) => ({
@@ -3479,7 +3473,7 @@ function sampleTemplateData() {
     i("simple", "简单测试", {
       type: "test",
       title: "测试通知",
-      message: "这是一条来自 Nodelux 的测试消息",
+      message: `这是一条来自 ${site.name} 的测试消息`,
     }),
     i("offline", "服务器离线", {
       type: "serverOffline",
@@ -3613,14 +3607,15 @@ function detectPreset(e) {
   ) {
     return "pushdeer";
   }
-  for (const l of ["serverchan", "bark", "notifyx", "dingtalk", "wecom"]) {
-    const o = WEBHOOK_PRESETS[l];
-    const c = o.urlStructure.baseUrl;
-    if ((c && n.startsWith(c)) || isPresetBody(e.body_template, o)) {
-      return l;
-    }
+  const l = ["serverchan", "bark", "notifyx", "dingtalk", "wecom"];
+  const o =
+    l.find((c) => n.startsWith(WEBHOOK_PRESETS[c].urlStructure.baseUrl)) ||
+    l.find((c) => isPresetBody(e.body_template, WEBHOOK_PRESETS[c]));
+  // 以前存的钉钉正文和企业微信一样，走反代地址时靠地址里的 access_token 区分
+  if (o === "wecom" && i.searchParams.has("access_token")) {
+    return "dingtalk";
   }
-  return "generic";
+  return o || "generic";
 }
 function newWebhookDraft(e, n = "", id = "") {
   const i = WEBHOOK_PRESETS[e];
@@ -4783,14 +4778,12 @@ function TelegramDrawer({ open, overview, onClose, onSaved, onSlotLoaded, onDirt
     } else if (A) {
       F.keepToken = true;
     }
-    if (
-      (
-        await g.run(() => saveTelegramConfig(F), {
-          action: "保存 Telegram 设置",
-          successMessage: "Telegram 设置已保存",
-        })
-      ).ok
-    ) {
+    const G = await g.run(() => saveTelegramConfig(F), {
+      action: "保存 Telegram 设置",
+      successMessage: "Telegram 设置已保存",
+    });
+    if (G.ok) {
+      codeWarning(G.value);
       p((ae) => ({
         ...(ae || {}),
         enabled: draft.enabled,
@@ -4947,31 +4940,29 @@ function EmailDrawer({ open, overview, onClose, onSaved, onSlotLoaded, onDirtyCh
       n_2("修正邮箱格式后再保存", "error");
       return false;
     }
-    if (
-      (
-        await g.run(
-          () =>
-            saveEmailConfig({
-              enabled: draft.enabled,
-              host: draft.host.trim(),
-              port: Number.parseInt(draft.port || "0", 10) || null,
-              secure: draft.secure,
-              auth_user: draft.authUser.trim(),
-              auth_pass: draft.authPass.trim(),
-              from_name: draft.fromName.trim(),
-              from_address: draft.fromAddress.trim(),
-              default_to: splitList(draft.toList),
-              default_cc: splitList(draft.ccList),
-              default_bcc: splitList(draft.bccList),
-              rate_limit_per_min: Number.parseInt(draft.rateLimit || "60", 10) || 60,
-            }),
-          {
-            action: "保存邮件设置",
-            successMessage: "邮件设置已保存",
-          },
-        )
-      ).ok
-    ) {
+    const L = await g.run(
+      () =>
+        saveEmailConfig({
+          enabled: draft.enabled,
+          host: draft.host.trim(),
+          port: Number.parseInt(draft.port || "0", 10) || null,
+          secure: draft.secure,
+          auth_user: draft.authUser.trim(),
+          auth_pass: draft.authPass.trim(),
+          from_name: draft.fromName.trim(),
+          from_address: draft.fromAddress.trim(),
+          default_to: splitList(draft.toList),
+          default_cc: splitList(draft.ccList),
+          default_bcc: splitList(draft.bccList),
+          rate_limit_per_min: Number.parseInt(draft.rateLimit || "60", 10) || 60,
+        }),
+      {
+        action: "保存邮件设置",
+        successMessage: "邮件设置已保存",
+      },
+    );
+    if (L.ok) {
+      codeWarning(L.value);
       reset({
         ...draft,
         authPass: "",
@@ -5043,7 +5034,7 @@ function EmailDrawer({ open, overview, onClose, onSaved, onSlotLoaded, onDirtyCh
   );
 }
 const EMPTY_WEBHOOK = newWebhookDraft("generic");
-function WebhookDrawer({ open, overview, onClose, onSaved, onSlotLoaded, onDirtyChange }) {
+function WebhookDrawer({ open, overview, siteName, onClose, onSaved, onSlotLoaded, onDirtyChange }) {
   const [o, c] = useState(false);
   const { draft, isDirty, patch, setDraft, reset } = useDraft(EMPTY_WEBHOOK, {
     active: open && o,
@@ -5071,7 +5062,7 @@ function WebhookDrawer({ open, overview, onClose, onSaved, onSlotLoaded, onDirty
   const ne = useQuery((T) => fetchWebhook(fe, T), [fe], {
     enabled: open && !!fe,
   });
-  const R = useMemo(() => sampleTemplateData(), []);
+  const R = useMemo(() => sampleTemplateData(siteName), [siteName]);
   useEffect(() => {
     onDirtyChange?.(isDirty);
     return () => onDirtyChange?.(false);
@@ -5149,7 +5140,7 @@ function WebhookDrawer({ open, overview, onClose, onSaved, onSlotLoaded, onDirty
         const Q = await testWebhook({
           webhook_id: T.id,
         });
-        n_2(`测试成功${Q.status ? `（HTTP ${Q.status}）` : ""}`, "success");
+        webhookTested(Q.status, T.enabled);
       } catch (error) {
         const re = webhookTestError(error);
         n_2(re.message, re.kind);
@@ -5286,7 +5277,7 @@ function WebhookDrawer({ open, overview, onClose, onSaved, onSlotLoaded, onDirty
       },
     );
     if (ye.ok) {
-      n_2(`测试成功${ye.value.status ? `（HTTP ${ye.value.status}）` : ""}`, "success");
+      webhookTested(ye.value.status, draft.enabled);
     }
   };
   const ue = o ? WEBHOOK_PRESETS[draft.presetKey] : null;
@@ -5379,7 +5370,7 @@ function WebhookDrawer({ open, overview, onClose, onSaved, onSlotLoaded, onDirty
                   label={ue.urlStructure.keyLabel}
                   htmlFor="notif-wh-key"
                   required
-                  hint={ue.help}
+                  hint={draft.presetKey === "dingtalk" && siteName ? `${ue.help}「${siteName}」` : ue.help}
                   error={A.key}
                   labelAction={
                     <Button size="sm" variant="ghost" onClick={() => C((T) => !T)}>
@@ -5468,7 +5459,12 @@ function WebhookDrawer({ open, overview, onClose, onSaved, onSlotLoaded, onDirty
                 />
               </FormField>
             )}
-            <FormField label="启用此端点" layout="inline">
+            {draft.presetKey === "dingtalk" && !/\{\{\s*site\.name\s*\}\}/.test(draft.bodyTemplate) ? (
+              <Banner tone="warning">
+                {`正文里没有站点名称：钉钉的安全设置用「自定义关键词」时，测试能收到，真正的告警会被钉钉拒收。在「高级配置」的消息体模板里加上 {{site.name}}（或点「重置模板」），关键词填站点名称${siteName ? `「${siteName}」` : ""}`}
+              </Banner>
+            ) : null}
+            <FormField label="启用此端点" layout="inline" hint={draft.enabled ? undefined : TEST_ONLY_HINT}>
               <Switch
                 checked={draft.enabled}
                 onChange={(T) =>
@@ -8033,7 +8029,7 @@ function InboundTab({ active, servers, serversLoaded }) {
             {detail.status === "missed" ? (
               <Banner tone="danger">
                 {scheduleText(detail.schedule)}
-                {" 截止前未收到上报，已触发超时告警"}
+                {" 截止前未收到上报"}
               </Banner>
             ) : null}
             {detail.enabled ? null : <Banner tone="warning">入口已停用，原地址当前不接收消息</Banner>}
@@ -8270,6 +8266,7 @@ const SERVICE_FIELDS = [
     required: true,
     min: 1,
     max: 60,
+    hint: SERVICE_DOWN_HINT,
   },
 ];
 const COMBO_METRIC_OPTIONS = Object.entries(COMBO_METRICS).map(([e, n]) => ({
@@ -8568,6 +8565,13 @@ function DiskScopeField({ diskScope, diskExclusions, servers, onScopeChange, onE
     </div>
   );
 }
+// 指定服务器时，哪些事只按这条规则判断；没列出的是整个指标
+const OWN_SCOPE_TEXT = {
+  "stats-combo": "和其他组合条件规则互不影响",
+  "monitor-tcping": "所选服务器到这些目标只按本规则判断，别的目标不受影响",
+  "mtr-route-change": "所选服务器到这台主机只按本规则判断，别的主机不受影响",
+  "server-renewal": "所选服务器的这几类提醒只按本规则发，没勾的不受影响",
+};
 function RuleDrawer({
   open,
   editingRule,
@@ -9080,18 +9084,55 @@ function RuleDrawer({
       return `生效 ${x ? metadata.httpTargets.filter((z) => !r.scope.excludeSids.includes(z.id)).length : r.scope.sids.length} 个，${x ? "新加的服务自动包含" : "所选服务只按本规则判断，「服务异常」不再重复通知"}`;
     }
     const d = y?.name || N?.label || "同类";
+    const needs = RULE_NEEDS[N?.apiType];
+    const picked = r.scope.mode === "sids";
     const v =
       r.scope.mode === "all"
         ? "新加的服务器自动包含"
         : r.scope.mode === "groups"
           ? "新加入这些分组的服务器自动包含"
-          : `所选服务器只按本规则判断，不再受全部/分组里的${d}规则约束`;
-    const E = r.uiType === "traffic-threshold" && r.scope.mode !== "sids" ? "，只含设了流量上限的服务器" : "";
+          : (OWN_SCOPE_TEXT[r.uiType] ??
+            `所选服务器只按本规则判断，不再受全部/分组里${r.uiType === "stats-bandwidth" ? "同方向" : ""}的${d}规则约束`);
+    const E = needs && !picked ? `，只含${needs.all}` : "";
     if (!Z) {
       return `${v}${E}`;
     }
-    const j = Z.takenOver > 0 ? ` · ${Z.takenOver} 台另有专属${d}规则，按专属规则判断` : "";
-    return `生效 ${Z.count} 台，${v}${E}${j}`;
+    const V = picked
+      ? []
+      : Z.replaced.map(({ rule, topics, partial }) => {
+          const Y = topics.map(
+            (rt) =>
+              RENEWAL_EVENT_LABELS[rt] || metadata.monitorTargets.find((ct) => ct.id === rt)?.name || rt,
+          );
+          const z = asObject(rule.signal_json).thresholdSource === "server" ? "（按各服务器的预警比例）" : "";
+          return `${isSystemRule(rule) ? "内置的" : ""}「${rule.name}」${partial ? `里的${Y.join("、")}` : ""}${z}`;
+        });
+    const j = [
+      V.length > 0 && `；会代替${V.slice(0, 3).join("、")}${V.length > 3 ? ` 等 ${V.length} 条规则` : ""}`,
+      picked && Z.lacking > 0 && Z.count > 0 && `；另有 ${Z.lacking} 台${needs.lack}，不会提醒`,
+      picked && Z.disabled > 0 && Z.count > 0 && `；另有 ${Z.disabled} 台已停用，不会提醒`,
+      Z.takenOver > 0 && ` · ${Z.takenOver} 台另有专属${d}规则，按专属规则判断`,
+    ]
+      .filter(Boolean)
+      .join("");
+    if (metadata.serversLoaded === false) {
+      return `${v}${E}${j}`;
+    }
+    // 还没选服务器、分组时先不提示
+    const chosen = picked ? r.scope.sids : r.scope.mode === "groups" ? r.scope.groupIds : [""];
+    const idle = chosen.length > 0 && Z.idle;
+    return (
+      <>
+        {idle ? (
+          <span className="notif-muted-text" data-tone="warning">
+            {idle}
+          </span>
+        ) : (
+          `生效 ${Z.count} 台`
+        )}
+        {`，${v}${E}${j}`}
+      </>
+    );
   })();
   return (
     <>
@@ -9255,7 +9296,7 @@ function RuleDrawer({
                     <FormField
                       label={j}
                       htmlFor={`notif-bp-${d}`}
-                      hint={v ? `由环境变量 ${v} 锁定` : undefined}
+                      hint={v ? `由环境变量 ${v} 锁定` : E?.hint}
                       key={d}
                     >
                       <NumberInput
@@ -9907,6 +9948,10 @@ function RuleDrawer({
                               ) : z ? (
                                 <span className="notif-chip-note" data-tone="warning">
                                   未绑节点
+                                </span>
+                              ) : d.alertEnabled === false ? (
+                                <span className="notif-chip-note" data-tone="warning">
+                                  已关闭告警
                                 </span>
                               ) : null}
                             </>
@@ -10694,6 +10739,61 @@ function formatValue(e) {
   }
   return String(e);
 }
+const TEST_RESULT_STATES = {
+  success: ["已发送", "success"],
+  accepted: ["已发送", "success"],
+  queued: ["发送中", "info"],
+  retrying: ["发送中", "info"],
+  skipped: ["跳过", "neutral"],
+  failed: ["失败", "danger"],
+};
+// 「测试发送」的结果：等几秒让各渠道发完，再按渠道列出来
+function TestResult({ eventId, enabled, custom }) {
+  const query = useQuery(
+    async (signal) => {
+      await new Promise((n) => setTimeout(n, 4000));
+      return (await fetchEventDeliveries(eventId, signal)).deliveries;
+    },
+    [eventId],
+  );
+  return (
+    <div className="admin-form-stack">
+      {enabled ? null : <Banner tone="warning">规则现在是停用的，测试能收到，真正触发时不会发</Banner>}
+      {query.loading && !query.data ? (
+        <span className="notif-muted-text">正在等各渠道返回结果，大约 4 秒</span>
+      ) : null}
+      <QueryView query={query} errorTitle="投递结果读取失败" size="compact">
+        {(n) => (
+          <>
+            {n.map((s, i) => {
+              const [a, tone] = TEST_RESULT_STATES[s.status] || [s.status, "neutral"];
+              const l = channelName(s.channel);
+              const o = deliveryReason(s);
+              return (
+                <div className="notif-row-box" key={s.id || i}>
+                  <div className="min-w-0 flex flex-col gap-0.5">
+                    <div className="notif-rule-name">
+                      {l}
+                      {s.recipient_display && s.recipient_display !== l ? ` · ${s.recipient_display}` : ""}
+                    </div>
+                    {o ? <div className="notif-muted-text">{o}</div> : null}
+                  </div>
+                  <Badge tone={tone}>{a}</Badge>
+                </div>
+              );
+            })}
+            {n.some((s) => s.status === "queued" || s.status === "retrying") ? (
+              <Button size="sm" loading={query.loading} onClick={() => void query.reload()}>
+                再看一次
+              </Button>
+            ) : null}
+          </>
+        )}
+      </QueryView>
+      {custom ? <span className="notif-muted-text">测试发的是固定文字，不套用自定义的通知内容</span> : null}
+    </div>
+  );
+}
 function RuntimeTargetsDialog({ state, onClose }) {
   const s = state?.kind === "runtime" ? state.ruleId : null;
   const query = useQuery((l) => fetchRuntimeTargets(s, l), [s], {
@@ -10728,6 +10828,8 @@ function RuntimeTargetsDialog({ state, onClose }) {
     >
       {state?.kind === "json" ? (
         <pre className="notif-pre">{a}</pre>
+      ) : state?.kind === "test" ? (
+        <TestResult eventId={state.eventId} enabled={state.enabled} custom={state.custom} />
       ) : state?.kind === "runtime" ? (
         <QueryView query={query} errorTitle="超限节点读取失败" lines={4} size="compact">
           {(l) => {
@@ -11003,7 +11105,6 @@ function RulesTab({
     defaultPageSize: 20,
     filterVersion: `${_}|${k}|${M}`,
   });
-  const Qe = overview.policy.defaultChannels || [];
   const Pe = async (y, N) => {
     if (F.has(y.id)) {
       return;
@@ -11073,15 +11174,24 @@ function RulesTab({
             }
           : {
               action: "测试发送",
-              successMessage: "测试通知已触发",
             },
       );
       if (ee.ok) {
-        Me({
-          kind: "json",
-          title: `${kind === "preview" ? "预览" : "测试"}结果：${rule.name}`,
-          payload: ee.value,
-        });
+        Me(
+          kind === "preview"
+            ? {
+                kind: "json",
+                title: `预览结果：${rule.name}`,
+                payload: ee.value,
+              }
+            : {
+                kind: "test",
+                title: `测试结果：${rule.name}`,
+                eventId: ee.value?.eventId,
+                enabled: rule.enabled,
+                custom: Object.keys(normalizeMessage(rule.actions_json?.message)).length > 0,
+              },
+        );
       }
     } finally {
       X(null);
@@ -11249,7 +11359,9 @@ function RulesTab({
                 {K.text}
               </div>
             ) : null}
-            <div className="notif-muted-text truncate">{Z}</div>
+            <div className="notif-muted-text truncate" title={Z}>
+              {Z}
+            </div>
           </div>
         );
       },
@@ -11260,7 +11372,7 @@ function RulesTab({
       width: "26%",
       render: (y) => {
         const N = ruleTypeBadge(y);
-        const K = deliveryLabel(parseDelivery(y.actions_json), Qe);
+        const K = deliveryState(y, overview);
         const Z = Number(y.runtime?.firing ?? y.runtime?.firingCount ?? y.runtime?.activeCount ?? 0);
         const ee = !!(y.enabled && Z > 0);
         const nt = String(y.runtime?.summary || "").trim();
@@ -11270,16 +11382,27 @@ function RulesTab({
         const ze = je?.status;
         const We = ze === "unbound" || ze === "no_targets" || ze === "paused" || ze === "no_nodes";
         const I = ze === "partial";
-        const href =
-          je?.kind === "mtr-route-change"
-            ? "/admin/monitor#monitor-route-detection"
-            : "/admin/monitor#monitor-targets";
-        const pe = xt || (je ? je.summary : "");
-        const Ve = We ? "danger" : I ? "warning" : undefined;
+        // 范围里没有服务器、没填要看的那一项，或者选的监测关了告警：开着也不会提醒
+        const idle = metadata.serversLoaded === false ? "" : ruleIdleReason(y, metadata.servers);
+        const muted = serviceRuleIssue(y, metadata);
+        const [href, link] = idle
+          ? RULE_NEEDS[y.type] && idle !== EMPTY_SCOPE_TEXT
+            ? ["/admin/servers", "去服务器管理"]
+            : []
+          : muted || We || I
+            ? [
+                je?.kind === "mtr-route-change"
+                  ? "/admin/monitor#monitor-route-detection"
+                  : "/admin/monitor#monitor-targets",
+                "去网络监控",
+              ]
+            : [];
+        const pe = idle || muted || xt || (je ? je.summary : "");
+        const Ve = idle || muted ? "warning" : We ? "danger" : I ? "warning" : undefined;
         const Ue =
-          je?.uncoveredSample && je.uncoveredSample.length > 0
+          !idle && je?.uncoveredSample && je.uncoveredSample.length > 0
             ? `未绑定：${je.uncoveredSample.join("、")}${je.uncoveredNodeCount > je.uncoveredSample.length ? ` 等 ${je.uncoveredNodeCount} 台` : ""}`
-            : je?.summary;
+            : pe;
         return (
           <div className="min-w-0 flex flex-col gap-1">
             <div className="flex flex-wrap items-center gap-1.5">
@@ -11303,15 +11426,21 @@ function RulesTab({
                 </Button>
               ) : null}
             </div>
-            <div className="notif-muted-text truncate">{K}</div>
+            <div
+              className="notif-muted-text truncate"
+              data-tone={y.enabled ? K.tone : undefined}
+              title={K.text}
+            >
+              {K.text}
+            </div>
             {y.enabled && pe ? (
               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                 <span className="notif-muted-text" data-tone={Ve} title={Ue || undefined}>
                   {pe}
                 </span>
-                {We || I ? (
+                {link ? (
                   <a className="notif-inline-link" href={href}>
-                    去网络监控
+                    {link}
                   </a>
                 ) : null}
               </div>
@@ -12156,6 +12285,7 @@ function NotificationPage(e) {
       <WebhookDrawer
         open={o === "webhook"}
         overview={overview}
+        siteName={metadata.siteName}
         onClose={We}
         onSaved={() => void re()}
         onSlotLoaded={onSlotLoaded}

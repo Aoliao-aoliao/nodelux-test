@@ -145,7 +145,7 @@ func (s *Server) taskResult(sid string, raw json.RawMessage) {
 	if t.Kind == "mtr" && t.Source == "schedule" {
 		var p mtrTaskParams
 		if json.Unmarshal(t.Params, &p) == nil && p.ScheduleID != "" {
-			s.scheduleDone(sid, p.ScheduleID, st == "done")
+			s.scheduleDone(sid, p.ScheduleID, st == "done", r.Error)
 		}
 	}
 }

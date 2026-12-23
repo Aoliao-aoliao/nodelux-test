@@ -281,10 +281,15 @@ ME="$(basename "$0")"
 dc() { docker compose -p nodelux --project-directory "$DIR" "$@"; }
 conf() { sed -n "s/^$1=//p" "$DIR/.nodelux.env" 2>/dev/null | head -1; }
 port() { conf SAVED_PORT; }
+auto() { # 自动更新现在的状态：固定了版本号时定时器还开着，但不会换版本
+  if ! systemctl is-active -q nodelux-update.timer 2>/dev/null; then echo "自动更新：关闭"
+  elif [ -n "$(conf SAVED_PIN)" ]; then echo "自动更新：已暂停，固定在 $(conf SAVED_PIN)，运行 $ME update 恢复"
+  else echo "自动更新：已开启"; fi
+}
 case "${1:-help}" in
   status)  dc ps; echo; if curl -fs -m 3 "http://127.0.0.1:$(port)/health" >/dev/null; then echo "面板运行正常：127.0.0.1:$(port)"; else echo "面板没有响应"; exit 1; fi
            [ "$(conf SAVED_IP)" = 1 ] && echo "IP 访问：已允许" || echo "IP 访问：只允许本机（$ME ip on 打开）"
-           systemctl is-active -q nodelux-update.timer 2>/dev/null && echo "自动更新：已开启" || echo "自动更新：关闭" ;;
+           auto ;;
   start)   dc up -d ;;
   stop)    dc stop ;;
   restart) dc restart ;;
@@ -302,7 +307,7 @@ case "${1:-help}" in
   auto-update) case "${2:-}" in
              on)  curl -fsSL "$SITE/install.sh" | bash -s -- --update --install-dir="$DIR" --enable-watchtower --keep-version ;;
              off) curl -fsSL "$SITE/install.sh" | bash -s -- --update --install-dir="$DIR" --disable-watchtower --keep-version ;;
-             *)   systemctl is-active -q nodelux-update.timer 2>/dev/null && echo "自动更新：已开启" || echo "自动更新：关闭" ;;
+             *)   auto ;;
            esac ;;
   uninstall) shift; curl -fsSL "$SITE/install.sh" | bash -s -- --uninstall --install-dir="$DIR" "$@" ;;
   *) cat <<H
@@ -311,8 +316,8 @@ case "${1:-help}" in
   start / stop / restart
   logs [-f|行数]       查看日志
   login               生成首次登录码
-  reset-password      救援：重置密码 / 恢复 /login / 关闭 2FA / 查看状态
-  reset-admin         清空管理员密码和 2FA，回到首次登录（用 $ME login 取登录码）
+  reset-password      救援：重置密码 / 恢复 /login / 关闭 2FA / 关闭强制 HTTPS / 查看状态
+  reset-admin         清空管理员密码、2FA、通行密钥和 GitHub 绑定，回到首次登录（用 $ME login 取登录码）
   ip [on|off]         允许 / 禁止用 IP:端口 直接访问
   update [--image-tag=版本]   升级到最新版；写了版本号就换成那个版本，自动更新也不再动它
   auto-update [on|off]        自动更新

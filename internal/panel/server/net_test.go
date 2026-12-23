@@ -11,6 +11,7 @@ import (
 
 	"nodelux/internal/panel/nq"
 	"nodelux/internal/panel/store"
+	"nodelux/internal/protocol"
 )
 
 func do(h http.HandlerFunc, method, path, body string) map[string]any {
@@ -176,6 +177,59 @@ func TestAdminOnlyContent(t *testing.T) {
 	}
 }
 
+// 「网络质量」只给管理员看时，访客在首页只拿到平均值：不带线路名、逐条数值和回程线路，也拿不到全站的线路清单。
+func TestHomeHidesLines(t *testing.T) {
+	s := persServer(t)
+	saveNode(t, s, &store.Server{SID: "a", Status: 1})
+	now, results, ids := time.Now().Unix(), []protocol.ProbeResult{}, []string{}
+	for i, name := range []string{"上海电信", "北京联通"} {
+		x := &nq.Target{Name: name, Host: name + ".example.com", Port: 80 + i, TestType: "tcping", Mode: "all"}
+		mustDo(t, s.nq.SaveTarget(x, nil))
+		ms := float64(100 * (i + 1))
+		ids, results = append(ids, x.ID), append(results, protocol.ProbeResult{ID: x.ID, At: now, Sent: 4, Recv: 4, Avg: &ms})
+	}
+	s.nq.Ingest("a", protocol.ProbeReport{Round: now, Results: results}, false)
+	home := func() (map[string]any, string) {
+		r := do(s.apiBatchNetworkSummary, "POST", "/", `{"serverIds":["a"],"isp":true,"ispTrend":true}`)
+		b, _ := json.Marshal(r)
+		return mm(mm(r["data"])["a"]), string(b)
+	}
+	lines := func(body string) bool {
+		return strings.Contains(body, "上海电信") || strings.Contains(body, "北京联通") || strings.Contains(body, ids[0]) || strings.Contains(body, ids[1])
+	}
+	r := httptest.NewRequest("GET", "/", nil)
+	site := func() any { return mm(mm(s.publicBootstrap(r)["preferences"])["site"])["home.network"] }
+	d, body := home()
+	if !lines(body) || len(d["targetStatuses"].([]any)) != 2 || len(mm(d["isps"])) != 2 {
+		t.Fatalf("所有人可见时应该有明细：%s", body)
+	}
+	open := mm(d["current"])
+	setPersonalization(t, s, map[string]any{"viewSettings": map[string]any{"defaultNetwork": "isp"},
+		"navigation": map[string]any{"public": map[string]any{"items": map[string]any{"network-quality": "admin"}}}})
+	d, body = home()
+	cur := mm(d["current"])
+	if lines(body) || len(d["targetStatuses"].([]any)) != 0 || len(mm(d["isps"])) != 0 {
+		t.Errorf("访客不该拿到线路明细：%s", body)
+	}
+	if cur["latencyMs"] != 150.0 || cur["latencyMs"] != open["latencyMs"] || cur["packetLossPct"] != 0.0 || len(d["trend24h"].([]any)) == 0 || mm(d["scope"])["targetName"] != "全部目标" {
+		t.Errorf("平均延迟、丢包和走势要照常给：%s", body)
+	}
+	if got := site(); got != "aggregate" {
+		t.Errorf("拿不到三网明细时，访客首页要按综合显示：%v", got)
+	}
+	mustDo(t, s.nq.SetKV("nodePref", map[string]any{"a": map[string]any{"targetId": ids[1]}}))
+	if d, body = home(); lines(body) || mm(d["current"])["latencyMs"] != 200.0 || mm(d["scope"])["targetName"] != nil {
+		t.Errorf("指定了默认目标时，只给数字，不说是哪一条：%s", body)
+	}
+	if x := do(s.apiMonitorTargets, "GET", "/", ""); x["_status"] != 403 {
+		t.Errorf("访客不该拿到全站的线路清单：%v", x)
+	}
+	setPersonalization(t, s, map[string]any{"navigation": map[string]any{"public": map[string]any{"items": map[string]any{"network-quality": "hidden"}}}})
+	if _, body = home(); !lines(body) || do(s.apiMonitorTargets, "GET", "/", "")["_status"] != 200 {
+		t.Errorf("只是隐藏入口时，直链本来就能看，明细照常给：%s", body)
+	}
+}
+
 func TestSkipSlots(t *testing.T) {
 	v := func(xs ...any) []any { return xs }
 	if got := skipSlots(v(1.0, nil, nil, 1.0, nil, nil, nil, nil, nil, 1.0), 60, 180); len(got) != 2 || got[0] != 1 || got[1] != 2 {
@@ -198,7 +252,7 @@ func TestHourNow(t *testing.T) {
 	}
 }
 
-// 定时路由检测没测成：5、10、15 分钟后各补一次，测成了就清零。
+// 定时路由检测没测成：5、10、15 分钟后各补一次，原因记在计划上；测成了就清零。
 func TestScheduleRetry(t *testing.T) {
 	s := testServer(t)
 	s.saveMTRSchedules("a", []*mtrSchedule{{ID: "s1", TargetHost: "1.1.1.1", Enabled: true, IntervalType: "daily"}})
@@ -206,23 +260,32 @@ func TestScheduleRetry(t *testing.T) {
 	get := func() *mtrSchedule { return s.mtrSchedules("a")[0] }
 	s.markScheduleRun("a", "s1", now)
 	for i, want := range []int64{300, 600, 900} {
-		s.scheduleDone("a", "s1", false)
-		if sc := get(); sc.Fails != i+1 || sc.RetryAt < now+want || sc.RetryAt > now+want+5 {
+		s.scheduleDone("a", "s1", false, "连不上")
+		if sc := get(); sc.Fails != i+1 || sc.RetryAt < now+want || sc.RetryAt > now+want+5 || sc.LastError != "连不上" {
 			t.Fatalf("第 %d 次失败：%+v", i+1, sc)
 		}
 		s.markScheduleRun("a", "s1", now)
 	}
-	if s.scheduleDone("a", "s1", false); get().RetryAt != 0 {
+	if s.scheduleDone("a", "s1", false, "连不上"); get().RetryAt != 0 {
 		t.Error("补测 3 次还不行，就等下一个周期")
 	}
-	if s.scheduleDone("a", "s1", true); get().Fails != 0 {
+	if s.retryRoutes("a", now); get().RetryAt != 0 {
+		t.Error("刚测过不到 5 分钟，探针重连时不用再测")
+	}
+	if s.retryRoutes("a", now+600); get().RetryAt != now+600 {
+		t.Error("探针重新连上，上次没测成的要马上再测")
+	}
+	if s.scheduleDone("a", "s1", true, ""); get().Fails != 0 || get().LastError != "" {
 		t.Error("测成了要清零")
+	}
+	if s.retryRoutes("a", now+6000); get().RetryAt != 0 {
+		t.Error("上次测成了，探针重连时不用再测")
 	}
 	if _, err := s.store.DB.Exec(`INSERT INTO agent_tasks(id,sid,kind,params,status,source,created_at,started_at,expire_at) VALUES('t','a','mtr','{"scheduleId":"s1"}','running','schedule',?,?,?)`,
 		now-200, now-200, now-10); err != nil {
 		t.Fatal(err)
 	}
-	if s.expireSchedules(now); get().Fails != 1 || count(t, s, `SELECT count(*) FROM agent_tasks WHERE status='expired'`) != 1 {
+	if s.expireSchedules(now); get().Fails != 1 || get().LastError == "" || count(t, s, `SELECT count(*) FROM agent_tasks WHERE status='expired'`) != 1 {
 		t.Errorf("没有回音的检测要按失败处理：%+v", get())
 	}
 }

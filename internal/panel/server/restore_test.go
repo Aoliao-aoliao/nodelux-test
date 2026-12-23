@@ -194,3 +194,49 @@ func TestOrphansKeepSiteTokens(t *testing.T) {
 		t.Errorf("清理结果不对：%d %s", w.Code, w.Body)
 	}
 }
+
+// 恢复后检查存着的密码能不能解开：解不开的按类别列出来，不算恢复失败；没检查成也要说。
+func TestRestoreLockedSecrets(t *testing.T) {
+	s := testServer(t)
+	s.cfg.DataDir = t.TempDir()
+	mustDo(t, os.MkdirAll(s.restoreDir(), 0o700))
+	m := http.NewServeMux()
+	s.restoreRoutes(func(string, http.HandlerFunc) {}, m)
+	status := func(done bool) map[string]any {
+		writeRestoreStatus(s.restoreDir(), pendingRestore{RestoreID: "0011223344"}, done, "")
+		return do(m.ServeHTTP, "GET", "/api/db/restore-status?restoreId=0011223344", "")
+	}
+	add := func(id, enc string) {
+		t.Helper()
+		_, err := s.store.DB.Exec(`INSERT INTO ssh_credentials(sid,private_key,updated_at) VALUES(?,?,0)`, id, enc)
+		mustDo(t, err)
+		_, err = s.store.DB.Exec(`INSERT INTO plugin_secrets(plugin,name,enc,last4,updated_at) VALUES(?,'k',?,'',0)`, id, enc)
+		mustDo(t, err)
+		mustDo(t, s.inboundSave(&inboundEP{ID: id, Name: id, Kind: "webhook", Source: "json", TokenHash: id, TokenEnc: enc}))
+		setAccessConf(t, s, func(c *accessConf) { c.Passphrase = enc })
+	}
+	good, err := s.seal("x")
+	mustDo(t, err)
+	add("good", good)
+	if r := status(true); r["restarted"] != true || r["uncheckable"] != false || len(r["unreadable"].([]any)) != 0 {
+		t.Errorf("都能解开：%v", r)
+	}
+	add("bad", "v1:AAAA")
+	r := status(true)
+	got, _ := json.Marshal(r["unreadable"])
+	for _, want := range []string{"站点口令", "SSH 密码和私钥", "插件密钥", "接收入口"} {
+		if !strings.Contains(string(got), want) {
+			t.Errorf("少了 %s：%s", want, got)
+		}
+	}
+	if r["restarted"] != true || r["error"] != "" {
+		t.Errorf("解不开不算恢复失败：%v", r)
+	}
+	if r := status(false); r["unreadable"] != nil {
+		t.Errorf("没恢复成的不用检查：%v", r)
+	}
+	mustDo(t, s.store.DB.Close())
+	if r := status(true); r["uncheckable"] != true {
+		t.Errorf("没检查成要说：%v", r)
+	}
+}

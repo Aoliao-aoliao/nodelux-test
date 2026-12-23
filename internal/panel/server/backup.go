@@ -152,7 +152,7 @@ func (s *Server) createBackup(syncWebDav, auto bool, j *backupJob) (name string,
 		return "", nil, fmt.Errorf("压缩失败：%w", err)
 	}
 	if syncWebDav {
-		if cfg := s.webdavCfg(); cfg.Enabled {
+		if cfg := s.webdavCfg(); cfg.on() {
 			if j != nil {
 				setJob(j, func() { j.Progress, j.Message = 85, "正在同步 WebDAV" })
 			}
@@ -234,7 +234,7 @@ func (s *Server) backupList() []map[string]any {
 		_, onDav := synced[f.Name]
 		out = append(out, map[string]any{"name": f.Name, "size": f.Size, "mtime": f.MTime.UnixMilli(), "dbType": s.store.Kind,
 			"downloadUrl": "/api/admin/database-backups/download/" + f.Name,
-			"storage":     map[string]any{"local": true, "webdav": cfg.Enabled && onDav}})
+			"storage":     map[string]any{"local": true, "webdav": cfg.on() && onDav}})
 	}
 	if out == nil {
 		out = []map[string]any{}
@@ -309,8 +309,16 @@ type webdavConfig struct {
 
 const davDefaultRoot = "/nodelux/database-backups"
 
+// on 真的在用：开着，并且填了地址。没设置过的开关默认是开的，但地址还空着，不算启用。
+func (c webdavConfig) on() bool { return c.Enabled && c.BaseURL != "" }
+
+// samePlace 两份配置指向同一个远程目录
+func (c webdavConfig) samePlace(o webdavConfig) bool {
+	return c.BaseURL == o.BaseURL && c.Username == o.Username && c.RootPath == o.RootPath
+}
+
 func (s *Server) webdavCfg() webdavConfig {
-	v := webdavConfig{RootPath: davDefaultRoot}
+	v := webdavConfig{Enabled: true, RootPath: davDefaultRoot} // 没设置过的开关默认开着，填好地址保存就能用
 	_, _ = s.store.GetSetting("backup.webdav", &v)
 	if v.RootPath == "" {
 		v.RootPath = davDefaultRoot
@@ -336,6 +344,13 @@ func (s *Server) markSynced(name string, on bool) {
 		delete(m, name)
 	}
 	_ = s.store.SetSetting("backup.webdav_synced", m)
+}
+
+// forgetSynced 换了远程目录：以前传的不在新地方，同步记录清空，要的话再补传。
+func (s *Server) forgetSynced() error {
+	davMu.Lock()
+	defer davMu.Unlock()
+	return errors.Join(s.store.DeleteSetting("backup.webdav_synced"), s.store.DeleteSetting("backup.webdav_delete"))
 }
 
 func (s *Server) setDavError(e string) {
@@ -463,7 +478,7 @@ func davRemove(cfg webdavConfig, name string) error {
 // webdavDelete 删除远程的那一份；没删掉就记下来，之后自动再试。
 func (s *Server) webdavDelete(name string) error {
 	cfg := s.webdavCfg()
-	if _, ok := s.webdavSynced()[name]; ok && cfg.Enabled && cfg.BaseURL != "" {
+	if _, ok := s.webdavSynced()[name]; ok && cfg.on() {
 		if err := davRemove(cfg, name); err != nil {
 			s.queueDavDelete(name)
 			return err
@@ -496,7 +511,7 @@ func (s *Server) queueDavDelete(name string) {
 // retryDavDeletes 再删一次上次没删掉的远程备份；一个月还删不掉就不管了。
 func (s *Server) retryDavDeletes() {
 	cfg := s.webdavCfg()
-	if !cfg.Enabled || cfg.BaseURL == "" {
+	if !cfg.on() {
 		return
 	}
 	for name, at := range s.davPending() {
@@ -582,12 +597,12 @@ func (s *Server) backupRoutes(a func(string, http.HandlerFunc)) {
 	a("GET /api/admin/database-backups", func(w http.ResponseWriter, r *http.Request) {
 		cfg := s.webdavCfg()
 		var e any
-		if cfg.Enabled {
+		if cfg.on() {
 			if de := s.davError(); de != "" {
 				e = de
 			}
 		}
-		ok(w, map[string]any{"backups": s.backupList(), "webdav": map[string]any{"enabled": cfg.Enabled, "error": e}})
+		ok(w, map[string]any{"backups": s.backupList(), "webdav": map[string]any{"enabled": cfg.on(), "error": e}})
 	})
 	a("POST /api/admin/database-backups", func(w http.ResponseWriter, r *http.Request) {
 		j := s.startBackupJob(true)
@@ -654,7 +669,7 @@ func (s *Server) backupRoutes(a func(string, http.HandlerFunc)) {
 			return
 		}
 		cfg := s.webdavCfg()
-		if !cfg.Enabled || cfg.BaseURL == "" {
+		if !cfg.on() {
 			fail(w, 400, "WEBDAV_DISABLED", "未启用 WebDAV")
 			return
 		}

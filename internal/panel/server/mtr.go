@@ -320,8 +320,9 @@ type mtrSchedule struct {
 	ConfigVersion int    `json:"configVersion"`
 	CreatedAt     int64  `json:"createdAt"`
 	LastRunAt     int64  `json:"lastRunAt"`
-	RetryAt       int64  `json:"retryAt,omitempty"` // 上次没测成，这个时间再试
-	Fails         int    `json:"fails,omitempty"`   // 连续没测成的次数
+	RetryAt       int64  `json:"retryAt,omitempty"`       // 上次没测成，这个时间再试
+	Fails         int    `json:"fails,omitempty"`         // 连续没测成的次数
+	LastError     string `json:"lastError,omitempty"`     // 上次没测成的原因，测成后清掉
 	PolicyID      string `json:"policyId,omitempty"`      // 由路由监控方案生成的受管计划
 	PolicyEnabled bool   `json:"policyEnabled,omitempty"` // 上次同步时方案的开关
 }
@@ -407,6 +408,13 @@ func (s *Server) scheduleView(sid string, sc *mtrSchedule) map[string]any {
 			fam = "ipv6"
 		}
 		v["lastEndpoint"] = map[string]any{"resolvedAddress": m.Address, "family": fam}
+	}
+	if why := s.planWhy(sid, sc); why != "" {
+		o := v["lastOutcome"].(map[string]any)
+		o["reason"] = why
+		if sc.LastError != "" {
+			o["lastOutcome"] = "failed"
+		}
 	}
 	if t := s.runningMTR(sid, sc.ID); t {
 		v["executionState"] = "running"
@@ -575,8 +583,61 @@ func (s *Server) markScheduleRun(sid, id string, at int64) {
 	}
 }
 
-// scheduleDone 定时检测有结果了。没测成就过 5、10、15 分钟各补测一次，不用等下一个周期。
-func (s *Server) scheduleDone(sid, id string, ok bool) {
+// mtrWhy 没测成的原因，写成能照着处理的话。
+func mtrWhy(e string) string {
+	if strings.Contains(e, "以 root 运行") {
+		return "探针不是 root 身份，测不了路由；用 root 重装探针即可（macOS 要装成系统级）"
+	}
+	return strings.NewReplacer("ipv4", "IPv4", "ipv6", "IPv6").Replace(e)
+}
+
+// snapWhy 测完了但一跳都没有回应的原因；有回应时返回空。
+func snapWhy(m *mtrSnap) string {
+	switch {
+	case m.Reached || len(m.Hops) > 0:
+		return ""
+	case strings.Contains(m.Address, ":"):
+		return "一跳都没有回应，节点可能没有 IPv6 网络"
+	}
+	return "一跳都没有回应"
+}
+
+// planWhy 启用的计划上次没测成、或一直没有结果的原因；没有问题时返回空。
+func (s *Server) planWhy(sid string, sc *mtrSchedule) string {
+	if !sc.Enabled {
+		return ""
+	}
+	if sc.LastError != "" {
+		return mtrWhy(sc.LastError)
+	}
+	if ss := s.snaps(`sid=? AND target_key=? ORDER BY created_at DESC LIMIT 1`, sid, "sch:"+sc.ID); len(ss) > 0 {
+		return snapWhy(ss[0])
+	}
+	v, err := s.store.Server(sid)
+	if err != nil {
+		return ""
+	}
+	_, why := s.taskSupport(v) // 一次都没测过：离线、探针版本太旧
+	return why
+}
+
+// retryRoutes 探针重新连上时（可能刚用 root 重装过），上次没测成的计划马上再测一次，不用等到下个周期。
+func (s *Server) retryRoutes(sid string, now int64) {
+	mtrMu.Lock()
+	defer mtrMu.Unlock()
+	list, hit := s.mtrSchedules(sid), false
+	for _, sc := range list {
+		if sc.LastError != "" && sc.RetryAt == 0 && now-sc.LastRunAt >= 300 {
+			sc.RetryAt, hit = now, true
+		}
+	}
+	if hit {
+		s.saveMTRSchedules(sid, list)
+	}
+}
+
+// scheduleDone 定时检测有结果了，why 是没测成的原因。没测成就过 5、10、15 分钟各补测一次，不用等下一个周期。
+func (s *Server) scheduleDone(sid, id string, ok bool, why string) {
 	mtrMu.Lock()
 	defer mtrMu.Unlock()
 	list := s.mtrSchedules(sid)
@@ -585,9 +646,12 @@ func (s *Server) scheduleDone(sid, id string, ok bool) {
 			continue
 		}
 		if ok {
-			sc.Fails, sc.RetryAt = 0, 0
-		} else if sc.Fails++; sc.Fails <= 3 {
-			sc.RetryAt = time.Now().Unix() + int64(sc.Fails)*300
+			sc.Fails, sc.RetryAt, sc.LastError = 0, 0, ""
+		} else {
+			sc.LastError = cmp.Or(cutUTF8(why, 200), "检测失败")
+			if sc.Fails++; sc.Fails <= 3 {
+				sc.RetryAt = time.Now().Unix() + int64(sc.Fails)*300
+			}
 		}
 		s.saveMTRSchedules(sid, list)
 		return
@@ -608,10 +672,11 @@ func (s *Server) expireSchedules(now int64) {
 	}
 	rows.Close()
 	for _, t := range lost {
-		s.finishTask(t.ID, "expired", nil, "探针未在规定时间内返回结果")
+		const why = "探针未在规定时间内返回结果"
+		s.finishTask(t.ID, "expired", nil, why)
 		var p mtrTaskParams
 		if json.Unmarshal(t.Params, &p) == nil && p.ScheduleID != "" {
-			s.scheduleDone(t.SID, p.ScheduleID, false)
+			s.scheduleDone(t.SID, p.ScheduleID, false, why)
 		}
 	}
 }
@@ -844,7 +909,13 @@ func (s *Server) mtrBoard(v *store.Server, trigger, focusKey string, masked bool
 					if masked {
 						host, name = maskHost(host), maskHost(name)
 					}
-					pending = append(pending, map[string]any{"targetKey": k, "targetHost": host, "displayName": name})
+					p := map[string]any{"targetKey": k, "targetHost": host, "displayName": name}
+					if !masked { // 为什么还没有结果，只写给管理员看
+						if p["reason"] = s.planWhy(v.SID, sc); !sc.Enabled {
+							p["reason"] = "计划已暂停"
+						}
+					}
+					pending = append(pending, p)
 				}
 			}
 		}
@@ -1038,6 +1109,7 @@ func (s *Server) mtrRoutes(a func(string, http.HandlerFunc), m *http.ServeMux) {
 						}
 					}
 					sc.ID, sc.LastRunAt, sc.Label = randHex(6), 0, ""
+					sc.Fails, sc.RetryAt, sc.LastError = 0, 0, ""
 				}
 				sc.TargetHost, sc.AddressFamily, sc.IntervalType, sc.MtrCount = b.TargetHost, b.AddressFamily, b.IntervalType, b.MtrCount
 				if b.Enabled != nil {

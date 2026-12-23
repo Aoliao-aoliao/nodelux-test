@@ -109,6 +109,9 @@ func (s *Server) publicBootstrap(r *http.Request) map[string]any {
 	b["viewer"] = viewer
 	sub(b, "app")["deniedPages"] = s.deniedPages(sess != nil)
 	b["preferences"] = s.bootstrapPrefs(sess != nil && !sess.Demo)
+	if sess == nil && s.adminOnly("/network-quality") { // 访客拿不到三网明细，首页固定显示综合
+		sub(mm(b["preferences"]), "site")["home.network"] = "aggregate"
+	}
 	pl := sub(b, "plugins")
 	for k, v := range s.pluginFlags() {
 		pl[k] = v
@@ -191,6 +194,9 @@ func (s *Server) pageLogin(w http.ResponseWriter, r *http.Request) {
 		lv := s.loginView()
 		lv["mode"] = "hint"
 		lv["message"] = "使用正确的管理员登录入口访问系统。忘记入口时，点击下方按钮获取。"
+		if r.URL.Query().Get("redirect") != "" { // 从授权页、安全输入这类链接跳过来的，登录后不会自动跳回去
+			lv["message"] = "使用正确的管理员登录入口访问系统，登录后请重新打开刚才的链接。忘记入口时，点击下方按钮获取。"
+		}
 		lv["showSendButton"] = true
 		lv["showGitHubButton"] = false
 		lv["firstLoginCommand"], lv["firstLoginGuide"], lv["forgotPassword"], lv["degradedMessage"] = nil, nil, nil, nil

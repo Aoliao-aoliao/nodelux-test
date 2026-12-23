@@ -250,6 +250,7 @@ func (s *Server) agentSession(ctx context.Context, c *websocket.Conn, v *store.S
 				s.agentExecHello(sid, h, ac)
 				s.agentExecSync(sid, h, ac)
 				go s.syncMode(sid) // 后台改过通信模式而探针当时不在线：现在补发
+				go s.retryRoutes(sid, time.Now().Unix())
 				// 放在 agentExecHello 之后：先记下节点上设的自动升级，再判断要不要升级
 				s.autoUpgrade(sid, h.Version, slices.Contains(h.Features, protocol.FeatureUpgrade))
 			}

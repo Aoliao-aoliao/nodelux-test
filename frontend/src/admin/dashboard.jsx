@@ -1171,6 +1171,14 @@ function onboardingView(e, t = {}) {
           "去配置",
         ),
         checklistItem(
+          "backup",
+          s.backup,
+          "开启自动备份",
+          "默认不会自动备份，建一个定时任务，每天自动备份一次数据库",
+          "/admin/scheduled-tasks?type=database_backup&open=1",
+          "去开启",
+        ),
+        checklistItem(
           "twoFactor",
           s.twoFactor,
           "开启两步验证",
@@ -1222,6 +1230,8 @@ function BriefCards({
   const M = Math.floor(Date.now() / 1000);
   const E = cost.data ? expiringWithin30d(cost.data.nodes, M) : [];
   const w = deliveryStats.data ? failedDeliveryCount(deliveryStats.data) : 0;
+  const noChannel = deliveryStats.data?.channelReady === false;
+  const unsent = Math.max(0, Number(deliveryStats.data?.unsentEvents) || 0); // 当时没有可用渠道，一个地方都没发到的
   const $ = [
     {
       detail: "expirations",
@@ -1240,8 +1250,16 @@ function BriefCards({
       detail: "deliveries",
       title: "告警投递",
       sub: "最近 24 小时",
-      value: deliveryStats.error ? "通知投递读取失败" : w > 0 ? `${w} 次投递失败` : "无投递失败",
-      tone: deliveryStats.error ? "warning" : w > 0 ? "danger" : "neutral",
+      value: deliveryStats.error
+        ? "通知投递读取失败"
+        : w > 0
+          ? `${w} 次投递失败`
+          : noChannel
+            ? "没有可用的通知渠道"
+            : unsent > 0
+              ? `${unsent} 条没有发出去`
+              : "无投递失败",
+      tone: w > 0 ? "danger" : deliveryStats.error || noChannel || unsent > 0 ? "warning" : "neutral",
       loading: deliveryStats.loading,
       emerging: d,
     },

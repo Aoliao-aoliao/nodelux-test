@@ -31,7 +31,9 @@ check "访客能看节点数据" '[[ $(gcode $B/api/allnode_status) == 200* ]]' 
 echo "== 2 口令模式"
 R=$(post -d '{"mode":"passphrase"}' $B/api/admin/v1/access-control/mode); check "没设口令不能切换" '[[ $R == *PASSPHRASE_NOT_SET* ]]' "$R"
 R=$(post -d '{"passphrase":"ab"}' $B/api/admin/v1/access-control/passphrase); check "口令长度校验" '[[ $R == *INVALID_PASSPHRASE* ]]' "$R"
-R=$(post -d '{"passphrase":"open-sesame-1"}' $B/api/admin/v1/access-control/passphrase); check "设置口令" '[[ $R == *open-sesame-1* ]]' "$R"
+R=$(post -d '{"passphrase":"open-sesame-1"}' $B/api/admin/v1/access-control/passphrase); check "只存口令，模式不变" '[[ $R == *open-sesame-1* && $R == *'"'"'"mode":"public"'"'"'* ]]' "$R"
+R=$(post -d '{"passphrase":"open-sesame-1","enable":true}' $B/api/admin/v1/access-control/passphrase); check "存口令时一起切到口令模式" '[[ $R == *'"'"'"mode":"passphrase"'"'"'* && $(gcode $B/) == 302* ]]' "$R"
+post -d '{"mode":"public"}' $B/api/admin/v1/access-control/mode >/dev/null
 R=$(post -d '{"mode":"passphrase"}' $B/api/admin/v1/access-control/mode); check "切换到口令模式" '[[ $R == *'"'"'"mode":"passphrase"'"'"'* ]]' "$R"
 R=$(gcode $B/); check "访客首页跳到口令页" '[[ $R == 302*"/access/passphrase?return=%2F" ]]' "$R"
 R=$(curl -s $B/api/allnode_status); check "访客接口返回需要口令" '[[ $R == *PASSPHRASE_REQUIRED* ]]' "$R"
@@ -75,6 +77,7 @@ check "创建分享链接" '[[ $SURL == *"/stats/$SA/?share_token="* ]]' "$R"
 rm -f $G
 post -d '{"mode":"private"}' $B/api/admin/v1/access-control/mode >/dev/null
 R=$(gcode "$B${SURL#*18089}"); check "严格私有时分享链接无效" '[[ $R == 302*/login ]]' "$R"
+R=$(curl -s -b $J "$B/api/admin/v1/stats-share-tokens?status=active"); check "严格私有时列表里写明打不开" '[[ $R == *'"'"'"blocked":"private"'"'"'* ]]' "$(echo $R | head -c 300)"
 post -d '{"mode":"passphrase"}' $B/api/admin/v1/access-control/mode >/dev/null
 R=$(gcode "$B${SURL#*18089}"); check "口令模式下凭分享链接能看节点" '[[ $R == 200* ]]' "$R"
 check "能读该节点数据" '[[ $(gcode $B/stats/$SA/latest) == 200* && $(gcode "$B/api/stats/$SA/bandwidth/history?range=10min") == 200* ]]' "$(gcode $B/stats/$SA/latest)"
@@ -112,8 +115,16 @@ post -d '{"personalization":{"nodeDetail":{"guestVisible":false}}}' $B/api/admin
 check "关闭访客看详情后访客被拦" '[[ $(gcode $B/stats/$SA/) == 302* && $(gcode $B/api/stats/$SA/bandwidth/history) == 403* ]]' "$(gcode $B/stats/$SA/)"
 check "首页仍对访客开放" '[[ $(gcode $B/) == 200* ]]' ""
 R=$(curl -s -b $J $B/api/admin/v1/security/context); check "安全页显示访客开关" '[[ $R == *'"'"'"nodeDetail":false'"'"'* ]]' "$R"
+check "安全页写明登录通知勾了什么、没有能收到的渠道，资产预览没开" '[[ $R == *'"'"'"loginFailure":true'"'"'* && $R == *'"'"'"loginSuccess":false'"'"'* && $R == *'"'"'"reachable":false'"'"'* && $R == *'"'"'"assetPreviewOn":false'"'"'* ]]' "$R"
 post -d '{"personalization":{"nodeDetail":{"guestVisible":true},"tagVisibility":{"guestVisible":false}}}' $B/api/admin/personalization >/dev/null
 check "重新开放详情" '[[ $(gcode $B/stats/$SA/) == 200* ]]' "$(gcode $B/stats/$SA/)"
+post -d '{"name":"上海电信","host":"1.1.1.1","port":443,"test_type":"tcping","mode":"all"}' $B/api/admin/monitor/targets >/dev/null
+nqnav(){ post -d "{\"personalization\":{\"navigation\":{\"public\":{\"items\":{\"network-quality\":\"$1\"}}}}}" $B/api/admin/personalization >/dev/null; }
+lines(){ curl -s -H "Content-Type: application/json" -d "{\"serverIds\":[\"$SA\"],\"isp\":true}" $B/api/monitor/batch-network-summary; }
+R=$(lines); check "网络质量公开时，访客首页有线路明细" '[[ $R == *上海电信* ]]' "${R:0:300}"
+nqnav admin; R=$(lines); R2=$(curl -s $B/api/monitor/targets)
+check "网络质量设为仅管理员后，访客首页只剩平均值，也拿不到线路清单" '[[ $R == *latencyMs* && $R != *上海电信* && $R2 == *NAV_ADMIN_ONLY* ]]' "${R:0:300} $R2"
+nqnav all
 R=$(curl -s -b $J $B/api/admin/v1/security/context); check "标签对访客隐藏" '[[ $R == *'"'"'"tags":false'"'"'* ]]' "$R"
 
 echo "== 6 公开素材"

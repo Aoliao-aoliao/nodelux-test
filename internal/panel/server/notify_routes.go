@@ -399,7 +399,11 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 			fail(w, 500, "INTERNAL", "保存失败")
 			return
 		}
-		ok(w, map[string]any{"enabled": c.Enabled, "hasToken": c.Token != "", "chatIds": ids, "webhook": c.Webhook, "baseApiUrl": c.BaseAPIURL})
+		out := map[string]any{"enabled": c.Enabled, "hasToken": c.Token != "", "chatIds": ids, "webhook": c.Webhook, "baseApiUrl": c.BaseAPIURL}
+		if msg := s.codeChannelWarning("telegram"); msg != "" {
+			out["warning"] = msg
+		}
+		ok(w, out)
 	})
 	a("POST "+base+"/telegram/actions/test", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -484,7 +488,11 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 			fail(w, 500, "INTERNAL", "保存失败")
 			return
 		}
-		ok(w, emailView(req))
+		out := emailView(req)
+		if msg := s.codeChannelWarning("email"); msg != "" {
+			out["warning"] = msg
+		}
+		ok(w, out)
 	})
 	a("POST "+base+"/email/test", func(w http.ResponseWriter, r *http.Request) {
 		c := s.emailConf()

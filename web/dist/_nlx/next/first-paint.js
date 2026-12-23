@@ -204,6 +204,7 @@
       n = j(),
       o =
         V(e?.preferences?.site?.["home.network"]) === "isp" &&
+        !e?.app?.deniedPages?.includes("network-quality") &&
         (!e || e.home.fields.latency || e.home.fields.packetLoss);
     if (!e)
       return {

@@ -59,7 +59,7 @@ const mergeMinute = ` ON CONFLICT(sid,tid,ts) DO UPDATE SET
 	lossmax=CASE WHEN excluded.lossmax>nq_m.lossmax THEN excluded.lossmax ELSE nq_m.lossmax END,
 	jit=COALESCE(excluded.jit,nq_m.jit), sent=nq_m.sent+excluded.sent, recv=nq_m.recv+excluded.recv`
 
-// notApplicable 这台节点本来就测不了这个目标（没有 IPv6，或目标没有该类地址）：不算丢包，也不告警。
+// notApplicable 这台节点本来就测不了这个目标（没有 IPv6、目标没有该类地址、探针没有 Ping 权限）：不算丢包，也不告警。
 // oldNoV6：0.3.6 及更早的探针分不出「没有 IPv6」，而这台节点也没有 IPv6 地址，按报错内容判断。
 func notApplicable(t *Target, r protocol.ProbeResult, oldNoV6 bool) string {
 	v6 := t.AddressFamily == "ipv6" || strings.Contains(r.Address, ":")
@@ -72,6 +72,10 @@ func notApplicable(t *Target, r protocol.ProbeResult, oldNoV6 bool) string {
 		return "目标没有该类地址"
 	case oldNoV6 && v6 && (r.FailureKind == "unreachable" || strings.Contains(r.Error, "network is unreachable") || strings.Contains(r.Error, "cannot assign requested address")):
 		return "节点没有 IPv6"
+	case t.TestType == "ping" && strings.Contains(r.Error, "socket: permission denied"):
+		return "探针没有 Ping 权限，需要用 root 安装"
+	case t.TestType == "ping" && strings.Contains(r.Error, "socket: operation not permitted"): // 已经是 root，但在容器里被限制了
+		return "容器没有 Ping 权限，需要加上 NET_RAW"
 	}
 	return ""
 }

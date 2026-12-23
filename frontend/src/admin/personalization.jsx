@@ -3201,7 +3201,11 @@ function PublicNavDrawer({ open, settings, model, onClose, onOpenScreenDrawer, o
                   ? model.showcase.enabled
                     ? `当前启用：${model.showcase.label}`
                     : "需先启用大屏主题"
-                  : PUBLIC_PAGE_DESCS[x] || "";
+                  : `${PUBLIC_PAGE_DESCS[x] || ""}${
+                      x === "network-quality" && _public.items[x] === "admin"
+                        ? "；首页对访客只留平均值，节点详情里的「网络质量」标签要另外设"
+                        : ""
+                    }`;
               return (
                 <SettingRow
                   className="cursor-grab active:cursor-grabbing"
@@ -4460,7 +4464,12 @@ function PersonalizationPage(t) {
             "themeSettings",
             "homeShowcaseTheme",
           ];
-          const _t = _e.some((le) => !Je.includes(le)) ? "已自动保存，访客页刷新生效" : "已自动保存";
+          const _t =
+            "assetPreview" in M && N.assetPreview.enabled && !N.assetPreview.guestVisible
+              ? "已自动保存，访客还要打开「访客查看资产金额」才看得到"
+              : _e.some((le) => !Je.includes(le))
+                ? "已自动保存，访客页刷新生效"
+                : "已自动保存";
           Z("settings", {
             state: "saved",
             message: _t,
@@ -5249,7 +5258,14 @@ function PersonalizationPage(t) {
         activeDomain="appearance"
         statusSlot={loading ? null : Pa}
         actions={
-          <a href="/" target="_blank" rel="noopener noreferrer" className="ds-button" data-size="sm">
+          <a
+            href="/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="ds-button"
+            data-size="sm"
+            data-tooltip="打开的是管理员看到的样子；想看访客看到的，用无痕窗口打开"
+          >
             <span>查看真实前台</span>
             <I_2 name="external-link" size="xs" />
           </a>
@@ -5542,7 +5558,19 @@ function PersonalizationPage(t) {
             <SettingsCell
               id="pz-card-asset"
               title="资产预览"
-              description="剩余价值、月均成本和收机溢价合计"
+              description={
+                r.assetPreview.enabled && !r.assetPreview.guestVisible ? (
+                  <>
+                    现在只有管理员看得到，访客要看还得去
+                    <a className="text-link" href="/admin/security-settings#security-group-guest">
+                      安全与访问
+                    </a>
+                    打开「访客查看资产金额」
+                  </>
+                ) : (
+                  "剩余价值、月均成本和收机溢价合计"
+                )
+              }
               loading={loading}
               loadingSlot="wide"
               expanded={h["pz-card-asset"]}

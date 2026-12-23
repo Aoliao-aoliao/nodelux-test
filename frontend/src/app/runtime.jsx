@@ -2233,6 +2233,11 @@ function ColorPresetMenu() {
           onChange={(i) => saveWithToast(themeStore.setGlass(i), "玻璃效果")}
         />
       </div>
+      {admin && (
+        <p className="m-0 px-3 py-2 text-xs text-theme-secondary">
+          壁纸和玻璃改动对所有访客生效
+        </p>
+      )}
       {s && (
         <>
           <div className="ds-menu-divider" />

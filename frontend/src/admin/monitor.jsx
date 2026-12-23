@@ -76,6 +76,8 @@ import {
   unbindTarget,
   bindTarget,
   RoutePlanAssignDrawer,
+  RuleOwner,
+  getServiceAlertOwner,
   getMtrSchedules,
   getDefaultDisplayTarget,
   updateMtrSchedule,
@@ -161,6 +163,8 @@ import {
   batchManageMtrPlans,
   emitDataChanged,
   updateNodePlanBinding,
+  getAllMtrNodes,
+  planNotes,
 } from "./mtr-api";
 import { RouteLabels as M_2 } from "../app/world-outline";
 import { LatencyChart as L_3 } from "../app/LatencyChart";
@@ -1459,6 +1463,11 @@ function SettingsTab({ active, regions, targets, onRegionsChange, onReloadRegion
               <a className="mon-link" href="/admin/personalization#nav-public">
                 前台导航设置
               </a>
+              {ae.service_status_nav_mode === "admin" ? (
+                <span className="mon-meta-text">
+                  现在是「仅管理员」：访客看不到入口，也打不开状态页。打开后所有人可见，关掉会恢复成「仅管理员」。
+                </span>
+              ) : null}
             </span>
             <Switch
               checked={ae.service_status_show_in_home_nav}
@@ -2612,6 +2621,12 @@ function statusCounts(a, type) {
     secondary: re || `共 ${a.length} 项`,
   };
 }
+// 路由目标在各台节点里最差的状态 → 圆点颜色；还没有结果的是灰点
+const ROUTE_TONES = {
+  ok: "success",
+  warn: "warning",
+  err: "danger",
+};
 function buildSchemeRows({
   targets,
   regions,
@@ -2662,6 +2677,9 @@ function buildSchemeRows({
     if (A.changed30d > 0) {
       U.push(`30天变更 ${A.changed30d}`);
     }
+    if (mtrPolicy.enabled && mtrPolicy.failReason) {
+      U.unshift(mtrPolicy.failReason);
+    }
     if (!U.length) {
       U.push(`${mtrPolicy.targetCount || mtrPolicy.targets.length} 个检测目标`);
     }
@@ -2681,7 +2699,10 @@ function buildSchemeRows({
         id: `${mtrPolicy.id}:t:${ve}`,
         label: D.label || D.host,
         host: D.host,
-        statusTone: mtrPolicy.enabled ? "success" : "neutral",
+        statusTone:
+          (mtrPolicy.enabled &&
+            ROUTE_TONES[mtrPolicy.targetHealth?.[`${D.host}|${D.addressFamily || "auto"}`]]) ||
+          "neutral",
         metric: D.addressFamily === "ipv6" ? "IPv6" : D.addressFamily === "ipv4" ? "IPv4" : "自动",
         enabled: !!mtrPolicy.enabled,
         alwaysOn: true,
@@ -3398,11 +3419,24 @@ function SchemeEditorDrawer({
       return Y && ge;
     });
   }, [nodes, nodeStatus, tn, Ke]);
+  // 流媒体「全部可用节点」：现在能测的，加上方案里原来就有、只是这会儿离线的
+  const streamAll = useMemo(() => {
+    const had = new Set((editingScheme?.streamingPlan?.nodeIds || []).map(String));
+    const usable = streamingNodes.filter((s) => !s.excluded && (s.supported || had.has(s.id)));
+    return {
+      ids: usable.map((s) => s.id),
+      skipped: streamSkips(streamingNodes.filter((s) => !usable.includes(s))),
+    };
+  }, [streamingNodes, editingScheme]);
+  const windowsSids = useMemo(
+    () => new Set(nodes.filter((s) => s.windows).map((s) => String(s.sid || s.id))),
+    [nodes],
+  );
   const Tn = useMemo(() => {
     switch (jt) {
       case "all":
         if (S === "streaming") {
-          return streamingNodes.filter((s) => s.supported && !s.excluded).map((s) => s.id);
+          return streamAll.ids;
         }
         return Ca.map((s) => String(s.sid || s.id));
       case "group":
@@ -3410,7 +3444,7 @@ function SchemeEditorDrawer({
       default:
         return vn;
     }
-  }, [jt, S, streamingNodes, Ca, ss, vn]);
+  }, [jt, S, streamAll, Ca, ss, vn]);
   const ls = useMemo(() => {
     const s = We === "ipv6" ? (p.ipv6Targets ?? p.ipv6 ?? p.targets ?? []) : (p.targets ?? p.ipv4 ?? []);
     if (Array.isArray(s)) {
@@ -3638,6 +3672,7 @@ function SchemeEditorDrawer({
         Ce(Ne?.expectedStatus?.length ? Ne.expectedStatus.join(",") : "200");
         r(!!Ne?.publicStatusEnabled);
         w(Z?.alert_enabled !== false);
+        de(Z?.alert_owner ?? null);
         xe(Ne?.followRedirects !== false);
         _e(!!Ne?.tlsSkipVerify);
         st(String(Ne?.timeoutSec ?? 10));
@@ -3761,6 +3796,22 @@ function SchemeEditorDrawer({
     preselectedSids.join(","),
     streamingPluginEnabled,
   ]);
+  useEffect(() => {
+    if (!open || S !== "http" || editingTarget || editingScheme) {
+      return;
+    }
+    let s = true;
+    getServiceAlertOwner() // 新建的服务由哪条规则通知
+      .then((m) => {
+        if (s) {
+          de(m ?? null);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      s = false;
+    };
+  }, [open, S, editingTarget, editingScheme]);
   useEffect(() => {
     if (!Kn) {
       return;
@@ -4198,6 +4249,7 @@ function SchemeEditorDrawer({
         ...is(),
       });
       const Y = await rs(M);
+      const where = M.nodeName ? `在 ${M.nodeName} 节点` : "";
       if (Y.pending) {
         x({
           tone: "danger",
@@ -4215,8 +4267,8 @@ function SchemeEditorDrawer({
       x({
         tone: _ ? "success" : "danger",
         text: _
-          ? `测试通过${Z ? ` · HTTP ${Z}` : ""}${Ne != null ? ` · ${Math.round(Number(Ne))} ms` : ""}`
-          : `测试未通过：${String(ge.failure_message || ge.message || "目标无响应")}`,
+          ? `${where}测试通过${Z ? ` · HTTP ${Z}` : ""}${Ne != null ? ` · ${Math.round(Number(Ne))} ms` : ""}`
+          : `${where}测试未通过：${String(ge.failure_message || ge.message || "目标无响应")}`,
       });
     } catch (error) {
       x({
@@ -4313,24 +4365,25 @@ function SchemeEditorDrawer({
                 : Ne,
             sourceMonitorTargetId: Oe.sourceMonitorTargetId ?? null,
           }));
-          if (
-            !(
-              await runWithToast(
-                () => {
-                  if (editingScheme?.mtrPolicy?.id) {
-                    return updateMtrPlan(editingScheme.mtrPolicy.id, Z);
-                  }
-                  return createMtrPlan(Z);
-                },
-                {
-                  action: "保存路由监控方案",
-                  successMessage: editingScheme?.mtrPolicy?.id ? "路由监控方案已更新" : "路由监控方案已创建",
-                },
-              )
-            ).ok
-          ) {
+          const saved = await runWithToast(
+            () => {
+              if (editingScheme?.mtrPolicy?.id) {
+                return updateMtrPlan(editingScheme.mtrPolicy.id, Z);
+              }
+              return createMtrPlan(Z);
+            },
+            {
+              action: "保存路由监控方案",
+            },
+          );
+          if (!saved.ok) {
             return;
           }
+          const notes = planNotes(saved.value);
+          n_2(
+            `${editingScheme?.mtrPolicy?.id ? "路由监控方案已更新" : "路由监控方案已创建"}${notes ? `。${notes}` : ""}`,
+            notes ? "warning" : "success",
+          );
           q(false);
           await onSaved({
             method: "mtr",
@@ -4368,10 +4421,11 @@ function SchemeEditorDrawer({
               const Et = await batchSubmitStreamingChecks(_);
               batchResultMessage(Et, Pe);
             }
+            const skipped = jt === "all" && streamAll.skipped ? `；${streamAll.skipped}，没有加入` : "";
             n_2(
               s
-                ? `已为 ${_.length} 台节点保存计划并开始检测`
-                : `已为 ${_.length} 台节点保存流媒体自动巡检计划`,
+                ? `已为 ${_.length} 台节点保存计划并开始检测${skipped}`
+                : `已为 ${_.length} 台节点保存流媒体自动巡检计划${skipped}`,
               "success",
             );
             q(false);
@@ -4975,7 +5029,8 @@ function SchemeEditorDrawer({
   );
   const xl = useMemo(() => {
     if (S === "mtr" && Lt) {
-      return `覆盖 ${Lt.matchedNodeCount} 台节点 · ${W.length} 个目标 · 预计新增 ${Lt.willCreate ?? 0}`;
+      const s = Lt.windowsNodeCount > 0 ? `（不含 Windows ${Lt.windowsNodeCount} 台）` : "";
+      return `覆盖 ${Lt.matchedNodeCount} 台节点${s} · ${W.length} 个目标 · 预计新增 ${Lt.willCreate ?? 0}`;
     }
     const Tn_length = Tn.length;
     if (S === "streaming") {
@@ -5452,15 +5507,8 @@ https://api.example.com/healthz`}
                 <div className="mon-simple-row">
                   <div className="flex flex-col gap-0.5">
                     <span>连续失败时触发服务异常告警</span>
-                    {B ? (
-                      <a
-                        className="mon-link"
-                        href={`/admin/notification?rule=${encodeURIComponent(B.ruleId)}#tasks`}
-                      >
-                        由「{B.name}」规则通知
-                        {B.failureMinutes ? ` · 连续失败约 ${B.failureMinutes} 分钟` : ""}
-                      </a>
-                    ) : null}
+                    <span className="mon-meta-text">所有监测节点都失败才算异常</span>
+                    <RuleOwner owner={B} on={c} />
                   </div>
                   <Switch
                     checked={c}
@@ -5733,7 +5781,10 @@ https://api.example.com/healthz`}
                   </FormField>
                 </div>
                 <div className="mon-simple-row">
-                  <span>路由线路发生变更时发送通知</span>
+                  <div className="flex flex-col gap-0.5">
+                    <span>路由线路发生变更时发送通知</span>
+                    <RuleOwner owner={Lt?.alertOwner} on={$t} />
+                  </div>
                   <Switch
                     checked={$t}
                     label="路由变更通知"
@@ -5743,9 +5794,7 @@ https://api.example.com/healthz`}
                     }}
                   />
                 </div>
-                {Lt?.capacityWarning ? (
-                  <Banner tone="warning">节点路由探测负载较高：{Lt.capacityWarning.message}</Banner>
-                ) : null}
+                {Lt?.capacityWarning ? <Banner tone="warning">{Lt.capacityWarning.message}</Banner> : null}
               </div>
             ) : S === "streaming" ? (
               <div className="flex flex-col gap-3">
@@ -5852,9 +5901,9 @@ https://api.example.com/healthz`}
                     value: "all",
                     label:
                       S === "mtr"
-                        ? `全部节点 (${nodes.length})`
+                        ? `全部节点 (${nodes.length - windowsSids.size})`
                         : S === "streaming"
-                          ? `全部可用节点 (${streamingNodes.filter((s) => s.supported && !s.excluded).length})`
+                          ? `全部可用节点 (${streamAll.ids.length})`
                           : `全部在线节点 (${Ca.length})`,
                   },
                   {
@@ -5868,6 +5917,17 @@ https://api.example.com/healthz`}
                 ]}
               />
             </FormField>
+            {jt === "all" && S === "streaming" ? (
+              <p className="mon-meta-text m-0">
+                按现在在线的节点生成，以后新加的要另外添加。
+                {streamAll.skipped ? `${streamAll.skipped}，没有包含在内。` : ""}
+              </p>
+            ) : null}
+            {jt === "all" && S === "mtr" && windowsSids.size > 0 ? (
+              <p className="mon-meta-text m-0">
+                不含 Windows {windowsSids.size} 台：Windows 探针暂不支持路由检测。
+              </p>
+            ) : null}
             {jt === "group" ? (
               <div className="flex flex-col gap-3">
                 {groups.length > 0 ? (
@@ -5960,6 +6020,7 @@ https://api.example.com/healthz`}
                   {ms.map((s) => {
                     const m = String(s.sid || s.id);
                     const M = vn.includes(m);
+                    const noRoute = S === "mtr" && windowsSids.has(m); // Windows 探针测不了路由
                     return (
                       <div
                         className="mon-node-option"
@@ -5970,7 +6031,8 @@ https://api.example.com/healthz`}
                         <Checkbox
                           className="mon-node-option-check"
                           checked={M}
-                          label={s.name}
+                          disabled={noRoute && !M}
+                          label={noRoute ? `${s.name}（Windows 不支持）` : s.name}
                           onChange={(Y) => {
                             Dt((ge) => {
                               if (Y) {
@@ -10372,6 +10434,9 @@ function RoutePlansTab({
                 </span>
               ) : null}
             </div>
+            {r.enabled && r.failReason ? (
+              <TruncatedText text={r.failReason} tooltip={r.failReason} className="mon-meta-text" />
+            ) : null}
           </div>
         );
       },
@@ -11434,7 +11499,11 @@ function NodeMtrDrawer({
   const Ze = (p, $) => {
     const j = ee.data?.defaultTarget === p.targetHost;
     const p_lastEndpoint = p.lastEndpoint;
-    const Ee = attentionText(p);
+    const why =
+      p.enabled && p.lastOutcome?.reason && p.lastOutcome.reason !== "no_result"
+        ? `没测成：${reasonLabel(p.lastOutcome.reason)}`
+        : "";
+    const Ee = attentionText(p) || why;
     const Re = [];
     if (p.lastOutcome?.reason) {
       Re.push(`原因：${reasonLabel(p.lastOutcome.reason)}`);
@@ -11800,6 +11869,15 @@ const STREAM_WEEKDAYS = [
 const NO_STREAM_NODES = [];
 const NO_STREAM_GROUPS = [];
 const isStreamingBusy = (a) => a.lastAttempt?.status === "queued" || a.lastAttempt?.status === "running";
+// 这些节点里测不了的，按原因分开数
+const streamSkips = (list) => {
+  const black = list.filter((a) => a.excluded).length;
+  const off = list.filter((a) => !a.excluded && !a.supported && !a.online).length;
+  const old = list.filter((a) => !a.excluded && !a.supported && a.online).length;
+  return [off && `${off} 台离线`, black && `${black} 台在黑名单`, old && `${old} 台探针版本太旧`]
+    .filter(Boolean)
+    .join("、");
+};
 const hasIpv6 = (a) => (a.families?.length ?? 0) > 1 || a.families?.[0]?.family === "IPv6";
 const unlockSummary = (report) => {
   if (report) {
@@ -11833,7 +11911,7 @@ function StreamingTab({ active, persistedState, onPersistState, onConfirm }) {
   const [U, D] = useState(false);
   const [ve, H] = useState([]);
   const [ee, pe] = useState(null);
-  const [te, q] = useState(0);
+  const [te, q] = useState("");
   const [K, Ae] = useState("");
   const [S, ze] = useState([]);
   const [se, fe] = useState(true);
@@ -12069,7 +12147,8 @@ function StreamingTab({ active, persistedState, onPersistState, onConfirm }) {
       const O = t ? h.filter((Ye) => t.includes(Ye.id)) : h;
       const le = O.filter((Ye) => Ye.supported && !Ye.excluded);
       if (!le.length) {
-        n_2("没有可配置的节点，先移出黑名单或升级 Agent", "warning");
+        const Ye = streamSkips(O);
+        n_2(`没有可配置的节点${Ye ? `：${Ye}` : ""}`, "warning");
         return;
       }
       const Se = t ? le[0] : le.find((Ye) => !Ye.plan) || le[0];
@@ -12083,7 +12162,7 @@ function StreamingTab({ active, persistedState, onPersistState, onConfirm }) {
       const ce = parseCronPreset(N.cronExpr);
       H(t ? le.map((Ye) => Ye.id) : []);
       pe(b);
-      q(G ?? (t ? Math.max(0, O.length - le.length) : 0));
+      q(G ?? (t ? streamSkips(O) : ""));
       Ae(Se.id);
       ze(E);
       fe(ie);
@@ -12257,11 +12336,11 @@ function StreamingTab({ active, persistedState, onPersistState, onConfirm }) {
     [vt, _e],
   );
   const Tt = async (t) => {
-    const b = t
-      .map((O) => h.find((le) => le.id === O))
-      .filter((O) => !!(O && O.supported && !O.excluded && O.plan && !isStreamingBusy(O)));
+    const all = t.map((O) => h.find((le) => le.id === O)).filter(Boolean);
+    const b = all.filter((O) => O.supported && !O.excluded && O.plan && !isStreamingBusy(O));
+    const skipped = streamSkips(all);
     if (b.length === 0) {
-      n_2("没有可立即检测的已配置节点", "info");
+      n_2(`没有可立即检测的已配置节点${skipped ? `：${skipped}` : ""}`, "info");
       return;
     }
     const G = await runWithToast(() => batchSubmitStreamingChecks(b.map((O) => O.id)), {
@@ -12276,7 +12355,7 @@ function StreamingTab({ active, persistedState, onPersistState, onConfirm }) {
           .join("；");
         n_2(`已提交 ${le} 台节点，${O.length} 台提交失败（${Se}）`, "warning");
       } else {
-        n_2(`已提交 ${le} 台节点的流媒体检测`, "success");
+        n_2(`已提交 ${le} 台节点的流媒体检测${skipped ? `，跳过 ${skipped}` : ""}`, "success");
       }
       await _e(true);
     }
@@ -12284,11 +12363,11 @@ function StreamingTab({ active, persistedState, onPersistState, onConfirm }) {
   const xt = async (t, b) => {
     const G = t.map((ce) => h.find((Ye) => Ye.id === ce)).filter((ce) => !!ce);
     const O = G.filter((ce) => ce.supported && !ce.excluded);
-    const le = b ? Math.max(0, G.length - O.length) : 0;
+    const le = b ? streamSkips(G) : "";
     const Se = b ? O : G.filter((ce) => ce.plan?.enabled);
     const g = b ? O.filter((ce) => !ce.plan) : [];
     if (!Se.length) {
-      n_2(b ? "没有可开启自动检测的节点" : "所选节点的自动检测已关闭", "info");
+      n_2(b ? `没有可开启自动检测的节点${le ? `：${le}` : ""}` : "所选节点的自动检测已关闭", "info");
       return;
     }
     if (g.length > 0) {
@@ -12299,7 +12378,7 @@ function StreamingTab({ active, persistedState, onPersistState, onConfirm }) {
       );
       return;
     }
-    const N = le > 0 ? `（已自动跳过 ${le} 台黑名单或暂不支持的节点）` : "";
+    const N = le ? `（已自动跳过 ${le}）` : "";
     if (
       !(await onConfirm({
         title: `${b ? "开启" : "关闭"} ${Se.length} 台节点的自动检测`,
@@ -12368,6 +12447,7 @@ function StreamingTab({ active, persistedState, onPersistState, onConfirm }) {
         sid: b,
         excluded: p.has(b),
       }));
+    const back = t.filter((b) => !b.excluded && h.find((G) => G.id === b.sid)?.plan).length;
     Re(true);
     try {
       const b = await runWithToast(
@@ -12378,7 +12458,7 @@ function StreamingTab({ active, persistedState, onPersistState, onConfirm }) {
         {
           action: "保存黑名单",
           method: "PATCH",
-          successMessage: "黑名单已保存",
+          successMessage: `黑名单已保存${back > 0 ? `。移出的 ${back} 台自动检测还是关着的，要另外开启` : ""}`,
         },
       );
       if (b.ok) {
@@ -12944,11 +13024,11 @@ function StreamingTab({ active, persistedState, onPersistState, onConfirm }) {
           {W ? <Banner tone="danger">{W}</Banner> : null}
           {ke ? <Banner tone="warning">{ke}</Banner> : null}
           {!ke && ee ? (
-            <Banner tone="info">{`为 ${ve.length} 台未配置节点设置计划；保存后共开启 ${ee.length} 台节点，其他已有计划的范围和周期保持原样${te > 0 ? `（已跳过 ${te} 台黑名单或暂不支持的节点）` : ""}`}</Banner>
+            <Banner tone="info">{`为 ${ve.length} 台未配置节点设置计划；保存后共开启 ${ee.length} 台节点，其他已有计划的范围和周期保持原样${te ? `（已跳过 ${te}）` : ""}`}</Banner>
           ) : !ke && ve.length > 1 ? (
-            <Banner tone="info">{`将统一设置这 ${ve.length} 台节点的检测范围和周期，替换其中已有计划的配置${te > 0 ? `（已跳过 ${te} 台黑名单或暂不支持的节点）` : ""}`}</Banner>
-          ) : !ke && te > 0 ? (
-            <Banner tone="info">{`已自动跳过 ${te} 台黑名单或暂不支持的节点`}</Banner>
+            <Banner tone="info">{`将统一设置这 ${ve.length} 台节点的检测范围和周期，替换其中已有计划的配置${te ? `（已跳过 ${te}）` : ""}`}</Banner>
+          ) : !ke && te ? (
+            <Banner tone="info">{`已自动跳过 ${te}`}</Banner>
           ) : null}
           {!ke &&
             ve.length <= 1 &&
@@ -13452,10 +13532,15 @@ function NodeView({
           ? "danger"
           : de
             ? "warning"
-            : (mtrItem.enabledCount ?? 0) > 0
+            : (mtrItem.enabledCount ?? 0) > 0 && B && B !== "unknown"
               ? "success"
               : "neutral"
         : "neutral";
+      const mtrReason = mtrItem?.resultSummary?.reason;
+      const mtrNote =
+        (mtrItem?.enabledCount ?? 0) > 0 && mtrReason && mtrReason !== "no_result"
+          ? reasonLabel(mtrReason)
+          : "";
       let streamSummary = "未配置";
       let streamNote = "";
       let _e = false;
@@ -13496,6 +13581,7 @@ function NodeView({
         mtrPlans,
         mtrCarriers,
         mtrTone,
+        mtrNote,
         streamItem,
         streamSummary,
         streamNote,
@@ -13777,6 +13863,7 @@ function NodeView({
                             </span>
                           </span>
                         </button>
+                        {$.mtrNote ? <TruncatedText text={$.mtrNote} className="mon-meta-text" /> : null}
                       </td>
                       {streamingPluginEnabled ? (
                         <td>
@@ -14099,10 +14186,7 @@ function MonitorPage(a) {
         getMtrPlans({
           limit: 100,
         }),
-        getMtrNodes({
-          page: 1,
-          pageSize: 100,
-        }),
+        getAllMtrNodes(),
       ]);
       if (f !== Fe.current) {
         return;
@@ -14112,7 +14196,7 @@ function MonitorPage(a) {
         se(L.value.presets);
       }
       if (he.status === "fulfilled") {
-        we(he.value.items);
+        we(he.value);
       }
     } finally {
       if (f === Fe.current) {

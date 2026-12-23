@@ -1446,6 +1446,10 @@ function webdavStatus(webdavRuntime, backups) {
     summary: "已启用",
   };
 }
+// 自动备份开着，但没勾「同步 WebDAV」
+function taskSkipsDav(task) {
+  return !!task?.enabled && !task.params?.syncWebDav;
+}
 function parseCount(t) {
   const n = Number(String(t || "").replace(/,/g, ""));
   if (Number.isFinite(n)) {
@@ -2456,6 +2460,7 @@ function BackupDrawer({
   backupJobs,
   protection,
   keepCount,
+  backupTask,
   backupTaskError,
   onWebDavConfigSaved,
   onRefreshBackups,
@@ -2547,10 +2552,17 @@ function BackupDrawer({
     });
     if (res.ok) {
       const davError = res.value?.webdavError;
-      if (davError) {
+      if (!enabled) {
+        n_2("已保存，但还没启用：没有检测，也不会上传", "warning");
+      } else if (davError) {
         n_2(`已保存，但 WebDAV 用不了：${davError}`, "warning");
+      } else if (taskSkipsDav(backupTask)) {
+        n_2(
+          "已保存，WebDAV 连接正常。自动备份没有勾选「同步 WebDAV」，到「自动备份计划」里勾上才会上传",
+          "warning",
+        );
       } else {
-        n_2(enabled ? "已保存，WebDAV 连接正常" : "已保存 WebDAV 设置", "success");
+        n_2("已保存，WebDAV 连接正常", "success");
       }
       G.reset({
         enabled,
@@ -2569,11 +2581,16 @@ function BackupDrawer({
       await onRefreshBackups();
     }
   };
-  const le = async (name) => {
+  const le = async (name, onDav) => {
+    const dav = onDav
+      ? "WebDAV 上的同名副本一并删除，"
+      : webdavConfig.baseUrl && !webdavRuntime?.enabled
+        ? "WebDAV 上的副本不会删除，"
+        : "";
     if (
       !(await onAskConfirm({
         title: "删除备份",
-        message: `将删除 ${name}，WebDAV 上的同名副本一并删除，删除后无法恢复。`,
+        message: `将删除 ${name}，${dav}删除后无法恢复。`,
         confirmLabel: "删除",
         tone: "danger",
       }))
@@ -2677,6 +2694,17 @@ function BackupDrawer({
               {webdavRuntime.cache?.updatedAt
                 ? ` · 最近成功 ${formatDateTime(webdavRuntime.cache.updatedAt)}`
                 : ""}
+            </Banner>
+          ) : webdavRuntime?.enabled && taskSkipsDav(backupTask) ? (
+            <Banner
+              tone="warning"
+              actions={
+                <Button size="sm" onClick={onOpenSchedule}>
+                  去勾选
+                </Button>
+              }
+            >
+              自动备份没有勾选「同步 WebDAV」，自动生成的备份只存在本机
             </Banner>
           ) : null}
           <Collapsible
@@ -2791,6 +2819,7 @@ function BackupDrawer({
                       <>
                         {ge ? <Badge>本地</Badge> : null}
                         {w ? <Badge tone="accent">WebDAV</Badge> : null}
+                        {W ? <Badge tone="warning">未同步</Badge> : null}
                       </>
                     }
                     extraActions={
@@ -2808,7 +2837,7 @@ function BackupDrawer({
                           label="删除"
                           tone="danger"
                           disabled={disabled}
-                          onClick={() => void le(g.name)}
+                          onClick={() => void le(g.name, w)}
                         />
                       </>
                     }
@@ -3667,7 +3696,7 @@ function StorageSection({
     }
     if (!backupTask || !backupTask.enabled) {
       return {
-        tone: "neutral",
+        tone: "warning",
         text: "未启用自动备份",
       };
     }
@@ -3675,6 +3704,24 @@ function StorageSection({
       return {
         tone: "danger",
         text: "上次备份失败",
+      };
+    }
+    if (!webdavRuntime) {
+      return {
+        tone: "neutral",
+        text: "读取中",
+      };
+    }
+    if (_.key === "off") {
+      return {
+        tone: backupTask.params?.syncWebDav ? "warning" : "success",
+        text: "自动备份正常，只存在本机",
+      };
+    }
+    if (_.key !== "error" && taskSkipsDav(backupTask)) {
+      return {
+        tone: "warning",
+        text: "自动备份没有同步 WebDAV",
       };
     }
     if (_.key === "error" || _.key === "unsynced") {
@@ -3687,7 +3734,8 @@ function StorageSection({
       tone: "success",
       text: "自动备份正常",
     };
-  }, [backupsError, backupTaskError, backupTask, _.key]);
+  }, [backupsError, backupTaskError, backupTask, webdavRuntime, _.key]);
+  const autoOff = backupTask !== undefined && !backupTaskError && !backupTask?.enabled;
   const ve = useMemo(() => {
     if (backupTaskError) {
       return "自动备份：读取失败";
@@ -3696,7 +3744,7 @@ function StorageSection({
       return "自动备份：读取中";
     }
     if (!backupTask || !backupTask.enabled) {
-      return "自动备份：未启用";
+      return "自动备份：未启用，需要自己手动备份";
     }
     const y = String(backupTask.cronExpr || "").match(/^(\d+) (\d+) \* \* \*$/);
     const k = y ? `每天 ${y[2].padStart(2, "0")}:${y[1].padStart(2, "0")}` : "按计划执行";
@@ -3704,9 +3752,14 @@ function StorageSection({
       backupTask.params?.retention?.mode === "count"
         ? ` · 保留 ${backupTask.params.retention.keepCount} 份`
         : "";
-    const pe = backupTask.params?.syncWebDav ? " · 同步 WebDAV" : "";
+    const sync = !!backupTask.params?.syncWebDav;
+    const pe = !webdavRuntime
+      ? ""
+      : webdavRuntime.enabled
+        ? ` · ${sync ? "" : "没有勾选"}同步 WebDAV`
+        : ` · 只存本机${sync ? "（WebDAV 未启用）" : ""}`;
     return `自动备份：${k}${ne}${pe}`;
-  }, [backupTask, backupTaskError]);
+  }, [backupTask, backupTaskError, webdavRuntime]);
   const he = (y) => {
     const k = storageStatus?.retentionDomains || {};
     if (y === "network" && k.tcping) {
@@ -3853,10 +3906,22 @@ function StorageSection({
                   {W ? (
                     <span className="ds-skel-inline admin-sg-skel-desc" aria-hidden="true" />
                   ) : (
-                    <span className={ee ? "ds-value-emerge" : undefined}>{ve}</span>
+                    <span
+                      className={
+                        [ee ? "ds-value-emerge" : "", autoOff ? "text-theme-warning" : ""]
+                          .filter(Boolean)
+                          .join(" ") || undefined
+                      }
+                    >
+                      {ve}
+                    </span>
                   )}
                   <Button variant="ghost" size="sm" onClick={onOpenSchedule}>
-                    修改计划
+                    {autoOff
+                      ? "去开启"
+                      : webdavRuntime?.enabled && taskSkipsDav(backupTask)
+                        ? "去勾选"
+                        : "修改计划"}
                   </Button>
                 </div>
                 <div className="flex items-center justify-between flex-wrap gap-2">
@@ -4087,6 +4152,8 @@ function ChannelSwitchDrawer({
   const ie = h ? updateCommandFor(h, panelUpdate) : "";
   const K = h ? `ghcr.io/aoliao-aoliao/nodelux:${h}` : "";
   const ce = m === "web" && !p;
+  const noBackup = panelUpdate?.autoBackup === false;
+  const stableCommand = updateCommandFor("stable", panelUpdate);
   return (
     <Drawer
       open={open}
@@ -4195,7 +4262,7 @@ function ChannelSwitchDrawer({
           <div className="st-channel-notice" data-tone="neutral">
             <div className="st-channel-notice-lines">
               <div>稳定版已兼容当前版本与数据库结构，可安全切回</div>
-              <div>切换前自动备份数据库，期间面板短暂离线</div>
+              <div>{noBackup ? "期间面板短暂离线" : "切换前自动备份数据库，期间面板短暂离线"}</div>
             </div>
           </div>
         ) : null}
@@ -4203,7 +4270,7 @@ function ChannelSwitchDrawer({
           <div className="st-channel-notice" data-tone="warning" role="status">
             <div className="st-channel-notice-lines">
               <div>开发版包含最新功能与修复，可能存在小幅变动</div>
-              <div>切换前自动备份数据库，期间面板短暂离线</div>
+              <div>{noBackup ? "期间面板短暂离线" : "切换前自动备份数据库，期间面板短暂离线"}</div>
               <div>切回稳定版需等稳定版版本号追平，不支持直接降级</div>
             </div>
           </div>
@@ -4304,10 +4371,37 @@ function ChannelSwitchDrawer({
             </div>
           </div>
         ) : null}
+        {noBackup ? (
+          <div className="st-channel-notice" data-tone="warning" role="status">
+            <div className="st-channel-notice-lines">
+              <div>数据库是 PostgreSQL，切换和更新前都不会自动备份，请先到「数据与存储」点「立即备份」</div>
+            </div>
+          </div>
+        ) : null}
+        {m !== "synology" && !(A && h === "stable") ? (
+          <div className="st-channel-guide" data-guide-mode="command">
+            <div className="st-channel-guide-title">换回稳定版的命令</div>
+            <div className="st-channel-guide-desc">
+              {P.stable.locked
+                ? "等稳定版追平当前版本后，在服务器执行，以后更新只跟稳定版。现在执行会装回较低的版本"
+                : "装过或切到过开发版的，在服务器执行一次，以后更新只跟稳定版"}
+            </div>
+            <div className="admin-inline-row">
+              <code className="admin-code truncate flex-1 min-w-0">{stableCommand}</code>
+              <CopyButton
+                text={stableCommand}
+                variant="default"
+                size="sm"
+                label="复制"
+                successMessage="已复制切换命令"
+              />
+            </div>
+          </div>
+        ) : null}
         {I ? (
           <div className="st-channel-fallback-note">
             <div>如需立即退回旧版本，无法在网页直接降级</div>
-            <div>每次切换前均会自动备份，可按文档使用备份恢复</div>
+            {noBackup ? null : <div>每次切换前均会自动备份，可按文档使用备份恢复</div>}
           </div>
         ) : null}
       </div>
@@ -4860,7 +4954,7 @@ function SettingsOverview({
       F ||
       !(await onAskConfirm({
         title: "更新面板",
-        message: `更新到${nt.latest ? `${channelLabel(currentVersion)} ${nt.latest}` : "最新版本"}。先自动备份数据库，更新期间面板离线几分钟，监控与告警暂停。`,
+        message: `更新到${nt.latest ? `${channelLabel(currentVersion)} ${nt.latest}` : "最新版本"}。${_?.autoBackup === false ? "数据库是 PostgreSQL，不会自动备份，请先自己备份。" : "先自动备份数据库，"}更新期间面板离线几分钟，监控与告警暂停。`,
         confirmLabel: "更新",
         tone: "primary",
       }))
@@ -5212,6 +5306,11 @@ function SettingsOverview({
                           successMessage="已复制更新命令"
                         />
                       </div>
+                      {_.autoBackup === false ? (
+                        <p className="text-xs text-theme-warning">
+                          数据库是 PostgreSQL，更新前不会自动备份，请先到「数据与存储」点「立即备份」
+                        </p>
+                      ) : null}
                       <p className="text-xs text-theme-secondary">
                         用 Docker Compose 等方式自行部署的，每次更新需拉取新镜像并重建容器，如在部署目录执行{" "}
                         <code className="admin-mono">docker compose pull && docker compose up -d</code>
@@ -5596,9 +5695,32 @@ function RestoreConfirm({ state, onConfirmRestore, onCancel, onCloseResult }) {
         </div>
       }
     >
-      <Banner tone={state.isError ? "danger" : "success"}>
-        <div className="whitespace-pre-line">{state.content}</div>
-      </Banner>
+      <div className="admin-form-stack">
+        <Banner tone={state.isError ? "danger" : "success"}>
+          <div className="whitespace-pre-line">{state.content}</div>
+        </Banner>
+        {state.lost?.length ? (
+          <Banner tone="warning">
+            这几类内容解不开，要重新填写：{state.lost.join("、")}
+            。因为这台服务器的 data/ssh.key 不是备份时用的那个，把原来 data 目录里的 ssh.key
+            一起带过来、重启面板就能恢复，不用重填。{" "}
+            <a
+              href="https://docs.cccw.xyz/panel-migration"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-link font-medium"
+            >
+              查看做法
+            </a>
+          </Banner>
+        ) : null}
+        {state.uncheckable ? (
+          <Banner tone="warning">
+            没能检查存着的 SSH 密码等内容能不能解开，原因在「日志管理」的系统日志里。SSH
+            连不上节点时，重新填一次密码
+          </Banner>
+        ) : null}
+      </div>
     </D_2>
   );
 }
@@ -6440,17 +6562,24 @@ function SettingsPage({ route }) {
                   ? `已恢复到 ${formatShortDateTime(Te.createdAt)} 的备份`
                   : "已恢复所选备份";
             const Ue = me.preOpBackup === false ? "" : "恢复前的数据已存为操作前保护副本。";
+            const lost = Array.isArray(me.unreadable) ? me.unreadable : [];
+            const stay = lost.length > 0 || !!me.uncheckable; // 有要看的内容，等看完再关，不自动刷新
             De({
               open: true,
               phase: "result",
               title: "数据库已恢复",
-              content: [`${ft}，服务已重新启动。`, Ue, "页面即将刷新。"].filter(Boolean).join(`
+              content: [`${ft}，服务已重新启动。`, Ue, stay ? "" : "页面即将刷新。"].filter(Boolean).join(`
 `),
+              lost,
+              uncheckable: !!me.uncheckable,
               isError: false,
               shouldReload: true,
             });
             if (at.current) {
               clearTimeout(at.current);
+            }
+            if (stay) {
+              return;
             }
             at.current = setTimeout(() => {
               at.current = null;
@@ -6561,7 +6690,12 @@ function SettingsPage({ route }) {
       label: "数据与存储",
       dot: _t != null ? (_t >= Gn * 2 ? "danger" : _t >= Gn ? "warning" : "success") : "neutral",
       loading: loading && _t == null,
-      value: _t != null ? formatSize(_t) : a_data?.webdav?.enabled ? "已配 WebDAV" : "管理与备份",
+      value:
+        _t != null
+          ? formatSize(_t)
+          : a_data?.webdav?.enabled && a_data.webdav.baseUrl
+            ? "已配 WebDAV"
+            : "管理与备份",
       meta: X.data
         ? `${capabilities?.type === "postgresql" ? "PostgreSQL" : "SQLite"} · ${backups.length} 份备份`
         : "容量占用、备份与保留策略",
@@ -6691,6 +6825,7 @@ function SettingsPage({ route }) {
             backupJobs={backupJobs}
             protection={ie.data ?? null}
             keepCount={keepCount}
+            backupTask={backupTask}
             backupTaskError={backupTaskError}
             onWebDavConfigSaved={(webdav) =>
               a.setData(

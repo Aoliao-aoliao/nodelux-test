@@ -501,11 +501,17 @@ export function BriefDrawers({
     };
   } else if (active.kind === "deliveries") {
     const t = (deliveryStats.data?.totalsByStatus || []).find((e) => e.status === "failed")?.count ?? 0;
+    const noChannel = deliveryStats.data?.channelReady === false;
+    const unsent = Math.max(0, Number(deliveryStats.data?.unsentEvents) || 0);
     i = {
       title: "告警投递",
       description: "最近 24 小时失败记录与渠道分布",
-      footerHref: "/admin/notification?view=failed#events",
-      footerLabel: "查看投递记录",
+      footerHref: noChannel
+        ? "/admin/notification"
+        : t > 0 || !unsent
+          ? "/admin/notification?view=failed#events"
+          : "/admin/notification#events",
+      footerLabel: noChannel ? "去配置通知渠道" : "查看投递记录",
       loadMore: d.hasMore
         ? {
             label: disabled ? "读取更多…" : "加载更多",
@@ -516,7 +522,7 @@ export function BriefDrawers({
       loading: deliveryStats.loading && deliveries.loading,
       intro: deliveryStats.error
         ? `通知投递统计读取失败：${deliveryStats.error}`
-        : `最近 24 小时共记录 ${t} 次失败投递。`,
+        : `最近 24 小时共记录 ${t} 次失败投递${unsent > 0 ? `，另有 ${unsent} 条因为当时没有可用的通知渠道没有发出去` : ""}。${noChannel ? "现在没有可用的通知渠道，请到通知管理配好并启用一个。" : ""}`,
       chart: {
         title: "失败渠道分布",
         sub: "最近 24 小时",
@@ -525,7 +531,11 @@ export function BriefDrawers({
         label: "最近 24 小时告警投递失败渠道分布",
       },
       listError: deliveries.error ? ["通知投递明细读取失败", deliveries.error] : undefined,
-      empty: ["24 小时内无投递失败", "通知渠道投递正常"],
+      empty: noChannel
+        ? ["没有可用的通知渠道", "告警发不出去，请到通知管理配好并启用一个渠道"]
+        : unsent > 0
+          ? [`${unsent} 条通知没有发出去`, "当时没有可用的通知渠道，原因见通知记录"]
+          : ["24 小时内无投递失败", "通知渠道投递正常"],
       rows: Z.map((e, a) => ({
         key: String(e.id ?? a),
         title: e.event_title || e.event_source || "通知事件",

@@ -6064,7 +6064,9 @@ export function NetworkQualityPage() {
                 failedText={staleText(v, "回看数据加载失败")}
                 onRetry={Ce}
               />
-            ) : null}
+            ) : Ge ? null : (
+              "小时数据保留不足 30 天，前面没有数据"
+            )}
           </span>
           <div className="nqb-legend" aria-hidden="true">
             <span>

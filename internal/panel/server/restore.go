@@ -651,8 +651,16 @@ func (s *Server) restoreRoutes(a func(string, http.HandlerFunc), m *http.ServeMu
 			writeJSON(w, 200, map[string]any{"success": true, "found": false})
 			return
 		}
-		writeJSON(w, 200, map[string]any{"success": true, "found": true, "restoreId": rid, "restarted": st["restarted"],
-			"preOpBackup": st["preOpBackup"], "error": st["error"]})
+		out := map[string]any{"success": true, "found": true, "restoreId": rid, "restarted": st["restarted"],
+			"preOpBackup": st["preOpBackup"], "error": st["error"]}
+		if st["restarted"] == true { // 库换上了，但存着的密码可能解不开，要告诉管理员哪些得重新填
+			lost, err := s.lockedSecrets()
+			if err != nil {
+				s.log.Warn("恢复后没能检查存着的密码能不能解开", "err", err, "source", "system")
+			}
+			out["unreadable"], out["uncheckable"] = lost, err != nil
+		}
+		writeJSON(w, 200, out)
 	})
 	m.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")

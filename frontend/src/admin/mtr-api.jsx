@@ -77,6 +77,12 @@ const updateNodePlanBinding = (t, e) =>
     signal: e,
     fallbackError: t.dryRun ? "预览绑定影响失败" : "更新节点方案绑定失败",
   });
+// 预览或保存方案后要说清的：哪些节点、哪些目标没有算进来
+const planNotes = (t) =>
+  [t?.windowsNodeCount > 0 ? `不含 Windows ${t.windowsNodeCount} 台` : "", t?.capacityWarning?.message || ""]
+    .filter(Boolean)
+    .join("；");
+export { planNotes };
 const getMtrNodes = async (t = {}, e) => {
   const a = await apiGet(`/api/admin/v1/mtr/nodes${buildQuery(t)}`, {
     signal: e,
@@ -92,6 +98,25 @@ const getMtrNodes = async (t = {}, e) => {
   };
 };
 export { getMtrNodes };
+// 一页最多 100 台，按页取完
+const getAllMtrNodes = async () => {
+  const { items, total } = await getMtrNodes({
+    page: 1,
+    pageSize: 100,
+  });
+  for (let page = 2; items.length < total; page++) {
+    const next = await getMtrNodes({
+      page,
+      pageSize: 100,
+    });
+    if (next.items.length === 0) {
+      break;
+    }
+    items.push(...next.items);
+  }
+  return items;
+};
+export { getAllMtrNodes };
 const batchManageMtrPlans = (t, e) =>
   apiPost("/api/admin/v1/mtr/schedules/batch", t, {
     signal: e,
@@ -157,6 +182,7 @@ const loadMtrCatalog = async (t) => {
       countryCode: c,
       countryName: String(r.countryName || c),
       isOnline: !!r.isOnline,
+      windows: r.installProfile?.platform === "windows",
       mode: r.apiMode ? "active" : "passive",
     };
   });

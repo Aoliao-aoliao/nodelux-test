@@ -135,37 +135,51 @@ func (n *notifier) bandwidthAvg(sid, direction string, window, now int64) (float
 
 // ---------- 升级通知 ----------
 
-// escalateDue 告警一直没恢复：到了下一级的时间就返回该级要发的渠道。
-func (s *Server) escalateDue(r map[string]any, key string, now time.Time) ([]string, bool) {
-	esc := mm(mm(r["suppression_json"])["escalation"])
-	if esc["enabled"] != true {
-		return nil, false
+// escLevels 升级通知的各级设置（没开的没有）；没设过时只有一级，发到默认渠道。
+func (s *Server) escLevels(r map[string]any) []any {
+	if mm(mm(r["suppression_json"])["escalation"])["enabled"] != true {
+		return nil
 	}
-	levels, _ := mm(r["actions_json"])["escalationLevels"].([]any)
-	if len(levels) == 0 {
-		levels = []any{map[string]any{"channels": s.policy().DefaultChannels}}
+	if levels, _ := mm(r["actions_json"])["escalationLevels"].([]any); len(levels) > 0 {
+		return levels
 	}
-	n, id := s.nt(), fmt.Sprint(r["id"])+"|"+key
-	if !n.firing(id) || s.quietFor(r, key, now) {
-		return nil, false
-	}
+	return []any{map[string]any{"channels": s.policy().DefaultChannels}}
+}
+
+// escAt 正在告警的对象下一级升级通知是第几级、几点发；都发过了返回 -1。
+func (n *notifier) escAt(id string, base float64, levels []any) (int, float64) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	st := n.state[id]
 	if st == nil || !st.Firing || st.EscIdx >= len(levels) {
-		return nil, false
+		return -1, 0
 	}
-	base := math.Max(60, fnum(esc["afterSec"], 900))
 	due := float64(st.FiredAt)
 	for i := 0; i <= st.EscIdx; i++ { // 每一级的间隔从上一级算起
 		due += math.Max(60, fnum(mm(levels[i])["afterSec"], base))
 	}
-	if float64(now.Unix()) < due {
+	return st.EscIdx, due
+}
+
+// escalateDue 告警一直没恢复：到了下一级的时间就返回该级要发的渠道。
+func (s *Server) escalateDue(r map[string]any, key string, now time.Time) ([]string, bool) {
+	levels := s.escLevels(r)
+	n, id := s.nt(), fmt.Sprint(r["id"])+"|"+key
+	i, due := n.escAt(id, math.Max(60, fnum(mm(mm(r["suppression_json"])["escalation"])["afterSec"], 900)), levels)
+	if i < 0 || float64(now.Unix()) < due || s.quietFor(r, key, now) || !s.reachable(r) { // 静默、一个能用的渠道都没有时不占用级数
 		return nil, false
 	}
-	chans := strs(mm(levels[st.EscIdx])["channels"])
+	chans := strs(mm(levels[i])["channels"])
+	told := s.anyReady(chans)
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	st := n.state[id]
+	if st == nil || !st.Firing || st.EscIdx != i {
+		return nil, false
+	}
 	st.EscIdx++
 	st.EscTo = mergeStrs(st.EscTo, chans)
+	st.Silent = st.Silent && !told
 	n.dirty = true
 	return chans, true
 }
@@ -195,13 +209,22 @@ type routeMark struct {
 
 // routeRuleFor 这条规则管不管这个路由检测。
 func routeRuleFor(r map[string]any, v *storeServer, host, scheduleID string) bool {
-	sig := mm(r["signal_json"])
 	if r["type"] != "mtr-route-change" || !ruleEnabled(r) || !inScope(mm(r["scope_json"]), v) ||
-		!strings.EqualFold(strings.TrimSpace(fmt.Sprint(sig["targetHost"])), host) {
+		!strings.EqualFold(routeHost(r), strings.TrimSpace(host)) {
 		return false
 	}
-	want, _ := sig["scheduleId"].(string)
+	want, _ := mm(r["signal_json"])["scheduleId"].(string)
 	return want == "" || want == scheduleID
+}
+
+// routeHost 路由规则盯的目标主机。
+func routeHost(r map[string]any) string {
+	return strings.TrimSpace(fmt.Sprint(mm(r["signal_json"])["targetHost"]))
+}
+
+// routeTaken 这台服务器到这个主机的路由检测有没有更具体的规则负责；只盯某个计划的规则只管自己那个计划。
+func routeTaken(rules []map[string]any, r map[string]any, v *storeServer, host, scheduleID string) bool {
+	return ownedByOther(rules, r, v, func(o map[string]any) bool { return routeRuleFor(o, v, host, scheduleID) })
 }
 
 // policyAlertsOn 这个计划来自路由监控方案，并且方案打开了「线路变更时通知」。
@@ -217,6 +240,44 @@ func (s *Server) policyAlertsOn(sid, scheduleID string) bool {
 		}
 	}
 	return false
+}
+
+// serviceAlertOwner 一个 HTTP 服务异常时由哪条规则通知：名字、开没开、有没有把它排除。id 为空时说的是新建的服务。
+func (s *Server) serviceAlertOwner(id string) any {
+	var own map[string]any
+	for _, r := range s.rulesCached() {
+		if r["type"] == "service-status" && ruleEnabled(r) && slices.Contains(strs(mm(r["scope_json"])["targetIds"]), id) {
+			own = r // 单独设了规则的服务，内置规则不再管它
+			break
+		}
+		if builtinKey(r) == "service-status" {
+			own = r
+		}
+	}
+	if own == nil {
+		return nil
+	}
+	cond := mm(own["condition_json"])
+	return map[string]any{"ruleId": own["id"], "name": own["name"], "enabled": ruleEnabled(own),
+		"excluded":       slices.Contains(strs(mm(own["scope_json"])["excludeTargetIds"]), id),
+		"failureMinutes": fnum(mm(cond["params"])["failureMinutes"], fnum(cond["failureMinutes"], 5))}
+}
+
+// routeAlertOwner 方案打开「线路变更时通知」后由哪条规则通知：名字、开没开、方案里有几台节点不在规则范围内。
+func (s *Server) routeAlertOwner(p *mtrPolicy, servers []*storeServer) any {
+	for _, r := range s.rulesCached() {
+		if builtinKey(r) != "route-policy" {
+			continue
+		}
+		out := 0
+		for _, v := range servers {
+			if polMatch(p, v) && !inScope(mm(r["scope_json"]), v) {
+				out++
+			}
+		}
+		return map[string]any{"ruleId": r["id"], "name": r["name"], "enabled": ruleEnabled(r), "excludedCount": out}
+	}
+	return nil
 }
 
 // routeChecked 每次路由检测完成后判断：连续两次都是同一条新路由才通知，避免偶尔丢一跳误报。
@@ -275,13 +336,14 @@ func (s *Server) routeChecked(sid, key string, p mtrTaskParams, hops []map[strin
 	}
 	now := time.Now()
 	var rules []map[string]any
-	for _, r := range s.rulesCached() {
-		if routeRuleFor(r, v, host, scheduleID) {
+	all := s.rulesCached()
+	for _, r := range all {
+		if routeRuleFor(r, v, host, scheduleID) && !routeTaken(all, r, v, host, scheduleID) {
 			rules = append(rules, r)
 		}
 	}
 	if len(rules) == 0 && s.policyAlertsOn(sid, scheduleID) { // 没有单独的规则，方案又打开了「线路变更时通知」
-		for _, r := range s.rulesCached() {
+		for _, r := range all {
 			if r["type"] == "builtin" && mm(r["signal_json"])["builtin"] == "route-policy" && ruleEnabled(r) && inScope(mm(r["scope_json"]), v) {
 				rules = append(rules, r)
 			}

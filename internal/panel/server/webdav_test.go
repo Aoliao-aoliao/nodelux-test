@@ -1,7 +1,9 @@
 package server
 
 import (
+	"bytes"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -215,5 +217,139 @@ func TestTaskLeftovers(t *testing.T) {
 	}
 	if !got[2].Enabled {
 		t.Error("备份任务不受影响")
+	}
+}
+
+// 先建定时备份、后来才配 WebDAV：没启用时照常成功，不报错，记录里写明没有同步；启用后同一个任务自动开始同步。
+func TestBackupBeforeWebdav(t *testing.T) {
+	s, d, cfg := davServer(t)
+	if err := s.store.DeleteSetting("backup.webdav"); err != nil {
+		t.Fatal(err)
+	}
+	var logged bytes.Buffer
+	s.log = slog.New(slog.NewTextHandler(&logged, nil))
+	if c := s.webdavCfg(); !c.Enabled || c.on() {
+		t.Fatalf("没设置过的开关默认开着，但没填地址不算启用：%+v", c)
+	}
+	p, err := validateTask("database_backup", "备份", "0 3 * * *", nil)
+	if err != nil || p["syncWebDav"] != true {
+		t.Fatal(p, err)
+	}
+	if err := s.saveTasks([]*schedTask{{ID: "t1", Type: "database_backup", Enabled: true, CronExpr: "0 3 * * *", Params: p}}); err != nil {
+		t.Fatal(err)
+	}
+	m := http.NewServeMux()
+	reg := func(p string, h http.HandlerFunc) { m.HandleFunc(p, h) }
+	s.backupRoutes(reg)
+	s.schedRoutes(reg)
+	run := func(id string, on bool) schedRun { // 跑一次，返回这次的记录
+		t.Helper()
+		s.runTask(*s.loadTasks()[0], "schedule", &schedRun{ID: id, TaskID: "t1"})
+		if x := s.loadTasks()[0]; x.LastStat == nil || *x.LastStat != "completed" || x.LastError != nil || x.ToldAt != 0 {
+			t.Errorf("不能记成失败，也不发失败通知：%+v", x)
+		}
+		if r := do(m.ServeHTTP, "GET", "/api/admin/database-backups", ""); mm(mm(r["data"])["webdav"])["enabled"] != on {
+			t.Errorf("备份列表里的 WebDAV：%v", r)
+		}
+		if r := do(m.ServeHTTP, "GET", "/api/admin/scheduled-tasks", ""); mm(mm(mm(r["data"])["taskTypeOptions"])["database_backup"])["webdavEnabled"] != on {
+			t.Errorf("定时任务里的 WebDAV：%v", r)
+		}
+		runs, err := s.loadRuns(1)
+		if err != nil || len(runs) != 1 || runs[0].ID != id || runs[0].Status != "completed" || runs[0].Result["backup"] == nil {
+			t.Fatalf("%+v %v", runs, err)
+		}
+		return runs[0]
+	}
+	if r := run("r1", false); r.Result["note"] != "没有同步：WebDAV 未启用" || len(d.files) != 0 {
+		t.Errorf("要写明没有同步：%+v", r)
+	}
+	if l := logged.String(); strings.Contains(l, "level=WARN") || strings.Contains(l, "level=ERROR") || s.davError() != "" {
+		t.Errorf("不该有报错：%s %s", l, s.davError())
+	}
+	if r := do(s.saveSettings, "POST", "/admin/setting", `{"database_backups_storage.webdav.base_url":"`+cfg.BaseURL+`"}`); r["_status"] != 200 || !s.webdavCfg().on() {
+		t.Fatalf("填好地址就该启用：%v", r)
+	}
+	if r := run("r2", true); r.Result["note"] != nil || !d.has(fmtStr(r.Result["backup"])) {
+		t.Errorf("启用后应该自动同步：%+v", r)
+	}
+}
+
+// WebDAV 的开关：没填地址不能打开，只改别的项不拦；以前保存成关着的不变，也不去检测。
+func TestWebdavSwitch(t *testing.T) {
+	s, d, cfg := davServer(t)
+	const k = `"database_backups_storage.webdav.`
+	save := func(body string) map[string]any { return do(s.saveSettings, "POST", "/admin/setting", "{"+body+"}") }
+	addr := k + `base_url":"` + cfg.BaseURL + `"`
+	if err := s.store.DeleteSetting("backup.webdav"); err != nil {
+		t.Fatal(err)
+	}
+	if r := save(k + `username":"u"`); r["_status"] != 200 {
+		t.Errorf("只改用户名：%v", r)
+	}
+	if r := save(k + `enabled":true`); r["_status"] != 400 {
+		t.Errorf("没填地址不能启用：%v", r)
+	}
+	d.set(401, 0)
+	if r := save(addr); !strings.Contains(fmtStr(mm(r["data"])["webdavError"]), "用户名或密码不对") {
+		t.Errorf("启用着的要检测：%v", r)
+	}
+	set(t, s, "backup.webdav", webdavConfig{})
+	if r := save(addr); r["_status"] != 200 || mm(r["data"])["webdavError"] != "" || s.webdavCfg().on() {
+		t.Errorf("保存成关着的要一直关着：%v %+v", r, s.webdavCfg())
+	}
+}
+
+// 换了地址、用户名或根目录：以前传的不在新地方，显示未同步，能补传。位置没变就不动。
+func TestWebdavMoved(t *testing.T) {
+	s, d, cfg := davServer(t)
+	name, davErr, err := s.createBackup(true, false, nil)
+	if err != nil || davErr != nil {
+		t.Fatal(davErr, err)
+	}
+	onDav := func() bool { return mm(s.backupList()[0]["storage"])["webdav"] == true }
+	save := func(k, v string) {
+		t.Helper()
+		if r := do(s.saveSettings, "POST", "/admin/setting", `{"database_backups_storage.webdav.`+k+`":"`+v+`"}`); r["_status"] != 200 {
+			t.Fatal(r)
+		}
+	}
+	save("base_url", cfg.BaseURL+"/")
+	save("root_path", cfg.RootPath)
+	save("password", "new")
+	if !onDav() {
+		t.Fatal("位置没变，同步记录不该清空")
+	}
+	for _, x := range [][2]string{{"base_url", cfg.BaseURL + "/dav"}, {"username", "other"}, {"root_path", "/new"}} {
+		s.queueDavDelete(name)
+		save(x[0], x[1])
+		if onDav() || len(s.davPending()) != 0 {
+			t.Errorf("改了 %s，应该显示未同步", x[0])
+		}
+		if err := s.webdavPut(s.webdavCfg(), name); err != nil || !onDav() || !d.has(name) {
+			t.Errorf("改了 %s 以后要能补传：%v", x[0], err)
+		}
+	}
+}
+
+// 没勾「同步 WebDAV」的定时备份，清理本机旧备份时不动 WebDAV 上的；勾着的一起清理。
+func TestPruneRemote(t *testing.T) {
+	s, d, _ := davServer(t)
+	for _, ticked := range []bool{false, true} {
+		old, davErr, err := s.createBackup(true, true, nil)
+		if err != nil || davErr != nil {
+			t.Fatal(davErr, err)
+		}
+		hourAgo := time.Now().Add(-time.Hour)
+		if err := os.Chtimes(s.backupDir()+"/"+old, hourAgo, hourAgo); err != nil {
+			t.Fatal(err)
+		}
+		task := schedTask{ID: "t1", Type: "database_backup", Params: map[string]any{"syncWebDav": ticked,
+			"retention": map[string]any{"mode": "count", "keepCount": float64(1), "cleanupWebDav": true}}}
+		if _, err := s.doTask(task, &schedRun{}); err != nil {
+			t.Fatal(err)
+		}
+		if fileExists(s.backupDir()+"/"+old) || d.has(old) == ticked {
+			t.Errorf("勾着同步=%v：本机的应该清掉，WebDAV 上的还在=%v", ticked, d.has(old))
+		}
 	}
 }

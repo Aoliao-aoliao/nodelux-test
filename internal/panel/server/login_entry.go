@@ -128,11 +128,21 @@ func (s *Server) pageEntry(w http.ResponseWriter, r *http.Request) {
 func (s *Server) loginEntryRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /{p}", s.pageEntry)
 	m.HandleFunc("POST /send-login-path", func(w http.ResponseWriter, r *http.Request) {
-		// 把登录入口发到已配置的 Telegram / 邮件。全站 10 分钟内只发一次，回复内容固定，不透露是否配置了渠道。
-		if GetLoginEntry(s.store).Enabled && s.sendLoginPath() { // 没开动态入口时地址就是 /login，不用发
+		// 把登录入口发到已配置的 Telegram 私聊 / 邮件，全站 10 分钟内只发一次。
+		sess := s.currentSession(r)
+		admin := sess != nil && !sess.Demo
+		why := s.sendLoginPath(admin)
+		if why == "" {
 			s.audit(r, "send_login_path", nil)
 		}
-		legacyOK(w, "如果已配置通知渠道，登录入口已发送；也可在服务器执行 nodelux-panel login-path 查看")
+		switch {
+		case !admin: // 没登录的人回复固定，不透露有没有配渠道、有没有发
+			legacyOK(w, "如果已配置通知渠道，登录入口已发送；也可在服务器执行 nlx login 查看")
+		case why != "":
+			legacyFail(w, 400, "LOGIN_PATH_NOT_SENT", why)
+		default:
+			legacyOK(w, "登录入口已发送，请查看 Telegram 私聊或邮箱")
+		}
 	})
 	a := func(pattern string, h http.HandlerFunc) { m.Handle(pattern, s.requireAdmin(h)) }
 	status := func(w http.ResponseWriter, e LoginEntry) {
@@ -230,7 +240,7 @@ func (s *Server) switchEntry(w http.ResponseWriter, r *http.Request, path string
 		fail(w, 400, "INVALID_PATH", msg)
 		return false
 	}
-	if okE, _ := s.channelReady("email"); !okE && !s.tgPrivateReady() {
+	if !s.loginPathReady() {
 		fail(w, 400, "NOTIFICATION_UNAVAILABLE", "请先在「通知管理」配好 Telegram 私聊或邮件：新入口要先发给你才会生效")
 		return false
 	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -199,6 +200,11 @@ func (s *Server) setTask(id string, f func(*schedTask)) {
 	}
 }
 
+// autoBackupOn 有没有启用着的数据库定时备份
+func (s *Server) autoBackupOn() bool {
+	return slices.ContainsFunc(s.loadTasks(), func(t *schedTask) bool { return t.Type == "database_backup" && t.Enabled })
+}
+
 func i64p(v int64) *int64 { return &v }
 func strp(v string) *string { return &v }
 
@@ -267,6 +273,9 @@ func (s *Server) doTask(t schedTask, run *schedRun) (map[string]any, error) {
 	switch t.Type {
 	case "database_backup":
 		syncDav, _ := t.Params["syncWebDav"].(bool)
+		if syncDav && !s.webdavCfg().on() { // 勾着同步，但 WebDAV 没启用：备份只在本机，记录里要写明
+			res["note"] = "没有同步：WebDAV 未启用"
+		}
 		var name string
 		var davErr error
 		name, davErr, err = s.createBackup(syncDav, true, nil)
@@ -274,7 +283,7 @@ func (s *Server) doTask(t schedTask, run *schedRun) (map[string]any, error) {
 			res["backup"] = name
 			if rt, _ := t.Params["retention"].(map[string]any); rt != nil && rt["mode"] == "count" {
 				k, _ := rt["keepCount"].(float64)
-				del, _, _ := s.pruneBackups(int(k), rt["cleanupWebDav"] != false, true)
+				del, _, _ := s.pruneBackups(int(k), syncDav && rt["cleanupWebDav"] != false, true) // 没勾同步的，WebDAV 上的不动
 				res["pruned"] = len(del)
 			}
 			if davErr != nil { // 本机那份是好的，但异地备份断了，要让人看到
@@ -505,7 +514,7 @@ func (s *Server) schedRoutes(a func(string, http.HandlerFunc)) {
 			}
 		}
 		legacyOK(w, map[string]any{"tasks": tv, "runs": runs, "taskTypes": taskTypes,
-			"taskTypeOptions": map[string]any{"database_backup": map[string]any{},
+			"taskTypeOptions": map[string]any{"database_backup": map[string]any{"webdavEnabled": s.webdavCfg().on()},
 				"agent_script": map[string]any{"nodes": s.scriptNodes(), "serverNames": names, "available": true}},
 			"scheduler": map[string]any{"running": true, "inFlight": inFl > 0, "paused": false, "intervalMs": 30000, "maxPerTick": 20,
 				"lastTickAt": lastTick, "dueCount": due, "oldestDueAt": nil, "backlogLagSec": 0, "inFlightTasks": inFl,

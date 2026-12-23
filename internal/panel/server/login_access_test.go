@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -410,5 +411,213 @@ func TestRescueLoginPath(t *testing.T) {
 	set(t, s, settingAuth, AdminAuth{PasswordHash: "x"})
 	if !HasPassword(s.store) {
 		t.Error("设过密码")
+	}
+}
+
+// 保存口令时可以一起切到口令模式；没要求切换的，模式不变。
+func TestPassphraseEnable(t *testing.T) {
+	s := fullServer(t)
+	s.cfg.DataDir = t.TempDir()
+	t.Cleanup(dropAccessCache)
+	m := http.NewServeMux()
+	s.accessRoutes(m, func(p string, h http.HandlerFunc) { m.HandleFunc(p, h) })
+	for _, c := range []struct{ body, pass, mode string }{
+		{`{"passphrase":"open-1"}`, "open-1", "public"},
+		{`{"passphrase":"open-2","enable":true}`, "open-2", "passphrase"},
+		{`{"passphrase":"open-3"}`, "open-3", "passphrase"},
+	} {
+		r := do(m.ServeHTTP, "POST", "/api/admin/v1/access-control/passphrase", c.body)
+		if d := mm(r["data"]); d["currentPassphrase"] != c.pass || d["mode"] != c.mode {
+			t.Errorf("%s → %v，模式应该是 %s", c.body, r, c.mode)
+		}
+	}
+	if n := count(t, s, `SELECT count(*) FROM audit_logs WHERE event_type='access_mode_changed'`); n != 1 {
+		t.Errorf("只有真的切换了模式才记审计：%d", n)
+	}
+}
+
+// 没过期的分享链接现在打不开时写明原因：节点停用、严格私有。
+func TestShareBlocked(t *testing.T) {
+	s := fullServer(t)
+	saveNode(t, s, &store.Server{SID: "on", Status: 1})
+	saveNode(t, s, &store.Server{SID: "off", Status: 0})
+	var links []shareToken
+	for _, sid := range []string{"on", "off", siteSID} {
+		v, msg := s.createShare(sid, 3600, "")
+		if msg != "" {
+			t.Fatal(msg)
+		}
+		links = append(links, v)
+	}
+	for mode, want := range map[string][]string{
+		"public": {"", "disabled", ""}, "passphrase": {"", "disabled", ""}, "private": {"private", "disabled", "private"},
+	} {
+		setAccessConf(t, s, func(c *accessConf) { c.Mode = mode })
+		for i, v := range links {
+			if got := s.shareBlocked(v); got != want[i] {
+				t.Errorf("%s 模式，%s 的链接：%q，应该是 %q", mode, v.SID, got, want[i])
+			}
+		}
+	}
+	setAccessConf(t, s, func(c *accessConf) { c.Mode = "private" })
+	links[0].ExpiresAt = 1
+	if got := s.shareBlocked(links[0]); got != "" {
+		t.Errorf("过期的本来就写着已过期：%q", got)
+	}
+}
+
+// 「登录通知」按实际勾的事件和能用的渠道来：没配渠道、只有群，都不算发得出去。
+func TestLoginNotice(t *testing.T) {
+	s := testServer(t)
+	s.ensureBuiltinRules()
+	check := func(what string, success, failure, locked, reachable bool) {
+		t.Helper()
+		n := s.loginNotice()
+		if n["loginSuccess"] != success || n["loginFailure"] != failure || n["accountLocked"] != locked || n["reachable"] != reachable {
+			t.Errorf("%s：%v", what, n)
+		}
+	}
+	tg := func(ids ...string) { set(t, s, keyTG, tgConfig{Enabled: true, Token: "1:x", ChatIDs: ids}) }
+	set(t, s, keyPolicy, map[string]any{"defaultChannels": []string{"telegram", "webhook"}})
+	check("没配渠道", false, true, true, false)
+	tg("-100", "@ch")
+	check("只有群和频道", false, true, true, false)
+	tg("-100", "123")
+	check("有私聊", false, true, true, true)
+	tg()
+	set(t, s, keyWebhooks, []webhookConfig{{ID: "w", Name: "w", Enabled: true, URL: "http://127.0.0.1:1"}})
+	check("Webhook 也能收", false, true, true, true)
+	for _, r := range s.rulesCached() {
+		if builtinKey(r) != "security" {
+			continue
+		}
+		r = maps.Clone(r)
+		r["condition_json"] = map[string]any{"events": map[string]any{"loginSuccess": true}}
+		mustDo(t, s.saveRule(r))
+		check("只勾了登录成功", true, false, false, true)
+		r["enabled"] = false
+		mustDo(t, s.saveRule(r))
+		check("规则关了", false, false, false, false)
+	}
+}
+
+// 发送登录入口：没真发出去时管理员看得到原因；没登录的人永远是同一句回复。
+func TestSendLoginPath(t *testing.T) {
+	s := testServer(t)
+	m := http.NewServeMux()
+	s.loginEntryRoutes(m)
+	now := time.Now().Unix()
+	for id, demo := range map[string]bool{"admin": false, "demo": true} {
+		mustDo(t, s.store.CreateSession(store.Session{ID: id, CSRF: "c", CreatedAt: now, ExpiresAt: now + 3600, Demo: demo}, "", ""))
+	}
+	send := func(who string) map[string]any {
+		r := httptest.NewRequest("POST", "/send-login-path", nil)
+		if who != "" {
+			r.AddCookie(&http.Cookie{Name: sessionCookie, Value: who})
+		}
+		w := httptest.NewRecorder()
+		m.ServeHTTP(w, r)
+		var out map[string]any
+		mustDo(t, json.Unmarshal(w.Body.Bytes(), &out))
+		return out
+	}
+	guest := func(what string) {
+		t.Helper()
+		for _, who := range []string{"", "demo"} {
+			if r := send(who); r["status"] != float64(1) || !strings.HasPrefix(fmtStr(r["data"]), "如果已配置通知渠道") {
+				t.Errorf("%s，没登录的人看到的回复要固定：%v", what, r)
+			}
+		}
+	}
+	admin := func(what, want string) {
+		t.Helper()
+		if r := send("admin"); (r["status"] == float64(1)) != strings.HasPrefix(want, "登录入口已发送") || !strings.Contains(fmtStr(r["data"])+fmtStr(r["message"]), want) {
+			t.Errorf("%s：%v，应该有「%s」", what, r, want)
+		}
+	}
+	tg := func(url string) {
+		set(t, s, keyTG, tgConfig{Enabled: true, Token: "1:x", ChatIDs: []string{"123"}, BaseAPIURL: url})
+	}
+
+	guest("没开动态入口")
+	admin("没开动态入口", "请先启用动态登录入口")
+	if _, err := SetLoginEntry(s.store, true, "/my-entry-1"); err != nil {
+		t.Fatal(err)
+	}
+	guest("没有渠道")
+	admin("没有渠道", "没有可用的渠道")
+	bad, _ := recorder(t, `{"ok":false}`)
+	good, wait := recorder(t, `{"ok":true}`)
+	tg(bad)
+	admin("发送失败", "没能发到")
+	tg(good)
+	admin("刚才没发成功，不用等 10 分钟", "登录入口已发送")
+	admin("10 分钟内再点", "10 分钟内已经发过一次")
+	guest("10 分钟内再点")
+	if got := wait(1); !strings.Contains(got[0], "/my-entry-1") {
+		t.Errorf("只发一次，内容要有入口：%q", got)
+	}
+
+	n := s.nt() // 别人触发的那次没发成功，管理员也能马上再发
+	n.mu.Lock()
+	delete(n.failIP, "sendpath")
+	n.mu.Unlock()
+	tg(bad)
+	send("")
+	for range 100 {
+		n.mu.Lock()
+		unsent := n.pathUnsent
+		n.mu.Unlock()
+		if unsent {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	tg(good)
+	guest("没发成功也不多发")
+	admin("别人触发的没发成功", "登录入口已发送")
+	wait(2)
+}
+
+// 重置管理员：GitHub 绑定一起解除，不能再用原来的账号登录；应用配置留着。
+func TestResetAdmin(t *testing.T) {
+	s := testServer(t)
+	set(t, s, settingAuth, AdminAuth{PasswordHash: "x", TOTPEnabled: true})
+	set(t, s, settingGitHub, githubConf{ClientID: "a", ClientSecret: "b", BoundID: "1", BoundLogin: "alice"})
+	mustDo(t, ResetAdmin(s.store))
+	if g := s.githubConf(); g.BoundID != "" || g.BoundLogin != "" || !g.configured() || s.githubLoginReady() {
+		t.Errorf("GitHub 绑定应该解除，应用配置留着：%+v", g)
+	}
+	if HasPassword(s.store) || s.hasTwoFA() {
+		t.Error("密码和两步验证应该清空")
+	}
+	mustDo(t, s.store.DeleteSetting(settingGitHub))
+	mustDo(t, ResetAdmin(s.store))
+	if g := s.githubConf(); g.configured() {
+		t.Errorf("没配过 GitHub 的不用写：%+v", g)
+	}
+}
+
+// 生成反代配置用的面板地址：直装版用实际端口；容器里看不到映射的端口，用安装脚本的默认值。
+func TestDefaultOrigin(t *testing.T) {
+	old := containerMarks
+	t.Cleanup(func() { containerMarks = old })
+	s := testServer(t)
+	s.cfg.Listen = "0.0.0.0:18122"
+	containerMarks = nil
+	if got := s.defaultOrigin(); got != "127.0.0.1:18122" {
+		t.Errorf("直装版：%s", got)
+	}
+	s.cfg.Listen, containerMarks = ":8080", []string{t.TempDir()}
+	if got := s.defaultOrigin(); got != "127.0.0.1:5555" {
+		t.Errorf("容器里：%s", got)
+	}
+}
+
+func TestReleaseChannel(t *testing.T) {
+	for v, want := range map[string]string{"0.1.2": "stable", "0.2.0-dev.1": "dev"} {
+		if got := releaseChannel(v); got != want {
+			t.Errorf("%s → %s，应该是 %s", v, got, want)
+		}
 	}
 }

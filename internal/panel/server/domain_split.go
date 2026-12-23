@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -135,7 +136,14 @@ func cleanDomain(v string) string {
 	return strings.TrimSuffix(v, "/")
 }
 
+// containerMarks 容器里才有的文件（Docker、Podman）。
+var containerMarks = []string{"/.dockerenv", "/run/.containerenv"}
+
+// defaultOrigin 反向代理要转发到的面板地址。容器里看不到映射到宿主机的是哪个端口，用安装脚本的默认值。
 func (s *Server) defaultOrigin() string {
+	if slices.ContainsFunc(containerMarks, fileExists) {
+		return "127.0.0.1:5555"
+	}
 	port := "8080"
 	if _, p, err := net.SplitHostPort(s.cfg.Listen); err == nil && p != "" {
 		port = p

@@ -141,9 +141,14 @@ function SshVaultDialog({ draft, vault, onClose, onSave, onClear }) {
       if (v.current) {
         _(vault.unlocked);
       }
-    } catch {
+    } catch (error) {
       if (v.current) {
-        n("口令错误或本地保险箱数据已损坏");
+        // 自己抛的错写了原因；口令不对时是浏览器解密报的错
+        n(
+          error?.name === "Error"
+            ? error.message
+            : "口令错误或本地保险箱数据已损坏",
+        );
       }
     } finally {
       f = "";
@@ -788,7 +793,7 @@ class SshVault {
     }
     const epoch = this.epoch;
     if (!crypto.subtle) {
-      throw new Error("当前浏览器不支持本地保险箱");
+      throw new Error("本地保险箱需要用 https 打开后台才能用");
     }
     const V = localStorage.getItem(VAULT_KEY) || "";
     const I = V ? JSON.parse(V) : null;

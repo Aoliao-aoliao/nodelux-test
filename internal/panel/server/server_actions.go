@@ -258,6 +258,9 @@ func (s *Server) applyBulkPatch(v *store.Server, p map[string]any) string {
 			b["cycle"], changed = c, true
 		}
 	}
+	if noCustomDays(b) && (p["cycle"] != nil || p["periodDays"] != nil) {
+		return customDaysMsg
+	}
 	for _, k := range []string{"autoRenew", "offlineAsNoRenew"} {
 		if x, okB := p[k].(bool); okB {
 			b[k], changed = x, true

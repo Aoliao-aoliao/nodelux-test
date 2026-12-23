@@ -95,6 +95,7 @@ check "静默结束后仍在告警会补发" 'waitfor CPU仍在告警 25' "$(tai
 R=$(curl -s -b $J "$B/api/admin/v1/notification/alert-rules?limit=200&offset=0" | J1 "[r['runtime']['firing'] for r in d['data'] if r['id']=='$RID'][0]"); check "规则列表显示正在告警的台数" '[[ $R == 1 ]]' "$R"
 R=$(post -X PUT -d "{\"scope\":{\"sids\":[\"$SA\"]}}" $B/api/admin/v1/notification/alert-rules/$RID | J1 "sorted(d['data']['scope_json'])"); check "改范围时整体替换（不留旧的分组和排除名单）" '[[ $R == "['"'"'sids'"'"']" ]]' "$R"
 R=$(post -d '{}' $B/api/admin/v1/notification/alert-rules/$RT/actions/preview); check "预览流量规则按实际用量计算" '[[ $R == *已用* && $R == *明细* ]]' "$R"
+check "预览写明本周期已经提醒过" '[[ $R == *本周期已提醒过* ]]' "$R"
 R=$(post -d '{"channelMode":"x"}' $B/api/admin/v1/notification/alert-rules/$RID/actions/test); check "测试发送" '[[ $R == *测试通知已发送* ]]' "$R"
 
 echo "== 4 免打扰暂存与补发"
@@ -107,6 +108,17 @@ check "免打扰结束后补发" 'waitfor 免打扰补发 75' "$(tail -2 $D/hook
 post -X POST -d '{}' $B/api/admin/v1/notification/alert-rules/$R2/actions/disable >/dev/null
 post -X POST -d '{}' $B/api/admin/v1/notification/alert-rules/$RID/actions/disable >/dev/null
 
+echo "== 4b 没有可用渠道时触发，渠道打开后补发"
+hook(){ post -d "{\"id\":\"$WH\",\"name\":\"本地\",\"enabled\":$1,\"url\":\"http://127.0.0.1:18099/hook/secret-key\",\"method\":\"POST\",\"headers\":{\"Content-Type\":\"application/json\"},\"body_template\":\"{\\\"title\\\":\\\"{{title}}\\\",\\\"message\\\":\\\"{{message}}\\\"}\",\"timeout\":5000}" $B/api/admin/v1/notification/webhook/config; }
+R=$(hook false); N=$(grep -c 内存 $D/hook.log)
+post -X POST -d '{}' $B/api/admin/v1/notification/alert-rules/$R2/actions/enable >/dev/null
+sleep 14
+R=$(curl -s -b $J $B/api/admin/v1/notifications/stats)
+check "没有可用渠道时不发，统计里写明没发出去" '[[ $(grep -c 内存 $D/hook.log) == $N && $R == *'"'"'"channelReady":false'"'"'* && $(echo "$R" | J1 "d[\"data\"][\"unsentEvents\"]>0") == True ]]' "$(echo $R | tail -c 300)"
+hook true >/dev/null
+check "渠道打开后，还没解除的告警补发一次" 'waitfor 内存仍在告警 25' "$(tail -2 $D/hook.log)"
+post -X POST -d '{}' $B/api/admin/v1/notification/alert-rules/$R2/actions/disable >/dev/null
+
 echo "== 5 登录与安全"
 post -d '{"newPassword":"Test-Pass-123"}' $B/admin/change-password >/dev/null
 rm -f $J; curl -s -c $J -b $J -H "Content-Type: application/json" -d '{"originalPassword":"Test-Pass-123"}' $B/login >/dev/null
@@ -114,6 +126,7 @@ CSRF=$(curl -s -b $J $B/admin/servers | grep -oE '"csrfToken":"[0-9a-f]{64}"' | 
 for i in 1 2 3; do curl -s -H "Content-Type: application/json" -d '{"originalPassword":"wrong"}' $B/login >/dev/null; done
 check "连续登录失败通知" 'waitfor 后台登录失败 8' "$(tail -2 $D/hook.log)"
 R=$(curl -s -X POST -H "Content-Type: application/json" -d '{}' $B/send-login-path); check "获取登录入口（回复不透露渠道配置）" '[[ $R == *如果已配置* ]]' "$R"
+R=$(post -d '{}' $B/send-login-path); check "管理员点「发送入口」：没发时说明原因" '[[ $R == *请先启用动态登录入口* ]]' "$R"
 BID=$(curl -s -b $J "$B/api/admin/v1/notification/alert-rules" | J1 "[r['id'] for r in d['data'] if r['name']=='掉线与恢复'][0]")
 R=$(curl -s -b $J -c $J -X DELETE -H "X-CSRF-Token: $CSRF" $B/api/admin/v1/notification/alert-rules/$BID); check "内置规则不能删除" '[[ $R == *BUILTIN_RULE* ]]' "$R"
 R=$(curl -s -b $J -c $J -X DELETE -H "X-CSRF-Token: $CSRF" $B/api/admin/v1/notification/alert-rules/$R2); check "删除自定义规则" '[[ $R == *已删除* ]]' "$R"
@@ -127,7 +140,7 @@ check "节点离线通知" 'waitfor "离线\"" 70' "$(tail -2 $D/hook.log)"
 check "节点恢复在线通知" 'waitfor 恢复在线 30' "$(tail -2 $D/hook.log)"
 R=$(curl -s -b $J "$B/api/admin/v1/notifications/incidents?range=24h" | J1 "[i['state'] for i in d['data']['incidents'] if i['category']=='availability'][0]")
 check "离线记录合并为一次（已恢复）" '[[ $R == resolved ]]' "$R"
-R=$(curl -s -b $J $B/api/admin/v1/notifications/stats); check "投递统计" '[[ $R == *totalsByChannelStatus* && $R == *webhook* ]]' "$(echo $R | head -c 200)"
+R=$(curl -s -b $J $B/api/admin/v1/notifications/stats); check "投递统计" '[[ $R == *totalsByChannelStatus* && $R == *webhook* && $R == *'"'"'"channelReady":true'"'"'* ]]' "$(echo $R | head -c 200)"
 
 echo "== 7 审计与运行日志"
 R=$(curl -s -b $J "$B/api/admin/audit/logs?eventGroup=auth&page=1&pageSize=50&includeCounts=1")

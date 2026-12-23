@@ -61,6 +61,8 @@ check "目录里是别的项目的 docker-compose.yml：不覆盖、不删除" '
 rm -rf $IDIR-2
 OUT=$(nlx auto-update on)
 check "nlx auto-update on：每天自动检查新版本" '[[ $(systemctl is-active nodelux-update.timer) == active && $(nlx status) == *自动更新：已开启* ]]' "$OUT"
+sed -i "s/^SAVED_PIN=.*/SAVED_PIN=$VER/" $IDIR/.nodelux.env; OUT=$(nlx status; nlx auto-update); sed -i "s/^SAVED_PIN=.*/SAVED_PIN=/" $IDIR/.nodelux.env
+check "固定了版本号：写明自动更新已暂停、怎么恢复" '[[ $OUT == *"自动更新：已暂停，固定在 $VER"* && $OUT != *自动更新：已开启* ]]' "$OUT"
 OUT=$(curl -fsSL $T | bash -s -- --update --auto --install-dir=$IDIR 2>&1)
 check "自动更新：已是最新版本时什么都不做" '[[ $OUT == *已是最新版本* ]]' "$OUT"
 nlx auto-update off >/dev/null
