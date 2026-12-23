@@ -37,6 +37,9 @@ C=$(hint 'ufw allow 5555/tcp' <<<"$R"); check "提示里有能直接复制的放
 G "${C:-ufw allow 5555/tcp}" | show; check "照着放行后从外面能打开" 'wait_http "$VB/health" 10'
 G 'ufw delete allow 5555/tcp' >/dev/null
 R=$(G 'nlx ip off; nlx ip on'); show <<<"$R"; check "nlx ip on：写明端口还要放行" '[[ $R == *设置已生效* && $R == *放行* && -n $(hint "ufw allow 5555/tcp" <<<"$R") ]]' "$R"
+pw(){ (B=$VB; J=$W/jar2; api_login "$(G nlx login | grep -oE '[A-Z0-9]{4}-[A-Z0-9]{4}')" && api_password); }   # 给虚拟机里的面板设好管理员密码：设过以后，改设置时不再给登录码和访问地址
+G 'ufw allow 5555/tcp' >/dev/null; wait_http "$VB/health" 10; pw || bad "没设好管理员密码"; G 'ufw delete allow 5555/tcp; nlx ip off' >/dev/null
+R=$(G "curl -fsSL $SITE/install-native.sh | bash -s -- --ip"); show <<<"$R"; check "装好以后加 --ip 重新运行：给出放行命令" '[[ $R == *监听地址已改为\ :5555* && -n $(hint "ufw allow 5555/tcp" <<<"$R") ]]' "$R"
 G 'ufw allow 5555/tcp' >/dev/null; R=$(G 'nlx ip off; nlx ip on'); check "放行过了就不再给出 ufw 命令" '[[ $R == *设置已生效* && $R != *ufw\ allow* ]]' "$R"; G 'ufw delete allow 5555/tcp' >/dev/null
 
 echo "== 2 探针主动模式"
@@ -50,16 +53,15 @@ check "后台切换前写明要放行 $AP 端口、到节点上运行哪条命�
 R=$(G "nlxa mode passive $AP"); show <<<"$R"
 post -d "{\"data\":{\"api\":{\"mode\":false,\"port\":$AP,\"host\":\"127.0.0.1\"}}}" "$B/admin/servers/$SID/edit" >/dev/null
 check "nlxa mode passive：写明监听哪个端口、要放行" '[[ $R == *"监听 $AP 端口"* && $R == *放行* ]]' "$R"
-C=$(hint "ufw allow [^，。；）]*$AP[^，。；）]*" <<<"$R"); check "给出能直接用的 ufw 命令" '[[ -n $C ]]' "$R"
 wait_offline "$SID" 40; for i in $(seq 1 30); do X=$(why); [[ -n $X ]] && break; sleep 1; done; check "没放行时后台写明原因（$X）" '[[ $X == *放行* && $(online "$SID") == 0 ]]' "$X"
-G "$(sed 's/面板 *的* *IP/10.0.2.2/' <<<"${C:-ufw allow $AP/tcp}")" | show; check "照着放行后面板能连上，数据在更新" 'wait_online "$SID" 60 && reporting "$SID"' "$(why) $(G 'ufw status; tail -3 /var/log/nodelux-agent.log; journalctl -u nodelux-agent -n 5 --no-pager')"
+G "ufw allow from 10.0.2.2 to any port $AP proto tcp" | show; check "放行面板的 IP 后能连上，数据在更新" 'wait_online "$SID" 60 && reporting "$SID"' "$(why) $(G 'ufw status; tail -3 /var/log/nodelux-agent.log; journalctl -u nodelux-agent -n 5 --no-pager')"
 G 'nlxa mode active' >/dev/null; post -d '{"data":{"api":{"mode":true}}}' "$B/admin/servers/$SID/edit" >/dev/null; check "切回主动模式" 'wait_online "$SID" 60'
 G 'nlxa uninstall --yes; ufw status numbered | grep -oE "^\[ *[0-9]+\] '"$AP"'" | grep -oE "[0-9]+" | head -1 | while read -r i; do ufw --force delete "$i"; done' >/dev/null
 R=$(G "curl -fsSL $BG/nodelux/install-nodelux-agent.sh | bash -s -- '$TOK' '$BG' passive $AP"); show <<<"$R"
 C=$(hint "ufw allow [^，。；）]*$AP[^，。；）]*" <<<"$R"); check "被动模式安装：写明端口，给出 ufw 命令" '[[ $R == *安装完成* && $R == *"监听 $AP 端口"* && -n $C ]]' "$R"
 SID=$(G cat /etc/nodelux/agent.json | J1 "d['sid']" 2>/dev/null); post -d "{\"data\":{\"api\":{\"mode\":false,\"port\":$AP,\"host\":\"127.0.0.1\"}}}" "$B/admin/servers/$SID/edit" >/dev/null
-G "$(sed 's/面板 *的* *IP/10.0.2.2/' <<<"${C:-ufw allow $AP/tcp}")" | show; check "照着放行后上线" 'wait_online "$SID" 60' "$(why)"
-R=$(G "$(sed 's/面板 *的* *IP/10.0.2.2/' <<<"${C:-true}"); curl -fsSL $BG/nodelux/install-nodelux-agent.sh | bash -s -- '$TOK' '$BG' passive $AP"); echo "    放行过了再装：$(grep -E "放行|ufw" <<<"$R")"
+G "$(sed 's/面板IP/10.0.2.2/' <<<"${C:-ufw allow $AP/tcp}")" | show; check "照着放行后上线" 'wait_online "$SID" 60' "$(why)"
+R=$(G "curl -fsSL $BG/nodelux/install-nodelux-agent.sh | bash -s -- '$TOK' '$BG' passive $AP"); check "放行过了再装：不再给出 ufw 命令" '[[ $R == *安装完成* && $R != *ufw\ allow* ]] && wait_online "$SID" 60' "$R"
 G 'nlxa uninstall --yes; nlx uninstall; rm -rf /opt/nodelux' >/dev/null; G 'ufw status' | show
 
 echo "== 4 Docker 版"
@@ -69,7 +71,7 @@ if wait_http "$VB/health" 10; then ok "Docker 开的端口不归 ufw 管：不�
 else C=$(hint 'ufw allow 5555/tcp' <<<"$R"); check "ufw 拦着时，提示里有能直接复制的放行命令" '[[ -n $C ]]' "$R"; G "${C:-ufw allow 5555/tcp}" | show; check "照着放行后从外面能打开" 'wait_http "$VB/health" 10'; fi
 R=$(G "docker exec nodelux wget -qO- -T 5 $BG/health 2>&1 || docker exec nodelux curl -s -m 5 $BG/health"); check "容器能连到外面（通知、检查更新要用）" '[[ $R == *ok* ]]' "$R $(G 'iptables -S FORWARD | head -20')"
 vm_reboot; check "重启后 ufw 还开着，面板从外面能打开，容器能连到外面" 'wait_http "$VB/health" 90 && [[ $(G "ufw status") == *active* && $(G "docker exec nodelux wget -qO- -T 5 $BG/health 2>&1 || docker exec nodelux curl -s -m 5 $BG/health") == *ok* ]]' "$(G 'ufw status; docker ps -a; iptables -S FORWARD | head -20')"
-R=$(G 'nlx ip off; nlx ip on'); show <<<"$R"
+pw || bad "没设好管理员密码"; R=$(G 'nlx ip off; nlx ip on'); show <<<"$R"; check "nlx ip on：给出访问地址，写明端口还要放行" '[[ $R == *设置已生效* && $R == *访问地址* && $R == *放行* && $R != *首次登录码* ]] && wait_http "$VB/health" 20' "$R"
 G nlx uninstall --purge-data --yes >/dev/null
 check "宿主机上的面板日志没有报错" '! grep -E "level=ERROR|panic" "$W/host.log"' "$(grep -E "level=ERROR|panic" "$W/host.log" | head -5)"
 done_
