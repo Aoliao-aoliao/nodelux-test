@@ -145,6 +145,42 @@ if not ONLY or "wrong" in ONLY:
     for i in range(4):
         e, t = conf(OL + "/dav/local", "/备份 目录", pw="wrong", user="admin"); check(f"OpenList：密码错第 {i + 1} 次提示对", "密码" in e, e)
     e, t = conf(OL + "/dav/local", "/备份 目录", user="admin"); check("OpenList：改对密码后马上能用", e == "", e)
+if not ONLY or "sync" in ONLY:
+    print("== 备份列表里的「同步到 WebDAV」按钮", flush=True)
+    sync = lambda n, t=300: p.raw("POST", f"/api/admin/database-backups/{urllib.parse.quote(n, safe='')}/sync-webdav", {}, timeout=t)
+    why = lambda b: json.loads(b or b"{}").get("message", b.decode("utf-8", "replace")[:200])
+    marked = lambda n: next((x["storage"]["webdav"] for x in p.get("/api/admin/database-backups").get("data", {}).get("backups", []) if x["name"] == n), None)
+    OL, root = "http://127.0.0.1:8105/dav/local", "/手动 同步/nodelux"
+    conf(SRV["apache"], root, on=False)
+    c = sqlite3.connect(W + "/p/nodelux.db"); c.execute("create table if not exists junk(b blob)"); c.execute("delete from junk"); c.execute("insert into junk values(randomblob(8000000))"); c.commit(); c.close()
+    d, name = p.backup(); size = os.path.getsize(f"{W}/p/backups/{name}"); note(f"本机备份 {name}，{size} 字节")
+    c, b, _ = sync(name); check("没启用 WebDAV：返回 400", c == 400 and "未启用" in why(b), (c, why(b)))
+    for s, url in {**SRV, "openlist": OL}.items():
+        user = "admin" if s == "openlist" else "dav"; A = {"Authorization": "Basic " + base64.b64encode(f"{user}:{PASS}".encode()).decode()}
+        far = url + "/" + "/".join(urllib.parse.quote(x) for x in root.strip("/").split("/")) + "/" + name
+        e, _ = conf(url, root, user=user); check(f"{s}：启用", e == "" and marked(name) is not True, (e, marked(name)))
+        for bad in ("nodelux-20200101-000000.db.gz", "../nodelux.db", "nodelux.db"):
+            c, b, _ = sync(bad); check(f"{s}：备份名 {bad} 不存在：返回 404", c == 404, (c, b[:200]))
+        c, b, _ = sync(name); check(f"{s}：点「同步」成功", c == 200, (c, why(b))); g, blob = dav("GET", far, None, A)
+        check(f"{s}：WebDAV 上的文件和本机字节数一致、内容一样", g == 200 and len(blob) == size and blob == open(f"{W}/p/backups/{name}", "rb").read(), (g, len(blob), size)); check(f"{s}：列表里标上已同步", marked(name) is True, marked(name))
+        c, b, _ = sync(name); g, blob = dav("GET", far, None, A); check(f"{s}：再点一次还是好的", c == 200 and len(blob) == size, (c, why(b), len(blob)))
+        # 写不进去时的原因
+        conf(url, root, user=user, pw="wrong"); c, b, _ = sync(name); check(f"{s}：密码错时说清楚", c == 424 and "密码" in why(b), (c, why(b)))
+        small = {"apache": url + "/small", "nginx": url + "/small", "rclone": "http://127.0.0.1:8113", "nextcloud": url + "2"}.get(s)
+        if small:
+            if s == "nextcloud":
+                sh("docker exec -u www-data nc php occ user:setting dav2 files quota '3 MB'"); sh("docker exec -u www-data nc php occ security:bruteforce:reset 172.17.0.1")
+            conf(small, "/x", user="dav2" if s == "nextcloud" else user); c, b, _ = sync(name); note(f"{s} 空间不够：", c, why(b)); check(f"{s}：空间不够时说清楚" + ("（nginx 只回 500）" if s == "nginx" else ""), c == 424 and ("空间" in why(b) or s == "nginx" and "500" in why(b)), (c, why(b)))
+        if s in ("apache", "nginx"):
+            sh(f"mkdir -p /srv/dav/{s}/ro; chown root:root /srv/dav/{s}/ro; chmod 555 /srv/dav/{s}/ro"); e, _ = conf(url + "/ro", "/"); c, b, _ = sync(name); note(f"{s} 目录没有写入权限：检测 {e!r}，同步", c, why(b)); check(f"{s}：目录没有写入权限时说清楚", c == 424 and re.search("权限|不能上传", why(b)), (c, why(b)))
+        if s in STOP:
+            conf(url, root, user=user); sh(STOP[s]); time.sleep(1); c, b, _ = sync(name); check(f"{s}：服务器停着时说清楚", c == 424 and "连接被拒绝" in why(b), (c, why(b))); sh(START[s]); up(s)
+        check(f"{s}：没传上去也不影响本机的备份", os.path.getsize(f"{W}/p/backups/{name}") == size)
+    # 网速慢：上传要一分多钟，请求一直等着，不能中途断
+    conf(SRV["nginx"], root); sh("iptables -I OUTPUT -o lo -p tcp --dport 8102 -m hashlimit --hashlimit-name sy --hashlimit-mode srcport --hashlimit-above 100kb/s --hashlimit-burst 500kb -j DROP")
+    t0 = time.time(); c, b, _ = sync(name, 600); sec = time.time() - t0; sh("iptables -F OUTPUT"); g, blob = dav("GET", SRV["nginx"] + "/" + "/".join(urllib.parse.quote(x) for x in root.strip("/").split("/")) + "/" + name)
+    check("网速慢、传一分多钟：也能等到成功，字节数一致", c == 200 and sec > 60 and len(blob) == size, (c, why(b), f"{sec:.0f} 秒", len(blob), size)); note(f"用时 {sec:.0f} 秒")
+    c = sqlite3.connect(W + "/p/nodelux.db"); c.execute("delete from junk"); c.commit(); c.close()
 if "slow" in ONLY:
     print("== 网速慢、备份大：传 10 分钟以上", flush=True)
     # 同时用已发布的旧版对照：一次请求最多 10 分钟，到点就断

@@ -126,6 +126,7 @@ $G
   -o smtpd_tls_security_level=none
   -o smtpd_helo_required=yes
   -o smtpd_helo_restrictions=reject_invalid_helo_hostname,reject_non_fqdn_helo_hostname
+  -o smtpd_relay_restrictions=reject_unauth_destination
 2530 inet n - n - - smtpd
   -o smtpd_tls_security_level=none
   -o smtpd_recipient_restrictions=\$grey_restrictions
