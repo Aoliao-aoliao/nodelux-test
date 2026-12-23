@@ -18,6 +18,7 @@ $LOAD stall --panel "$B" --cookie "$COOKIE" --every 1s --dur "$((MINS * 60))s" -
 ( while ((SECONDS < END - 240)); do $LOAD bench --panel "$B" --nodes "$W/nodes.json" --cookie "$COOKIE" --csrf "$CSRF" --rounds 1 --gap 300ms > "$W/bench-last.txt"; sleep 20; done ) &   # 各个接口轮着打开
 ( i=0; while ((SECONDS < END - 240)); do i=$((i + 1)); rm -f "$W/j3"; curl -s -o /dev/null -c "$W/j3" -H 'Content-Type: application/json' -d "{\"originalPassword\":\"$PASS\"}" "$B/login"; api /admin/servers/load000003/edit "{\"data\":{\"notes\":\"$i\"}}" > /dev/null
     ((i % 10 == 0)) && api /api/admin/database-backups '{}' > /dev/null; ((i == 8 || i == 45)) && api /api/storage/cleanup '{"dryRun":false}' > /dev/null; sleep 60; done ) &   # 登录、改设置、备份、清理
+( sleep 180; curl -s -o "$W/heap-a.pb" "$PP/debug/pprof/heap?gc=1"; sleep $((END - SECONDS - 300)); curl -s -o "$W/heap-b.pb" "$PP/debug/pprof/heap?gc=1" ) &   # 开头和最后各留一份内存明细，看多出来的是什么
 wait $WP $SP
 say "每 5 分钟一行：时间 CPU 内存RSS 匿名 堆 协程 句柄 连接 数据库 WAL"; awk -F, 'NR%10==2{printf "%s cpu %s%% rss %s anon %s heap %s goro %s fd %s sock %s db %s wal %s\n",$1,$2,$3,$4,$6,$8,$9,$10,$11,$12}' "$W/soak.csv"
 python3 - "$W/soak.csv" <<'PY'
@@ -32,6 +33,8 @@ e=r[-1]; print(f"  停掉访客和闪断 4 分钟后：协程 {e['goroutines']}�
 sys.exit(bad)
 PY
 FAILN=$((FAILN + $?))
+say "内存里多出来的是什么（开始 3 分钟时和结束前 5 分钟时相比）"; go tool pprof -top -nodecount=14 -sample_index=inuse_space -diff_base "$W/heap-a.pb" "$BIN/nodelux-panel" "$W/heap-b.pb" 2> /dev/null | tail -n +4
+echo "（每台节点存 2 小时的实时曲线，metrics.(*Recorder).Add 在前一个多小时会涨到每 100 台约 6 MB，之后不再涨）"
 curl -s "$PP/debug/pprof/goroutine?debug=1" | awk '/^[0-9]+ @/{n=$1} /^#/&&!s[n]++{print n,$3,$4}' | sort -rn | head -12
 echo "探针：$(agents_status)"; [[ -f $W/browser.log ]] && { say "浏览器页面一直开着"; cat "$W/browser.log"; }
 say "日志里的问题"; problems 20; systemctl show "$UNIT" -p NRestarts; want "没有重启过" '[[ $(systemctl show '"$UNIT"' -p NRestarts --value) == 0 ]]'
