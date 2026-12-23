@@ -68,7 +68,8 @@ check "端口被占：写明端口被占、换一个，不说安装完成" '[[ $
 G 'kill $(cat /tmp/x.pid) 2>/dev/null || pkill -f "sshd.*-p 5555"'
 
 echo "== 2 面板直装版"
-R=$(nat --ip); check "按提示处理后重新运行：装好，给出访问地址和登录码" '[[ ( $R == *安装完成* || $R == *已升级* ) && $R == *首次登录码* && $R == *访问地址* ]]' "$R"
+G 'echo "127.0.0.1 api.ipify.org" >> /etc/hosts' >/dev/null   # 查不到公网 IP 的机器：也要装完，给出登录码
+R=$(nat --ip); G 'sed "/api.ipify.org/d" /etc/hosts > /tmp/h && cat /tmp/h > /etc/hosts' >/dev/null; check "按提示处理后重新运行：装好，给出访问地址和登录码" '[[ ( $R == *安装完成* || $R == *已升级* ) && $R == *首次登录码* && $R == *访问地址* ]]' "$R"
 [[ $R == *首次登录码* ]] || { echo "---- 面板没装好，看服务状态"; G 'systemctl status nodelux --no-pager -l | head -20; journalctl -u nodelux -n 20 --no-pager'; }
 check "服务在跑，开机自启" '[[ $(G "systemctl is-active nodelux; systemctl is-enabled nodelux" | tr "\n" " ") == "active enabled " ]]' "$(G systemctl status nodelux --no-pager)"
 wait_http "$B/health" 15 || { echo "    从外面连不上，系统防火墙：$(G 'firewall-cmd --state; firewall-cmd --list-all' | tr '\n' ' ')"; G 'firewall-cmd --add-port=5555/tcp --permanent && firewall-cmd --reload' >/dev/null; wait_http "$B/health" 10; }

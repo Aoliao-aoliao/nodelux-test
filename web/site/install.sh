@@ -164,6 +164,9 @@ fi
 for a in "$@"; do case "$a" in --port=*) PORT="${a#*=}" ;; esac; done
 [ -z "$IPACCESS" ] && IPACCESS="${SAVED_IP:-0}"
 [ -z "$WATCHTOWER" ] && WATCHTOWER="${SAVED_WATCHTOWER:-0}"
+if [ "$WATCHTOWER" = 1 ] && [ ! -d /run/systemd/system ]; then   # 自动更新靠 systemd 定时器（Alpine 没有）
+  WATCHTOWER=0; info "这台机器没有 systemd，开不了自动更新，要更新时手动运行 $DSN update"
+fi
 
 # ---------- Docker ----------
 docker_min() { # 官方脚本顺带要装的附加组件，老系统（Ubuntu 20.04、Debian 11）的软件源里已经没有了：只装必需的几个，软件源它已经加好
