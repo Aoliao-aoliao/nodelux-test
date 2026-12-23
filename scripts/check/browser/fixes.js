@@ -6,7 +6,7 @@ const SID = JSON.parse(fs.readFileSync(D + '/agent.json', 'utf8')).sid, sleep = 
 const cookies = fs.readFileSync(D + '/jar', 'utf8').split('\n').map((l) => l.replace(/^#HttpOnly_/, '').split('\t')).filter((x) => x.length === 7).map((x) => ({ name: x[5], value: x[6], domain: '127.0.0.1', path: '/' }));
 const until = async (f, ms, m) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { const v = await f().catch(() => 0); if (v) return v; await sleep(200); } throw new Error(m); };
 const text = (p) => p.evaluate(() => document.body.innerText.replace(/\s+/g, ' ')), bj = (ms) => new Date(ms + 8 * 3600e3).toISOString().slice(0, 19).replace('T', ' ');
-let b, ok = 0, bad = 0;
+let b, ok = 0, bad = 0, up; const proxy = () => up ||= require('./hook-proxy').open(BASE, 18150, { slow: (u) => /\/GeoMap-[^/]*\.js/.test(u) ? 25000 : /^\/admin\/?$/.test(u) ? 5000 : 0 });
 const open = async (u, { phone = false, init, wait = 2500 } = {}) => {
   const c = await b.newContext({ locale: 'zh-CN', timezoneId: 'America/Chicago', acceptDownloads: true, ...(phone ? { viewport: { width: 393, height: 760 }, hasTouch: true, ...(NAME === 'firefox' ? {} : { isMobile: true, userAgent: PHONE.userAgent }) } : { viewport: { width: 1440, height: 1000 } }) });
   await c.addCookies(cookies); if (init) await c.addInitScript(init); const p = await c.newPage(); p.setDefaultTimeout(20000); if (u) { await p.goto(BASE + u, { waitUntil: 'load' }); await sleep(wait); } return p;
@@ -68,6 +68,10 @@ const step = async (name, fn) => {
     // Safari 会先问一句，点了允许才去读文件；自动化里不弹这个框，所以直接看 3 秒后那个地址还读不读得到
     const p = keep(await open('/admin/audit', { init: () => { const f = URL.createObjectURL.bind(URL); URL.createObjectURL = (b) => (window.__blob = f(b)); } })), w = p.waitForEvent('download', { timeout: 20000 }); w.catch(() => {});
     await p.locator('button:visible').filter({ hasText: /导出 CSV/ }).first().click(); await w; await sleep(3000); const w2 = p.waitForEvent('download', { timeout: 8000 }).catch(() => null); await p.evaluate(() => { const a = document.createElement('a'); a.href = window.__blob; a.download = 'again.csv'; document.body.append(a); a.click(); a.remove(); }); const d = await w2, f = d ? await d.failure() : '没有下载'; must(!f, '3 秒后再读，文件已经没了：' + f); return `3 秒后还读得到，${fs.statSync(await d.path()).size} 字节`;
+  });
+  await step('首页还没加载完就点「后台」，不会又被拉回首页', async (keep) => { // 走一层转发：地图的脚本一直下不完，后台也要 5 秒才打开
+    await proxy(); const p = keep(await open('')); await p.goto('http://127.0.0.1:18150/', { waitUntil: 'commit' }); const a = p.locator('a[href="/admin"]:visible').first(); await a.waitFor(); await sleep(2000); const seen = []; p.on('framenavigated', (f) => f === p.mainFrame() && seen.push(new URL(f.url()).pathname)); await a.click(); await sleep(14000);
+    const at = new URL(p.url()).pathname; must(at.startsWith('/admin'), `点了「后台」，14 秒后却停在 ${at}（中间到过 ${seen.join('、') || '哪也没去'}）`); return `到了 ${at}`;
   });
   await step('插件自己的页面，直接打开网址、刷新都能用', async (keep) => {
     const p = keep(await open('/admin/servers')), id = 'nodelux-weekly-report'; await p.evaluate(async (id) => {
