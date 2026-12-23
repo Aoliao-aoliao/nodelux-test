@@ -46,15 +46,17 @@ curl -s -c $J -b $J -H "Content-Type: application/json" -d "{\"code\":\"$CODE\"}
 CSRF=$(get $B/admin/servers | grep -oE '"csrfToken":"[0-9a-f]{64}"' | cut -d'"' -f4)
 A=$D/data/agents/nodelux-agent-linux-amd64
 TOK=$(post -d '{"validityMinutes":30}' $B/api/admin/v1/node-enrollments | grep -oE '"token":"[^"]+"' | cut -d'"' -f4)
+# 几台探针跑在同一台机器上：各用各的主机名，面板才会当成不同的服务器
+as()   { unshare --uts bash -c 'hostname "$1"; shift; exec -a "$1" "${@:2}"' _ "nlx-$1" "${@:2}"; }
 # 切换上报地址后探针会退出，由服务管理器拉起；这里用循环代替
-start(){ rm -f $D/$1.stop; (while [[ ! -e $D/$1.stop ]]; do (exec -a nlx-mv-agent-$1 $A run --config $D/$1.json >> $D/$1.log 2>&1); sleep 1; done) & }
+start(){ rm -f $D/$1.stop; (while [[ ! -e $D/$1.stop ]]; do as $1 nlx-mv-agent-$1 $A run --config $D/$1.json >> $D/$1.log 2>&1; sleep 1; done) & }
 halt() { touch $D/$1.stop; pkill -f "nlx-mv-agent-$1"; }
 declare -A SID
 for n in a b c d; do
-  $A register --panel $OLD --key "$TOK" --config $D/$n.json >/dev/null 2>&1; SID[$n]=$(grep -oE '"sid": "[a-z0-9]+"' $D/$n.json | cut -d'"' -f4)
+  as $n nlx-mv-reg $A register --panel $OLD --key "$TOK" --config $D/$n.json >/dev/null 2>&1; SID[$n]=$(grep -oE '"sid": "[a-z0-9]+"' $D/$n.json | cut -d'"' -f4)
   start $n; up 20 ${SID[$n]}
 done
-check "4 台节点从旧地址接入" '[[ -n $CSRF ]] && up 20 ${SID[a]} ${SID[b]} ${SID[c]} ${SID[d]} && [[ $(at a) == "$OLD" ]]' "$(online) / $(at a) / $(tail -2 $D/a.log)"
+check "4 台节点从旧地址接入" '[[ -n $CSRF && $(printf "%s\n" "${SID[@]}" | sort -u | wc -l) == 4 ]] && up 20 ${SID[a]} ${SID[b]} ${SID[c]} ${SID[d]} && [[ $(at a) == "$OLD" ]]' "${SID[*]} / $(online) / $(at a) / $(tail -2 $D/a.log)"
 conf(){ post -d "{\"requireApproval\":false,\"enrollmentValidityMinutes\":null,\"defaultCommunicationMode\":\"active\",\"defaultAgentPort\":9999,\"defaultGroup\":\"default\",\"reportServerUrl\":\"$1\"}" $B/api/admin/autodiscovery/config; }
 bulk(){ post -d "{\"sids\":[$1],\"patch\":{\"agentReportServer\":\"$2\"}}" $B/api/admin/v1/servers/actions/bulk-edit; }
 
