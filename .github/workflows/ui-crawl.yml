@@ -4,11 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       only: { description: "只跑哪一页，例如 /admin/servers（留空全部）", required: false, default: "" }
-      modes: { description: "click 点遍 save 保存检查 danger 真的删除 mobile 手机宽度 front 前台 data 核对数字 func 前台功能 fix 修过的 BUG", required: false, default: "click save danger mobile front data func fix" }
+      modes: { description: "click 点遍 save 保存检查 danger 真的删除 mobile 手机宽度 front 前台 data 核对数字 func 前台功能 fix 修过的 BUG fault 故障检查", required: false, default: "click save danger mobile front data func fix" }
+      fault: { description: "modes=fault 时只用哪几种故障：abort e500 e502 slow expired read（留空全部）", required: false, default: "" }
       cover: { description: "填 1：存下哪些代码跑到过", required: false, default: "" }
       bin: { description: "用哪个分支的代码编程序：填 main 可以看检查在旧代码上是不是真的会失败（留空用当前分支）", required: false, default: "" }
 env: { COVER: "${{ inputs.cover }}" }
-concurrency: { group: "ui-crawl-${{ github.ref }}-${{ inputs.only }}-${{ inputs.modes }}-${{ inputs.bin }}", cancel-in-progress: true }
+concurrency: { group: "ui-crawl-${{ github.ref }}-${{ inputs.only }}-${{ inputs.modes }}-${{ inputs.fault }}-${{ inputs.bin }}", cancel-in-progress: true }
 jobs:
   build:
     continue-on-error: true
@@ -38,6 +39,7 @@ jobs:
     timeout-minutes: 40
     strategy:
       fail-fast: false
+      max-parallel: ${{ inputs.modes == 'fault' && 8 || 40 }}
       matrix: { j: "${{ fromJSON(needs.build.outputs.jobs) }}" }
     steps:
       - uses: actions/checkout@v4
@@ -48,15 +50,19 @@ jobs:
           chmod +x bin/*; npm i -s --no-save playwright-core@1.49 >/dev/null
           AGENT_SUDO=sudo bash scripts/ui-crawl/seed.sh "$PWD/bin" # 路由检测要 root
       - name: 点一遍
-        env: { MODE: "${{ matrix.j.mode }}", VIEW: "${{ matrix.j.view }}", AS: "${{ matrix.j.as }}", PAGES: "${{ matrix.j.pages }}", LIMIT_MS: "1680000", DEBUG: "${{ inputs.only }}" }
+        env: { MODE: "${{ matrix.j.mode }}", VIEW: "${{ matrix.j.view }}", AS: "${{ matrix.j.as }}", PAGES: "${{ matrix.j.pages }}", FAULT: "${{ inputs.fault }}", LIMIT_MS: "1680000", DEBUG: "${{ inputs.only }}" }
         run: |
           export NODE_PATH="$PWD/node_modules"; [ -z "$COVER" ] || export JSCOV="$PWD/js.json"
           if [ "$MODE" = data ]; then timeout 600 node scripts/ui-crawl/front-data.js http://127.0.0.1:18140 Test-Pass-123 || echo "FOUND [脚本] 退出码 $?"
           elif [ "$MODE" = func ]; then bash scripts/ui-crawl/func-env.sh; timeout 900 node scripts/ui-crawl/front-func.js http://127.0.0.1:18140 Test-Pass-123 || echo "FOUND [脚本] 退出码 $?"
           elif [ "$MODE" = fix ]; then F=scripts/ui-crawl/fix/$PAGES; [ ! -f "$F.sh" ] || bash "$F.sh" "$PWD/bin"; timeout 1200 node "$F.js" http://127.0.0.1:18140 Test-Pass-123 "$PWD/bin" || echo "FOUND [脚本] 退出码 $?"
+          elif [ "$MODE" = fault ]; then FAULT="${VIEW:-$FAULT}" LIMIT_MS=$((${FAULT_MIN:-13} * 60000)) timeout 1100 node scripts/ui-crawl/fault.js http://127.0.0.1:18140 Test-Pass-123 "$PAGES" || echo "FOUND [脚本] 退出码 $?"
           else timeout 1900 node scripts/ui-crawl/crawl.js http://127.0.0.1:18140 Test-Pass-123 "$PAGES" || echo "FOUND [脚本] 退出码 $?"; fi
           echo "== 前端发了、后端没读的字段"; grep -E "字段没有被读取|空值被当成没填" /tmp/nlx-ui/panel.log | sed -E 's/^time=[^ ]+ //; s/^/FIELD /' | sort | uniq -c || true
           echo "== 面板日志里的错误"; grep -E "panic|level=ERROR" /tmp/nlx-ui/panel.log | sort | uniq -c | head -20 || true; grep -A30 -m1 -E "^panic" /tmp/nlx-ui/panel.log | sed "s/^/STACK /" || true
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.j.mode == 'fault'
+        with: { name: "fault-${{ strategy.job-index }}", path: out, retention-days: 3, if-no-files-found: ignore }
       - if: always() && env.COVER != ''
         run: |
           sleep 3; sudo rm -rf /var/covdata/tmp*; sudo chmod -R a+rX /var/covdata; mkdir -p cov
