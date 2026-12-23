@@ -208,6 +208,7 @@ func (s *Server) autodiscoveryRoutes(a func(string, http.HandlerFunc)) {
 	a("POST /api/admin/autodiscovery/config", func(w http.ResponseWriter, r *http.Request) {
 		var b map[string]any
 		_ = readJSON(r, &b)
+		defer editing("autodiscovery.config")()
 		c := s.discoveryConfig()
 		if v, okV := b["defaultCommunicationMode"].(string); okV {
 			if v != "active" && v != "passive" {

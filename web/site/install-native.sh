@@ -251,6 +251,7 @@ healthy() {
     t="$(prop ExecMainStartTimestampMonotonic)"   # 进程的启动时间，变一次就是重新拉起了一次
     if [ "$t" != "$last" ]; then last="$t"; n=$((n+1)); fi
     [ "$n" -gt 4 ] && return 1   # 一直启动失败，不用等满
+    [ "$i" != 30 ] || [ "$1" -le 90 ] || info "面板还没启动好，最多再等 $((($1 + 29) / 60)) 分钟，不要关掉窗口…"
     sleep 1
   done
   return 1

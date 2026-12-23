@@ -146,6 +146,15 @@ class Con:
     def executescript(self, q):
         return self.execute(q)
 
+    def iterdump(self):
+        """每张表的每一行，给「整个库里有没有某段文字」这类检查用。"""
+        c = self.pg.cursor()
+        c.execute("SELECT table_name FROM information_schema.tables WHERE table_schema='public'")
+        for (t,) in c.fetchall():
+            c.execute(f'SELECT * FROM "{t}"')
+            for r in c.fetchall():
+                yield f"INSERT INTO {t} VALUES{tuple(bytes(v) if isinstance(v, memoryview) else v for v in r)!r};"
+
     def commit(self):
         self.pg.commit()
 

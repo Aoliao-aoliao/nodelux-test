@@ -8,6 +8,7 @@ import {
   HttpError,
   fetchJSON,
   getWsTicket,
+  refreshAuth,
 } from "./http";
 import { availableWidth } from "./available-width";
 import { BusinessTime } from "./business-time";
@@ -697,20 +698,26 @@ function createTerminal(O, T) {
 }
 function terminalTheme(term, T, theme) {
   const V = getComputedStyle(T);
-  const canvasElement = document.createElement("canvas");
-  canvasElement.width = canvasElement.height = 1;
-  const M = canvasElement.getContext("2d", {
-    willReadFrequently: true,
-  });
+  // 终端只认 #rrggbb 和 rgba()，别的写法用一个看不见的元素让浏览器换算。
+  // 不从画布上读颜色：Safari 忙不过来时读画布会报错，整个终端就打不开了
+  const probe = document.createElement("i");
+  probe.style.display = "none";
+  T.append(probe);
+  const probeStyle = getComputedStyle(probe);
   const R = (s) => {
-    if (!M || /^(#[\da-f]{3,8}|rgba?\([\d.,\s]+\))$/i.test(s)) {
+    if (/^(#[\da-f]{3,8}|rgba?\([\d.,\s]+\))$/i.test(s)) {
       return s;
     }
-    M.clearRect(0, 0, 1, 1);
-    M.fillStyle = s;
-    M.fillRect(0, 0, 1, 1);
-    const [e, t, a, f] = M.getImageData(0, 0, 1, 1).data;
-    return `rgba(${e}, ${t}, ${a}, ${f / 255})`;
+    probe.style.color = s;
+    probe.style.color = `color-mix(in srgb, ${s}, ${s})`;
+    const e = probeStyle.color.match(
+      /^color\(srgb ([\d.e+-]+) ([\d.e+-]+) ([\d.e+-]+)(?: \/ ([\d.e+-]+))?\)$/,
+    );
+    if (!e) {
+      return probeStyle.color;
+    }
+    const [t, a, f] = e.slice(1, 4).map((x) => Math.round(Math.min(1, Math.max(0, x)) * 255));
+    return `rgba(${t}, ${a}, ${f}, ${Math.round((e[4] ?? 1) * 1000) / 1000})`;
   };
   const r = (s) => R(V.getPropertyValue(s).trim());
   const o =
@@ -750,7 +757,7 @@ function terminalTheme(term, T, theme) {
     brightMagenta: v,
     brightCyan: c,
   };
-  canvasElement.width = canvasElement.height = 0;
+  probe.remove();
   term.options.theme = i;
 }
 const VAULT_KEY = "nodelux_ssh_vault_v1";
@@ -1194,11 +1201,24 @@ function useTerminalSession(sid, active, theme) {
             return false;
           }
           await _e();
-          se.setNextTicket(await getWsTicket());
+          let ticket = await getWsTicket();
+          if (!ticket) {
+            // 拿不到凭证，看是不是登录过期了：过期了再重连也没用，直接说明
+            if ((await refreshAuth()) === "invalid") {
+              throw new HttpError("登录已过期，请重新登录", 401, {
+                errorCode: "AUTH_EXPIRED",
+              });
+            }
+            ticket = await getWsTicket();
+          }
+          se.setNextTicket(ticket);
           return F();
         } catch (err) {
           const Z = errorPayload(err);
-          if (Z.errorCode === "WEBSSH_DISABLED") {
+          if (
+            Z.errorCode === "WEBSSH_DISABLED" ||
+            (err instanceof HttpError && err.status === 401)
+          ) {
             se.disconnect();
             be(err, "连接终端");
             return false;

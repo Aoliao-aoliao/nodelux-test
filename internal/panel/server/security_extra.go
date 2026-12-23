@@ -95,6 +95,7 @@ func (s *Server) securityExtraRoutes(a func(string, http.HandlerFunc)) {
 	a("POST /api/admin/security/http-settings", func(w http.ResponseWriter, r *http.Request) {
 		var b map[string]any
 		_ = readJSON(r, &b)
+		defer editing(settingHTTPSec)()
 		h := *httpSecCur.Load()
 		set := func(k string, dst *bool) {
 			if v, okV := b[k].(bool); okV {

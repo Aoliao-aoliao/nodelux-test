@@ -59,6 +59,33 @@ func TestISPAvailableTargets(t *testing.T) {
 	}
 }
 
+// 锁定的目标后来不测这台了：界面不能还写着已锁定；以后又测了，原来的锁定接着有效。
+func TestISPLockNotTested(t *testing.T) {
+	s := fullServer(t)
+	saveNode(t, s, &store.Server{SID: "a", Status: 1})
+	saveNode(t, s, &store.Server{SID: "b", Status: 1})
+	tg := &nq.Target{Name: "电信", Host: "1.1.1.1", Port: 80, TestType: "tcping", Mode: "all"}
+	mustDo(t, s.nq.SaveTarget(tg, nil))
+	cfg := s.ispConfig()
+	cfg.Nodes["a"] = nodeISP{Overrides: map[string][]string{"telecom": {tg.ID}}}
+	check := func(when string, want bool) {
+		t.Helper()
+		j := s.nodeISPJSON(&cfg, "a", "a")
+		if got := len(j["overrides"].(map[string][]string)["telecom"]) > 0; got != want || j["hasOverride"] != want {
+			t.Errorf("%s：overrides=%v hasOverride=%v，应该是 %v", when, j["overrides"], j["hasOverride"], want)
+		}
+		if src := j["effective"].(map[string]any)["telecom"].(map[string]any)["source"]; (src == "override") != want {
+			t.Errorf("%s：实际用的是 %v", when, src)
+		}
+	}
+	check("正在测", true)
+	tg.Mode = "specific"
+	mustDo(t, s.nq.SaveTarget(tg, []string{"b"}))
+	check("只测 b 了", false)
+	mustDo(t, s.nq.SaveTarget(tg, []string{"a", "b"}))
+	check("又测 a 了", true)
+}
+
 // 路由变更后，看板要带上变更前的那条路径（地图上画虚线对比）。
 func TestRouteGhost(t *testing.T) {
 	s := fullServer(t)

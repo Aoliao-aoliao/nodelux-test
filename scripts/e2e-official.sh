@@ -135,6 +135,7 @@ check "同一期不重复发" '[[ $(pa GET nodelux-weekly-report/overview | J1 "
 R=$(curl -s -b $J $B/api/admin/v1/notification/alert-rules)
 check "通知规则里有「插件：运行周报」" '[[ $R == *插件：运行周报* ]]' "${R:0:200}"
 H=$(curl -s -b $J $B/admin/plugins/nodelux-weekly-report/pages/main); FS=$(echo "$H" | grep -oE '"frameSrc":"[^"]+"' | cut -d'"' -f4)
+check "报告页面标明是插件页面（刷新后不会当成插件列表）" '[[ $H == *"\"page\":\"plugin-page\""* ]]' "$(echo "$H" | grep -oE '"page":"[^"]*"' | head -1)"
 check "报告页面：首屏 frameSrc，页面脚本与样式都在" '[[ -n $FS && $(curl -s $B$FS) == *app.js* && $(curl -s $B${FS%index.html}app.js) == *NodeluxPlugin* && $(curl -s $B${FS%index.html}app.css) == *wr-head* ]]' "${H:0:200}"
 
 echo "== 3 域名解析（DDNS）"

@@ -51,6 +51,19 @@ vm_image(){ # 地址 → 本地文件（下载一次）
   [[ -s $f ]] || { curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors -o "$f.part" "$1" && mv "$f.part" "$f"; } || return 1
   case "$f" in *.xz) [[ -s ${f%.xz} ]] || xz -dk -T0 "$f"; f=${f%.xz} ;; *.gz) [[ -s ${f%.gz} ]] || gzip -dk "$f" 2>/dev/null; f=${f%.gz} ;; esac
   echo "$f"; }
+vm_inject(){ # 没有 cloud-init 的镜像：开机前把登录用的钥匙写进它的硬盘，打印改好的镜像。带上 SELinux 标签，不然 sshd 读不到
+  local r=$1.raw l m=$VMROOT/mnt-$$ p ok=""; [[ -s $r ]] || qemu-img convert -O raw "$1" "$r" || return 1
+  l=$(sudo losetup -fP --show "$r") || return 1; mkdir -p "$m"; sudo modprobe -q xfs
+  for p in "$l"p*; do
+    sudo mount "$p" "$m" 2>/dev/null || continue
+    if [[ -d $m/etc/ssh ]]; then
+      sudo mkdir -p "$m/root/.ssh"; sudo cp "$VMROOT/key.pub" "$m/root/.ssh/authorized_keys"; sudo chmod 700 "$m/root/.ssh"; sudo chmod 600 "$m/root/.ssh/authorized_keys"
+      sudo sed -i '/^PermitRootLogin/d' "$m/etc/ssh/sshd_config"; echo 'PermitRootLogin prohibit-password' | sudo tee -a "$m/etc/ssh/sshd_config" >/dev/null
+      sudo python3 -c 'import os,sys; [os.setxattr(p,"security.selinux",b"system_u:object_r:ssh_home_t:s0\0") for p in sys.argv[1:]]' "$m/root/.ssh" "$m/root/.ssh/authorized_keys" >&2; ok=1
+    fi
+    sudo umount "$m"
+  done
+  [[ -n $ok ]] || { sudo fdisk -l "$l"; sudo blkid "$l"*; } >&2; sudo losetup -d "$l"; [[ -n $ok ]] && echo "$r"; }
 vm_seed(){ # 给 cloud-init 的配置：root 和普通账号 tester 都能用钥匙登录
   local k; k=$(cat "$VMROOT/key.pub")
   cat > "$W/user-data" <<X

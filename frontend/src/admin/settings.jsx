@@ -5769,6 +5769,21 @@ function friendlyError(t) {
   }
   return `${n}，当前数据库未改动。`;
 }
+// 恢复前上传、下载、检查备份时出错：面板说了原因就照说，没连上、登录过期分别说明
+function restoreFailText(error) {
+  if (error?.status === 413) {
+    return error.message;
+  }
+  return (
+    d_1(error, "准备恢复", {
+      method: "POST",
+      overrides: {
+        unknown: "没收到面板的回应，请检查网络后重试",
+        auth: "登录已失效，请重新登录后再恢复",
+      },
+    }).message || "准备恢复失败"
+  );
+}
 function normalize(t) {
   if (t && t.site) {
     return t;
@@ -6373,7 +6388,7 @@ function SettingsPage({ route }) {
         });
       } catch (error) {
         if (Ce.current === B) {
-          se(friendlyError(error.message || String(error)));
+          se(friendlyError(restoreFailText(error)));
         }
       }
     },
@@ -6486,7 +6501,7 @@ function SettingsPage({ route }) {
         if (error?.name === "AbortError" || Ce.current !== N) {
           return;
         }
-        se(friendlyError(error.message || String(error)));
+        se(friendlyError(restoreFailText(error)));
       }
     },
     [capabilities, st, se],
@@ -6520,7 +6535,7 @@ function SettingsPage({ route }) {
     } catch (error) {
       const me = Number(error?.status);
       if (me && ![502, 503, 504, 524].includes(me)) {
-        se(friendlyError(`恢复请求被拒绝（HTTP ${me}）`));
+        se(friendlyError(d_1(error, "恢复", { method: "POST" }).message || "恢复请求被拒绝"));
         return;
       }
     }
@@ -6688,15 +6703,16 @@ function SettingsPage({ route }) {
       : tn.hasUpdate === false
         ? `${CHANNEL_LABELS[At]} · 已是最新`
         : CHANNEL_LABELS[At];
-  const loading = !a_data;
+  const failed = !a_data && !!a.loadError; // 没读到就写「—」，不一直显示正在加载
+  const loading = !a_data && !failed;
   const strip = [
     {
       key: "version",
       label: "运行版本",
-      dot: loading ? "neutral" : Wa,
+      dot: loading || (failed && !en) ? "neutral" : Wa,
       loading: loading && !en,
-      value: en || CHANNEL_LABELS[At],
-      meta,
+      value: en || (failed ? "—" : CHANNEL_LABELS[At]),
+      meta: en || !failed ? meta : "",
       actionLabel: Wn ? "切换 →" : undefined,
       onClick: Wn
         ? () => {
@@ -6728,7 +6744,7 @@ function SettingsPage({ route }) {
       label: "Agent 长连接",
       dot: a_data?.agentLinkStatus.connected > 0 ? "success" : "neutral",
       loading,
-      value: `已连接 ${a_data?.agentLinkStatus.connected ?? 0} 台`,
+      value: failed ? "—" : `已连接 ${a_data?.agentLinkStatus.connected ?? 0} 台`,
       meta: "WebSocket 实时通道",
     },
   ];

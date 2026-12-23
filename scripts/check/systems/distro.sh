@@ -6,7 +6,8 @@ set -u
 HERE=$(cd "$(dirname "$0")" && pwd); . "$HERE/lib.sh"
 D=$1; PKG=$(realpath "$2"); IDX=${3:-1}; DOCKER=${DOCKER:-1}; MEM=1024; LOCAL=0; HOSTIP=10.0.2.2
 UC=https://cloud-images.ubuntu.com; DC=https://cloud.debian.org/images/cloud; RK=https://dl.rockylinux.org/pub/rocky; AL=https://repo.almalinux.org/almalinux
-FD=https://dl.fedoraproject.org/pub/fedora/linux/releases; SU=https://download.opensuse.org/distribution/leap
+FD=https://dl.fedoraproject.org/pub/fedora/linux/releases; SU=https://download.opensuse.org/distribution/leap; OC=https://mirrors.tencent.com/opencloudos
+last(){ curl -fsSL --retry 3 "$1" | grep -oE "$2" | sort -V | tail -1; }   # 网页里符合的名字，取最新的一个
 case "$D" in
   debian11) IMG=$DC/bullseye/latest/debian-11-genericcloud-amd64.qcow2; MEM=512 ;;
   debian12) IMG=$DC/bookworm/latest/debian-12-genericcloud-amd64.qcow2; MEM=512 ;;
@@ -23,6 +24,13 @@ case "$D" in
   leap16)   IMG=$SU/16.0/appliances/Leap-16.0-Minimal-VM.x86_64-Cloud.qcow2 ;;
   arch)     IMG=https://geo.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2 ;;
   amzn2023) IMG=https://cdn.amazonlinux.com/al2023/os-images/latest/kvm/$(curl -fsSL https://cdn.amazonlinux.com/al2023/os-images/latest/kvm/ | grep -oE 'al2023-kvm[A-Za-z0-9._-]*x86_64\.xfs\.gpt\.qcow2' | head -1) ;;
+  openeuler22|openeuler24) v=$([[ $D == openeuler22 ]] && echo 22.03 || echo 24.03)-LTS-SP4; IMG=https://repo.openeuler.org/openEuler-$v/virtual_machine_img/x86_64/openEuler-$v-x86_64.qcow2.xz; MEM=1536; VM_NOSEED=1 ;;
+  anolis8)  IMG=https://mirrors.openanolis.cn/anolis/8.10/isos/GA/x86_64/AnolisOS-8.10-x86_64-ANCK.qcow2; MEM=1536 ;;
+  anolis23) IMG=https://mirrors.openanolis.cn/anolis/23.5/isos/GA/x86_64/AnolisOS-23.5-x86_64.qcow2; MEM=1536 ;;
+  opencloud8) u=$OC/8/images/x86_64/; IMG=$u$(last "$u" 'OpenCloudOS-GenericCloud-8[0-9.]*-[0-9.]*\.x86_64\.qcow2'); MEM=1536 ;;
+  opencloud9) u=$OC/9/images/qcow2/x86_64/; u=$u$(last "$u" '2[0-9]{7}\.[0-9]+')/; IMG=$u$(last "$u" 'OpenCloudOS-GenericCloud-9[0-9.]*-[0-9.]*\.x86_64\.qcow2'); MEM=1536 ;;
+  oracle9)  IMG=$(last https://yum.oracle.com/oracle-linux-templates.html 'https://[^"<>]*/OL9U[0-9]+_x86_64-kvm-b[0-9]+\.qcow2'); MEM=1536 ;;
+  alinux3)  u=https://mirrors.aliyun.com/alinux/3/image/; IMG=$u$(last "$u" 'aliyun_3_x64_20G_nocloud_alibase_[0-9]+\.qcow2'); MEM=1536 ;;
   local) LOCAL=1; HOSTIP=127.0.0.1; MEM=$(free -m | awk '/^Mem/{print $2}') ;;
   *) echo "不认识的系统：$D"; exit 2 ;;
 esac
@@ -30,8 +38,9 @@ echo "######## $D（内存 ${MEM}MB）"
 if [[ $LOCAL == 1 ]]; then local_prepare || { bad "本机没准备好"; done_; exit 1; }
 else
   vm_prepare; F=$(vm_image "$IMG") || { bad "下载系统镜像 $IMG"; done_; exit 1; }
-  [[ $D != amzn2023 ]] || VM_USERDATA="runcmd:
-  - mkdir -p /root/.ssh; echo '$(cat "$VMROOT/key.pub")' > /root/.ssh/authorized_keys; chmod 700 /root/.ssh; chmod 600 /root/.ssh/authorized_keys; sed -i '/^PermitRootLogin/d' /etc/ssh/sshd_config; echo 'PermitRootLogin prohibit-password' >> /etc/ssh/sshd_config; systemctl restart sshd"   # 这个系统默认不让 root 用钥匙登录
+  [[ -z ${VM_NOSEED:-} ]] || F=$(vm_inject "$F") || { bad "登录钥匙写不进系统镜像"; done_; exit 1; }
+  [[ $D != @(amzn2023|anolis*|opencloud*|oracle9|alinux3) ]] || VM_USERDATA="runcmd:
+  - mkdir -p /root/.ssh; echo '$(cat "$VMROOT/key.pub")' > /root/.ssh/authorized_keys; chmod 700 /root/.ssh; chmod 600 /root/.ssh/authorized_keys; restorecon -R /root/.ssh; sed -i '/^PermitRootLogin/d' /etc/ssh/sshd_config; echo 'PermitRootLogin prohibit-password' >> /etc/ssh/sshd_config; systemctl restart sshd"   # 这几个系统默认不让 root 用钥匙登录
   vm_boot "$D" "$IDX" "$F" "$MEM" || { bad "虚拟机起不来"; done_; exit 1; }
 fi
 trap 'vm_kill; kill "$(cat "$W/site.pid" 2>/dev/null)" 2>/dev/null' EXIT
@@ -135,6 +144,7 @@ echo "== 9 Docker 版"
 site_stable "$V1"; dk(){ G "curl -fsSL $SITE/install.sh | bash -s -- $*"; }
 t0=$SECONDS; R=$(dk --ip); echo "    用时 $((SECONDS-t0)) 秒"
 if [[ $R == *Docker*安装失败* ]]; then
+  echo "$R" | sed 's/^/    | /'; [[ ! -f $HERE/diag.sh ]] || S root@127.0.0.1 bash -s < "$HERE/diag.sh" 2>&1 | sed 's/^/    /'
   case "$D" in arch|leap*|amzn2023) ok "Docker 官方脚本不支持这个系统：写明要自己装或用直装版" ;; *) bad "没有 Docker 时自动装好" ;; esac; echo "    $(tail -c 700 <<<"$R")"
   echo "    用系统软件源装 Docker：$(pm docker-ce docker-compose-plugin docker 2>/dev/null; G 'command -v apt-get >/dev/null && ! command -v docker >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends docker-ce docker-ce-cli containerd.io docker-compose-plugin >/dev/null 2>&1; command -v dnf >/dev/null && ! command -v docker >/dev/null && { dnf install -y -q dnf-plugins-core; dnf config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo; dnf install -y -q docker-ce docker-ce-cli containerd.io docker-compose-plugin; } >/dev/null 2>&1; command -v dnf >/dev/null && ! command -v docker >/dev/null && { dnf install -y -q docker; mkdir -p /usr/local/lib/docker/cli-plugins; curl -fsSL -o /usr/local/lib/docker/cli-plugins/docker-compose https://github.com/docker/compose/releases/latest/download/docker-compose-linux-x86_64; chmod 755 /usr/local/lib/docker/cli-plugins/docker-compose; } >/dev/null 2>&1; command -v zypper >/dev/null && for p in docker docker-compose docker-compose-switch; do zypper -n -q in $p 2>&1 | tail -1; done; command -v pacman >/dev/null && pacman -Sy --noconfirm docker docker-compose >/dev/null 2>&1; docker --version; docker compose version')"
   R=$(dk --ip)

@@ -32,6 +32,22 @@ if (M.includes('mobile')) add('click', admin, 'mobile');
 if (M.includes('front')) for (const v of ['', 'mobile']) { add('click', front, v, 'guest'); add('click', front.filter((x) => O || !x.includes('/login')).concat(O ? [] : ['/service-status/services/@svc,/theme/orbit']), v, 'admin'); }
 if (M.includes('data')) out.push({ mode: 'data', pages: '前台数字', view: '', as: '' });
 if (M.includes('func')) for (const v of ['', 'mobile']) out.push({ mode: 'func', pages: '前台功能', view: v, as: '' });
+// fault：故障检查（fault.js），每组自己开几个窗口；view 填 read 的那组只看打开页面时读不到数据
+const FAULT = [
+  "/admin/servers,/admin/servers#active-probes",
+  "/admin/servers/@sid,/admin/servers/@sid#connection,/admin/servers/@sid#billing,/admin/servers/@sid#advanced",
+  "/admin/monitor#monitor-targets,/admin/monitor#monitor-nodes",
+  "/admin/monitor#monitor-settings,/admin/monitor#monitor-observability,/admin/monitor#monitor-route-detection",
+  "/admin/notification#tasks,/admin/notification#events",
+  "/admin/settings#basic,/admin/settings#tab-storage,/admin/settings#tab-database,/admin/settings#tab-maintenance",
+  "/admin/access-control,/admin/change-password,/admin/personalization,/admin/plugins,/admin/scheduled-tasks",
+  "/admin/dashboard,/admin/autodiscovery,/admin/groups,/admin/merchants,/admin/log-management,/admin/audit,/admin/analytics,/admin/billing-report,/admin/ssh_scripts",
+  "home", "stat", // 前台：首页等 / 节点详情，起点写在 fault-front.js
+  "/admin/security-settings,/admin/servers/add",
+  "/admin/notification#inbound,/admin/stats-share-tokens,/admin/file-management",
+  "admin1", "admin2", "admin3", "admin4", "admin5", "admin6" // 后台要先点好几下才看得到的，起点写在 fault-admin.js
+];
+if (M.includes('fault')) { add('fault', O ? some.map((x) => FAULT[x.match(/^g(\d+)$/)?.[1] - 1] || x) : FAULT); if (!O) add('fault', [FAULT.filter((x) => x[0] === '/').concat('/,/network-quality,/service-status', ['', '#ip-info', '#network-quality', '#mtr-monitor', '#terminal', '#manual-diagnosis/tcping'].map((x) => '/stats/@sid/' + x)).join(',')], 'read'); } // ONLY 写 g3 就是第 3 组
 // fix：fix/ 目录里每个文件一组，各用一个新面板；ONLY 填文件名的开头只跑那几组
 if (M.includes('fix')) for (const f of require('fs').readdirSync(__dirname + '/fix').filter((x) => x.endsWith('.js') && x !== 'lib.js').sort()) if (!O || f.startsWith(O)) out.push({ mode: 'fix', pages: f.slice(0, -3), view: '', as: '' });
 console.log(JSON.stringify(out));

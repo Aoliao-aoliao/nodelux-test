@@ -1717,6 +1717,7 @@ function addMonths(year, month0, day, s) {
 const CYCLE_MONTHS = {
   monthly: 1,
   quarterly: 3,
+  semiannual: 6,
   yearly: 12,
   annual: 12,
   two_yearly: 24,
@@ -1724,20 +1725,6 @@ const CYCLE_MONTHS = {
   three_yearly: 36,
   "3y": 36,
 };
-function nextCycleTs(cycle, a = 30, n = Math.floor(Date.now() / 1000)) {
-  const s = String(cycle || "")
-    .trim()
-    .toLowerCase();
-  if (s === "one_time") {
-    return null;
-  }
-  const o = CYCLE_MONTHS[s] || 0;
-  if (o > 0) {
-    return Math.floor(B_1.addMonths(n * 1000, o) / 1000);
-  }
-  const f = s === "custom" && Number(a) > 0 ? Math.trunc(Number(a)) : 30;
-  return n + Math.max(1, f) * 86400;
-}
 // 新加的节点填了价格没填到期时间：保存时会自动填成一个周期后。返回要填的日期，不用填返回空
 function autoExpireDate(b) {
   if (
@@ -1748,34 +1735,30 @@ function autoExpireDate(b) {
   ) {
     return "";
   }
-  return dateKeyOf(
-    nextCycleTs(b.cycle, Math.trunc(Number(b.periodDays) || 30)),
-  );
+  return renewExpireDate(b, "cycle").expireDate;
 }
-function renewExpireDate(expireDate, a, n = "monthly", s = 30, o = Date.now()) {
-  const f = parseDate(expireDate) ?? B_1.parts(o);
-  if (a === "cycle") {
-    if (n === "custom") {
-      const h = Math.max(1, Math.trunc(Number(s) || 30));
-      const N = B_1.parts(cnDateUtc(f.year, f.month0, f.day) + h * DAY_MS);
-      return formatDate(N.year, N.month0, N.day);
-    }
-    const b =
-      CYCLE_MONTHS[
-        String(n || "")
-          .trim()
-          .toLowerCase()
-      ] || 1;
-    return addMonths(f.year, f.month0, f.day, b);
+// 从到期日顺延一次；没填到期日就从今天算。31 日到期的遇到小月停在月底，原来是几号记在 renewDay，再顺延到大月还回到 31 日，和自动续期一样
+function renewExpireDate({ expireDate, renewDay, cycle, periodDays }, a) {
+  const f = parseDate(expireDate) ?? B_1.parts(Date.now());
+  if (a === "cycle" && cycle === "custom") {
+    const h = Math.max(1, Math.trunc(Number(periodDays) || 30));
+    const N = B_1.parts(cnDateUtc(f.year, f.month0, f.day) + h * DAY_MS);
+    return { expireDate: formatDate(N.year, N.month0, N.day), renewDay: 0 };
   }
-  const c = {
+  const day =
+    f.day < daysInMonth(f.year, f.month0) ? f.day : Math.max(f.day, renewDay);
+  const months = {
+    cycle: CYCLE_MONTHS[cycle] || 1,
     "1m": 1,
     "3m": 3,
     "1y": 12,
     "2y": 24,
     "3y": 36,
   }[a];
-  return addMonths(f.year, f.month0, f.day, c);
+  return {
+    expireDate: addMonths(f.year, f.month0, day, months),
+    renewDay: day,
+  };
 }
 function expireStatus(expireDate, a = Date.now()) {
   const n = parseDate(expireDate);
@@ -1864,12 +1847,11 @@ const cycleShortLabel = (cycle, periodDays) => {
   }
   return CYCLE_SHORT_LABELS[cycle] || "月";
 };
-function formatMonthDay(t) {
-  if (!t || !Number.isFinite(t) || t <= 0) {
-    return "—";
-  }
-  const a = B_1.parts(t * 1000);
-  return `${pad2(a.month0 + 1)}-${pad2(a.day)}`;
+// 「月-日 – 月-日」；两头不在同一年的写上年份，不然年付的看着是同一天
+function formatPeriod(start, end) {
+  const days = [start, end].map((t) => B_1.dateKey(t * 1000));
+  const sameYear = days[0].slice(0, 4) === days[1].slice(0, 4);
+  return days.map((d) => (sameYear ? d.slice(5) : d)).join(" – ");
 }
 function pollQueueStatus(t, a = Date.now()) {
   const n = Number(t.queueCount) || 0;
@@ -4187,6 +4169,7 @@ function BillingFields({
       const Ce = dateToTs(values.expireDate, true);
       if (Ce) {
         X.expire_time = Ce;
+        X.renew_day = values.renewDay;
       }
     } else {
       X.expire_time = 0;
@@ -4225,6 +4208,7 @@ function BillingFields({
     Ge,
     values.cycle,
     values.expireDate,
+    values.renewDay,
     values.periodDays,
     values.trafficAnchorDate,
     values.trafficCalibrationGb,
@@ -4353,7 +4337,7 @@ function BillingFields({
       pt.current = window.setTimeout(() => {
         fetchTrafficPreview(sid, bn())
           .then(ne)
-          .catch(() => {});
+          .catch(() => ne((old) => (old ? { ...old, preview: null } : old))); // 没算出来就不显示「保存后」，免得还是按旧设置算的
       }, 350);
       return () => {
         if (pt.current !== null) {
@@ -4866,7 +4850,7 @@ function BillingFields({
     if (ie?.periodType === "one_time") {
       m = "流量周期：累计（不重置）";
     } else if (ie && ie.periodStart > 0 && ie.periodEnd > 0) {
-      m = `流量周期 ${formatMonthDay(ie.periodStart)} – ${formatMonthDay(ie.periodEnd)}`;
+      m = `流量周期 ${formatPeriod(ie.periodStart, ie.periodEnd)}`;
     }
     if (!ie) {
       return {
@@ -4993,7 +4977,7 @@ function BillingFields({
       We.periodType === "one_time"
         ? "累计（不重置）"
         : We.periodStart > 0 && We.periodEnd > 0
-          ? `${formatMonthDay(We.periodStart)} – ${formatMonthDay(We.periodEnd)}`
+          ? formatPeriod(We.periodStart, We.periodEnd)
           : "—";
     const Oe = We.limit > 0 && We.used > We.limit ? "，超出上限" : "";
     return `保存后：已用 ${formatBytes(We.used, values.trafficUnitBase)}${Ce}${X} · 流量周期 ${ce}${Oe}`;
@@ -5435,6 +5419,7 @@ function BillingFields({
                       onChange={(m) =>
                         onChange({
                           expireDate: m,
+                          renewDay: 0,
                         })
                       }
                     />
@@ -5448,14 +5433,7 @@ function BillingFields({
                           size="sm"
                           className="srv-chip-strong"
                           onClick={() =>
-                            onChange({
-                              expireDate: renewExpireDate(
-                                values.expireDate,
-                                "cycle",
-                                values.cycle,
-                                Number(values.periodDays) || 30,
-                              ),
-                            })
+                            onChange(renewExpireDate(values, "cycle"))
                           }
                         >
                           +1 期
@@ -5465,12 +5443,7 @@ function BillingFields({
                         <Button
                           size="sm"
                           onClick={() =>
-                            onChange({
-                              expireDate: renewExpireDate(
-                                values.expireDate,
-                                m.delta,
-                              ),
-                            })
+                            onChange(renewExpireDate(values, m.delta))
                           }
                           key={m.delta}
                         >
@@ -7764,7 +7737,7 @@ function CapabilityDialog({
   onRecheck,
 }) {
   const b = error
-    ? `Agent 检测失败：${error}`
+    ? error
     : result
       ? capabilityReport(result)
       : "";
@@ -10001,7 +9974,9 @@ function TagsDrawer({ server = null, batchServers = [], onClose, onChanged }) {
           tagName: J,
           items: $,
         });
-        S("");
+        if ($.every((T) => T.status === "added" || T.status === "exists")) {
+          S(""); // 有没加上的就留着名称，再点一次就能补上
+        }
         const F = $.filter((T) => T.status === "added").length;
         const ge = $.filter((T) => T.status === "exists").length;
         const Ae = $.filter((T) => T.status === "failed").length;
@@ -10449,6 +10424,7 @@ function emptyServerForm(reportServer = "", ctx = null) {
       periodDays: "",
       startDate: "",
       expireDate: "",
+      renewDay: 0,
       autoRenew: false,
       graceDays: "3",
       offlineAsNoRenew: false,
@@ -10672,6 +10648,7 @@ function serverToForm(t) {
       periodDays: c.periodDays != null ? String(c.periodDays) : "",
       startDate: dateKeyOf(Number(c.startTime || 0) || null),
       expireDate: dateKeyOf(t_server.expire_time ?? null),
+      renewDay: Number(c.renewDay) || 0,
       autoRenew: c.autoRenew === true,
       graceDays: c.graceDays != null ? String(c.graceDays) : "3",
       offlineAsNoRenew: c.offlineAsNoRenew === true,
@@ -10828,6 +10805,8 @@ function ServerFormPage({ mode, sid = "" }) {
   const [We, ft] = useState(null);
   const [Sn, En] = useState("");
   const [dn, nn] = useState(false);
+  const [muting, setMuting] = useState(false);
+  const [rotating, setRotating] = useState(false);
   const [qn, Da] = useState("");
   const [wn, Dt] = useState(false);
   const [Wt, Un] = useState(false);
@@ -11717,25 +11696,14 @@ function ServerFormPage({ mode, sid = "" }) {
       ),
     };
     {
-      let wt = l.billing.expireDate
-        ? dateToTs(l.billing.expireDate, true)
-        : null;
-      if (
-        !isEdit &&
-        wt === null &&
-        (l.billing.billingMode === "fixed" ||
-          l.billing.billingMode === "overage") &&
-        Number(l.billing.price) > 0 &&
-        l.billing.cycle !== "one_time"
-      ) {
-        wt = nextCycleTs(
-          l.billing.cycle,
-          Math.trunc(Number(l.billing.periodDays) || 30),
-        );
-      }
+      const { expireDate, renewDay } =
+        !isEdit && autoExpireDate(l.billing)
+          ? renewExpireDate(l.billing, "cycle")
+          : l.billing;
       // 编辑时没改过的到期日、排序不提交：页面开着期间自动续期、拖动排序的结果不会被旧值盖回去；清空到期日传 0
       if (!isEdit || l.billing.expireDate !== K?.billing.expireDate) {
-        _r.expire_time = wt ?? 0;
+        _r.expire_time = dateToTs(expireDate, true) ?? 0;
+        _r.renew_day = renewDay;
       }
       if (isEdit && l.top === K?.top) {
         delete _r.top;
@@ -13332,10 +13300,12 @@ function ServerFormPage({ mode, sid = "" }) {
     if (!isEdit) {
       return;
     }
+    setRotating(true);
     const i = await runWithToast(() => rotateApiKey(sid), {
       action: "轮换通信密钥",
       method: "POST",
     });
+    setRotating(false);
     if (i.ok) {
       Le({
         apiKey: i.value,
@@ -13997,9 +13967,10 @@ ${tt.message}`
     za(true);
   };
   const ue = async (i) => {
-    if (!isEdit) {
+    if (!isEdit || muting) {
       return;
     }
+    setMuting(true);
     const d = await runWithToast(() => updateNotifySilence(sid, i), {
       action: "更新静默设置",
       method: "PUT",
@@ -14009,12 +13980,11 @@ ${tt.message}`
           ? "已设为一直静默"
           : "已更新静默设置",
     });
+    setMuting(false);
     if (d.ok) {
       Xa.current += 1;
       ie(d.value);
-      if (!i.mute_minutes) {
-        nn(false);
-      }
+      nn(false); // 没存上时自定义那一栏留着，填的分钟数不丢
     }
   };
   const Re = async () => {
@@ -14026,7 +13996,6 @@ ${tt.message}`
     await ue({
       mute_minutes: i,
     });
-    nn(false);
   };
   const xe = async () => {
     if (!(!isEdit || !sid)) {
@@ -15375,6 +15344,7 @@ ${tt.message}`
                               size="sm"
                               icon="rotate-key"
                               data-tooltip="生成新的通信密钥"
+                              loading={rotating}
                               onClick={() => void Bs()}
                             >
                               轮换
@@ -15913,8 +15883,8 @@ ${tt.message}`
                             <button
                               type="button"
                               aria-pressed={!dn && zs.activeMode === "clear"}
+                              disabled={muting}
                               onClick={() => {
-                                nn(false);
                                 ue({
                                   clear_mute: true,
                                 });
@@ -15925,8 +15895,8 @@ ${tt.message}`
                             <button
                               type="button"
                               aria-pressed={false}
+                              disabled={muting}
                               onClick={() => {
-                                nn(false);
                                 ue({
                                   mute_minutes: 60,
                                 });
@@ -15937,8 +15907,8 @@ ${tt.message}`
                             <button
                               type="button"
                               aria-pressed={false}
+                              disabled={muting}
                               onClick={() => {
-                                nn(false);
                                 ue({
                                   mute_minutes: 1440,
                                 });
@@ -15949,8 +15919,8 @@ ${tt.message}`
                             <button
                               type="button"
                               aria-pressed={!dn && zs.activeMode === "forever"}
+                              disabled={muting}
                               onClick={() => {
-                                nn(false);
                                 ue({
                                   muteForever: true,
                                 });
@@ -15983,6 +15953,7 @@ ${tt.message}`
                             <Button
                               variant="primary"
                               size="sm"
+                              loading={muting}
                               onClick={() => void Re()}
                             >
                               应用静默
@@ -18497,13 +18468,13 @@ function BulkEditDrawer({ open, targets, groups, onClose, onSaved }) {
             `配置成功 ${H.config.successCount} / 失败 ${H.config.failedCount}`,
           );
         } else if (H.configError) {
-          Pe.push(`配置失败：${H.configError}`);
+          Pe.push(H.configError);
         }
         if (H.notify) {
           Pe.push(
             H.notify.ok
               ? "通知静默已应用"
-              : `通知静默失败：${H.notify.message}`,
+              : H.notify.message,
           );
         }
         n_2(Pe.join("；"), "warning");
@@ -21645,19 +21616,21 @@ function ServersListPage() {
     ht(true);
     let W = 0;
     let G = 0;
+    const why = new Set();
     try {
       for (const ue of targets) {
         try {
           await setServerStatus(ue, _);
           W += 1;
-        } catch {
+        } catch (error) {
           G += 1;
+          why.add(d_2(error, mode === "disable" ? "停用节点" : "启用节点", { method: "POST" }).message);
         }
       }
       const Ne =
         mode === "disable" ? "停用" : _ === 2 ? "恢复为私有" : "恢复为公开";
       n_2(
-        G > 0 ? `已${Ne} ${W} 个节点，${G} 个失败` : `已${Ne} ${W} 个节点`,
+        G > 0 ? `已${Ne} ${W} 个节点，${G} 个没成功：${[...why].join("；")}` : `已${Ne} ${W} 个节点`,
         G > 0 ? "warning" : "success",
       );
       je(null);
