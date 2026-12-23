@@ -227,7 +227,7 @@ func TestPG(p PGConfig) (string, error) {
 	// 别的编码（LATIN1、EUC_CN 等）存不全中文和表情，切换到一半才报错就晚了
 	var enc string
 	if db.QueryRowContext(ctx, `SHOW server_encoding`).Scan(&enc) == nil && enc != "UTF8" && enc != "SQL_ASCII" {
-		return v, fmt.Errorf("已连上，但这个库的编码是 %s，存不了中文。请新建一个 UTF8 编码的库：CREATE DATABASE 库名 OWNER 用户名 ENCODING 'UTF8' TEMPLATE template0", enc)
+		return v, fmt.Errorf("已连上，但这个库的编码是 %s，存不了中文。请新建一个 UTF8 编码的库：CREATE DATABASE 库名 OWNER 用户名 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0", enc)
 	}
 	// 要能建表
 	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS nlx_conn_test(x INTEGER)`); err != nil {
@@ -246,6 +246,14 @@ func friendlyPGErr(err error) error {
 		return errors.New("数据库不存在，请先在 PostgreSQL 里创建")
 	case strings.Contains(m, "connection refused"):
 		return errors.New("连接被拒绝：检查主机、端口，以及 PostgreSQL 是否允许这台机器连接")
+	case strings.Contains(m, "too many connections") || strings.Contains(m, "too many clients") || strings.Contains(m, "remaining connection slots"):
+		return errors.New("PostgreSQL 的连接数满了：调大 max_connections 或这个账号的连接数上限，或者关掉别的占着连接的程序")
+	case strings.Contains(m, "No space left on device"):
+		return errors.New("PostgreSQL 所在的硬盘满了")
+	case strings.Contains(m, "terminating connection") || strings.Contains(m, "unexpected EOF") || strings.Contains(m, "connection reset") ||
+		strings.Contains(m, "broken pipe") || strings.Contains(m, "connection timed out") || strings.Contains(m, "conn closed") ||
+		strings.Contains(m, "system is starting up") || strings.Contains(m, "system is shutting down"):
+		return errors.New("和 PostgreSQL 的连接断开了，它可能在重启，请稍后再试")
 	case strings.Contains(m, "timeout") || strings.Contains(m, "i/o timeout"):
 		return errors.New("连接超时：检查主机地址和防火墙")
 	case strings.Contains(m, "no such host"):

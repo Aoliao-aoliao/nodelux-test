@@ -78,17 +78,18 @@ if "install" in WHICH:
     sh("ip netns add v6c; ip link add d0 type veth peer name d1 netns v6c; ip addr add 203.0.113.1/24 dev d0; ip -6 addr add 2001:db8:9::1/64 dev d0 nodad; ip link set d0 up; ip netns exec v6c sh -c 'ip link set lo up; ip addr add 203.0.113.2/24 dev d1; ip -6 addr add 2001:db8:9::2/64 dev d1 nodad; ip link set d1 up'")
     q = DP(5601); q.login(); bad = lambda base, *h: sh(["ip", "netns", "exec", "v6c", "curl", "-s", "-m", "8", *sum([["-H", x] for x in h], []), "-H", "Content-Type: application/json", "-d", '{"originalPassword":"nope"}', base + "/login"])
     def last():
-        a = q.get("/api/admin/audit/logs?eventType=login_failure"); m = re.findall(r'"ip_address": "([^"]*)"', json.dumps(a)); return m[0] if m else ""
+        a = q.get("/api/admin/audit/logs?eventType=login_failure"); m = [(x.get("event_data") or {}).get("ip") for x in ((a.get("data") or a).get("logs") or (a.get("data") or a).get("items") or []) if isinstance(x, dict)] or re.findall(r'"ip": "([^"]*)"', json.dumps(a)); return m[0] if m and m[0] else ""
     r = bad("http://203.0.113.1:5601"); check("IPv4 访客直连端口：记录的是真实 IP", last() == "203.0.113.2", (last(), r[:100]))
     r = bad("http://203.0.113.1:5601", "X-Forwarded-For: 9.9.9.9"); check("IPv4 访客伪造来源 IP 没用", last() == "203.0.113.2", last())
     r = bad("http://[2001:db8:9::1]:5601"); note("IPv6 访客直连端口，记录的 IP：", last()); check("IPv6 访客直连端口：记录的是真实 IP", last() == "2001:db8:9::2", (last(), r[:100]))
     r = bad("http://[2001:db8:9::1]:5601", "X-Forwarded-For: 9.9.9.9"); check("IPv6 访客伪造来源 IP 没用（登录限速、IP 记录靠它）", last() != "9.9.9.9", last())
     # 从已发布的旧版本升级（旧数据是直装版攒的，拷过来属于 root）
-    old = "0.1.2"; sh(f"mkdir -p {W}/old; curl -fsSL https://github.com/Aoliao-aoliao/nodelux/releases/download/v{old}/nodelux-{old}-linux-amd64.tar.gz | tar xz -C {W}/old", 300); ox = (glob.glob(W + "/old/**/nodelux-panel", recursive=True) + [""])[0]
+    old = "0.1.1"; sh(f"mkdir -p {W}/old; curl -fsSL https://github.com/Aoliao-aoliao/nodelux/releases/download/v{old}/nodelux-{old}-linux-amd64.tar.gz | tar xz -C {W}/old", 300); ox = (glob.glob(W + "/old/**/nodelux-panel", recursive=True) + [""])[0]
     if check("下载已发布的旧版本", ox):
         c = W + "/oimg"; sh(f"mkdir -p {c}; cp -r {os.path.dirname(ox)}/. {c}/; cp {SRC}/Dockerfile.release {c}/Dockerfile; cp {SRC}/deploy/entrypoint.sh {c}/; mkdir -p {c}/data; touch {c}/data/.keep"); o = sh(f"docker build -q -t nodelux/nodelux:{old} {c}", 600)
         sh("nlx uninstall --purge-data --yes", 200); sh(f"docker load < {W}/rel/{VER}/nodelux-image-{VER}-linux-amd64.tar.gz", 300); o = inst(f"--port=5599 --install-dir={I} --image-tag={old}"); check("装已发布的旧版本", "安装完成" in o, o[-600:]); p = DP(5599); p.first(); sid = p.add("旧版的节点"); note("旧版数据目录：", sh(f"ls -ln {I}/data | head -8"))
-        o = sh("nlx update", 600); p.token(); check("nlx update 从旧版升级：数据、登录都在", f"已升级到 {VER}" in o and sid in json.dumps(p.get("/api/admin/v1/servers/overview")), o[-600:]); check("升级前自动备份了数据库", sh(f"ls {I}/data/backups/protection/"), sh(f"ls -R {I}/data/backups")); check("升级后数据目录都归容器用户", not sh(f"find {I}/data ! -uid 10001 | head -3"), sh(f"find {I}/data ! -uid 10001 | head -3"))
+        o = sh("nlx update", 600); check("装的时候写了版本号的，nlx update 不会自己换版本", f"设置已生效，版本 {old}" in o, o[-400:])
+        o = sh("nlx update --image-tag=stable", 600); p.token(); check("nlx update 从旧版升级：数据、登录都在", f"已升级到 {VER}" in o and sid in json.dumps(p.get("/api/admin/v1/servers/overview")), o[-600:]); check("升级前自动备份了数据库", sh(f"ls {I}/data/backups/protection/"), sh(f"ls -R {I}/data/backups")); check("升级后数据目录都归容器用户", not sh(f"find {I}/data ! -uid 10001 | head -3"), sh(f"find {I}/data ! -uid 10001 | head -3"))
         a = sh(["docker", "exec", "nodelux", "sh", "-c", "ls /data/agents | wc -l"]); note("数据目录里的探针安装包：", a, "个"); check("日志没有报错", not p.errors(), p.errors()[:3])
     sh("nlx uninstall --purge-data --yes; ip netns del v6c", 200)
 
@@ -130,8 +131,9 @@ if "v6only" in WHICH:
     if not re.fullmatch(r"[0-9a-f]{64}", o):
         check("这个 Docker 版本支持只有 IPv6 的网络", False, o)
     else:
-        sh(f"docker run -d --name nx6 --network only6 -p 5606:8080 -v {W}/v6:/data nodelux/nodelux:{VER}; mkdir -p {W}/v6; chown -R 10001:10001 {W}/v6; docker restart nx6"); p = DP(5606, "nx6"); check("面板在只有 IPv6 的网络里能启动", p.healthy(60), p.tail()); note(sh("docker exec nx6 ip addr | grep inet"), sh("docker port nx6"))
-        check("本机 127.0.0.1 能访问（Docker 转发）", p.first(), p.tail()); a6 = sh("docker inspect -f '{{range .NetworkSettings.Networks}}{{.GlobalIPv6Address}}{{end}}' nx6"); check("用容器的 IPv6 地址能访问", "ok" in sh(f"curl -s -m 5 'http://[{a6}]:8080/health'"), a6); check("健康检查 healthy", wait(lambda: "healthy" == sh("docker inspect -f '{{.State.Health.Status}}' nx6"), 60, 2), sh("docker inspect -f '{{json .State.Health}}' nx6")[-300:])
+        sh(f"docker run -d --name nx6 --network only6 -p 5606:8080 -v {W}/v6:/data nodelux/nodelux:{VER}; mkdir -p {W}/v6; chown -R 10001:10001 {W}/v6; docker restart nx6"); p = DP(5606, "nx6", "http://[::1]:5606"); p.local = p.b  # 只有 IPv6 的网络，Docker 只在宿主机的 IPv6 地址上开端口
+        check("面板在只有 IPv6 的网络里能启动", p.healthy(60), p.tail()); note(sh("docker exec nx6 ip addr | grep inet"), sh("docker port nx6"))
+        check("从宿主机的 [::1] 能访问、登录", p.first(), p.tail()); note("宿主机的 127.0.0.1：", sh("curl -s -m 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:5606/health")); a6 = sh("docker inspect -f '{{range .NetworkSettings.Networks}}{{.GlobalIPv6Address}}{{end}}' nx6"); check("用容器的 IPv6 地址能访问", "ok" in sh(f"curl -s -m 5 'http://[{a6}]:8080/health'"), a6); check("健康检查 healthy", wait(lambda: "healthy" == sh("docker inspect -f '{{.State.Health.Status}}' nx6"), 60, 2), sh("docker inspect -f '{{json .State.Health}}' nx6")[-300:])
         for i, base in enumerate((f"http://[{a6}]:8080", "http://nx6:8080")):
             n = f"ag6{i}"; sh(["docker", "rm", "-f", n]); sh(["docker", "run", "-d", "--name", n, "--network", "only6", "-v", f"{AGENT}:/agent:ro", "debian:12-slim", "sleep", "9999"], 200); o = sh(["docker", "exec", n, "/agent", "register", "--panel", base, "--key", p.enroll(), "--config", "/a.json"]); m = re.search(r'"sid": "([a-z0-9]+)"', sh(["docker", "exec", n, "cat", "/a.json"])); sid = m.group(1) if m else ""
             sh(["docker", "exec", "-d", n, "/agent", "run", "--config", "/a.json"]); check(f"同一个网络里的探针用 {'IPv6 地址' if i == 0 else '容器名'} 能注册、上线", sid and p.online(sid), o[-300:]); d = json.dumps(p.get(f"/api/admin/v1/servers/{sid}/detail"), ensure_ascii=False); note("节点地址：", re.findall(r'"(?:host|ipv6|ip)": "([^"]*)"', d)[:4]); sh(["docker", "rm", "-f", n])

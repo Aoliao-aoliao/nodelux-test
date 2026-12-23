@@ -21,6 +21,21 @@ type Store struct {
 	DB   *sql.DB
 	Kind string // sqlite / postgresql
 	Dir  string
+
+	unread Unread
+}
+
+// Unread 记住刚才没读出来的设置，短时间内不让写。很多地方是「读出来、改一点、写回去」；PostgreSQL 重启、连接断开时，
+// 当时那一次查询会失败，紧接着写回来的是拿空的改的，会把原来的内容冲掉。
+type Unread struct{ m sync.Map }
+
+func (u *Unread) Mark(k string) { u.m.Store(k, time.Now()) }
+
+func (u *Unread) Check(k string) error {
+	if at, ok := u.m.Load(k); ok && time.Since(at.(time.Time)) < 5*time.Second {
+		return errors.New("数据库刚才断开过，这次没有保存，请稍后再试")
+	}
+	return nil
 }
 
 // IsPG 当前是否用 PostgreSQL。
@@ -262,12 +277,16 @@ func (s *Store) GetSetting(k string, out any) (bool, error) {
 		return false, nil
 	}
 	if err != nil {
+		s.unread.Mark(k)
 		return false, err
 	}
 	return true, json.Unmarshal([]byte(v), out)
 }
 
 func (s *Store) SetSetting(k string, v any) error {
+	if err := s.unread.Check(k); err != nil {
+		return err
+	}
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
@@ -527,7 +546,7 @@ func (s *Store) Session(raw string) (*Session, error) {
 func (s *Store) SessionOK(id string) bool {
 	var n int
 	err := s.DB.QueryRow(`SELECT count(*) FROM sessions WHERE id=? AND expires_at>=?`, id, time.Now().Unix()).Scan(&n)
-	return err == nil && n > 0
+	return err != nil || n > 0 // 数据库暂时读不到时先当还在，几秒后会再查
 }
 
 func (s *Store) DeleteSession(id string) error {

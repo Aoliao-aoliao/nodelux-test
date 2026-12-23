@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -78,6 +79,7 @@ func TestDBDownAnswers(t *testing.T) {
 	if r := do(s.apiAllNodeStatus, "GET", "/api/allnode_status", ""); r["_status"] != 200 || len(mm(r["data"])) != 1 {
 		t.Fatalf("应有 1 台节点：%v", r)
 	}
+	s.accessConf() // 访问设置平时一直记在内存里
 	s.store.DB.Close()
 	if r := do(admin, "GET", "/x", ""); r["_status"] != 503 || r["errorCode"] != "AUTH_UNAVAILABLE" {
 		t.Errorf("后台接口：%v", r)
@@ -88,12 +90,32 @@ func TestDBDownAnswers(t *testing.T) {
 	if s.buildFrame(false, true) != nil {
 		t.Error("读不到节点时不应推送空的列表")
 	}
-	r := httptest.NewRequest("GET", "/admin/servers", nil)
+	full := s.Handler()
+	for _, c := range [][3]string{
+		{"GET", "/admin/servers", "后台页面"},
+		{"GET", "/stats/a/", "节点详情页"},
+		{"GET", "/api/stats/a/detail", "节点详情数据"},
+		{"POST", "/api/auth/refresh", "确认登录还在不在"},
+	} {
+		r := httptest.NewRequest(c[0], c[1], nil)
+		r.AddCookie(&http.Cookie{Name: sessionCookie, Value: "raw"})
+		w := httptest.NewRecorder()
+		full.ServeHTTP(w, r)
+		if w.Code != 503 {
+			t.Errorf("%s：%d %s %.200s", c[2], w.Code, w.Header().Get("Location"), w.Body)
+		}
+	}
+	// 站点设成私有时，登录着的站长打开首页也不能跳去登录页
+	accMu.Lock()
+	accCache = &accessConf{Mode: "private", Secret: "x"}
+	accMu.Unlock()
+	r := httptest.NewRequest("GET", "/", nil)
+	r.Header.Set("Accept", "text/html")
 	r.AddCookie(&http.Cookie{Name: sessionCookie, Value: "raw"})
 	w := httptest.NewRecorder()
-	s.pageAdmin(w, r)
-	if w.Code != 503 {
-		t.Errorf("后台页面：%d %s", w.Code, w.Header().Get("Location"))
+	full.ServeHTTP(w, r)
+	if w.Code != 503 || !strings.Contains(w.Body.String(), "正在自动重试") {
+		t.Errorf("私有站点的首页：%d %s", w.Code, w.Header().Get("Location"))
 	}
 }
 

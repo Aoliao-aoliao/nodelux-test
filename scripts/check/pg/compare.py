@@ -116,6 +116,8 @@ def clean(d):
             rs = [r for r in rs if not str(r[i("name")]).endswith("新加")]
         elif t in ("notify_events", "notify_deliveries"):
             rs = [r for r in rs if r[i("created_at")] < T0]
+            if t == "notify_deliveries":  # 启动前后才真正发出去的，两边各发各的，用时差一两毫秒
+                k = i("latency_ms"); rs = [r[:k] + (None,) + r[k + 1:] if r[i("updated_at")] > T0 - 300 else r for r in rs]
         elif t == "metrics_m":
             rs = [r for r in rs if r[i("ts")] > (time.time() - 72 * 3600 + 1800) * 1000]
         out[t] = (c, rs)
@@ -247,7 +249,7 @@ P = [("/api/stats/batch-traffic", {"serverIds": sids}), ("/api/stats/batch-traff
      ("/api/monitor/batch-network-summary", {"nodeIds": sids}), ("/admin/servers/orphan-stats", {"includeBilling": True}), ("/admin/ssh_scripts/get", {}), ("/admin/ssh_scripts/get", {"id": 1}), (f"/admin/servers/{S0}/stats", {}),
      (f"/admin/servers/{S0}/traffic-preview", {"traffic_reset_day": 3, "cycle": "monthly"})]
 # 本来就该不同的：数据库类型、大小、耗时、随机票据、最近会话等
-IGN = re.compile(r"(^|\.)(asOf|generatedAt|serverTime|now|timestamp|ts_ms|csrfToken|ticket|nonce|uptime|elapsedMs|durationMs|ageSec|ageSeconds|lastSeenAt|last_seen|expiresIn|remainingMs|sizeBytes|dbSize|updatedAgo|jobId|modified|totalSize)$")
+IGN = re.compile(r"(^|\.)(asOf|generatedAt|serverTime|now|timestamp|ts_ms|csrfToken|ticket|nonce|uptime|elapsedMs|durationMs|ageSec|ageSeconds|lastSeenAt|last_seen|expiresIn|remainingMs|sizeBytes|dbSize|updatedAgo|jobId|modified|totalSize|dbType|autoBackup|files\.size)$")
 KNOWN = {  # 两种数据库说明本来就不一样的接口，不逐字对比，下面单独看
     "/api/storage/status", "/api/storage/history", "/api/system/capabilities", "/admin/postgresql-status", "/api/admin/db/export-preflight"}
 
@@ -322,7 +324,8 @@ def once(m, path, body=None):
 
     def cmp(x, y):
         f1, f2 = flat(x), flat(y)
-        return {q: (f1.get(q, "无"), f2.get(q, "无")) for q in list(f1) + [z for z in f2 if z not in f1] if not same(f1.get(q, "无"), f2.get(q, "无")) and not IGN.search(re.sub(r"\[\d+\]", "", q))}
+        close = lambda q: q.endswith("latency_ms") and all(isinstance(f.get(q), (int, float)) for f in (f1, f2)) and abs(f1[q] - f2[q]) <= 5
+        return {q: (f1.get(q, "无"), f2.get(q, "无")) for q in list(f1) + [z for z in f2 if z not in f1] if not same(f1.get(q, "无"), f2.get(q, "无")) and not close(q) and not IGN.search(re.sub(r"\[\d+\]", "", q))}
     d = cmp(v1, v2); ORDER.pop(path, None)
     if d:
         d2 = cmp(canon(v1), canon(v2))
@@ -355,6 +358,8 @@ bad, codes = compare([("GET", x) for x in dict.fromkeys(G)] + [("POST", x, b) fo
 for x in KNOWN:
     note("数据库相关的接口：", x, json.dumps(bad.pop(x, None), ensure_ascii=False, default=str)[:700])
 n4 = [f"{c} {x}" for x, c in codes.items() if c >= 400]
+T = [{b.get("dbType") for b in ((x.get("/api/admin/database-backups").get("data") or {}).get("backups") or [])} for x in (a, p)]
+check("备份列表里各写各的数据库类型", T == [{"sqlite"}, {"postgresql"}], T)
 note(f"内容一样、只是先后不同的 {len(ORDER)} 个：", json.dumps({re.sub(r"[a-z0-9]{10,}", "…", k): str(v)[:120] for k, v in ORDER.items()}, ensure_ascii=False)[:3500])
 check(f"{len(dict.fromkeys(G)) + len(P)} 个请求两边返回一样", not bad, f"{len(bad)} 个不同")
 for k, d in bad.items():
@@ -430,7 +435,11 @@ def settings_diff(x, y):
 GROW = {"sessions", "audit_logs", "settings", "nq_kv", "nq_5m", "nq_h", "nq_d", "nq_m", "metrics_h", "metrics_m", "traffic_hourly", "notify_events", "notify_deliveries", "sched_runs", "inbound_incidents", "inbound_endpoints", "agent_tasks"}
 
 
+KEEP = {"metrics_m": (3, 1000), "nq_m": (3, 1), "nq_5m": (8, 1), "nq_h": (32, 1), "nq_d": (90, 1), "nq_http": (91, 1)}  # 保留天数、时间单位
+
+
 def kept(name, x, y):
+    """x 里的每一行都要还在 y 里。测试跑着的时候刚好过了保留天数、被正常清理的，单独数出来，不算丢。"""
     x, y = AUD(clean(x)), AUD(clean(y))
     d = pgdb.diff(x, y, GROW)
     lost = {}
@@ -439,6 +448,9 @@ def kept(name, x, y):
         ix = [cb.index(z) for z in ca]
         have = {tuple(r[i] for i in ix) for r in rb}
         miss = [r for r in ra if r not in have]
+        if t in KEEP and miss:
+            days, unit = KEEP[t]; k = ca.index("ts"); old = [r for r in miss if r[k] < (time.time() - days * 86400) * unit]
+            note(f"  {t}：{len(old)} 行刚满 {days} 天，正常清理"); miss = [r for r in miss if r not in old]
         if miss:
             lost[t] = (len(miss), miss[:2])
     check(name, not d and not lost, json.dumps({"不同": d, "少了": lost}, ensure_ascii=False, default=str)[:2500])

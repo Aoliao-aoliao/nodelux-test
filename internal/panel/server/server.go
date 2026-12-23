@@ -5,6 +5,7 @@ package server
 import (
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -180,11 +181,15 @@ func (s *Server) Handler() http.Handler {
 		http.Redirect(w, r, "/stats/"+url.PathEscape(r.PathValue("sid"))+"/"+qs(r), http.StatusFound) // 转义：编号里的 ../ 和反斜杠不能拼出外站地址
 	})
 	m.HandleFunc("GET /stats/{sid}/{$}", func(w http.ResponseWriter, r *http.Request) {
-		_, okV := s.statVisible(r, r.PathValue("sid"))
-		if okV && s.themeTakeover(w, r, "node") {
+		_, err := s.visibleNode(r, r.PathValue("sid"))
+		if err == nil && s.themeTakeover(w, r, "node") {
 			return
 		}
-		if !okV {
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			dbDown(w, r)
+			return
+		}
+		if err != nil {
 			// 节点不存在或不公开：访客去登录页，已登录给 404 页
 			if s.currentSession(r) == nil {
 				http.Redirect(w, r, "/login", http.StatusFound)
@@ -275,7 +280,12 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("GET /me", s.handleStatus) // 后台页从浏览器缓存恢复时，用它确认还在登录
 	// 前端收到 401 后用它确认登录是否还有效：有效 200，失效 401（随后跳去登录页）
 	m.HandleFunc("POST /api/auth/refresh", func(w http.ResponseWriter, r *http.Request) {
-		if s.currentSession(r) == nil {
+		sess, err := s.session(r)
+		if err != nil {
+			dbDown(w, r)
+			return
+		}
+		if sess == nil {
 			fail(w, 401, "AUTH_EXPIRED", "登录已过期，请重新登录")
 			return
 		}
@@ -395,7 +405,11 @@ func (s *Server) securityHeaders(h http.Handler) http.Handler {
 // requireAdmin 后台接口：要登录；写操作还要校验 CSRF。
 func (s *Server) requireAdmin(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		sess := s.currentSession(r)
+		sess, err := s.session(r)
+		if err != nil {
+			fail(w, 503, "AUTH_UNAVAILABLE", dbDownText)
+			return
+		}
 		if sess == nil {
 			fail(w, 401, "AUTH_REQUIRED", "未授权")
 			return

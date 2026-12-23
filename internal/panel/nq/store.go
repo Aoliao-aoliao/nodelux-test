@@ -100,6 +100,7 @@ type Engine struct {
 	days   httpDays    // 服务状态页用的每天合计
 
 	interval atomic.Int64 // 探测间隔（秒），随 sched.config 更新
+	unread   store.Unread
 
 	OnChange func() // 目标/配置变化时回调（面板据此重新下发任务）
 }
@@ -135,7 +136,7 @@ func (e *Engine) changed() {
 func ns(s sql.NullString) string { return s.String }
 
 func (e *Engine) reload() error {
-	rows, err := e.db.Query(`SELECT id,region_id,name,host,port,description,mode,test_type,address_family,isp,dual_parent_id,probe_config,public_status_key,alert_enabled,sort,created_at FROM nq_targets ORDER BY sort, created_at`)
+	rows, err := e.db.Query(`SELECT id,region_id,name,host,port,description,mode,test_type,address_family,isp,dual_parent_id,probe_config,public_status_key,alert_enabled,sort,created_at FROM nq_targets ORDER BY sort, created_at, id`)
 	if err != nil {
 		return err
 	}
@@ -157,7 +158,7 @@ func (e *Engine) reload() error {
 	}
 	rows.Close()
 	var rs []*Region
-	rr, err := e.db.Query(`SELECT id,name,description,created_at FROM nq_regions ORDER BY created_at`)
+	rr, err := e.db.Query(`SELECT id,name,description,created_at FROM nq_regions ORDER BY created_at, id`)
 	if err != nil {
 		return err
 	}
@@ -434,13 +435,19 @@ func (e *Engine) ForgetNode(sid string) {
 
 func (e *Engine) GetKV(k string, dst any) bool {
 	var v string
-	if e.db.QueryRow(`SELECT v FROM nq_kv WHERE k=?`, k).Scan(&v) != nil {
+	if err := e.db.QueryRow(`SELECT v FROM nq_kv WHERE k=?`, k).Scan(&v); err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			e.unread.Mark(k)
+		}
 		return false
 	}
 	return json.Unmarshal([]byte(v), dst) == nil
 }
 
 func (e *Engine) SetKV(k string, v any) error {
+	if err := e.unread.Check(k); err != nil {
+		return err
+	}
 	b, _ := json.Marshal(v)
 	_, err := e.db.Exec(`INSERT INTO nq_kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, string(b))
 	if err == nil && k == "sched.config" {
@@ -463,7 +470,9 @@ type Schedule struct {
 func (e *Engine) Schedule() Schedule {
 	s := Schedule{IntervalSec: 60, ProbeCount: 8, ProbeTimeoutSec: 5, ProbeIntervalMs: 200}
 	e.GetKV("sched.config", &s)
-	e.interval.Store(int64(s.IntervalSec))
+	if e.unread.Check("sched.config") == nil { // 没读出来时不记，下次再读
+		e.interval.Store(int64(s.IntervalSec))
+	}
 	return s
 }
 

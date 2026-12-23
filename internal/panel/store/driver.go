@@ -8,10 +8,13 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"net"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	"modernc.org/sqlite"
 )
@@ -36,9 +39,24 @@ const (
 
 func init() {
 	sql.Register(drvSQLite, &wrapDriver{inner: &sqlite.Driver{}, gate: true})
-	sql.Register(drvPG, &wrapDriver{inner: stdlib.GetDefaultDriver(), pg: true, gate: true})
+	sql.Register(drvPG, &wrapDriver{inner: pgDriver{}, pg: true, gate: true})
 	sql.Register(drvSQLiteNoGate, &wrapDriver{inner: &sqlite.Driver{}})
-	sql.Register(drvPGNoGate, &wrapDriver{inner: stdlib.GetDefaultDriver(), pg: true})
+	sql.Register(drvPGNoGate, &wrapDriver{inner: pgDriver{}, pg: true})
+}
+
+// pgDriver 和 pgx 自带的一样，多限制一下发出去的数据多久没人应答就断开（sockTimeout）：
+// 中间的防火墙悄悄丢掉旧连接时，系统默认要重试 15 分钟才放弃，面板只有一个连接，这期间会整个卡住。
+type pgDriver struct{}
+
+func (pgDriver) Open(dsn string) (driver.Conn, error) {
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return nil, err
+	}
+	cfg.DialFunc = (&net.Dialer{Timeout: cfg.ConnectTimeout, Control: sockTimeout}).DialContext
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	return stdlib.GetConnector(*cfg).Connect(ctx)
 }
 
 type wrapDriver struct {

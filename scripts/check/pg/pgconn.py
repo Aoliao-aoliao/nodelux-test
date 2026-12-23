@@ -27,7 +27,7 @@ def one(name, conf, expect="ok", want=""):
     note("测试连接：", msg)
     if expect == "refuse":
         check(f"{name}：测试连接时就说清楚不能用", r.get("success") is not True or "能连上" in msg and "但" in msg, msg); check(f"{name}：提示是看得懂的中文，说到怎么办", re.search(want, msg) and not re.search("SQLSTATE", msg.split("（")[0]), msg)
-        p.stop(); return
+        p.stop(); return msg
     check(f"{name}：测试连接通过", r.get("success") is True and "通过" in msg, r)
     p.post("/admin/setting", {"site": {"name": "切换前的站名"}}); sid = p.add("香港-01 🚀")
     p.post("/admin/postgresql-config", conf); r = p.post("/admin/database-switch", {"targetMode": "postgresql"}); last = {}
@@ -58,6 +58,14 @@ if "zh_CN.utf8" in sh("locale -a"):
 one("SQL_ASCII 编码（系统语言是 C 时装出来的默认编码）", pgdb.conf(db("c_ascii", "ENCODING 'SQL_ASCII' LC_COLLATE 'C' LC_CTYPE 'C'")))
 one("LATIN1 编码（存不了中文）", pgdb.conf(db("c_latin", "ENCODING 'LATIN1' LC_COLLATE 'C' LC_CTYPE 'C'")), "refuse", "编码|UTF")
 one("EUC_CN 编码（存不了表情和生僻字）", pgdb.conf(db("c_euc", "ENCODING 'EUC_CN' LC_COLLATE 'C' LC_CTYPE 'C'")), "refuse", "编码|UTF")
+# 整个数据库都是老编码装出来的：提示里给的建库命令要真的能用
+sh(f"pg_dropcluster --stop {V} latin"); note(sh(f"pg_createcluster --locale=en_US.ISO-8859-1 -e LATIN1 -p 5434 {V} latin --start")[-200:])
+su4 = lambda q: sh(["su", "postgres", "-c", f'psql -p 5434 -tAc "{q}"'], timeout=60)
+note(su4("CREATE ROLE nlxtest LOGIN PASSWORD 'nlxtest-pw'"), su4("CREATE DATABASE latdb OWNER nlxtest"), su4("SHOW lc_ctype"))
+m = re.search(r"CREATE DATABASE .*template0", one("整个 PostgreSQL 都是 LATIN1", pgdb.conf("latdb", port=5434), "refuse", "编码|UTF") or "")
+if check("提示里有建库命令", m):
+    note("照提示建库：", su4(m.group(0).replace("库名", "utfdb").replace("用户名", "nlxtest"))); one("照提示新建的库", pgdb.conf("utfdb", port=5434))
+sh(f"pg_dropcluster --stop {V} latin")
 su("DROP DATABASE IF EXISTS c_grant"); su("DROP ROLE IF EXISTS lowuser"); su("CREATE ROLE lowuser LOGIN PASSWORD 'low-pw'"); su("CREATE DATABASE c_grant"); su("GRANT ALL PRIVILEGES ON DATABASE c_grant TO lowuser")
 if int(V) >= 15:
     one("只 GRANT ALL ON DATABASE（15 以上不能建表，网上教程常见写法）", {**pgdb.conf("c_grant"), "username": "lowuser", "password": "low-pw"}, "refuse", "权限.*OWNER|OWNER.*|所有者")

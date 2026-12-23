@@ -196,10 +196,12 @@ func (s *Server) groupNames() map[string]string {
 }
 
 // buildFrame 汇总全部可见节点。admin=true 时包含私有节点。
+// 数据库暂时读不到时返回 nil：不能当成一台节点都没有，不然开着的首页会一下子清空。
 func (s *Server) buildFrame(admin, ws bool) map[string]any {
 	servers, err := s.store.Servers()
 	if err != nil {
 		s.log.Error("list servers", "err", err)
+		return nil
 	}
 	snap := s.hub.Snapshot()
 	groups := s.groupNames()
@@ -243,7 +245,12 @@ func (s *Server) liveNode(v *store.Server, admin bool) map[string]any {
 }
 
 func (s *Server) apiAllNodeStatus(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, s.buildFrame(s.currentSession(r) != nil, false))
+	f := s.buildFrame(s.currentSession(r) != nil, false)
+	if f == nil {
+		fail(w, 503, "DB_READ_FAILED", dbDownText)
+		return
+	}
+	writeJSON(w, 200, f)
 }
 
 func (s *Server) apiPublicBootstrap(w http.ResponseWriter, r *http.Request) {
@@ -432,9 +439,11 @@ func (s *Server) wsStats(w http.ResponseWriter, r *http.Request) {
 		}
 		return c.Write(wctx, websocket.MessageText, raw)
 	}
-	first, _ := json.Marshal(s.buildFrame(admin, true))
-	if send(first) != nil {
-		return
+	if f := s.buildFrame(admin, true); f != nil {
+		first, _ := json.Marshal(f)
+		if send(first) != nil {
+			return
+		}
 	}
 	sub := s.hub.Subscribe(admin)
 	defer s.hub.Unsubscribe(sub)
@@ -556,13 +565,15 @@ func (s *Server) RunPusher(ctx context.Context) {
 				t.Reset(time.Duration(ms) * time.Millisecond)
 			}
 			pub, adm := s.hub.HasSubscribers()
-			var pf, af []byte
-			if pub {
-				pf, _ = json.Marshal(s.buildFrame(false, true))
+			frame := func(want, admin bool) (b []byte) {
+				if want {
+					if f := s.buildFrame(admin, true); f != nil {
+						b, _ = json.Marshal(f)
+					}
+				}
+				return
 			}
-			if adm {
-				af, _ = json.Marshal(s.buildFrame(true, true))
-			}
+			pf, af := frame(pub, false), frame(adm, true)
 			if pf != nil || af != nil {
 				s.hub.Broadcast(pf, af)
 			}

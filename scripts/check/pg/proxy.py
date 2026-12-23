@@ -5,7 +5,8 @@ https 访问、http 跳转、HTTP/2、登录 Cookie、真实来源 IP、WebSocke
 用法（在 cli 网络命名空间里、root）：proxy.py nginx,caddy,openresty,1panel,baota,traefik,npm,split-nginx,split-1panel,split-caddy,inner"""
 import json, os, re, shutil, ssl, subprocess, sys, threading, time, urllib.parse, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)) + "/lib")
-import docconf, websocket
+import docconf
+from ws import WS, Term
 from panel import Panel, check, done, note, sh, wait, PW, AGENT
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -24,40 +25,6 @@ q.reauth()
 r = q.post("/admin/servers/add", {"name": "终端机", "status": 1, "data": {"ssh": {"host": "127.0.0.1", "port": 2222, "user": "term"}}})
 TSID = re.search(r'"sid": "([a-z0-9]+)"', json.dumps(r)).group(1)
 theme = W + "/t"; os.makedirs(theme)
-
-
-class WS:
-    """带 Cookie 的 WebSocket 客户端，像浏览器一样发 Origin。"""
-
-    def __init__(s, pan, path, origin=None, base=None):
-        base = base or pan.b
-        ck = "; ".join(f"{c.name}={c.value}" for c in pan.cj)
-        s.err = ""
-        try:
-            s.c = websocket.create_connection(base.replace("http", "ws", 1) + path, origin=origin or base, cookie=ck or None, timeout=15, sslopt={"cert_reqs": ssl.CERT_NONE})
-        except Exception as e:
-            s.c, s.err = None, str(e)[:300]
-
-    def frames(s, sec):
-        n, end = 0, time.time() + sec
-        while s.c and time.time() < end:
-            try:
-                s.c.settimeout(max(.2, end - time.time())); d = s.c.recv(); n += bool(d)
-                if not d and not s.c.connected:
-                    break
-            except websocket.WebSocketTimeoutException:
-                break
-            except Exception as e:
-                s.err = str(e)[:200]; break
-        return n
-
-    def alive(s):
-        try:
-            s.c.ping(); s.c.settimeout(5); s.c.recv(); return True
-        except websocket.WebSocketTimeoutException:
-            return True
-        except Exception as e:
-            s.err = str(e)[:200]; return False
 
 
 def upload(pan, path, field, name, size, extra=None, fill=None):
@@ -102,7 +69,7 @@ def basic(name, base="https://status.example.com", h2=None, body_limit=128, redi
     m0 = os.path.getsize(p.log); sid = pan.agent(conf, base=base); check(f"{name}：探针主动连接，上线", pan.online(sid, 40), open(conf + ".log").read()[-400:] if os.path.exists(conf + ".log") else "没注册上")
     log = open(p.log, errors="replace").read()[m0:]; check(f"{name}：探针的来源 IP 正确", re.search(r"agent online.*ip=203\.0\.113\.2", log), re.findall(r"agent online.*", log)[-1:])
     n1 = v.frames(12); check(f"{name}：探针上报后，首页持续收到推送", n1 >= 3, (n1, v.err))
-    t = WS(pan, f"/api/admin/v1/ai/webssh/servers/{TSID}/ws?cols=80&rows=24"); time.sleep(1)
+    pan.reauth(); t = Term(pan, TSID); check(f"{name}：网页终端能打开、能执行命令", t.said, (t.auth, t.err, t.text[-300:]))
     # 100 MB 以内的素材、50 MB 主题包、分片上传的备份
     size = min(body_limit, 95) - 5
     c, b, dt = upload(pan, "/api/admin/public-files/upload", "file", f"big-{int(time.time())}.png", size << 20); check(f"{name}：上传 {size} MB 素材", c == 200, (c, b, f"{dt:.0f}s"))
@@ -117,22 +84,22 @@ def basic(name, base="https://status.example.com", h2=None, body_limit=128, redi
     check(f"{name}：通行密钥认的域名是访客看到的域名", f'"id": "{dom.split(":")[0]}"' in json.dumps(r), r)
     # 强制 HTTPS + HSTS + 安全 Cookie
     s0 = pan.get("/api/admin/security/http-settings"); cur = s0.get("data") or s0.get("settings") or s0
-    r = pan.post("/api/admin/security/http-settings", {**{k: v for k, v in cur.items() if isinstance(v, bool)}, "hsts": True, "forceHttps": True, "secureCookies": True}); note("强制 HTTPS：", json.dumps(r, ensure_ascii=False)[:200])
-    o = sh(["curl", "-s", "-o", "/dev/null", "-D", "-", base + "/"]); check(f"{name}：开了强制 HTTPS 后首页正常，不会一直跳转", " 200" in o.split("\n")[0], o[:300]); note("HSTS：", "有" if "strict-transport" in o.lower() else "没有")
+    r = pan.post("/api/admin/security/http-settings", {**{k: v for k, v in cur.items() if isinstance(v, bool)}, "enableHSTS": True, "forceHTTPS": True, "forceSecureCookies": True}); check(f"{name}：强制 HTTPS、HSTS、安全 Cookie 能打开", (r.get("data") or {}).get("forceHTTPS") is True, r)
+    o = sh(["curl", "-s", "-o", "/dev/null", "-D", "-", base + "/"]); check(f"{name}：开了强制 HTTPS 后首页正常，不会一直跳转", " 200" in o.split("\n")[0], o[:300]); check(f"{name}：带上了 HSTS 响应头", "strict-transport" in o.lower(), o[:600])
     x = WS(pan, "/ws/stats?view=home"); nx = x.frames(8); check(f"{name}：开了强制 HTTPS 后实时推送还能用", x.c and nx >= 1, (nx, x.err))
     x = WS(pan, f"/ws/stats/{sid}"); nx = x.frames(8); check(f"{name}：开了强制 HTTPS 后节点详情实时数据还能用", x.c and nx >= 1, (nx, x.err))
-    r = pan.post("/api/admin/security/http-settings", {**{k: v for k, v in cur.items() if isinstance(v, bool)}, "hsts": False, "forceHttps": False, "secureCookies": False})
+    r = pan.post("/api/admin/security/http-settings", {**{k: v for k, v in cur.items() if isinstance(v, bool)}, "enableHSTS": False, "forceHTTPS": False, "forceSecureCookies": False}); check(f"{name}：强制 HTTPS 能关掉", (r.get("data") or {}).get("forceHTTPS") is False, r)
     # 长时间不动
     n2 = len(re.findall(rf"agent online.*sid={sid}", open(p.log, errors="replace").read())); idle = 0
-    if t.c:
-        t.frames(2); time.sleep(95); idle = t.alive(); note(f"{name}：终端连着 95 秒什么都不发（浏览器实际每 25 秒发一次心跳）：", "还连着" if idle else "断了：" + t.err)
-        t2 = WS(pan, f"/api/admin/v1/ai/webssh/servers/{TSID}/ws?cols=80&rows=24"); t2.frames(3); end = time.time() + 80; okk = True
+    if t.said:
+        t.frames(2); time.sleep(95); idle = t.run(5); note(f"{name}：终端连着 95 秒什么都不发（浏览器实际每 25 秒发一次心跳）：", "还连着" if idle else "断了：" + t.err)
+        t2 = Term(pan, TSID); end = time.time() + 80; okk = True
         while time.time() < end and okk:
             try:
-                t2.c.send('{"type":"ping"}'); okk = t2.frames(25) >= 1 and t2.c.connected
+                t2.c.send('{"type":"ping"}'); okk = t2.until("pong", 5); t2.text = ""; time.sleep(20)
             except Exception as e:
                 okk = False; t2.err = str(e)
-        check(f"{name}：网页终端有心跳时 80 秒不断", okk, t2.err)
+        check(f"{name}：网页终端有心跳时 80 秒不断、还能用", okk and t2.run(6), t2.err)
     else:
         note("终端没连上：", t.err); time.sleep(100)
     n3 = len(re.findall(rf"agent online.*sid={sid}", open(p.log, errors="replace").read())); check(f"{name}：探针一直没掉线重连", n3 == n2, (n2, n3))
@@ -143,6 +110,9 @@ def basic(name, base="https://status.example.com", h2=None, body_limit=128, redi
 
 def free():
     host("systemctl stop nginx; pkill -x caddy; pkill -x nginx; docker rm -f openresty traefik npm; pkill -x openresty; true"); time.sleep(1)
+    o = host("ss -ltnpH '( sport = :80 or sport = :443 )'; ss -tBnpH '( sport = :80 or sport = :443 )' 2>&1")
+    if o.strip():
+        note("80 / 443 还被占着：", o[:900])
 
 
 CERT = "/etc/ssl/status.example.com/"

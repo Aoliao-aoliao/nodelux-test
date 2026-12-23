@@ -61,3 +61,31 @@ func TestRollupTables(t *testing.T) {
 		t.Errorf("删分组后目标应变成未分组：%d %v", n, err)
 	}
 }
+
+// 探测参数刚才没读出来（数据库断开了一下）：不能把默认值当成设好的记住，也不能写回去。
+func TestScheduleReadFail(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.DB.Close()
+	e, err := New(st.DB, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.SetKV("sched.config", Schedule{IntervalSec: 300, ProbeCount: 4}); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{`ALTER TABLE nq_kv RENAME TO nq_kv2`, `ALTER TABLE nq_kv2 RENAME TO nq_kv`} {
+		if _, err := st.DB.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+		e.Interval()
+	}
+	if e.SetKV("sched.config", Schedule{IntervalSec: 60}) == nil {
+		t.Error("刚才没读到，不能写回去")
+	}
+	if n := e.Interval(); n != 300 {
+		t.Errorf("探测间隔应是 300 秒，得到 %d", n)
+	}
+}

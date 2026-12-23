@@ -147,18 +147,24 @@ type viewer struct {
 }
 
 func (s *Server) currentSession(r *http.Request) *store.Session {
+	sess, _ := s.session(r)
+	return sess
+}
+
+// session 当前登录会话，没登录返回 nil。数据库暂时读不到时返回错误，和没登录分开。
+func (s *Server) session(r *http.Request) (*store.Session, error) {
 	if mc := mcpCallerOf(r); mc != nil {
-		return &store.Session{ID: "mcp:" + mc.CredKey, CSRF: "mcp-internal"}
+		return &store.Session{ID: "mcp:" + mc.CredKey, CSRF: "mcp-internal"}, nil
 	}
 	c, err := r.Cookie(sessionCookie)
 	if err != nil || c.Value == "" {
-		return nil
+		return nil, nil
 	}
 	sess, err := s.store.Session(c.Value)
-	if err != nil {
-		return nil
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
 	}
-	return sess
+	return sess, err
 }
 
 func (s *Server) startSession(w http.ResponseWriter, r *http.Request, remember bool, demo ...bool) error {

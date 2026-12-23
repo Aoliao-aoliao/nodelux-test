@@ -146,7 +146,9 @@ func (s *Server) pagePublic(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimSuffix(r.URL.Path, "/")
 	switch {
 	case path == "":
-		pd = jsonScript("ds-snapshot", s.buildFrame(s.currentSession(r) != nil, false))
+		if f := s.buildFrame(s.currentSession(r) != nil, false); f != nil {
+			pd = jsonScript("ds-snapshot", f)
+		}
 	case path == "/network-quality":
 		rng := r.URL.Query().Get("range")
 		if _, okR := specFor(rng, time.Now().Unix()); !okR {
@@ -234,7 +236,11 @@ func qs(r *http.Request) string {
 
 // pageAdmin 后台页面：未登录跳登录页；已登录注入后台启动配置和页面首屏数据。
 func (s *Server) pageAdmin(w http.ResponseWriter, r *http.Request) {
-	sess := s.currentSession(r)
+	sess, err := s.session(r)
+	if err != nil {
+		dbDown(w, r)
+		return
+	}
 	if sess == nil {
 		http.Redirect(w, r, "/login?redirect="+url.QueryEscape(r.URL.Path+qs(r)), http.StatusFound)
 		return
@@ -302,6 +308,10 @@ func (s *Server) pageOrbit(w http.ResponseWriter, r *http.Request) {
 	}
 	site := s.site()
 	frame := s.buildFrame(admin, false)
+	if frame == nil {
+		dbDown(w, r)
+		return
+	}
 	stats, _ := json.Marshal(frame["data"])
 	settings, _ := json.Marshal(s.orbitSettings(r))
 	rep := strings.NewReplacer(

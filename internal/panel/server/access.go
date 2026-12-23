@@ -342,7 +342,17 @@ func (s *Server) accessGate(h http.Handler) http.Handler {
 				return
 			}
 		}
+		unsure := func() bool { // 数据库暂时读不到，不知道登录了没有：不能当成没权限
+			_, err := s.session(r)
+			if err != nil {
+				dbDown(w, r)
+			}
+			return err != nil
+		}
 		if s.adminOnly(p) && s.currentSession(r) == nil && (s.accessOpen(r, c) || s.shareAllows(r)) { // 分享链接也看不到仅管理员的内容
+			if unsure() {
+				return
+			}
 			if isPagePath(p) && r.Method == http.MethodGet {
 				http.Redirect(w, r, "/", http.StatusFound)
 			} else {
@@ -352,6 +362,9 @@ func (s *Server) accessGate(h http.Handler) http.Handler {
 		}
 		if s.mayView(r, c) {
 			h.ServeHTTP(w, r)
+			return
+		}
+		if unsure() {
 			return
 		}
 		s.deny(w, r, c)

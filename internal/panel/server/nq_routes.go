@@ -428,6 +428,10 @@ func (s *Server) apiBatchTraffic(w http.ResponseWriter, r *http.Request) {
 	}
 	body.ServerIDs = uniqIDs(body.ServerIDs, 1000)
 	frame := s.buildFrame(s.currentSession(r) != nil, false)
+	if frame == nil {
+		fail(w, 503, "DB_READ_FAILED", dbDownText)
+		return
+	}
 	nodes, _ := frame["data"].(map[string]any)
 	out := map[string]any{}
 	invalid := 0

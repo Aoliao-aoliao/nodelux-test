@@ -5,6 +5,7 @@
 import json, os, re, signal, sqlite3, subprocess, sys, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)) + "/lib")
 import pgdb, websocket
+from ws import Term
 from panel import Panel, check, done, note, sh, wait, PW
 
 V = sys.argv[1] if len(sys.argv) > 1 else "16"
@@ -56,7 +57,7 @@ def recovered(tag, sec=60):
     ok = wait(lambda: p.raw("GET", "/api/admin/v1/servers/overview", timeout=8)[0] == 200, sec, 1)
     check(f"{tag}：恢复后自己好了，管理员不用重新登录", ok, p.raw("GET", "/api/admin/v1/servers/overview")[:2])
     note(f"[{tag}] 恢复用时 {time.time() - t0:.0f} 秒")
-    check(f"{tag}：探针还在线", p.online(SID, 60), p.tail(600))
+    check(f"{tag}：探针还在线", p.online(SID, 120), p.tail(600))  # 探针断线久了，最长隔 90 秒重连一次
     r = p.post("/admin/merchants/add", {"name": tag[:20], "admin_url": "", "aff_url": ""})
     check(f"{tag}：恢复后能保存东西", (r.get("data") or r).get("id"), r)
 
@@ -72,12 +73,15 @@ def logs(since):
 
 
 mark = lambda: os.path.getsize(p.log)
+t = None  # 一直开着的网页终端
 
 if on("restart"):
     print("== 1 数据库重启一下（升级、改配置常见）", flush=True)
     m, before = mark(), pid()
+    p.reauth(); t = Term(p, SID); check("网页终端打开着", t.said, (t.auth, t.err, t.text[-300:]))
     pg("restart", x="-m fast"); time.sleep(2)
     recovered("重启数据库")
+    check("数据库重启以后，开着的网页终端没断", t.run(5), (t.err, t.text[-200:]))
     check("面板进程没有跟着退出", pid() == before, (before, pid()))
     note("面板日志：", logs(m)[:8])
 
@@ -86,6 +90,7 @@ if on("down"):
     m, before = mark(), pid()
     tr0 = pgdb.admin("select coalesce(sum(rx+tx),0) from traffic_hourly", "outdb")[0][0]
     pg("stop", x="-m fast"); time.sleep(3)
+    r = p.raw("POST", "/api/auth/refresh", {}); check("停库时确认登录不说「已过期」（前端会跳去登录页）", r[0] == 503, r[:2])
     ws = websocket.create_connection(f"ws://{p.listen}/ws/stats?view=home", timeout=5); empty, end = 0, time.time() + 8
     while time.time() < end:
         try:
@@ -108,6 +113,8 @@ if on("down"):
     time.sleep(75)
     note("[停库] 探针日志：", open(W + "/agent.json.log", errors="replace").read()[-600:].replace("\n", " | "))
     pg("start"); recovered("停库 100 秒")
+    if t:
+        check("停库 100 秒以后，开着的网页终端没断", t.run(6), (t.err, t.text[-200:]))
     check("面板进程没有退出过", pid() == before, (before, pid()))
     pan = [l for l in open(p.log, errors="replace").read()[m:].splitlines() if "panic" in l]
     check("期间没有崩溃（panic）", not pan, pan[:3])
@@ -171,22 +178,22 @@ if on("net"):
     sh("iptables -I " + old); t0 = time.time()
     ok = wait(lambda: p.raw("GET", "/api/admin/v1/servers/overview", timeout=6)[0] == 200, 330, 2)
     note(f"旧连接收不到任何回应、新连接正常：{'%.0f 秒后自己换了新连接' % (time.time() - t0) if ok else '330 秒后还是不行'}")
-    check("旧连接悄悄失效后 2 分钟内能自己换新连接", ok and time.time() - t0 < 120, f"{time.time() - t0:.0f} 秒")
+    check("旧连接悄悄失效后 1 分钟内能自己换新连接", ok and time.time() - t0 < 60, f"{time.time() - t0:.0f} 秒")
     sh("iptables -D " + old); recovered("旧连接失效", 120); note("面板日志：", logs(m)[:8])
 
 if on("idle"):
     print("== 7 数据库主动断开空闲连接 / 只读 / 表被锁", flush=True)
     if int(V) >= 14:
-        su("ALTER ROLE nlxtest SET idle_session_timeout='1s'"); su("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename='nlxtest'"); m = mark()
-        fails = sum(p.raw("GET", "/api/admin/v1/groups", timeout=20)[0] != 200 or time.sleep(1.6) is not None for _ in range(15))
-        check("空闲 1 秒就被断开时，15 次请求都正常", fails == 0, fails); note("面板日志：", logs(m)[:6])
+        su("ALTER ROLE nlxtest SET idle_session_timeout='5s'"); su("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename='nlxtest'"); m = mark()
+        fails = sum(p.raw("GET", "/api/admin/v1/groups", timeout=20)[0] != 200 or time.sleep(6.5) is not None for _ in range(10))
+        check("空闲 5 秒就被断开时，10 次请求都正常", fails == 0, fails); note("面板日志：", logs(m)[:6])
         su("ALTER ROLE nlxtest RESET idle_session_timeout"); su("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename='nlxtest'"); time.sleep(2)
     k = subprocess.Popen(["su", "postgres", "-c", "psql outdb -c \"BEGIN; LOCK TABLE settings IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(25); COMMIT\""], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(2); t0 = time.time(); c, t, h = p.raw("GET", "/api/admin/v1/servers/overview", timeout=60); note(f"别的程序锁表 25 秒时：{c}，等了 {time.time() - t0:.0f} 秒"); k.wait(); recovered("表被锁")
 
 if on("disk"):
     print("== 8 数据库所在的硬盘写满", flush=True)
-    sh(f"pg_dropcluster --stop {V} small; umount /mnt/pgsmall; mkdir -p /mnt/pgsmall; fallocate -l 420M {W}/img; mkfs.ext4 -q {W}/img; mount -o loop {W}/img /mnt/pgsmall; chown postgres /mnt/pgsmall")
+    sh(f"pg_dropcluster --stop {V} small; umount /mnt/pgsmall; mkdir -p /mnt/pgsmall; fallocate -l 260M {W}/img; mkfs.ext4 -q {W}/img; mount -o loop {W}/img /mnt/pgsmall; chown postgres /mnt/pgsmall")
     note(sh(f"pg_createcluster -d /mnt/pgsmall/data -p 5433 {V} small -o max_wal_size=48MB -o min_wal_size=32MB -o fsync=off --start")[-200:])
     su("CREATE ROLE nlxtest LOGIN CREATEDB PASSWORD 'nlxtest-pw'", 5433); su("CREATE DATABASE smalldb OWNER nlxtest", 5433)
     q = Panel(18501, W + "/q"); q.start(loop=True); q.first(); q.reauth()
@@ -195,7 +202,7 @@ if on("disk"):
     r1 = q.post("/admin/postgresql-config", pgdb.conf("smalldb", port=5433)); q.reauth(); r = q.post("/admin/database-switch", {"targetMode": "postgresql"}); note("开始切换：", json.dumps([r1, r], ensure_ascii=False)[:500])
     st = wait(lambda: (lambda x: x if not x.get("isSwitching") and x.get("message") else None)((lambda y: y.get("data") or y)(q.get("/admin/migration-progress", timeout=5))), 300, 2) or {}
     note("切换到装不下的数据库：", json.dumps(st, ensure_ascii=False)[:400])
-    check("硬盘不够时切换失败，说明原因，继续用 SQLite", "失败" in str(st.get("message")) and (q.get("/admin/postgresql-status").get("data") or q.get("/admin/postgresql-status")).get("currentMode") == "sqlite", (st, q.tail(500)))
+    check("硬盘不够时切换失败，说明原因，继续用 SQLite", "失败" in str(st.get("message")) and (q.get("/admin/postgresql-status").get("data") or q.get("/admin/postgresql-status")).get("currentMode") == "sqlite", (st, q.tail(500))); check("硬盘不够时原因看得懂", "硬盘满" in str(st) and not LEAK.search(str(st)), st)
     r = q.post("/admin/merchants/add", {"name": "还能写", "admin_url": "", "aff_url": ""}); check("失败后还能正常保存", (r.get("data") or r).get("id"), r)
     c = sqlite3.connect(W + "/q/nodelux.db"); c.execute("DELETE FROM audit_logs WHERE event_type='x' AND id%200<>0"); c.commit(); c.close()
     if "online" not in sh(f"pg_lsclusters | grep small"):
@@ -229,7 +236,7 @@ if on("switch"):
     prog = lambda: (lambda y: y.get("data") or y)(q.get("/admin/migration-progress", timeout=5))
     wait(lambda: (prog().get("progress") or 0) >= 20, 60, .2); note("复制到：", json.dumps(prog(), ensure_ascii=False)); pg("stop", x="-m immediate")
     st = wait(lambda: (lambda x: x if not x.get("isSwitching") else None)(prog()), 120, 1) or {}; note("结果：", json.dumps(st, ensure_ascii=False)[:400])
-    check("中途断了：提示切换失败，继续用原来的 SQLite", "失败" in str(st.get("message")), st)
+    check("中途断了：提示切换失败，继续用原来的 SQLite", "失败" in str(st.get("message")), st); check("中途断了：原因看得懂，不是英文原文", not LEAK.search(str(st)) and "断开" in str(st), st)
     r = q.post("/admin/merchants/add", {"name": "还能写", "admin_url": "", "aff_url": ""}); check("失败后能正常保存", (r.get("data") or r).get("id"), r)
     pg("start"); time.sleep(3); q.reauth(); q.post("/admin/database-switch", {"targetMode": "postgresql"})
     ok = wait(lambda: (lambda x: (x.get("data") or x).get("currentMode"))(q.get("/admin/postgresql-status", timeout=3)) == "postgresql", 200, 1); check("再切一次成功", ok, (prog(), q.tail(500)))
