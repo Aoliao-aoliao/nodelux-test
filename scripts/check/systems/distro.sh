@@ -8,6 +8,8 @@ D=$1; PKG=$(realpath "$2"); IDX=${3:-1}; DOCKER=${DOCKER:-1}; MEM=1024; LOCAL=0;
 UC=https://cloud-images.ubuntu.com; DC=https://cloud.debian.org/images/cloud; RK=https://dl.rockylinux.org/pub/rocky; AL=https://repo.almalinux.org/almalinux
 FD=https://dl.fedoraproject.org/pub/fedora/linux/releases; SU=https://download.opensuse.org/distribution/leap; OC=https://mirrors.tencent.com/opencloudos
 last(){ curl -fsSL --retry 3 "$1" | grep -oE "$2" | sort -V | tail -1; }   # 网页里符合的名字，取最新的一个
+fast(){ # 同一个文件在几个镜像站都有：各下载几秒，打印最快的那个地址
+  local u v b=0 r=$1; for u in "$@"; do v=$(curl -fsSL -r 0-30000000 -m 8 -o /dev/null -w '%{speed_download}' "$u" 2>/dev/null); v=${v%.*}; echo "    $((${v:-0}/1024)) KB/s $u" >&2; if (( ${v:-0} > b )); then b=$v; r=$u; fi; done; echo "$r"; }
 case "$D" in
   debian11) IMG=$DC/bullseye/latest/debian-11-genericcloud-amd64.qcow2; MEM=512 ;;
   debian12) IMG=$DC/bookworm/latest/debian-12-genericcloud-amd64.qcow2; MEM=512 ;;
@@ -24,8 +26,10 @@ case "$D" in
   leap16)   IMG=$SU/16.0/appliances/Leap-16.0-Minimal-VM.x86_64-Cloud.qcow2 ;;
   arch)     IMG=https://geo.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2 ;;
   amzn2023) IMG=https://cdn.amazonlinux.com/al2023/os-images/latest/kvm/$(curl -fsSL https://cdn.amazonlinux.com/al2023/os-images/latest/kvm/ | grep -oE 'al2023-kvm[A-Za-z0-9._-]*x86_64\.xfs\.gpt\.qcow2' | head -1) ;;
-  openeuler22|openeuler24) v=$([[ $D == openeuler22 ]] && echo 22.03 || echo 24.03)-LTS-SP4; IMG=https://repo.openeuler.org/openEuler-$v/virtual_machine_img/x86_64/openEuler-$v-x86_64.qcow2.xz; MEM=1536; VM_NOSEED=1 ;;
-  anolis8)  IMG=https://mirrors.openanolis.cn/anolis/8.10/isos/GA/x86_64/AnolisOS-8.10-x86_64-ANCK.qcow2; MEM=1536 ;;
+  openeuler22|openeuler24) v=$([[ $D == openeuler22 ]] && echo 22.03 || echo 24.03)-LTS-SP4; u=openEuler-$v/virtual_machine_img/x86_64/openEuler-$v-x86_64.qcow2.xz; MEM=1536; VM_NOSEED=1
+    SUM=$(curl -fsSL -m 60 --retry 3 "https://repo.openeuler.org/$u.sha256sum" | cut -c1-64)   # 官方站下载慢，从镜像站下载，用官方的校验值核对
+    IMG=$(fast https://repo.openeuler.org/$u https://mirrors.aliyun.com/openeuler/$u https://mirrors.huaweicloud.com/openeuler/$u https://mirrors.tuna.tsinghua.edu.cn/openeuler/$u https://mirror.sjtu.edu.cn/openeuler/$u https://mirrors.dotsrc.org/openeuler/$u) ;;
+  anolis8)  IMG=https://mirrors.openanolis.cn/anolis/8.10/isos/GA/x86_64/AnolisOS-8.10-x86_64-ANCK.qcow2; MEM=1536; VM_NOSEED=1 ;;
   anolis23) IMG=https://mirrors.openanolis.cn/anolis/23.5/isos/GA/x86_64/AnolisOS-23.5-x86_64.qcow2; MEM=1536; VM_NOSEED=1 ;;
   opencloud8) u=$OC/8/images/x86_64/; IMG=$u$(last "$u" 'OpenCloudOS-GenericCloud-8[0-9.]*-[0-9.]*\.x86_64\.qcow2'); MEM=1536 ;;
   opencloud9) u=$OC/9/images/qcow2/x86_64/; u=$u$(last "$u" '2[0-9]{7}\.[0-9]+')/; IMG=$u$(last "$u" 'OpenCloudOS-GenericCloud-9[0-9.]*-[0-9.]*\.x86_64\.qcow2'); MEM=1536 ;;
@@ -37,9 +41,10 @@ esac
 echo "######## $D（内存 ${MEM}MB）"
 if [[ $LOCAL == 1 ]]; then local_prepare || { bad "本机没准备好"; done_; exit 1; }
 else
-  vm_prepare; F=$(vm_image "$IMG") || { bad "下载系统镜像 $IMG"; done_; exit 1; }
+  echo "    镜像：$IMG"; vm_prepare; F=$(vm_image "$IMG") || { bad "下载系统镜像 $IMG"; done_; exit 1; }
+  [[ -z ${SUM:-} ]] || [[ $(sha256sum "$VMROOT/img/$(basename "$IMG")") == "$SUM "* ]] || { bad "系统镜像和官方的校验值对不上：$IMG"; done_; exit 1; }
   [[ -z ${VM_NOSEED:-} ]] || F=$(vm_inject "$F") || { bad "登录钥匙写不进系统镜像"; done_; exit 1; }
-  [[ $D != @(amzn2023|anolis*|opencloud*|oracle9|alinux3) ]] || VM_USERDATA="runcmd:
+  [[ $D != @(amzn2023|opencloud*|oracle9|alinux3) ]] || VM_USERDATA="runcmd:
   - mkdir -p /root/.ssh; echo '$(cat "$VMROOT/key.pub")' > /root/.ssh/authorized_keys; chmod 700 /root/.ssh; chmod 600 /root/.ssh/authorized_keys; restorecon -R /root/.ssh; sed -i '/^PermitRootLogin/d' /etc/ssh/sshd_config; echo 'PermitRootLogin prohibit-password' >> /etc/ssh/sshd_config; systemctl restart sshd"   # 这几个系统默认不让 root 用钥匙登录
   vm_boot "$D" "$IDX" "$F" "$MEM" || { bad "虚拟机起不来"; done_; exit 1; }
 fi
@@ -64,7 +69,7 @@ pm(){ G "if command -v apt-get >/dev/null; then apt-get update -qq >/dev/null 2>
 nat(){ G "curl -fsSL $SITE/install-native.sh | bash -s -- $*"; }
 left(){ G 'ls -d /etc/systemd/system/nodelux.service /usr/local/bin/nlx /usr/local/bin/nodelux 2>/dev/null; pgrep -xa nodelux-panel'; }
 G command -v curl >/dev/null || { R=$(nat); echo "    没有 curl 时：$R"; pm curl; }
-G command -v tar >/dev/null || { R=$(nat); check "系统自带没有 tar：写明需要 tar" '[[ $R == *需要\ tar* && -z $(left) ]]' "$R"; echo "    装 tar：$(pm tar)"; }
+G command -v tar >/dev/null || { R=$(nat); check "系统自带没有 tar：自动装上，面板照样装好" '[[ $R == *安装完成* && -n $(G "command -v tar") ]]' "$R"; G 'nlx uninstall; rm -rf /opt/nodelux' >/dev/null; }
 
 echo "== 1 出错提示"
 R=$(U "curl -fsSL $SITE/install-native.sh | bash"); check "普通账号运行：写明要用 root" '[[ $R == *请用\ root\ 运行* && -z $(left) ]]' "$R"
@@ -148,7 +153,7 @@ if [[ $DOCKER == 1 ]]; then
 echo "== 9 Docker 版"
 site_stable "$V1"; dk(){ G "curl -fsSL $SITE/install.sh | bash -s -- $*"; }
 G 'firewall-cmd --permanent --remove-port=5555/tcp && firewall-cmd --reload' >/dev/null   # 前面放行过的去掉，看 Docker 版用不用放行
-block(){ G "sed -i '/#nx\$/d' /etc/hosts; [ -z '$1' ] || echo '127.0.0.1 $1 #nx' >> /etc/hosts" >/dev/null; }   # 让这几个网站连不上
+block(){ G "sed -i '/#nx\$/d' /etc/hosts; [ -z '$1' ] || echo '127.0.0.1 $1 #nx' >> /etc/hosts; sleep 3" >/dev/null; }   # 让这几个网站连不上；有的系统过两秒才重新读 hosts
 if ! G 'command -v docker' >/dev/null; then # GitHub 的机器自带 Docker，不测这项
   block "get.docker.com download.docker.com mirrors.aliyun.com"; R=$(dk --ip); C=$(grep -oE 'curl -fsSL [^ ]*/install-native.sh \| bash.*' <<<"$R")
   R2=$(G "${C:-false}"); check "Docker 装不上：给出直装版的完整命令，照着运行能装好" '[[ $R == *Docker\ 安装失败* && $C == *--ip && $R2 == *安装完成* && $R2 == *访问地址* ]]' "$R ---- $R2"; G 'nlx uninstall; rm -rf /opt/nodelux' >/dev/null

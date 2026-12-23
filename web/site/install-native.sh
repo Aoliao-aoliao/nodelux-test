@@ -101,17 +101,17 @@ case "$(uname -m)" in
   *) die "暂不支持这个 CPU 架构：$(uname -m)（支持 x86_64、arm64）" ;;
 esac
 command -v curl >/dev/null 2>&1 || die "需要 curl"
-command -v tar  >/dev/null 2>&1 || die "需要 tar"
+pkg() { # 自动装一个系统软件包：$1 是 Debian、Ubuntu 上的名字，$2 是 CentOS 这类系统上的；没装上不在这里报错
+  if command -v apt-get >/dev/null 2>&1; then apt-get install -y -qq "$1" || { apt-get update -qq && apt-get install -y -qq "$1"; }
+  elif command -v dnf >/dev/null 2>&1; then dnf install -y -q "$2"
+  elif command -v yum >/dev/null 2>&1; then yum install -y -q "$2"
+  fi </dev/null >/dev/null 2>&1 || true   # </dev/null：脚本是从管道读进来的，不能让包管理器把后面的内容吃掉
+}
+command -v tar  >/dev/null 2>&1 || pkg tar tar   # 龙蜥 23、Amazon Linux 这类精简系统默认没有
+command -v tar  >/dev/null 2>&1 || die "需要 tar，自动安装没成功。先自己装上（比如 dnf install -y tar），再运行一次"
 command -v sha256sum >/dev/null 2>&1 || die "需要 sha256sum（coreutils）"
 # 第三方插件的运行环境（Node.js）要用 libatomic，精简系统默认没有；装不上不影响面板本身
-# </dev/null：脚本是从管道读进来的，不能让包管理器把后面的内容吃掉
-if ! ldconfig -p 2>/dev/null | grep -q 'libatomic\.so\.1'; then
-  if command -v apt-get >/dev/null 2>&1; then
-    { apt-get install -y -qq libatomic1 || { apt-get update -qq && apt-get install -y -qq libatomic1; }; } </dev/null >/dev/null 2>&1 || true
-  elif command -v dnf >/dev/null 2>&1; then dnf install -y -q libatomic </dev/null >/dev/null 2>&1 || true
-  elif command -v yum >/dev/null 2>&1; then yum install -y -q libatomic </dev/null >/dev/null 2>&1 || true
-  fi
-fi
+ldconfig -p 2>/dev/null | grep -q 'libatomic\.so\.1' || pkg libatomic1 libatomic
 
 [ "$MODE" = update ] && [ ! -x "$DIR/nodelux-panel" ] && die "没有在 $DIR 找到已安装的面板，去掉 --update 重新安装"
 [ -f "$UNIT" ] || MODE=install   # 卸载过、程序还在：重新装上服务
