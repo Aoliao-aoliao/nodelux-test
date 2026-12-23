@@ -61,6 +61,8 @@ echo "== 1 出错提示"
 R=$(U "curl -fsSL $SITE/install-native.sh | bash"); check "普通账号运行：写明要用 root" '[[ $R == *请用\ root\ 运行* && -z $(left) ]]' "$R"
 G 'T=$(command -v tar); mv "$T" "$T.off"; echo "$T" > /root/.t'; R=$(nat); G 'T=$(cat /root/.t); mv "$T.off" "$T"; rm -f /root/.t'
 check "没有 tar：写明需要 tar，什么都没装" '[[ $R == *需要\ tar* && -z $(left) ]]' "$R"
+mv "$W/rel/manifest.json" "$W/rel/m.off"; R=$(nat); mv "$W/rel/m.off" "$W/rel/manifest.json"
+check "拿不到最新版本号：写明稍后再试，什么都没装" '[[ $R == *获取最新版本号失败* && -z $(left) ]]' "$R"
 G 'mkdir -p /mnt/small && mount -t tmpfs -o size=30m tmpfs /mnt/small'; R=$(nat --install-dir=/mnt/small/nodelux)
 check "硬盘不够：说清楚，什么都没装" '[[ $R == *磁盘空间不足* && $R != *安装完成* && -z $(left) ]]' "$R"; G 'umount /mnt/small'
 G '$(command -v sshd || echo /usr/sbin/sshd) -p 5555 -o PidFile=/tmp/x.pid'; R=$(nat --ip)
@@ -152,6 +154,7 @@ if [[ $R == *安装完成* ]]; then
   site_stable "$V2"; R=$(G nlx update); check "nlx update 升到 $V2" '[[ $R == *已升级到\ $V2* && $(curl -s "$B/health") == *$V2* ]]' "$R"
   R=$(G nlx uninstall --purge-data --yes); check "卸载并删除数据：容器、镜像、目录、命令都没了" '[[ $R == *删除全部数据* && -z $(G "docker ps -aq; docker images -q nodelux/nodelux; ls -d /opt/nodelux /usr/local/bin/nlx /usr/bin/nlx /etc/systemd/system/nodelux* 2>/dev/null") ]]' "$R $(G 'docker ps -a; docker images; ls -d /opt/nodelux /usr/local/bin/nlx')"
   G 'mkdir -p /mnt/small; mount -t tmpfs -o size=3m tmpfs /mnt/small'; R=$(G "export TMPDIR=/mnt/small; curl -fsSL $SITE/install.sh | bash"); G 'umount /mnt/small'
+  mv "$W/rel/manifest.json" "$W/rel/m.off"; R2=$(dk); mv "$W/rel/m.off" "$W/rel/manifest.json"; check "Docker 版拿不到最新版本号：写明稍后再试" '[[ $R2 == *获取最新版本号失败* && $R2 != *安装完成* ]]' "$R2"
   check "Docker 版硬盘不够：说清楚，什么都没装" '[[ $R == *磁盘空间不足* && $R != *安装完成* && -z $(G "docker ps -aq; ls -d /opt/nodelux /usr/local/bin/nlx 2>/dev/null") ]]' "$R"
   if [[ $(G getenforce 2>/dev/null) == Enforcing ]]; then # openSUSE 的 Docker 默认就开着 SELinux 支持，别的系统也有人会打开
     G 'docker info 2>/dev/null | grep -qi selinux || { mkdir -p /etc/docker; echo "{\"selinux-enabled\":true}" > /etc/docker/daemon.json; systemctl restart docker; }'

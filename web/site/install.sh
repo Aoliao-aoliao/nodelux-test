@@ -206,7 +206,7 @@ elif [ "$AUTO" = 1 ] && [ -n "$PIN" ]; then
 else
   if [ -n "$ARG_TAG" ]; then CHANNEL="$ARG_TAG"; fi
   PIN=""
-  VER="$(curl -fsSL "$SITE/releases/manifest.json" | tr -d ' \n' | sed -n "s/.*\"$CHANNEL\":\"\([^\"]*\)\".*/\1/p")"
+  VER="$(curl -fsSL "$SITE/releases/manifest.json" | tr -d ' \n' | sed -n "s/.*\"$CHANNEL\":\"\([^\"]*\)\".*/\1/p" || true)"
   [ -n "$VER" ] || die "获取最新版本号失败，稍后再试"
 fi
 case "$VER" in *[!0-9A-Za-z.-]*) die "版本号异常：$VER" ;; esac
@@ -419,7 +419,7 @@ else
   green "安装完成（$VER）"
 fi
 if [ "$IPACCESS" = 1 ]; then
-  IP="$(curl -fs -m 5 https://api.ipify.org 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}')"
+  IP="$(curl -fs -m 5 https://api.ipify.org 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}' || true)"   # 都查不到时（Arch、Alpine 没有 hostname -I）也要接着往下走
   info "访问地址：http://${IP:-服务器IP}:$PORT   （记得在防火墙 / 安全组放行 TCP $PORT）"
 else
   info "面板只允许本机访问 127.0.0.1:$PORT，请用 Nginx / Caddy 等反向代理绑定域名；想直接用 IP 访问，运行 $DSN ip on。"

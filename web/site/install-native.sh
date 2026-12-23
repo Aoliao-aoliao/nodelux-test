@@ -109,7 +109,7 @@ fi
 
 VER="$TAG"
 case "$TAG" in stable|dev)
-  VER="$(curl -fsSL "$SITE/releases/manifest.json" | tr -d ' \n' | sed -n "s/.*\"$TAG\":\"\([^\"]*\)\".*/\1/p")"
+  VER="$(curl -fsSL "$SITE/releases/manifest.json" | tr -d ' \n' | sed -n "s/.*\"$TAG\":\"\([^\"]*\)\".*/\1/p" || true)"
   [ -n "$VER" ] || die "获取最新版本号失败，稍后再试"
 esac
 case "$VER" in *[!0-9A-Za-z.-]*) die "版本号异常：$VER" ;; esac
@@ -283,7 +283,7 @@ else
   green "安装完成（$VER）"
 fi
 if grep -q -- "--listen :$P " "$UNIT"; then
-  IP="$(curl -fs -m 5 https://api.ipify.org 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}')"
+  IP="$(curl -fs -m 5 https://api.ipify.org 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}' || true)"   # 都查不到时（Arch、Alpine 没有 hostname -I）也要接着往下走
   info "访问地址：http://${IP:-服务器IP}:$P   （记得在防火墙 / 安全组放行 TCP $P）"
 else
   info "面板只监听本机 127.0.0.1:$P，请用 Nginx / Caddy 反向代理到这个地址并绑定域名；想直接用 IP 访问，运行 nlx ip on（或加 --ip 重新运行安装命令）。"
