@@ -326,12 +326,7 @@ func (s *Server) fetchWallpaper(ctx context.Context, client *http.Client, u stri
 // keepWallpaper 存一张壁纸；不再使用的顺手删掉，预览用的只留最近 4 张。
 func (s *Server) keepWallpaper(u, ct string, body io.Reader) (*wpEntry, error) {
 	dir := filepath.Join(s.cfg.DataDir, "cache", "wallpaper")
-	allowed := s.wallpaperAllowed()
-	s.wpMu.Lock()
-	defer s.wpMu.Unlock()
-	if len(s.wpCache) == 0 { // 面板重启后重新下载，先清掉上次留下的
-		_ = os.RemoveAll(dir)
-	}
+	s.wpSweep.Do(func() { _ = os.RemoveAll(dir) }) // 面板重启后重新下载，先清掉上次留下的
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -350,6 +345,9 @@ func (s *Server) keepWallpaper(u, ct string, body io.Reader) (*wpEntry, error) {
 		_ = os.Remove(f.Name())
 		return nil, err
 	}
+	allowed := s.wallpaperAllowed()
+	s.wpMu.Lock() // 下完再加锁：对方很慢的时候，别的壁纸照样打得开
+	defer s.wpMu.Unlock()
 	var tries []string
 	for k := range s.wpCache {
 		if _, used := allowed[k]; !used {
