@@ -112,6 +112,11 @@ export async function suite(d0) {
   await judge(d, out, tools);
   if (c.ping) { let e; try { await c.ping(); } catch (x) { e = x; } ok(`${K} ping`, !e, e && errText(e)); }
 
+  if (d.parallel) {
+    const rs = await Promise.all(Array.from({ length: 12 }, (_, i) => c.call(i % 2 ? 'server' : 'load_ranking', i % 2 ? { sid: i % 4 === 1 ? E.sa : E.sb } : { by: 'cpu', limit: 1 + i }).catch((e) => ({ thrown: errText(e) }))));
+    ok(`${K} 同时调 12 次：各自拿到自己的结果`, rs.every((x, i) => (i % 2 ? x.structured?.sid === (i % 4 === 1 ? E.sa : E.sb) : x.structured?.by === 'cpu')), rs.map((x) => x.thrown ?? x.text?.slice(0, 60)));
+  }
+
   // ---------- 面板那边关掉、限流、令牌失效 ----------
   const alive = async () => { if ((await tryCall(c)).ok) return true; await quiet(c.close()); c = await open(); return false; };
   const fresh = async () => { let x; try { x = await open(); return await tryCall(x); } catch (e) { return { bad: errText(e) }; } finally { if (x) await quiet(x.close()); } };
@@ -127,6 +132,7 @@ export async function suite(d0) {
   let a = await once(), b = await fresh();
   ok(`${K} 用着的时候关掉远程 MCP：看得到中文原因`, readable(a.bad, '未启用'), a.bad ?? '居然还能用');
   ok(`${K} 关掉以后再连：看得到中文原因`, readable(b.bad, '未启用'), b.bad ?? '居然还能用');
+  note('关掉以后再连，客户端说', b.bad);
   await reauth(); await mcpSettings({ enabled: true });
   ok(`${K} 重新开启后，原来的连接接着能用`, await alive(), '要重新连接');
 
