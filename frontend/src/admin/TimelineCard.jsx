@@ -970,7 +970,14 @@ export function TimelineCard({ refreshToken }) {
   }, []);
   const H = useCallback(() => {
     ve();
-    z.current.idle = setTimeout(() => Se(false), INTERACTION_IDLE_MS);
+    const lock = () => {
+      if (document.body.classList.contains("ds-dialog-open")) {
+        z.current.idle = setTimeout(lock, INTERACTION_IDLE_MS);
+      } else {
+        Se(false);
+      }
+    };
+    z.current.idle = setTimeout(lock, INTERACTION_IDLE_MS);
   }, [ve]);
   useEffect(() => {
     if (!A) {
@@ -978,18 +985,21 @@ export function TimelineCard({ refreshToken }) {
       return;
     }
     H();
+    // 在掉线明细里点、按 Esc 关掉它，都不算离开时间轴，关掉后接着能点另一天
+    const inDialog = (h) => !!h.target.closest?.(".ds-dialog-backdrop");
+    const inside = (h) => n.current?.contains(h.target) || inDialog(h);
     const t = (h) => {
-      if (n.current?.contains(h.target)) {
+      if (inside(h)) {
         return H();
       }
       return Se(false);
     };
     const m = (h) => {
-      if (h.key === "Escape") {
+      if (h.key === "Escape" && !inDialog(h)) {
         Se(false);
         return;
       }
-      if (n.current?.contains(h.target)) {
+      if (inside(h)) {
         H();
       }
     };
