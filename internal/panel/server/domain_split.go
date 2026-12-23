@@ -268,6 +268,9 @@ func (s *Server) domainSplitRoutes(a func(string, http.HandlerFunc)) {
 			for k, v := range extra {
 				d[k] = v
 			}
+			if !okR {
+				msg = explain(200, msg)
+			}
 			writeJSON(w, 200, map[string]any{"success": okR, "message": msg, "data": d})
 		}
 		switch act {

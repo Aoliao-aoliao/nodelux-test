@@ -603,10 +603,11 @@ async function rawFetch(url, rest, headers, method) {
 // 正在发的写请求。网络慢时连点两次，第二次等第一次的结果，不再发一遍，免得多建一条、多执行一次
 const sending = new Map();
 async function apiFetch(url, options = {}) {
-  const { method = "GET", body, signal } = options;
+  const { method = "GET", body, signal, keepalive } = options;
   const key =
     WRITE_METHODS.has(String(method).toUpperCase()) &&
     !signal &&
+    !keepalive && // 离开页面时补发的要照发，前一个可能已经断了
     (body == null || typeof body === "string")
       ? `${method} ${url} ${body ?? ""}`
       : "";

@@ -482,7 +482,7 @@ func (s *Server) streamingRoutes(a func(string, http.HandlerFunc), m *http.Serve
 		out := []map[string]any{}
 		for _, id := range b.IDs {
 			if err := runOne(id); err != nil {
-				out = append(out, map[string]any{"sid": id, "success": false, "error": err.Error()})
+				out = append(out, map[string]any{"sid": id, "success": false, "error": explain(409, err.Error())})
 			} else {
 				out = append(out, map[string]any{"sid": id, "success": true})
 			}

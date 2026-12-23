@@ -2602,6 +2602,10 @@ html[data-wallpaper="image"] body:before {
   border-color: var(--accent-color);
   box-shadow: 0 0 0 2px var(--accent-light-color);
 }
+.ds-swatch[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: progress;
+}
 .ds-menu-reset {
   display: flex;
   width: 100%;

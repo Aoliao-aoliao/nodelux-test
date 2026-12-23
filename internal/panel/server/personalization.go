@@ -454,6 +454,7 @@ func (s *Server) mediaRoutes(m *http.ServeMux, a func(string, http.HandlerFunc))
 		}
 		cur, msg := s.savePers(b.Personalization, false)
 		if msg != "" {
+			msg = explain(400, msg)
 			writeJSON(w, 400, map[string]any{"code": 0, "success": false, "msg": msg, "message": msg})
 			return
 		}

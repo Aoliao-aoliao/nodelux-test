@@ -2495,7 +2495,7 @@ function swatchStyle(a) {
 }
 function saveWithToast(a, t, n) {
   return a.then(
-    () => n && n_1(n, "success"),
+    (done) => n && done !== false && n_1(n, "success"),
     (o) => {
       const i = d_3(o, `保存${t}`);
       if (i.message) {
@@ -2724,6 +2724,7 @@ function ThemePanel({ themeConfig }) {
                   className="admin-theme-swatches"
                   role="radiogroup"
                   aria-label="配色预设"
+                  aria-busy={saving.has("branding") || undefined}
                 >
                   {B.map((p) => (
                     <button
@@ -2731,6 +2732,7 @@ function ThemePanel({ themeConfig }) {
                       role="radio"
                       className="ds-swatch"
                       aria-checked={g === p.id}
+                      aria-disabled={saving.has("branding") || undefined}
                       aria-label={p.label}
                       title={p.label}
                       onClick={() => saveWithToast(t_1.setPreset(p), "配色", "配色已更新为全站默认")}

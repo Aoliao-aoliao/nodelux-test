@@ -6202,6 +6202,23 @@ function TargetNodesDrawer({
   const Me = useRef(pe);
   Me.current = pe;
   const $e = !!!target || pe === "ready";
+  // 目标现在存着的节点勾选
+  const savedSelection = (B) => {
+    const mode = bindingModeOf(B);
+    if (mode === "all") {
+      return new Set(nodes.map((xe) => String(xe.id)));
+    }
+    if (mode === "online") {
+      return new Set(
+        Array.isArray(B.runtime_node_ids)
+          ? B.runtime_node_ids.map(String)
+          : nodes.filter((xe) => isNodeOnline(String(xe.id), nodeStatus)).map((xe) => String(xe.id)),
+      );
+    }
+    return new Set(bindingNodeIds(B));
+  };
+  const savedSelectionRef = useRef(savedSelection);
+  savedSelectionRef.current = savedSelection;
   const Ie = () => {
     if (Ge.current !== null) {
       window.clearTimeout(Ge.current);
@@ -6240,17 +6257,7 @@ function TargetNodesDrawer({
         we(B.node_probe_states && typeof B.node_probe_states === "object" ? B.node_probe_states : {});
         const de = B.dual_companion?.node_probe_states;
         rt(de && typeof de === "object" ? de : null);
-        const Fe = bindingModeOf(B);
-        if (Fe === "all") {
-          F(new Set(nodes.map((xe) => String(xe.id))));
-        } else if (Fe === "online") {
-          const xe = Array.isArray(B.runtime_node_ids)
-            ? B.runtime_node_ids.map(String)
-            : nodes.filter((Le) => isNodeOnline(String(Le.id), nodeStatus)).map((Le) => String(Le.id));
-          F(new Set(xe));
-        } else {
-          F(new Set(bindingNodeIds(B)));
-        }
+        F(savedSelection(B));
         te("ready");
       })
       .catch((B) => {
@@ -6313,6 +6320,15 @@ function TargetNodesDrawer({
           };
           qe(xe);
           onSaved?.(xe, c);
+        } else if (!Fe.ok && B === Te.current && !W.current) {
+          // 没存上：勾选退回存着的样子；能读到就以面板上的为准
+          const saved = await getMonitorTarget(ke_current.id).catch(() => null);
+          if (B === Te.current && !W.current && ke.current?.id === ke_current.id) {
+            if (saved) {
+              qe(saved);
+            }
+            F(savedSelectionRef.current(saved || ke.current));
+          }
         }
       } finally {
         if (B === Te.current) {

@@ -40,8 +40,7 @@ func (s *Server) groupMerchantRoutes(m *http.ServeMux) {
 		if !okN {
 			return
 		}
-		if err := s.store.RenameGroup(r.PathValue("id"), name); err != nil {
-			fail(w, 404, "NOT_FOUND", "分组不存在")
+		if goneOrFailed(w, s.store.RenameGroup(r.PathValue("id"), name), "分组不存在") {
 			return
 		}
 		s.onGroupsChanged()
@@ -108,8 +107,7 @@ func (s *Server) groupMerchantRoutes(m *http.ServeMux) {
 			return
 		}
 		m.ID = id
-		if err := s.store.UpdateMerchant(m); err != nil {
-			fail(w, 404, "NOT_FOUND", "商家不存在")
+		if goneOrFailed(w, s.store.UpdateMerchant(m), "商家不存在") {
 			return
 		}
 		s.syncMerchantNameTags(m)
@@ -117,8 +115,7 @@ func (s *Server) groupMerchantRoutes(m *http.ServeMux) {
 	})
 	a("POST /admin/merchants/{id}/del", func(w http.ResponseWriter, r *http.Request) {
 		id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
-		if err := s.store.DeleteMerchant(id); err != nil {
-			fail(w, 404, "NOT_FOUND", "商家不存在")
+		if goneOrFailed(w, s.store.DeleteMerchant(id), "商家不存在") {
 			return
 		}
 		// 关联服务器自动解绑
