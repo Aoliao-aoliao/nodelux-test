@@ -31,7 +31,7 @@ const enter = async () => { await p.fill('input[type=password]', PASS); await p.
   const view = MOBILE ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } : { viewport: { width: 1440, height: 1000 } };
   const c = await context(b, { ...view, locale: 'zh-CN', timezoneId: 'Asia/Shanghai', permissions: ['clipboard-read', 'clipboard-write'] });
   await login(c, BASE); console.log(`${NAME} ${b.version()}`);
-  const api = async (u, d) => { const csrf = await p.evaluate(() => fetch('/admin/servers').then((r) => r.text()).then((t) => t.match(/"csrfToken":"([0-9a-f]{64})"/)[1])); return p.evaluate(([u, d, k]) => fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': k }, body: JSON.stringify(d) }).then((r) => r.text()), [u, d, csrf]); };
+  const api = async (u, d, m = 'POST') => { const csrf = await p.evaluate(() => fetch('/admin/servers').then((r) => r.text()).then((t) => t.match(/"csrfToken":"([0-9a-f]{64})"/)[1])); return p.evaluate(([u, d, k, m]) => fetch(u, { method: m, headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': k }, body: JSON.stringify(d) }).then((r) => r.text()), [u, d, csrf, m]); };
 
   console.log('== 复制');
   await step('登录页的命令', () => copy(p.locator('button[aria-label^="复制"]:visible').first(), /^nlx reset-password$/));
@@ -87,6 +87,16 @@ const enter = async () => { await p.fill('input[type=password]', PASS); await p.
   await step('首页 → 后台 → 后退', async () => {
     await go(BASE + '/'); await p.goto(BASE + '/admin/servers'); await sleep(2500); await p.goBack(); await until(async () => /节点情况/.test(await text()), 15000, '后退没回到首页'); const n = p.frames_; await until(async () => p.frames_ > n + 1, 20000, '后退以后首页不更新了');
     await p.goForward(); await until(async () => /服务器/.test(await text()), 15000, '前进没回到后台'); must(await p.locator('tr.srv-row,[data-server-sid]').count(), '前进以后列表是空的'); return '来回都正常';
+  });
+
+  await step('插件自己的页面', async () => { // 装上自带的两个插件，它们的页面放在隔开的小窗口（iframe）里
+    const m = JSON.parse(await p.evaluate(() => fetch('/api/admin/packages/market').then((r) => r.text()))).data.packages, out = [];
+    for (const [id, re] of [['nodelux-weekly-report', /发送时间：.*北京时间/], ['nodelux-ddns', /Cloudflare|解析/]]) {
+      const x = m.find((v) => v.id === id); must(x, '插件市场里没有 ' + id); await api(`/api/admin/plugins/${id}/approve`, { grants: x.grants, pending: true }, 'PUT'); const r = await api('/api/admin/packages/install', { bundled: id }); must(/"action":/.test(r), '装不上：' + r.slice(0, 200)); await sleep(3000);
+      await go(`${BASE}/admin/plugins/${id}/pages/main`); const f = p.frameLocator('iframe[data-plugin-frame]').locator('body'), read = async () => (await f.innerText({ timeout: 2000 })).replace(/\s+/g, ' ');
+      const t = await until(async () => { const v = await read(); return re.test(v) && v; }, 25000, async () => `${id} 的页面内容不对：` + (await read().catch((e) => e.message)).slice(0, 300)); const h = Math.round((await p.locator('iframe[data-plugin-frame]').boundingBox()).height); must(h > 120, `${id} 的页面只有 ${h} 像素高`); out.push(`${t.slice(0, 50)}（高 ${h}）`);
+    }
+    return out.join('；');
   });
 
   console.log('== http 域名（不是 https，浏览器会关掉一些功能）');

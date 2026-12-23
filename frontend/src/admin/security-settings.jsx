@@ -4661,19 +4661,30 @@ function GithubLoginDrawer({ open, onClose, requestReauth, onUpdated }) {
             <div className="flex flex-wrap items-center justify-end gap-2">
               <Button
                 disabled={busy || !B?.configured}
-                onClick={() =>
+                onClick={() => {
+                  // 先开窗口再问地址：等请求回来才开，Safari 会当成广告弹窗拦掉
+                  const I = window.open("", "_blank", "width=480,height=620");
                   void run(
                     async () => {
-                      const S = await testGithubLogin();
-                      window.open(S, "_blank", "width=480,height=620");
+                      try {
+                        const S = await testGithubLogin();
+                        if (!I || I.closed) {
+                          n_2("授权弹窗被拦截，允许弹窗后重试", "warning");
+                          return;
+                        }
+                        I.location.href = S;
+                        n_2("已打开 GitHub 授权窗口", "success");
+                      } catch (N) {
+                        I?.close();
+                        throw N;
+                      }
                     },
                     {
                       action: "测试 GitHub 登录",
                       method: "GET",
-                      successMessage: "已打开 GitHub 授权窗口",
                     },
-                  )
-                }
+                  );
+                }}
               >
                 测试登录
               </Button>

@@ -110,8 +110,9 @@ const texts = async () => {
   for (const t of w) note(ctx.page, ctx.path, MOBILE ? '手机排版' : '排版', t);
 };
 const settle = async (ms = 350) => { // 切换标签页有过渡动画，放完了新内容才在页面上
-  await p.waitForTimeout(ms); await p.waitForFunction(() => !document.documentElement.dataset.dsTabTransition, null, { timeout: 1500 }).catch(() => {});
+  await p.waitForTimeout(ms); await p.waitForFunction(() => !document.documentElement.dataset.dsTabTransition, null, { timeout: REAL ? 5000 : 1500 }).catch(() => {}); // 盒子里的 WebKit 画得慢，多等一会
   await p.waitForLoadState('networkidle', { timeout: 1500 }).catch(() => {});
+  if (REAL) await p.waitForFunction(() => !document.getAnimations().some((a) => a.playState === 'running' && a.effect && a.effect.getComputedTiming().endTime !== Infinity), null, { timeout: 2500 }).catch(() => {}); // 抽屉滑到位了再量位置
 };
 const EMPTY = { dialogs: 0, pops: 0, title: '', items: [] };
 const look = async () => (await p.evaluate(scan).catch(() => null)) || EMPTY;

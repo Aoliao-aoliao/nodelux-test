@@ -52,6 +52,11 @@ module.exports = async ({ BASE, SID, ZONES, C, found, sh, wait, press, D, order 
       const v = db(`select v from settings where v like '%22:${pad(10 + i)}%'`); if (!v.includes(`07:${pad(20 + i)}`)) throw new Error('数据库里没有这个时段'); await p.reload(); await btn(/通知设置/).waitFor(); await p.waitForTimeout(1200); await open(); eq(await p.locator('#notif-dnd-start').inputValue(), `22:${pad(10 + i)}`, '刷新后的开始时间'); eq(await p.locator('#notif-dnd-end').inputValue(), `07:${pad(20 + i)}`, '刷新后的结束时间');
       const t = await text(); if (!/UTC\+8/.test(t)) throw new Error('没写明是北京时间'); return `22:${pad(10 + i)}–07:${pad(20 + i)}`;
     });
+    await step('规则静默时段的 7 天预览', async () => {
+      await p.goto('about:blank'); await p.goto(`${BASE}/admin/notification#tasks`); await btn(/^\s*新建规则\s*$/).waitFor(); await p.waitForTimeout(1200); await btn(/^\s*新建规则\s*$/).click(); const d = p.locator('[role=dialog]:visible').last(), more = d.locator('summary').filter({ hasText: '静默时段' }); await more.waitFor(); await p.waitForTimeout(800);
+      await more.click(); await d.locator('button').filter({ hasText: '添加时段' }).click(); await p.waitForTimeout(400); const t = (await d.locator('[data-quiet-preview]').innerText()).replace(/\s+/g, ' '), ymd = bj(Date.now()).ymd, [, m, dd] = ymd.split('-').map(Number), w = `${m}/${dd} 周${'日一二三四五六'[new Date(ymd).getUTCDay()]} · UTC+8`;
+      if (!t.includes(`${w} 静默 23:00–次日 08:00`)) throw new Error(`第一行应该是「${w} 静默 23:00–次日 08:00」：${t.slice(0, 160)}`); await p.goto('about:blank'); return w;
+    });
     await step('定时任务：每天几点、下次执行', async () => {
       await p.goto(BASE + '/admin/scheduled-tasks'); await btn(/新建任务/).waitFor(); await p.waitForTimeout(1500); const h = (3 + i * 5) % 24, list = (await get('/api/admin/scheduled-tasks')).tasks, k = list.find((x) => x.type === 'agent_script') || list[0];
       const csrf = (await (await c.request.get(BASE + '/admin/servers')).text()).match(/"csrfToken":"([0-9a-f]{64})"/)[1], r = await c.request.patch(`${BASE}/api/admin/scheduled-tasks/${k.id}`, { headers: { 'X-CSRF-Token': csrf }, data: { enabled: true, cronExpr: `20 ${h} * * *` } }); if (!r.ok()) throw new Error('改任务失败 ' + (await r.text()).slice(0, 200));
