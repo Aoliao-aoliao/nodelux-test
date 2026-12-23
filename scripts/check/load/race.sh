@@ -25,6 +25,6 @@ i=0; while ((SECONDS < END)); do
   [[ -n $id ]] && api "/api/admin/monitor/targets/$id" "" DELETE > /dev/null
   ((i % 5 == 0)) && api /api/admin/database-backups '{}' > /dev/null; ((i % 4 == 0)) && api /api/storage/cleanup '{"dryRun":false}' > /dev/null; sleep 1
 done; wait "${BG[@]}"; echo "改设置、加删目标 $i 轮；探针：$(agents_status)"
-stop_panel; cat "$W"/race.* > "$W/race.log" 2>/dev/null; K=$(grep -c "DATA RACE" "$W/race.log")
-want "运行中没有读写冲突" "[[ $K == 0 ]]" "$K 处"; awk '/WARNING: DATA RACE/{n++} n&&n<=6' "$W/race.log" | cut -c1-160 | head -150
+stop_panel; ls "$W"/race.* 2>/dev/null; cat "$W"/race.* "$W/panel.log" > "$W/races.log" 2>/dev/null; K=$(grep -c "DATA RACE" "$W/races.log")
+want "运行中没有读写冲突" "[[ $K == 0 ]]" "$K 处"; awk '/WARNING: DATA RACE/{n++} n&&n<=6' "$W/races.log" | cut -c1-160 | head -150
 problems; finish
