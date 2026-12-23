@@ -65,6 +65,7 @@ type wrapDriver struct {
 func (d *wrapDriver) Open(name string) (driver.Conn, error) {
 	c, err := d.inner.Open(name)
 	if err != nil {
+		readFails.Add(1)
 		return nil, err
 	}
 	return &wrapConn{inner: c, pg: d.pg, gate: d.gate}, nil
@@ -165,6 +166,7 @@ func (c *wrapConn) QueryContext(ctx context.Context, q string, args []driver.Nam
 	}
 	write := c.gate && isWrite(q)
 	if err != nil {
+		readFails.Add(1)
 		return nil, noteWrite(err, write)
 	}
 	if write {

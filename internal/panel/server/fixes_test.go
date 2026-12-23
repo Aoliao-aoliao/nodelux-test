@@ -282,18 +282,21 @@ func TestRespCacheSlowClient(t *testing.T) {
 func TestRespCacheErrors(t *testing.T) {
 	s := fullServer(t)
 	n, down := 0, true
-	h := s.cached(func(w http.ResponseWriter, _ *http.Request) {
-		if n++; down {
+	h := s.cached(func(w http.ResponseWriter, r *http.Request) {
+		if n++; down && r.URL.Path == "/lack" { // 没读出来，也没当成出错：回的是缺数据的结果
+			_, _ = s.store.DB.Query(`SELECT x FROM nosuch`)
+		} else if down {
 			fail(w, 503, "DB_READ_FAILED", dbDownText)
 			return
 		}
 		ok(w, nil)
 	})
-	get := func(ctx context.Context) int {
+	ask := func(ctx context.Context, p string) int {
 		w := httptest.NewRecorder()
-		h(w, httptest.NewRequest("GET", "/x", nil).WithContext(ctx))
+		h(w, httptest.NewRequest("GET", p, nil).WithContext(ctx))
 		return w.Code
 	}
+	get := func(ctx context.Context) int { return ask(ctx, "/x") }
 	gone, cancel := context.WithCancel(context.Background())
 	cancel()
 	for range cap(respSlots) {
@@ -308,10 +311,16 @@ func TestRespCacheErrors(t *testing.T) {
 	if a, b := get(t.Context()), get(t.Context()); a != 503 || b != 503 || n != 1 {
 		t.Errorf("数据库断开时：%d %d，排队的人不用挨个去试，算了 %d 次", a, b, n)
 	}
+	if ask(t.Context(), "/lack"); n != 2 {
+		t.Errorf("算了 %d 次", n)
+	}
 	down = false
 	time.Sleep(2100 * time.Millisecond)
-	if a, b := get(t.Context()), get(t.Context()); a != 200 || b != 200 || n != 2 {
+	if a, b := get(t.Context()), get(t.Context()); a != 200 || b != 200 || n != 3 {
 		t.Errorf("恢复后：%d %d，算了 %d 次", a, b, n)
+	}
+	if ask(t.Context(), "/lack"); n != 4 {
+		t.Error("缺数据的结果恢复后要重新算")
 	}
 }
 

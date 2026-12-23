@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"nodelux/internal/panel/store"
 )
 
 // 访客能反复打开的统计接口（网络质量、服务状态）每次都要从库里算很多数据，而探针上报用的是同一个库。
@@ -61,6 +63,7 @@ type bufWriter struct {
 	head http.Header
 	code int
 	body bytes.Buffer
+	lack bool // 算的时候有数据没从库里读出来
 }
 
 func (b *bufWriter) Header() http.Header { return b.head }
@@ -106,9 +109,10 @@ func (s *Server) cached(h http.HandlerFunc) http.HandlerFunc {
 			select {
 			case respSlots <- struct{}{}:
 				defer func() { <-respSlots }()
-				b := &bufWriter{head: http.Header{}}
+				b, fails := &bufWriter{head: http.Header{}}, store.ReadFails()
 				h(b, r)
 				b.WriteHeader(http.StatusOK)
+				b.lack = store.ReadFails() != fails
 				return b, true
 			case <-wait.C:
 			case <-r.Context().Done():
@@ -149,7 +153,7 @@ func (c *respCache) get(key string, run func() (*bufWriter, bool)) *bufWriter {
 	if e.out != nil {
 		n -= e.out.body.Len()
 	}
-	if b.code >= 500 {
+	if b.code >= 500 || b.lack {
 		keep = respErrTTL
 	}
 	c.mu.Lock()
