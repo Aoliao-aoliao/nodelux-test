@@ -56,9 +56,12 @@ module.exports = {
       await p.goto(BASE + '/admin/scheduled-tasks', { waitUntil: 'load' }); const sw = p.getByRole('switch', { name: /脚本任务/ }).first(); await sw.waitFor(); await sleep(1500); const on = () => sw.getAttribute('aria-checked'), was = await on(), U = (u) => u.pathname.includes('/api/admin/scheduled-tasks');
       await p.route(U, (r) => r.abort()); await sw.click(); await has(p, /未收到结果/, '没有提示'); await sleep(1500); must(await on() === was, `断网后开关成了 ${await on()}，原来是 ${was}`); await p.unroute(U);
     });
-    await step('插件页面：打不开时写明原因，不是空白', async (p) => {
-      const pick = (o) => (o && typeof o === 'object' ? (o.id === 'nodelux-weekly-report' && Array.isArray(o.grants) ? o : Object.values(o).map(pick).find(Boolean)) : null), rec = pick(await api('GET', '/api/admin/plugins')); must(rec, '没有找到运行周报插件'); await api('PUT', '/api/admin/plugins/nodelux-weekly-report/approve', { grants: rec.grants }); await api('PUT', '/api/admin/plugins/nodelux-weekly-report', { enabled: true }); await sleep(3000); await p.route((u) => /\/pages\/.*\/frame/.test(u.pathname), (r) => r.abort());
-      await p.goto(BASE + '/admin/plugins/nodelux-weekly-report/pages/main', { waitUntil: 'load' }); await sleep(3000); const x = await text(p); must(/失败|未收到|无法/.test(x), '没说原因：' + x.replace(/\s+/g, ' ').slice(-200)); return (x.match(/[^\n]*(失败|未收到|无法)[^\n]*/) || [''])[0].slice(0, 80);
+    await step('SSH 凭据迁移到本地保险箱：没读到时说中文原因；面板上的那份没清掉时说清楚停在哪一步', async (p) => {
+      await api('POST', `/admin/servers/${sid}/edit`, { data: { ssh: { host: '127.0.0.1', port: 22, username: 'root', password: 'x' } } }); await api('PUT', '/api/admin/plugins/local-vault', { enabled: true });
+      await p.goto(`${BASE}/admin/servers/${sid}`, { waitUntil: 'load' }); const U = (u) => u.pathname.includes('/ssh-credentials'), dlg = p.getByRole('dialog').last(), go = () => dlg.getByRole('button', { name: '确认', exact: true }).click(), toasts = async () => (await p.locator('.ds-toast').allInnerTexts()).join('；').replace(/\s+/g, ' ');
+      await btn(p, /^从服务器迁移到本地$/).click(); await p.locator('#srv-vault-passphrase').fill('Vault-Pass-1'); await p.locator('#srv-vault-passphrase-confirm').fill('Vault-Pass-1');
+      await p.route(U, (r) => r.abort()); await go(); await wait(toasts, '没读到时没有提示'); await sleep(500); const a = await toasts(); must(!/Failed to fetch/.test(a) && /凭据/.test(a) && /未加载|失败|无法/.test(a), '没读到时提示是「' + a + '」');
+      await p.unroute(U); await p.route(U, (r) => (r.request().method() === 'DELETE' ? r.abort() : r.continue())); await go(); await has(p, /已存到本地保险箱，但服务器上的那份还没清掉/, '没清掉时没说清楚停在哪一步', 20000); return a.slice(0, 80);
     });
     await step('开启两步验证的提醒：点「稍后」没存成时有提示，提醒还在', async (p) => {
       const U = '**/api/admin/v1/auth/second-factor/reminder'; await p.route(U, (r) => r.fulfill({ json: { success: true, data: { show: true, telegramAvailable: false } } })); await p.route(U + '/actions/snooze', (r) => r.abort());

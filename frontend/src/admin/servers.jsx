@@ -9134,7 +9134,8 @@ function SshSection({
     ) {
       return "口令错误或本地保险箱数据已损坏";
     }
-    if (Y instanceof Error && Y.message && !("status" in Y)) {
+    // TypeError 是浏览器连不上面板时抛的，自带的说明是英文
+    if (Y instanceof Error && !(Y instanceof TypeError) && Y.message && !("status" in Y)) {
       return Y.message;
     }
     return (
@@ -9205,7 +9206,14 @@ function SshSection({
       } else if (de === "migrate" && sid) {
         const ie = await withReauth("导出服务器已保存的 SSH 凭据", () =>
           exportSshCredentials(sid),
-        );
+        ).catch((error) => {
+          // 这一步只是读出来，没成功就什么都没动
+          const why = d_2(error, "读取服务器保存的 SSH 凭据", {
+            read: true,
+            object: "服务器保存的 SSH 凭据",
+          }).message;
+          throw new Error(why || "读取服务器保存的 SSH 凭据失败");
+        });
         if (!ie.ok) {
           return;
         }
@@ -9224,7 +9232,21 @@ function SshSection({
         if (!(await deleteVaultEntry(sid, ct || undefined, Ue))) {
           throw new Error("本地保险箱写入校验失败，未清除服务器保存认证");
         }
-        await clearSshCredentials(sid);
+        try {
+          await clearSshCredentials(sid);
+        } catch (error) {
+          // 本地已经存好了，只差清掉面板上的那份：说清楚停在哪一步
+          const why = d_2(error, "清除服务器保存的认证", {
+            method: "DELETE",
+          }).message;
+          I(vaultState());
+          O();
+          n_2(
+            `已存到本地保险箱，但服务器上的那份还没清掉（${why || "清除失败"}），请点「清除已保存认证」再试`,
+            "warning",
+          );
+          return;
+        }
         onChange({
           password: "",
           privateKey: "",

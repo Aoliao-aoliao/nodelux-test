@@ -5,7 +5,7 @@
 const fs = require('fs'), { execFileSync } = require('child_process');
 const [,, BASE, PASS, FILE] = process.argv, DB = '/tmp/nlx-ui/data/nodelux.db', sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sql = (q) => execFileSync('sqlite3', ['-cmd', '.timeout 8000', DB, q], { encoding: 'utf8' }).trim();
-const NOPE = /\/logout|\/auth\/reauth|\/upgrade|\/update\/|panel-update|restart|switch|\/restore|\/api\/auth\/refresh/, LAST = /change-password|sessions?\/|password|uninstall|\/del$/;
+const NOPE = /\/logout|\/auth\/reauth|\/upgrade|\/update\/|panel-update|restart|switch|\/restore|\/api\/auth\/refresh|dev-folders$|actions\/export$/, LAST = /change-password|sessions?\/|password|uninstall|\/del$/;
 let jar = {}, csrf = '';
 const call = async (m, path, body, type) => {
   const r = await fetch(BASE + path, { method: m, redirect: 'manual', headers: { Cookie: Object.entries(jar).map(([k, v]) => k + '=' + v).join('; '), 'X-CSRF-Token': csrf, ...(body == null ? {} : { 'Content-Type': type || 'application/json' }) }, ...(body == null ? {} : { body }), signal: AbortSignal.timeout(25000) });

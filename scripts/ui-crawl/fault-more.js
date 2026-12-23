@@ -63,8 +63,8 @@ module.exports = {
     { u: '/login', path: [], only: /^获取登录入口$/, win: 'door' },
     { u: '/login', path: [set('#first-login-code', () => newCode()), re(/^继续$/), wait(/退出登录/)], only: /^退出登录$/, win: 'setup' },
     { u: X, path: [...VERIFY, set('#admin-reauth-password', 'x')], only: /^验证$/ },
-    { u: X, path: VERIFY, only: /^通行密钥/ },
-    { u: X, path: VERIFY, only: /^通行密钥/, pass: /reauth\/passkey\/options$/ },
+    { u: X, path: [...VERIFY, re(/^通行密钥$/)], only: /^验证$/ },
+    { u: X, path: [...VERIFY, re(/^通行密钥$/)], only: /^验证$/, pass: /reauth\/passkey\/options$/ },
   ],
   // 节点、监控、自动发现、日志、通知里要先有数据才出现的
   admin9: [
@@ -101,10 +101,25 @@ module.exports = {
     { u: P, path: [re(/^安装$/), ready(/^批准并安装$/)], only: /^批准并安装$/ },
     { u: P, path: [re(/^安装$/), ready(/^批准并安装$/)], only: /^批准并安装$/, pass: /\/approve$/ },
     { u: P, path: [re(/^已安装/)], only: /^重新加载$/ },
+    { u: P, path: [re(/^已安装/)], only: /^打开/ },
     { u: P, path: [re(/^已安装/), re(/^安装开发包$/), re(/^指定主控目录路径/), set('#pm-dev-dir-input', DEV)], only: /安装|确认|继续/ },
     { u: P, path: [re(/^已安装/), re(/^安装开发包$/), re(/^上传 .zip 包/)], depth: 0 },
     { u: B, path: [re(/^备份管理/)], only: /^同步到 WebDAV$/ },
   ],
+
+  // 「使用 GitHub 登录」发的是读取请求，逐个点的那套拦不到，单独看
+  async checks(t) {
+    if (process.argv[4] !== 'admin8') return;
+    for (const kind of ['abort', 'e500', 'e502']) {
+      const w = await t.win(null), p = w.p, name = `使用 GitHub 登录（${t.CN[kind]}）`; p.setDefaultTimeout(10000);
+      try {
+        await p.goto(t.BASE + '/login', { waitUntil: 'load' }); let hit = 0; await p.route((u) => u.pathname === '/github/login', (r) => { hit++; return t.FAULTS[kind](r); });
+        await p.getByRole('button', { name: '使用 GitHub 登录', exact: true }).first().click(); await t.sleep(2500); const x = (await p.locator('.ds-toast').allInnerTexts()).join('；').replace(/\s+/g, ' ');
+        if (!hit) throw new Error('没有发出请求'); if (!/失败|未开始|无法|未收到/.test(x)) throw new Error('提示是「' + x + '」'); if (await p.getByRole('button', { name: /正在跳转/ }).count()) throw new Error('按钮一直是「正在跳转」');
+        console.log(`TELL 对 | ${name} | ${x}`); t.seen({ page: '/login', path: name, api: 'GET /github/login', res: { [kind]: { said: [x], reqs: hit, bad: [] } } });
+      } catch (e) { t.found.push({ page: '/login', path: name, kind: '没有如实说', detail: e.message.split('\n')[0].slice(0, 300) }); } finally { await w.ctx.close().catch(() => {}); }
+    }
+  },
 
   async setup(api, sid, group, tool) {
     const { q, BASE, notes, w0 } = tool, ok = (r, m) => { if (!(r?.success === true || r?.status === 1 || r?.code === 1)) notes.push(`准备「${m}」没成功 ${JSON.stringify(r).slice(0, 200)}`); return r; };
@@ -175,7 +190,7 @@ module.exports = {
         const r = await q.post(tool.BASE + '/api/admin/frontend-theme/upload', { headers: { 'X-CSRF-Token': tool.csrf }, multipart: { checkActive: '1', package: { name: id + '.zip', mimeType: 'application/zip', buffer: fs.readFileSync(zip(d, `${D}/themes/${id}.zip`)) } } }); ok(await r.json().catch(() => ({})), name);
       }
       ok(await api('PUT', '/api/admin/frontend-theme', { id: 'demo-one' }), '启用主题'); ok(await api('PUT', '/api/admin/frontend-theme/demo-one/settings', { settings: { note: '你好' }, expectedRevision: 0 }), '主题设置');
-      put(DEV + '/manifest.json', { format: 1, type: 'plugin', id: 'nlx-demo', name: '演示插件', description: '测试', version: '1.0.0', protocol: 2, main: 'index.js', defaults: { fresh: true, upgrade: true }, permissions: ['pages', 'storage'], ui: { assets: 'ui' }, group: '测试', icon: 'extension', contributes: { pages: [{ id: 'main', title: '测试页面', entry: 'ui/index.html' }] } });
+      put(DEV + '/manifest.json', { format: 1, type: 'plugin', id: 'nlx-demo', name: '演示插件', description: '测试', version: '1.0.0', protocol: 2, main: 'index.js', defaults: { fresh: true, upgrade: true }, permissions: ['pages', 'storage'], ui: { assets: 'ui' }, group: '测试', icon: 'extension', contributes: { pages: [{ id: 'main', title: '测试页面', entry: 'ui/index.html', display: 'drawer' }] } });
       put(DEV + '/index.js', 'module.exports={async start(){},async stop(){}}'); put(DEV + '/ui/index.html', '<!doctype html><html><body>演示页面</body></html>');
       ok(await api('POST', '/api/admin/packages/dev-install', { dir: DEV, acceptPermissions: true }), '开发包');
     }

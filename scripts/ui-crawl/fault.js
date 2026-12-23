@@ -19,7 +19,7 @@ const E500 = () => json(500, { message: '保存失败', errorCode: 'SAVE_FAILED'
 const E502 = () => ({ status: 502, contentType: 'text/html', body: '<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n<body>\r\n<center><h1>502 Bad Gateway</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n' });
 const refresh = (r) => r.request().url().includes('/api/auth/refresh');
 // 不是 GET、其实只是查数据或试算影响范围的，不拦（「预估可清理量」是站长自己点的，照样拦）
-const QUERY = (r) => { const u = r.url(); let b = ''; try { b = r.postData() || ''; } catch {} return /\/api\/monitor\/batch-network-summary|\/traffic-preview(\?|$)|\/(orphan-)?stats(\?|$)|[?&]dryRun=true/.test(u) || (/"dryRun":\s*true/.test(b) && !/storage\/cleanup/.test(u)); };
+const QUERY = (r) => { const u = r.url(); let b = ''; try { b = r.postData() || ''; } catch {} return /\/verify-2fa\/status$|\/reauth\/status$|\/api\/monitor\/batch-network-summary|\/traffic-preview(\?|$)|\/(orphan-)?stats(\?|$)|[?&]dryRun=true/.test(u) || (/"dryRun":\s*true/.test(b) && !/storage\/cleanup/.test(u)); };
 const FAULTS = {
   abort: (r) => r.abort('internetdisconnected'),
   e500: (r) => r.fulfill(E500()),
@@ -74,7 +74,7 @@ const inpage = () => {
   const lines = () => document.body.innerText.split('\n').map(clean).filter((t) => t && t.length < 500);
   const offs = () => document.querySelectorAll('button:disabled,input:disabled,textarea:disabled,select:disabled,fieldset:disabled,[aria-disabled=true]').length;
   const spins = () => [...document.querySelectorAll('.animate-spin,[aria-busy=true]')].filter(vis), spin = () => spins().length;
-  const skel = () => [...document.querySelectorAll('[class*=skel]')].filter(vis).length;
+  const skel = () => [...document.querySelectorAll('[class*=skel],.ds-state-lines')].filter(vis).length;
   const sample = () => {
     const s = window.__s; if (!s) return;
     document.querySelectorAll('.ds-toast').forEach((e) => { const k = e.dataset.type + '|' + clean(e.querySelector('span')?.innerText || e.innerText); if (!s.toasts.includes(k)) s.toasts.push(k); });
@@ -267,7 +267,7 @@ async function once(w, act, kind, more = {}) {
     const lazy = more.lazy || (!act.x || TOGGLE.test(act.x.role) ? 1100 : 450); let t = Date.now(), idle = 0; // 有些设置等一会儿才发；有些按钮先读再写
     while (!w.reqs.length && Date.now() - t < Math.max(4000, lazy + 500) && !(Date.now() - t > lazy && idle >= 200)) { await sleep(50); idle = w.fly.size ? 0 : idle + 50; }
     if (!w.reqs.length) { const a = await w.run((it) => window.__f.end(it), act.x || null).catch(() => null); return { none: true, b, a }; }
-    t = Date.now(); while (w.reqs.some((r) => !r.done) && Date.now() - t < (kind === 'slow' ? SLOW + 2500 : 4000)) await sleep(50);
+    for (let n = -1, k = 0; k < 6 && w.reqs.length > n; k++) { n = w.reqs.length; t = Date.now(); while (w.reqs.some((r) => !r.done) && Date.now() - t < (kind === 'slow' ? SLOW + 2500 : 4000)) await sleep(50); await sleep(kind === 'slow' ? 400 : 0); }
     await w.quiet(kind === 'slow' ? 1500 : 1000, 2500);
     await w.p.waitForLoadState('load', { timeout: 3000 }).catch(() => {});
     const a = await w.run((it) => window.__f.end(it), act.x || null).catch(() => null);
