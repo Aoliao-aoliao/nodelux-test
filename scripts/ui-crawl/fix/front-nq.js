@@ -10,9 +10,10 @@ require('./lib')(async (t) => {
     t.must(!bad.length, bad.join('；')); return good.join('；');
   });
   await t.step('21 正在回放时打开节点对比，曲线能加载出来，不会反复重新请求', async (open) => {
-    const p = await open(); let n = 0; await p.route((u) => /view=series/.test(u.search) && [S, S2].includes(u.searchParams.get('sid')), async (r) => { n++; await sleep(700); await r.continue().catch(() => {}); }); await show(p); const play = p.locator('button.nqb-play'), playing = async () => (await play.getAttribute('aria-label')) === '暂停回放';
-    for (const s of [S, S2]) await p.locator(`tr[data-id="${s}"] [data-pick]`).click(); await play.click(); await t.wait(playing, '没有开始回放'); n = 0; await t.btn(p.locator('.nqb-dock'), /^对比$/).click(); const box = p.locator('.nqb-compare .nqd-chart-wrap'); await box.waitFor();
+    // 每台节点请求了几次曲线。整分钟时页面会刷新一次数据，碰上了就是 2 次；回放每 0.42 秒走一格，跟着回放反复请求的话远不止
+    const p = await open(), asked = { [S]: 0, [S2]: 0 }, most = () => Math.max(...Object.values(asked)); await p.route((u) => /view=series/.test(u.search) && u.searchParams.get('sid') in asked, async (r) => { asked[new URL(r.request().url()).searchParams.get('sid')]++; await sleep(700); await r.continue().catch(() => {}); }); await show(p); const play = p.locator('button.nqb-play'), playing = async () => (await play.getAttribute('aria-label')) === '暂停回放';
+    for (const s of [S, S2]) await p.locator(`tr[data-id="${s}"] [data-pick]`).click(); await play.click(); await t.wait(playing, '没有开始回放'); asked[S] = asked[S2] = 0; await t.btn(p.locator('.nqb-dock'), /^对比$/).click(); const box = p.locator('.nqb-compare .nqd-chart-wrap'); await box.waitFor();
     const t0 = Date.now(); let done = 0; while (Date.now() - t0 < 60000 && !done) { const run = await playing(); if (!(await box.evaluate((e) => e.classList.contains('is-loading')))) done = run ? 1 : 2; else if (!run) done = 3; else await sleep(150); }
-    t.must(done === 1, `回放了 ${Math.round((Date.now() - t0) / 1000)} 秒，直到回放结束曲线都没加载出来，重复请求了 ${n} 次`); await sleep(1500); t.must(n <= 2, `两台节点请求了 ${n} 次`); t.must(await box.locator('canvas').count(), '曲线没有画出来'); return `请求 ${n} 次，${((Date.now() - t0 - 1500) / 1000).toFixed(1)} 秒加载完`;
+    t.must(done === 1, `回放了 ${Math.round((Date.now() - t0) / 1000)} 秒，直到回放结束曲线都没加载出来，同一台节点请求了 ${most()} 次`); await sleep(1500); t.must(most() <= 2, `同一台节点请求了 ${most()} 次`); t.must(await box.locator('canvas').count(), '曲线没有画出来'); return `每台请求 ${most()} 次，${((Date.now() - t0 - 1500) / 1000).toFixed(1)} 秒加载完`;
   });
 });
