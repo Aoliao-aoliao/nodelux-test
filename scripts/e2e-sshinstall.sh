@@ -89,7 +89,7 @@ check("换了新的连接密钥", cfg()["apiKey"] != old["apiKey"], "")
 
 print("== 3 卸载", flush=True)
 r = run(A, "remove"); check("卸载成功", r.get("success") and "已卸载" in S(r), r)
-left = [p for p in (CFG, UNIT, "/usr/local/bin/nlxa") if os.path.lexists(p)]; check("程序、服务、命令都删干净", not left and active() != "active" and not sh("pgrep -f 'nodelux-agent run'").stdout.strip(), (left, active()))
+left = [p for p in (CFG, UNIT, "/usr/local/bin/nlxa") if os.path.lexists(p)]; check("程序、服务、命令都删干净", not left and active() != "active" and not sh("pgrep -f '[n]odelux-agent run'").stdout.strip(), (left, active(), sh("pgrep -af '[n]odelux-agent run'").stdout))
 check("节点还在面板里，显示离线", nodes() == 1 and wait(lambda: not online(A), 30), "")
 r = run(A, "remove"); check("没装的时候再卸载，有明确结果", "message" in r and "退出码" not in S(r.get("message")), r)
 

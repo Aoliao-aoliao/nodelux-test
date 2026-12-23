@@ -89,7 +89,8 @@ c, r = pub("/api/version"); check("版本号", c == 200 and re.fullmatch(r"\d+\.
 print("== 3 历史曲线、流量、硬盘", flush=True)
 c, r = pub(f"/api/stats/{A}/bandwidth/history"); d = r["data"]
 check("曲线默认 24 小时、网速", c == 200 and r["status"] == "success" and has(d, "timestamps", "ibw", "obw") and "cpu" not in d, list(d))
-c, r = pub(f"/api/stats/{A}/bandwidth/history?range=10min&fields=cpu,mem,swap,ibw,obw,disk_r,disk_w,load1,load5,load15,tcp,tcp_est,temp"); d = r["data"]
+H = f"/api/stats/{A}/bandwidth/history?range=10min&fields=cpu,mem,swap,ibw,obw,disk_r,disk_w,load1,load5,load15,tcp,tcp_est,temp"
+wait(lambda: pub(H)[1]["data"]["timestamps"], 150, 3); now = time.time(); c, r = pub(H); d = r["data"] # 刚上线时还没有历史，等第一批写进来
 F = ("cpu", "mem", "swap", "ibw", "obw", "disk_r", "disk_w", "load1", "load5", "load15", "tcp", "tcp_est", "temp")
 check("能要的字段都有，每条和时间一样长", not miss(d, *F) and len(d["timestamps"]) > 0 and all(len(d[k]) == len(d["timestamps"]) for k in F), {k: len(d.get(k) or []) for k in ("timestamps",) + F})
 check("时间是毫秒，CPU 和内存是 0–100", abs(d["timestamps"][-1] - now * 1000) < 120000 and all(y is None or 0 <= y <= 100 for k in ("cpu", "mem", "swap") for y in d[k]) and near([y for y in d["mem"] if y is not None][-1], v["usedPercent"], .25), (d["timestamps"][-1:], d["mem"][-3:]))
