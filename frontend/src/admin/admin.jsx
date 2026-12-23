@@ -113,7 +113,9 @@ import {
   SETTINGS_DOMAINS,
   SETTINGS_INDEX,
   SETTINGS_DOMAIN_LABELS,
+  Badge,
 } from "./admin-core";
+import { zoneNote } from "../app/business-time";
 import "../app/format";
 import "../app/traffic-libs";
 import "../app/shared-utils";
@@ -2812,6 +2814,7 @@ function Topbar({
   onOpenMobileSidebar,
   onOpenCommandPalette,
 }) {
+  const zone = zoneNote();
   return (
     <header className="admin-topbar">
       <div className="admin-topbar-left">
@@ -2859,6 +2862,7 @@ function Topbar({
           ) : (
             <span className="admin-topbar-current">{pageTitle}</span>
           )}
+          {zone ? <Badge tooltip={zone}>北京时间</Badge> : null}
         </div>
       </div>
       <div className="admin-topbar-right">

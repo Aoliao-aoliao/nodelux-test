@@ -10,6 +10,7 @@ import {
   getWsTicket,
 } from "./http";
 import { availableWidth } from "./available-width";
+import { BusinessTime } from "./business-time";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
@@ -1780,7 +1781,7 @@ function writeOneShotResult(term, T, W, V = true) {
 `,
     );
   term.write(`\r
-\x1B[2m${new Date().toLocaleTimeString()} 单条命令\x1B[0m \x1B[1m$ ${I(T)}\x1B[0m\r
+\x1B[2m${BusinessTime.format(Date.now(), { year: undefined, month: undefined, day: undefined, second: "2-digit" })} 单条命令\x1B[0m \x1B[1m$ ${I(T)}\x1B[0m\r
 `);
   if (W.stdout) {
     term.write(`${I(W.stdout)}\r\n`);

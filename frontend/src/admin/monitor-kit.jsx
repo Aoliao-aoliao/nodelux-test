@@ -46,6 +46,7 @@ import {
 } from "./mtr-api";
 import { countryName as c_2 } from "../app/country-names";
 import { NetworkTargetIsp as i_2 } from "../app/network-target-isp";
+import { BusinessTime } from "../app/business-time";
 function unwrapGet(e, t = "请求失败") {
   return unwrapApi(e, "GET", t);
 }
@@ -1645,7 +1646,7 @@ function formatDurationSec(e) {
   }
   return `${Math.floor(t / 3600)} 小时 ${Math.floor((t % 3600) / 60)} 分钟`;
 }
-function formatTimestamp(e, timeZone) {
+function formatTimestamp(e, timeZone = BusinessTime.ZONE) {
   if (e == null || e === "") {
     return "—";
   }
@@ -1653,7 +1654,6 @@ function formatTimestamp(e, timeZone) {
   if (!Number.isFinite(n)) {
     return "—";
   }
-  const s = new Date(n);
   try {
     return new Intl.DateTimeFormat("zh-CN", {
       month: "2-digit",
@@ -1661,14 +1661,10 @@ function formatTimestamp(e, timeZone) {
       hour: "2-digit",
       minute: "2-digit",
       hour12: false,
-      ...(timeZone
-        ? {
-            timeZone,
-          }
-        : {}),
-    }).format(s);
+      timeZone,
+    }).format(new Date(n));
   } catch {
-    return `${pad2(s.getMonth() + 1)}-${pad2(s.getDate())} ${pad2(s.getHours())}:${pad2(s.getMinutes())}`;
+    return BusinessTime.monthDayTime(n);
   }
 }
 const MAX_SUGGESTIONS = 160;

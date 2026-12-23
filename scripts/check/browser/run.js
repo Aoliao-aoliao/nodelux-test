@@ -4,7 +4,7 @@ const tasks = JSON.parse(process.env.TASKS), W = process.cwd();
 Promise.all(tasks.map((t, i) => new Promise((done) => {
   const dir = `${W}/out/${t.name}`; fs.mkdirSync(dir, { recursive: true });
   const log = fs.createWriteStream(`${dir}/log.txt`), env = { OUT: '/out', LIMIT_MS: process.env.LIMIT_MS || '840000', ...t.env };
-  const p = spawn('docker', ['run', '--rm', '--init', '--shm-size=1g', '--name', 'box' + i, '-v', `${W}:/w:ro`, '-v', `${W}/bin:/bin-nlx:ro`, '-v', `${dir}:/out`, ...Object.entries(env).flatMap(([k, v]) => ['-e', `${k}=${v}`]), 'box', 'bash', '/w/scripts/check/browser/box.sh']);
+  const p = spawn('docker', ['run', '--rm', '--init', '--shm-size=1g', '--add-host', 'panel.test:127.0.0.1', '--name', 'box' + i, '-v', `${W}:/w:ro`, '-v', `${W}/bin:/bin-nlx:ro`, '-v', `${dir}:/out`, ...Object.entries(env).flatMap(([k, v]) => ['-e', `${k}=${v}`]), 'box', 'bash', '/w/scripts/check/browser/box.sh']);
   p.stdout.pipe(log, { end: false }); p.stderr.pipe(log, { end: false });
   p.on('close', (c) => { log.end(() => done({ t, c })); });
 }))).then((all) => {

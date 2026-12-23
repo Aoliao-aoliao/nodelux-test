@@ -40,11 +40,20 @@ function setHtml(el, html) {
 }
 
 const pad2 = (n) => String(n).padStart(2, "0");
-export const clockText = (d) => pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + ":" + pad2(d.getSeconds());
-const dateText = (d) => d.getMonth() + 1 + " 月 " + d.getDate() + " 日 · 周" + "日一二三四五六"[d.getDay()];
-function dateTimeText(ms) {
-  const d = new Date(ms);
-  return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()) + " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes());
+// 和别的页面一样，时间都按北京时间写；浏览器不在东八区时，日期后面注明
+const beijing = (t) => new Date(Number(t) + 8 * 3600000);
+export function clockText(t) {
+  const d = beijing(t);
+  return pad2(d.getUTCHours()) + ":" + pad2(d.getUTCMinutes()) + ":" + pad2(d.getUTCSeconds());
+}
+function dateText(t) {
+  const d = beijing(t);
+  const away = new Date().getTimezoneOffset() !== -480; // 浏览器时区
+  return d.getUTCMonth() + 1 + " 月 " + d.getUTCDate() + " 日 · 周" + "日一二三四五六"[d.getUTCDay()] + (away ? " · 北京时间" : "");
+}
+function dateTimeText(t) {
+  const d = beijing(t);
+  return d.getUTCFullYear() + "-" + pad2(d.getUTCMonth() + 1) + "-" + pad2(d.getUTCDate()) + " " + pad2(d.getUTCHours()) + ":" + pad2(d.getUTCMinutes());
 }
 
 /** 速度（字节/秒）→ { value, unit }，跟随站点的速度单位设置 */
@@ -348,7 +357,7 @@ function changeRow(change) {
     '<button type="button" class="orbit-change" data-orbit-action="show-node" data-node-id="' +
     escapeHtml(change.id) +
     '"><time>' +
-    clockText(new Date(change.time)) +
+    clockText(change.time) +
     '</time><span class="orbit-tag" data-tone="' +
     change.tone +
     '">' +
@@ -388,7 +397,7 @@ export function createRailView(page, { onChange, onShowNode, onTogglePatrol } = 
       part("live-count").textContent = String(liveCount);
       const lost = opts.staleSince
         ? '<p class="orbit-empty"><span class="orbit-tag" data-tone="danger">连接断开</span> 画面停在 ' +
-          clockText(new Date(opts.staleSince)) +
+          clockText(opts.staleSince) +
           "，正在重连</p>"
         : "";
       setHtml(

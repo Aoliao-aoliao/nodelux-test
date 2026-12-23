@@ -4,6 +4,7 @@ import { toast, Dialog } from "./ui-core";
 import { Icon } from "./Icon";
 import { errorPayload } from "./TerminalPanel";
 import { apiFetch, HttpError, describeRequestError } from "./http";
+import { BusinessTime } from "./business-time";
 import "./runtime";
 import "./format";
 import "./traffic-libs";
@@ -41,9 +42,8 @@ function formatMtime(mtime) {
   if (!mtime) {
     return "-";
   }
-  const t = new Date(mtime);
-  const r = (u) => String(u).padStart(2, "0");
-  return `${t.getFullYear()}-${r(t.getMonth() + 1)}-${r(t.getDate())} ${r(t.getHours())}:${r(t.getMinutes())}`;
+  const t = new Date(mtime).getTime();
+  return Number.isNaN(t) ? "-" : BusinessTime.dateTimeKey(t).replace("T", " ");
 }
 function entryIcon(e) {
   if (e.isDirectory) {

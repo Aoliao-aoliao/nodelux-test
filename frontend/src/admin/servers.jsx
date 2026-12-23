@@ -9273,7 +9273,7 @@ function SshSection({
     );
     const aElement = document.createElement("a");
     aElement.href = Se;
-    aElement.download = `nodelux-ssh-vault-${new Date().toISOString().slice(0, 10)}.json`;
+    aElement.download = `nodelux-ssh-vault-${B_1.dateKey(Date.now())}.json`;
     aElement.click();
     URL.revokeObjectURL(Se);
     n_2("已导出本地保险箱备份", "success");

@@ -55,6 +55,7 @@ import { navigate, useEmerge, readInitialPageData, runTabTransition, pendingPage
 import { logout } from "./admin";
 import { toast as n_2, Dialog as D_2 } from "../app/ui-core";
 import { isPasskeySupported, getPasskeyAssertion, createPasskey, useReauthDialog } from "./AdminReauthDialog";
+import { BusinessTime } from "../app/business-time";
 import "../app/traffic-libs";
 import "../app/shared-libs";
 import "../app/runtime";
@@ -1386,21 +1387,15 @@ function formatDateTime(t) {
   if (!Number.isFinite(s) || s <= 0) {
     return "—";
   }
-  const a = new Date(s);
-  if (Number.isNaN(a.getTime())) {
-    return "—";
-  }
-  return `${a.getFullYear()}/${pad2(a.getMonth() + 1)}/${pad2(a.getDate())} ${pad2(a.getHours())}:${pad2(a.getMinutes())}:${pad2(a.getSeconds())}`;
+  const a = BusinessTime.parts(s);
+  return `${a.year}/${pad2(a.month0 + 1)}/${pad2(a.day)} ${pad2(a.hour)}:${pad2(a.minute)}:${pad2(a.second)}`;
 }
 function formatDate(t) {
   if (!t || !Number.isFinite(t)) {
     return "—";
   }
-  const n = new Date(t);
-  if (Number.isNaN(n.getTime())) {
-    return "—";
-  }
-  return `${pad2(n.getHours())}:${pad2(n.getMinutes())}:${pad2(n.getSeconds())}`;
+  const n = BusinessTime.parts(t);
+  return `${pad2(n.hour)}:${pad2(n.minute)}:${pad2(n.second)}`;
 }
 function scoreTone(t) {
   if (t >= 85) {
@@ -3125,11 +3120,6 @@ function mcpFormDirty(t, n) {
   const s = toMcpForm(n);
   return MCP_SETTING_FIELDS.some((a) => normalizeField(t[a.key]) !== normalizeField(s[a.key]));
 }
-function startOfDay(t) {
-  const n = new Date(t);
-  n.setHours(0, 0, 0, 0);
-  return n.getTime();
-}
 function idleExpiryText(t, idleExpiresAt, lastIp) {
   const a = Number(idleExpiresAt);
   if (idleExpiresAt == null || !Number.isFinite(a)) {
@@ -3140,7 +3130,7 @@ function idleExpiryText(t, idleExpiresAt, lastIp) {
   const r = Number(t);
   let c = "尚未使用";
   if (t != null && Number.isFinite(r) && r > 0) {
-    const u = Math.max(0, Math.round((startOfDay(l) - startOfDay(r)) / DAY_MS));
+    const u = Math.max(0, Math.round((BusinessTime.dayStart(l) - BusinessTime.dayStart(r)) / DAY_MS));
     c = u === 0 ? "今天用过" : `最近使用 ${u} 天前`;
     const b = String(lastIp || "").trim();
     if (b) {
@@ -3154,8 +3144,7 @@ function formatShortTime(t) {
   if (!Number.isFinite(n) || n <= 0) {
     return "--";
   }
-  const s = new Date(n);
-  return `${pad2(s.getMonth() + 1)}-${pad2(s.getDate())} ${pad2(s.getHours())}:${pad2(s.getMinutes())}`;
+  return BusinessTime.dateTimeKey(n).slice(5).replace("T", " ");
 }
 const MCP_RECORD_COLUMNS = [
   {
@@ -6850,7 +6839,7 @@ function downloadBackupCodes(codes) {
   const s = URL.createObjectURL(n);
   const aElement = document.createElement("a");
   aElement.href = s;
-  aElement.download = `nodelux-backup-codes-${new Date().toISOString().split("T")[0]}.txt`;
+  aElement.download = `nodelux-backup-codes-${BusinessTime.dateKey(Date.now())}.txt`;
   aElement.click();
   URL.revokeObjectURL(s);
   n_2("备用码已下载", "success");

@@ -3,13 +3,16 @@
 //   tz                几种时区的浏览器同时看每一页、填日期时间，写出来的必须都是北京时间；tz:webkit、tz:firefox 换浏览器
 //   click:webkit  save:firefox  mobile:webkit  front:webkit  func:firefox  data:webkit   逐页点击（写法同 ui-crawl 的 modes），冒号后面是浏览器；
 //                     后面还能接 @时区，例如 save:chromium@America/Chicago
-//   留空 = open tz func:webkit func:firefox；all = 再加上全部逐页点击
+//   feat              拖动排序、复制、上传下载、前进后退、断线重连等，三种浏览器各做一遍；feat:webkit 只跑一种
+//   old               旧版浏览器打开关键页面：能用的不报错，太旧的要看到「请升级」
+//   safari            三台 mac：真 Safari、iPhone 模拟器里的 Safari、mac 版 WebKit；safari:ios 只跑一种（safari / ios / kit）
+//   留空 = 发版前那一套：open tz feat old safari func:webkit func:firefox；all = 再加上全部逐页点击
 // ONLY 只跑某一页；PER 一台机器同时开几个（默认 4）
 const { execFileSync } = require('child_process');
-const W = (process.env.WHAT || '').trim() || 'open tz func:webkit func:firefox', O = process.env.ONLY || '';
-const ALL = 'open tz tz:webkit tz:firefox func:webkit func:firefox click:webkit click:firefox save:webkit save:firefox mobile:webkit front:webkit front:firefox';
+const BASE = 'open tz feat old safari func:webkit func:firefox', W = (process.env.WHAT || '').trim() || BASE, O = process.env.ONLY || '';
+const ALL = BASE + ' tz:webkit tz:firefox click:webkit click:firefox save:webkit save:firefox mobile:webkit front:webkit front:firefox';
 const list = (modes) => JSON.parse(execFileSync(process.execPath, [__dirname + '/../../ui-crawl/plan.js'], { env: { ...process.env, MODES: modes, ONLY: O }, encoding: 'utf8' }));
-const ADMIN = list('click').map((x) => x.pages), tasks = [];
+const ADMIN = list('click').map((x) => x.pages), tasks = [], macs = [];
 const task = (name, env, more = {}) => tasks.push({ name: name.replace(/[^\w.@-]+/g, '_').slice(0, 90), env, ...more });
 for (const w of (W === 'all' ? ALL : W).split(/\s+/)) {
   const [k, b0] = w.split(':'), [b, tz] = (b0 || '').split('@'), zone = tz ? { TZID: tz, LOCALE: 'en-US' } : {};
@@ -19,6 +22,12 @@ for (const w of (W === 'all' ? ALL : W).split(/\s+/)) {
     for (const p of O ? [O] : [...front, ...[0, 1, 2, 3].map((i) => admin.slice(i * n, i * n + n).join(','))]) task('open ' + p, { KIND: 'open', PAGES: p }, { weight: 2 });
   } else if (k === 'tz') {
     for (const PART of O ? ['look'] : ['look', 'fill']) task(`tz ${PART} ${b || 'chromium'}`, { KIND: 'tz', PART, BROWSER: b || 'chromium', ONLY: O, DEBUG: O }, { weight: 2 });
+  } else if (k === 'feat') {
+    for (const n of b ? [b] : ['chromium', 'webkit', 'firefox']) for (const VIEW of ['', 'mobile']) task(`feat ${n} ${VIEW}`, { KIND: 'feat', BROWSER: n, VIEW, ONLY: O });
+  } else if (k === 'old') {
+    for (const pw of ['1.12.3-focal', '1.16.3-focal', '1.25.2-focal', '1.32.3-focal']) task('old ' + pw, { KIND: 'old' }, { pw });
+  } else if (k === 'safari') {
+    macs.push(...(b ? [b] : ['safari', 'ios', 'kit']));
   } else if (['click', 'save', 'danger', 'mobile', 'front', 'data', 'func'].includes(k)) {
     for (const j of list(k)) task(`${k} ${b || 'chromium'} ${tz || ''} ${j.view} ${j.as} ${j.pages}`, { ...zone, KIND: ['data', 'func'].includes(j.mode) ? j.mode : 'crawl', MODE: j.mode, VIEW: j.view, AS: j.as, PAGES: j.pages, BROWSER: b || 'chromium', DEBUG: O });
   } else { console.error('不认识：' + w); process.exit(1); }
@@ -26,4 +35,4 @@ for (const w of (W === 'all' ? ALL : W).split(/\s+/)) {
 // 分到机器上：每台的总分量不超过 PER
 const PER = Number(process.env.PER || 4), boxes = [];
 for (const t of tasks) { const w = t.weight || 1; let m = boxes.find((x) => x.os === (t.pw || '') && x.w + w <= PER); if (!m) boxes.push(m = { os: t.pw || '', w: 0, tasks: [] }); m.w += w; m.tasks.push(t); }
-console.log(JSON.stringify(boxes.map((m) => ({ name: m.tasks[0].name.slice(0, 60) + (m.tasks.length > 1 ? ` 等 ${m.tasks.length} 项` : ''), pw: m.os, tasks: m.tasks }))));
+console.log('macs=' + JSON.stringify(macs)); console.log('boxes=' + JSON.stringify(boxes.map((m) => ({ name: m.tasks[0].name.slice(0, 60) + (m.tasks.length > 1 ? ` 等 ${m.tasks.length} 项` : ''), pw: m.os, tasks: m.tasks }))));

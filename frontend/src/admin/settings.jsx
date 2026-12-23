@@ -50,6 +50,7 @@ import { toast as n_2, Dialog as D_2 } from "../app/ui-core";
 import { StateLines as CA_3, StateView as S_2 } from "../app/State";
 import { clearOnboardingDismiss } from "./admin";
 import { useReauthDialog } from "./AdminReauthDialog";
+import { BusinessTime } from "../app/business-time";
 import "../app/traffic-libs";
 import "../app/shared-libs";
 import "../app/runtime";
@@ -794,8 +795,7 @@ function formatDateTime(t) {
   if (Number.isNaN(a.getTime())) {
     return "-";
   }
-  const s = (r) => String(r).padStart(2, "0");
-  return `${s(a.getMonth() + 1)}-${s(a.getDate())} ${s(a.getHours())}:${s(a.getMinutes())}`;
+  return BusinessTime.dateTimeKey(a.getTime()).slice(5).replace("T", " ");
 }
 function formatShortDateTime(t) {
   if (t == null || t === "") {
@@ -806,8 +806,7 @@ function formatShortDateTime(t) {
   if (Number.isNaN(a.getTime())) {
     return "--";
   }
-  const s = (r) => String(r).padStart(2, "0");
-  return `${a.getFullYear()}-${s(a.getMonth() + 1)}-${s(a.getDate())} ${s(a.getHours())}:${s(a.getMinutes())}`;
+  return BusinessTime.dateTimeKey(a.getTime()).replace("T", " ");
 }
 function formatMbPair(t, n) {
   const s = Math.max(t, n) < 10485760 ? 1 : 0;

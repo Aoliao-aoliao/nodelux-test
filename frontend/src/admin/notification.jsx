@@ -247,7 +247,7 @@ const PARAM_LABELS = {
     hint: SERVICE_DOWN_HINT,
   },
   times: {
-    label: "每日发送时间（HH:MM，逗号分隔，最多 10 个）",
+    label: "每日发送时间（UTC+8，HH:MM，逗号分隔，最多 10 个）",
     name: "每日发送时间",
     unit: "",
     scale: 1,
@@ -7130,7 +7130,7 @@ function HeartbeatFields({ idPrefix, value, serverOptions, dueAt, onChange }) {
           />
         </FormField>
         {value.mode === "daily" ? (
-          <FormField label="截止时间" htmlFor={`${idPrefix}-sched-time`}>
+          <FormField label="截止时间（UTC+8）" htmlFor={`${idPrefix}-sched-time`}>
             <TimeInput
               id={`${idPrefix}-sched-time`}
               ariaLabel="截止时间"

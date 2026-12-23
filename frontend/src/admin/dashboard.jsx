@@ -2324,10 +2324,7 @@ function CostCalendar({ refreshToken, onOpenDayDrawer }) {
   });
   const f = !i || u.loading;
   const g = useEmerge(f);
-  const y = useMemo(() => {
-    const date = new Date();
-    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
-  }, []);
+  const y = useMemo(() => B.monthKey(Date.now()), []);
   const M = firstWeekdayOffset(y);
   const E = daysInMonth(y);
   const S = u.data ?? null;

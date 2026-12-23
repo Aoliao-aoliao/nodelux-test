@@ -65,6 +65,8 @@ import {
   usageHistoryPoints,
   speedAxisFloor,
   niceAxis,
+  timeTicks,
+  timeAxisLabel,
   trafficHistory,
   speedMbps,
 } from "./chart-scale";
@@ -2631,8 +2633,6 @@ function timeAxis(t, n, s, width) {
     ...t.xAxis,
     type: "time",
     ...s,
-    splitNumber: Math.max(3, Math.floor(width / 110)),
-    minInterval: n.endsWith("d") ? 86400000 : n === "24h" ? 3600000 : 60000,
     axisPointer: {
       ...axisPointer,
       label: {
@@ -2648,8 +2648,12 @@ function timeAxis(t, n, s, width) {
     },
     axisLabel: {
       ...t.xAxis.axisLabel,
-      showMinLabel: false,
-      showMaxLabel: false,
+      customValues: timeTicks(
+        s.min,
+        s.max,
+        Math.max(3, Math.floor(width / 110)),
+        n.endsWith("d") ? 86400000 : n === "24h" ? 3600000 : 60000,
+      ),
       formatter: (r) => formatAxisLabel(r, n),
     },
   };
@@ -3652,7 +3656,7 @@ function sparkTooltip(points, bridges, title, key, i, r) {
           return (
             <ChartTooltip
               compact
-              title={new Date(points[h][0]).toLocaleString("zh-CN")}
+              title={BusinessTime.format(points[h][0], { second: "2-digit" })}
               rows={[
                 {
                   name: title,
@@ -3690,6 +3694,7 @@ function diskSeries(t, n, s) {
     }
     return [];
   });
+  const times = a.flatMap((l) => l.data.map((c) => c[0]));
   const i = Math.max(0, ...a.flatMap((l) => l.data.map((c) => c[1] ?? 0)));
   const r = i <= 25 ? 30 : i <= 45 ? 50 : i <= 55 ? 60 : i <= 75 ? 80 : 100;
   const o = !!s?.showLegend && a.length > 0;
@@ -3718,7 +3723,10 @@ function diskSeries(t, n, s) {
         },
         xAxis: {
           ...c.xAxis,
-          splitNumber: 4,
+          axisLabel: {
+            ...c.xAxis.axisLabel,
+            ...timeAxisLabel(Math.min(...times), Math.max(...times), 4),
+          },
         },
         yAxis: {
           ...c.yAxis,
@@ -5597,7 +5605,7 @@ function SparkCaption({ metric }) {
   const m = [
     description,
     l.length
-      ? `局部刻度：${Math.min(...l).toFixed(1)}%–${Math.max(...l).toFixed(1)}%；最后记录 ${new Date(c).toLocaleString("zh-CN")}`
+      ? `局部刻度：${Math.min(...l).toFixed(1)}%–${Math.max(...l).toFixed(1)}%；最后记录 ${BusinessTime.format(c, { second: "2-digit" })}`
       : "",
     offline ? "节点离线，保留已有历史记录" : "",
   ]

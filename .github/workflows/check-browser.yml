@@ -10,12 +10,12 @@ concurrency: { group: "check-browser-${{ github.ref }}-${{ inputs.what }}-${{ in
 jobs:
   build:
     runs-on: ubuntu-latest
-    outputs: { boxes: "${{ steps.plan.outputs.boxes }}" }
+    outputs: { boxes: "${{ steps.plan.outputs.boxes }}", macs: "${{ steps.plan.outputs.macs }}" }
     steps:
       - uses: actions/checkout@v4
       - id: plan
         env: { WHAT: "${{ inputs.what }}", ONLY: "${{ inputs.only }}" }
-        run: B=$(node scripts/check/browser/plan.js) && echo "boxes=$B" >> "$GITHUB_OUTPUT"
+        run: node scripts/check/browser/plan.js | tee -a "$GITHUB_OUTPUT"
       - uses: actions/setup-go@v5
         with: { go-version: "1.27", check-latest: true }
       - run: |
@@ -23,6 +23,13 @@ jobs:
           mv nodelux-agent-linux-amd64 out/ && ls -la out
       - uses: actions/upload-artifact@v4
         with: { name: ui-bin, path: out, retention-days: 1 }
+      - if: steps.plan.outputs.macs != '[]'
+        run: |
+          mkdir -p mac && export GOOS=darwin GOARCH=arm64 CGO_ENABLED=0
+          go build -trimpath -o mac/nodelux-panel ./cmd/panel && go build -trimpath -o mac/nodelux-agent-linux-amd64 ./cmd/agent   # 名字沿用 seed.sh 里写的
+      - if: steps.plan.outputs.macs != '[]'
+        uses: actions/upload-artifact@v4
+        with: { name: mac-bin, path: mac, retention-days: 1 }
   box:
     needs: build
     if: needs.build.outputs.boxes != '[]'
@@ -47,3 +54,22 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "out-${{ strategy.job-index }}", path: out, retention-days: 5 }
+  mac:
+    needs: build
+    if: needs.build.outputs.macs != '[]'
+    name: mac ${{ matrix.kind }}
+    runs-on: macos-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix: { kind: "${{ fromJSON(needs.build.outputs.macs) }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: mac-bin, path: bin }
+      - run: bash scripts/check/browser/mac.sh ${{ matrix.kind }}
+        env: { ONLY: "${{ inputs.only }}" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "out-mac-${{ matrix.kind }}", path: out, retention-days: 5 }

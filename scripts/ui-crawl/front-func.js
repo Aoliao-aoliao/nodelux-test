@@ -16,7 +16,7 @@ const painted = () => p.evaluate(() => [...document.querySelectorAll('canvas')].
   const b = await launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
   const c = await context(b, { ...(MOBILE ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } : { viewport: { width: 1440, height: 1000 } }), locale: 'zh-CN', timezoneId: 'Asia/Shanghai' });
   p = await c.newPage(); p.setDefaultTimeout(10000);
-  p.on('pageerror', (e) => errs.push(e.message)); p.on('console', (m) => { if (m.type() === 'error' && !/Failed to load|net::ERR/.test(m.text())) errs.push(m.text().slice(0, 300)); });
+  p.on('pageerror', (e) => errs.push(e.message)); p.on('console', (m) => { if (m.type() === 'error' && !/Failed to load|net::ERR|while the page was loading|establish a connection to the server at ws/.test(m.text())) /* 后两句是火狐换页时掐断长连接的提示 */ errs.push(m.text().slice(0, 300)); });
   p.on('response', async (r) => { if (r.url().startsWith(BASE) && r.status() >= 400) errs.push(`${r.status()} ${r.url().slice(BASE.length)} ${(await r.text().catch(() => '')).slice(0, 160)}`); });
   await p.goto(BASE + '/login'); await p.fill('input[type=password]', PASS); await p.click('button[type=submit]'); await p.waitForURL((u) => !u.pathname.startsWith('/login'));
 
@@ -27,7 +27,7 @@ const painted = () => p.evaluate(() => [...document.querySelectorAll('canvas')].
     const np = new URL(p.url()).pathname === path ? null : await pop, q = np || p; await q.waitForTimeout(3000); must(new URL(q.url()).pathname === path, '打开的是 ' + q.url()); const t = await q.evaluate(() => document.body.innerText); must(re.test(t), '页面内容不对：' + t.slice(0, 200)); if (np) await np.close(); return path;
   });
   for (const [name, dark] of [['日间模式', false], ['夜间模式', true]]) await step('主题切到' + name, async () => {
-    await p.goto(BASE + '/network-quality'); await p.waitForTimeout(3000);
+    await p.waitForLoadState('load'); await p.goto(BASE + '/network-quality'); await p.waitForTimeout(3000);
     const one = p.locator(`button[aria-label="${name}"]:visible`); if (!(await p.getByText(name, { exact: true }).first().isVisible()) && !(await one.count())) await p.locator('button[aria-label="主题与外观"]:visible,button[aria-label="菜单"]:visible').first().click(); await p.waitForTimeout(600);
     await ((await one.count()) ? one.first() : p.getByText(name, { exact: true }).first()).click(); await p.waitForTimeout(800);
     const on = () => p.evaluate(() => document.documentElement.classList.contains('dark')); must(await on() === dark, '没切过去'); await p.reload(); await p.waitForTimeout(2000); must(await on() === dark, '刷新后没记住');

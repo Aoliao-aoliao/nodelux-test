@@ -5857,7 +5857,7 @@ https://api.example.com/healthz`}
                     </FormField>
                   ) : null}
                   {Se.preset !== "interval" ? (
-                    <FormField label="执行小时（0–23）">
+                    <FormField label="执行小时（0–23，UTC+8）">
                       <NumberInput
                         min={0}
                         max={23}
@@ -13114,7 +13114,7 @@ function StreamingTab({ active, persistedState, onPersistState, onConfirm }) {
           </div>
           {se ? (
             <div className="flex flex-col gap-2">
-              <span className="text-xs font-medium">执行周期</span>
+              <span className="text-xs font-medium">执行周期（UTC+8）</span>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-2 items-start">
                 <Select
                   ariaLabel="周期类型"

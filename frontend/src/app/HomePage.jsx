@@ -733,21 +733,14 @@ const STATE_TEXT = {
   refresh_failed: "刷新失败",
 };
 const pad2 = (e) => String(e).padStart(2, "0");
-const hhmm = (e) => `${pad2(e.getHours())}:${pad2(e.getMinutes())}`;
-const monthDay = (e) => `${e.getMonth() + 1}月${e.getDate()}日`;
-function rangeLabel(e, n, a = new Date()) {
-  const s = new Date(e * 1000);
-  const r = new Date(n * 1000);
-  const l =
-    s.getFullYear() === r.getFullYear() &&
-    s.getMonth() === r.getMonth() &&
-    s.getDate() === r.getDate();
-  if (
-    l &&
-    s.getFullYear() === a.getFullYear() &&
-    s.getMonth() === a.getMonth() &&
-    s.getDate() === a.getDate()
-  ) {
+const hhmm = (e) => `${pad2(e.hour)}:${pad2(e.minute)}`;
+const monthDay = (e) => `${e.month0 + 1}月${e.day}日`;
+function rangeLabel(e, n, a = Date.now()) {
+  const s = BusinessTime.parts(e * 1000);
+  const r = BusinessTime.parts(n * 1000);
+  const day = BusinessTime.dateKey(e * 1000);
+  const l = day === BusinessTime.dateKey(n * 1000);
+  if (l && day === BusinessTime.dateKey(a)) {
     return `${hhmm(s)}–${hhmm(r)}`;
   }
   return `${monthDay(s)} ${hhmm(s)}–${l ? hhmm(r) : `${monthDay(r)} ${hhmm(r)}`}`;

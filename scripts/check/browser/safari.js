@@ -1,0 +1,93 @@
+// 真的 Safari（mac 自带的 safaridriver，IOS=1 时是 iPhone 模拟器里的 Safari）：每一页打开看报错、点开菜单，再把几样关键操作做一遍。
+// 用法：node safari.js <面板地址> <密码>（mac.sh 会先把 safaridriver 开在 4444 端口）；PAGES 换要看的页面，ONLY 只做名字里带这几个字的
+const http = require('http'), net = require('net'), fs = require('fs'), { execFileSync, execSync } = require('child_process');
+const [,, BASE, PASS] = process.argv, IOS = !!process.env.IOS, OUT = process.env.OUT || 'out', ONLY = process.env.ONLY || '', ME = IOS ? 'iPhone 上的 Safari' : 'Safari';
+const SID = JSON.parse(fs.readFileSync('/tmp/nlx-ui/agent.json', 'utf8')).sid, sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// safaridriver 不能在页面加载前塞脚本，所以隔一层转发，在网页最前面加上记录报错和实时数据帧数的脚本
+const HOOK = `window.__e=[];window.__f=0;window.__back=0;addEventListener('error',function(e){if(e.message)__e.push(e.message+' '+(e.filename||'').split('/').pop()+':'+e.lineno)});addEventListener('unhandledrejection',function(e){__e.push('没处理的错误 '+(e.reason&&e.reason.message||e.reason))});(function(c){console.error=function(){__e.push('控制台 '+[].join.call(arguments,' ').slice(0,200));c.apply(console,arguments)}})(console.error);addEventListener('pageshow',function(e){if(e.persisted)__back++});(function(W){window.WebSocket=function(u,p){var w=p?new W(u,p):new W(u);w.addEventListener('message',function(){__f++});return w};window.WebSocket.prototype=W.prototype;['CONNECTING','OPEN','CLOSING','CLOSED'].forEach(function(k){window.WebSocket[k]=W[k]})})(WebSocket);(function(f){window.fetch=function(u){return f.apply(this,arguments).then(function(r){if(r.status>=400)__e.push('接口 '+r.status+' '+r.url.replace(location.origin,''));return r})}})(window.fetch);`;
+const BLUR = '<!doctype html><meta name=viewport content="width=device-width"><style>body{margin:0;height:300px;background:repeating-linear-gradient(90deg,#000 0 6px,#fff 6px 12px)}div{position:absolute;inset:20px;-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px)}</style><div></div>';
+const up = new URL(BASE), PORT = 18150, U = `http://127.0.0.1:${PORT}`;
+const proxy = http.createServer((q, s) => {
+  if (q.url === '/__hook.js') { s.setHeader('Content-Type', 'text/javascript'); return s.end(HOOK); }
+  if (q.url === '/__blur') { s.setHeader('Content-Type', 'text/html'); return s.end(BLUR); }
+  const r = http.request({ host: up.hostname, port: up.port, method: q.method, path: q.url, headers: { ...q.headers, 'accept-encoding': 'identity' } }, (a) => {
+    if (!/text\/html/.test(a.headers['content-type'] || '')) { s.writeHead(a.statusCode, a.headers); return a.pipe(s); }
+    const b = []; a.on('data', (x) => b.push(x)); a.on('end', () => { const h = { ...a.headers }; delete h['content-length']; delete h['transfer-encoding']; s.writeHead(a.statusCode, h); s.end(Buffer.concat(b).toString().replace('<head>', '<head><script src="/__hook.js"></script>')); });
+  });
+  r.on('error', () => s.destroy()); q.pipe(r);
+});
+proxy.on('upgrade', (q, a, head) => { const b = net.connect(up.port, up.hostname, () => { b.write(`${q.method} ${q.url} HTTP/1.1\r\n` + Object.entries(q.headers).map(([k, v]) => `${k}: ${v}\r\n`).join('') + '\r\n'); b.write(head); b.pipe(a); a.pipe(b); }); b.on('error', () => a.destroy()); a.on('error', () => b.destroy()); });
+let S = '';
+const wd = async (method, path, body) => { const r = await fetch('http://127.0.0.1:4444' + path, { method, headers: { 'Content-Type': 'application/json' }, body: method === 'POST' ? JSON.stringify(body || {}) : undefined }); const j = await r.json(); if (j.value && j.value.error) throw new Error(`${j.value.error}：${String(j.value.message).slice(0, 200)}`); return j.value; };
+const cmd = (method, path, body) => wd(method, `/session/${S}${path}`, body);
+const js = (f, ...args) => cmd('POST', '/execute/sync', { script: `return (${f}).apply(null, arguments)`, args });
+const KEY = 'element-6066-11e4-a52e-4f735466cecf';
+const el = async (css, words = '') => { const e = await js((c, w) => [...document.querySelectorAll(c)].filter((x) => x.getClientRects().length && x.innerText.replace(/\s+/g, ' ').includes(w))[0] || null, css, words); if (!e) throw new Error(`页面上没有 ${css} ${words}`); return e; };
+const click = async (e) => { await js((x) => x.scrollIntoView({ block: 'center' }), e); await sleep(150); await cmd('POST', `/element/${e[KEY]}/click`); };
+const type = (e, text) => cmd('POST', `/element/${e[KEY]}/value`, { text });
+const mouse = (actions, pointerType = 'mouse') => cmd('POST', '/actions', { actions: [{ type: 'pointer', id: 'm', parameters: { pointerType }, actions }] });
+const body = () => js(() => document.body.innerText.replace(/\s+/g, ' '));
+const go = async (u, ms = 3000) => { await cmd('POST', '/url', { url: u.startsWith('http') ? u : U + u }); await sleep(ms); };
+const until = async (f, ms, m) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { const v = await f().catch(() => null); if (v) return v; await sleep(400); } throw new Error(m); };
+const must = (c, m) => { if (!c) throw new Error(m); };
+let ok = 0, n = 0; const found = new Set(), note = (k, at, d) => found.add(`[${k}] ${ME} ${at} | ${String(d).replace(/\s+/g, ' ').slice(0, 420)}`);
+const shot = async (name) => { const f = `${OUT}/${IOS ? 'ios' : 'mac'}_${String(++n).padStart(2, '0')}_${name.replace(/[^\p{L}\p{N}]+/gu, '_').slice(0, 60)}.png`; if (IOS) try { execFileSync('xcrun', ['simctl', 'io', 'booted', 'screenshot', f], { stdio: 'ignore' }); return; } catch {} fs.writeFileSync(f, Buffer.from(await cmd('GET', '/screenshot'), 'base64')); };
+const step = async (name, fn) => { if (ONLY && !name.includes(ONLY)) return; try { const d = await fn(); ok++; console.log(`  对 ${name}${d ? '：' + String(d).slice(0, 260) : ''}`); } catch (e) { note('用不了', name, e.message); await shot('不对_' + name).catch(() => {}); } };
+const look = () => {
+  const W = document.documentElement.clientWidth, out = [], sw = document.scrollingElement.scrollWidth;
+  if (sw > W + 2) out.push(['撑出屏幕', `${sw} > ${W} ` + [...document.querySelectorAll('body *')].filter((e) => e.getClientRects().length && e.getBoundingClientRect().right > W + 2).slice(0, 3).map((e) => e.tagName + '.' + String(e.className).slice(0, 40)).join(' > ')]);
+  const st = document.getAnimations().filter((a) => a.playState === 'running' && a.effect.getComputedTiming().endTime !== Infinity && a.currentTime < a.effect.getComputedTiming().endTime).map((a) => a.animationName || a.transitionProperty);
+  if (document.body.innerText.trim().length < 20) out.push(['页面是空的', document.body.innerText.trim()]);
+  for (const i of document.images) if (i.complete && !i.naturalWidth && i.getAttribute('src')) out.push(['图片打不开', i.getAttribute('src')]);
+  return { out, st, e: window.__e || ['转发层没加上脚本'] };
+};
+// 页面上能点开的东西：记下位置，逐个点开，看菜单出来没有、有没有自己又关上
+const openers = () => [...document.querySelectorAll('button[aria-haspopup],[role=combobox],button[aria-expanded="false"]')].filter((e) => e.getClientRects().length && !e.disabled && !e.closest('[inert]')).slice(0, 6);
+const state = (e) => ({ open: e.getAttribute('aria-expanded') === 'true' || !!document.querySelector('[role=listbox],[role=menu],[role=dialog],dialog[open],.ds-popover,[aria-modal=true]'), name: (e.getAttribute('aria-label') || e.innerText || '').trim().slice(0, 24) });
+(async () => {
+  fs.mkdirSync(OUT, { recursive: true }); await new Promise((r) => proxy.listen(PORT, '127.0.0.1', r));
+  const caps = { browserName: 'Safari', ...(IOS ? { platformName: 'iOS', 'safari:useSimulator': true, 'safari:deviceType': 'iPhone' } : {}) };
+  let s; for (let i = 0; !s; i++) try { s = await wd('POST', '/session', { capabilities: { alwaysMatch: caps } }); } catch (e) { if (i > 4) throw e; console.log('  还没开起来：' + e.message); await sleep(15000); }
+  S = s.sessionId; console.log(`${ME} ${s.capabilities.browserVersion}，${s.capabilities.platformName} ${s.capabilities['safari:platformVersion'] || ''} ${s.capabilities['safari:deviceName'] || ''}`);
+  if (!IOS) await cmd('POST', '/window/rect', { x: 0, y: 0, width: 1440, height: 900 }).catch(() => {});
+  await go('/__blur', 1500); await shot('毛玻璃');
+  await step('登录', async () => { await go('/login'); await type(await el('input[type=password]'), PASS); await click(await el('button[type=submit]')); await until(() => js(() => !location.pathname.startsWith('/login')), 20000, '没登录进去：' + (await body()).slice(0, 200)); });
+  await step('时区和安全环境', async () => { const t = await js(() => ({ z: Intl.DateTimeFormat().resolvedOptions().timeZone, b: new Intl.DateTimeFormat('zh-CN', { timeZone: 'Etc/GMT-8', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(Date.UTC(2026, 0, 31, 16, 5))), s: isSecureContext, tip: (document.body.innerText.match(/页面时间均为北京时间[^\n]*/) || [''])[0] })); must(t.b === '2026/02/01 00:05', '北京时间换算不对：' + t.b); must(t.z === 'Asia/Shanghai' || t.tip, '浏览器时区是 ' + t.z + '，页面没注明北京时间'); return JSON.stringify(t); });
+
+  const svc = (JSON.stringify(await js(() => fetch('/api/service-status').then((r) => r.json())).catch(() => ({}))).match(/"public_key":"([^"]+)"/) || [])[1];
+  const admin = JSON.parse(execFileSync(process.execPath, [__dirname + '/../../ui-crawl/plan.js'], { env: { ...process.env, MODES: 'click', ONLY: '' }, encoding: 'utf8' })).flatMap((x) => x.pages.split(','));
+  const pages = (process.env.PAGES ? process.env.PAGES.split(',') : ['/', ...['status', 'ip-info', 'network-quality', 'mtr-monitor', 'terminal', 'manual-diagnosis/tcping', 'manual-diagnosis/iperf3'].map((x) => `/stats/@sid/#${x}`), '/network-quality', '/service-status', ...(svc ? ['/service-status/services/' + svc] : []), '/theme/orbit', ...admin]).map((x) => x.replace('@sid', SID));
+  if (!ONLY) for (const u of pages) {
+    const at = u.replace(SID, '@sid').replace(svc, '@svc'); try {
+      await go('about:blank', 100); await go(u, u.includes('orbit') ? 9000 : 3500); let r = await js(look); if (r.st.length) { await sleep(3000); r = await js(look); if (r.st.length) note('动画没播完', at, `${r.st.length} 处 ${[...new Set(r.st)].slice(0, 5)}`); }
+      for (const [k, d] of r.out) note(k, at, d); for (const e of new Set(r.e)) note('报错', at, e); await shot(at);
+      let done = 0; for (let i = 0; i < (IOS ? 3 : 6); i++) {
+        const e = (await js(openers))[i]; if (!e) break; const { name } = await js(state, e); if (/退出|断开|连接|全屏/.test(name)) continue;
+        try { await click(e); await sleep(500); const a = await js(state, e).catch(() => ({ open: true })); if (!a.open) note('点不开', at, name); else { await sleep(500); const b = await js(state, e).catch(() => ({ open: true })); if (!b.open) note('自己又关上了', at, name); done++; } } catch (x) { note('点不动', at, `${name}：${x.message}`); }
+        const e2 = await js(() => window.__e.splice(0)).catch(() => []); for (const x of new Set(e2)) if (!r.e.includes(x)) note('报错', at + ' 点「' + name + '」', x);
+        await go('about:blank', 50); await go(u, u.includes('orbit') ? 4000 : 2000); // 每点一个都从头来，不受上一个的影响
+      }
+      console.log(`  看过 ${at}，点开 ${done} 个`);
+    } catch (e) { note('打不开', at, e.message); }
+  }
+
+  console.log('== 关键操作');
+  await step('TCPing 的预设目标', async () => { await go(`/stats/${SID}/#manual-diagnosis/tcping`); await click(await el('input[aria-label="目标域名或 IP"]')); await sleep(500); const x = await el('.md-target-choice'), w = (await js((e) => e.innerText, x)).split(':')[0].trim(); await click(x); await sleep(500); const v = await js(() => document.querySelector('input[aria-label="目标域名或 IP"]').value); must(v === w, `点了「${w}」，输入框里是「${v}」`); return v; });
+  await step('复制按钮', async () => { await go('/network-quality'); await click(await el(IOS ? '[data-id]' : 'tr[data-id]')); await sleep(1500); await click(await el('button[aria-label="复制链接"]')); await sleep(600); const t = await body(); must(/链接已复制/.test(t), '没有提示复制成功：' + (t.match(/https?:\S+/) || [''])[0]); const b = IOS ? '' : execSync('pbpaste').toString(); must(IOS || /network-quality\?/.test(b), '剪贴板里是 ' + JSON.stringify(b.slice(0, 100))); return b; });
+  await step('终端敲命令', async () => { await go(`/stats/${SID}/#terminal`, 5000); return (await body()).match(/.{0,20}(SSH|终端|连接).{0,30}/)[0]; });
+  await step('改名字、保存、再看', async () => { await go(`/admin/servers/${SID}`, 4000); const i = await js(() => [...document.querySelectorAll('input')].find((x) => /名称/.test((x.labels && x.labels[0] || {}).innerText || x.getAttribute('aria-label') || '')) || null); must(i, '没找到名称输入框'); await js((x) => x.scrollIntoView({ block: 'center' }), i); await cmd('POST', `/element/${i[KEY]}/clear`); await type(i, 'Safari 改的'); await click(await js(() => [...document.querySelectorAll('button')].filter((b) => b.getClientRects().length && /^\s*保存/.test(b.innerText) && !b.disabled).pop() || null)); await sleep(2500); await go(`/admin/servers/${SID}`, 4000); const v = await js(() => [...document.querySelectorAll('input')].some((x) => x.value === 'Safari 改的')); must(v, '刷新后不是刚改的名字'); });
+  await step('日期选择：点日历里的一天', async () => { await go(`/admin/servers/${SID}#billing`, 4000); const b = await el('button[aria-label="打开日历"],button[aria-label*="日期"],button[aria-label*="日历"]'); await click(b); await sleep(600); const d = await js(() => [...document.querySelectorAll('[role=gridcell] button,button[role=gridcell],.admin-date-day,[data-date]')].filter((x) => x.getClientRects().length && !x.disabled && /^15$/.test(x.innerText.trim()))[0] || null); must(d, '日历没打开'); await click(d); await sleep(400); const v = await js(() => [...document.querySelectorAll('input')].map((x) => x.value).filter((x) => /^\d{4}-\d{2}-15$/.test(x))[0] || ''); must(v, '点了 15 号，输入框没变'); return v; });
+  await step('首页 → 后台 → 后退，页面还在更新', async () => { await go('/', 4000); await until(() => js(() => window.__f > 0), 15000, '首页没有实时数据'); await go('/admin/servers', 3000); await cmd('POST', '/back'); await sleep(1500); await until(() => js(() => /节点情况/.test(document.body.innerText)), 10000, '没回到首页'); const a = await js(() => ({ f: window.__f, b: window.__back })); await until(async () => (await js(() => window.__f)) > a.f + 1, 25000, '后退以后不更新了，' + JSON.stringify(a)); return a.b ? '整页缓存恢复的，还在更新' : '重新加载的，还在更新'; });
+  if (IOS) {
+    await step('点输入框时页面不会自己放大', async () => { const bad = []; for (const u of ['/login', '/admin/servers', `/admin/servers/${SID}`, `/stats/${SID}/#manual-diagnosis/tcping`, '/admin/notification#tasks']) { await go(u, 3500); const i = await js(() => [...document.querySelectorAll('input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]),textarea,select')].filter((x) => x.getClientRects().length && !x.disabled).map((x) => [x.getAttribute('aria-label') || x.placeholder || x.id, parseFloat(getComputedStyle(x).fontSize)]).filter((x) => x[1] < 16).slice(0, 4)); if (i.length) bad.push(u.replace(SID, '@sid') + ' ' + JSON.stringify(i)); } must(!bad.length, '字号小于 16px 的输入框，点进去 iPhone 会把页面放大：' + bad.join('；')); });
+    await step('刘海和底部横条', async () => { await go('/', 3000); const r = await js(() => { const d = document.createElement('div'); d.style.cssText = 'position:fixed;top:0;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)'; document.body.append(d); const c = getComputedStyle(d), v = [c.paddingTop, c.paddingRight, c.paddingBottom, c.paddingLeft].join(' '); d.remove(); return `安全区 ${v}，窗口 ${innerWidth}×${innerHeight}，屏幕 ${screen.width}×${screen.height}`; }); return r; });
+  } else {
+    await step('拖动排序：服务器', async () => {
+      await go('/admin/servers', 3500); await click(await el('button', '调序')); await sleep(800); const ids = () => js(() => [...document.querySelectorAll('tr.srv-row')].map((r) => r.dataset.serverSid)); const a = await ids(); must(a.length > 2, '不到 3 台');
+      const [x, y, x2, y2] = await js((p, q) => { const f = (s) => { const r = document.querySelector(`tr.srv-row[data-server-sid="${s}"] .srv-drag-handle`).getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }; return [...f(p), ...f(q)].map(Math.round); }, a[2], a[0]);
+      await mouse([{ type: 'pointerMove', x, y }, { type: 'pointerDown', button: 0 }, { type: 'pause', duration: 300 }, { type: 'pointerMove', duration: 300, x: x + 4, y: y - 12 }, { type: 'pointerMove', duration: 600, x: x2, y: y2 }, { type: 'pause', duration: 300 }, { type: 'pointerUp', button: 0 }]); await sleep(1500); const b = await ids(); must(a.join() !== b.join(), '拖了没反应'); return `${a} → ${b}`;
+    });
+  }
+  for (const k of [...found].sort()) console.log('FOUND ' + k);
+  console.log(`结果：看了 ${ONLY ? 0 : pages.length} 页，操作对 ${ok} 项，发现 ${found.size} 条`); await cmd('DELETE', '').catch(() => {}); process.exit(0);
+})().catch((e) => { console.log('FOUND [脚本] ' + e.stack); process.exit(1); });

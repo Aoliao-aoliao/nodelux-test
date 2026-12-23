@@ -1,4 +1,5 @@
 import "react";
+import { BusinessTime } from "./business-time";
 const PERCENT_KEYS = ["cpu", "mem", "swap"];
 const SPEED_KEYS = ["ibw", "obw"];
 const ALL_KEYS = [...PERCENT_KEYS, ...SPEED_KEYS];
@@ -270,4 +271,83 @@ function percentAxis(t, n, i) {
     floor: 0,
   });
 }
-export { toMbps, percentAxis, speedAxisFloor, niceAxis };
+const MINUTE = 60000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+// 平均每格超过左边的时长，就用右边的间隔
+const TIME_STEPS = [
+  [31 * DAY, 31 * DAY],
+  [16 * DAY, 16 * DAY],
+  [7.5 * DAY, 7 * DAY],
+  [3.5 * DAY, 4 * DAY],
+  [1.5 * DAY, 2 * DAY],
+  [18 * HOUR, DAY],
+  [12 * HOUR, 12 * HOUR],
+  [6 * HOUR, 6 * HOUR],
+  [3.5 * HOUR, 4 * HOUR],
+  [2 * HOUR, 2 * HOUR],
+  [45 * MINUTE, HOUR],
+  [30 * MINUTE, 30 * MINUTE],
+  [20 * MINUTE, 20 * MINUTE],
+  [15 * MINUTE, 15 * MINUTE],
+  [10 * MINUTE, 10 * MINUTE],
+  [5 * MINUTE, 5 * MINUTE],
+  [2 * MINUTE, 2 * MINUTE],
+  [0, MINUTE],
+];
+/**
+ * 时间轴的刻度，落在北京时间的整点、零点上（ECharts 自己取的是浏览器所在时区的整点）。
+ * 按天的刻度每月从 1 号数起；前后各多给一段，图滚动时不缺。
+ */
+function timeTicks(from, to, count = 10, minGap = 0) {
+  const span = to - from;
+  if (!(span > 0)) {
+    return undefined;
+  }
+  const step = Math.max(
+    minGap,
+    TIME_STEPS.find(([over]) => span / count > over)[1],
+  );
+  const start = from - span;
+  const end = to + span;
+  const ticks = [];
+  if (step < DAY) {
+    const day = BusinessTime.dayStart(start);
+    const first = day + Math.ceil((start - day) / step) * step;
+    for (let t = first; t <= end; t += step) {
+      ticks.push(t);
+    }
+    return ticks;
+  }
+  let month = BusinessTime.monthStart(start);
+  while (month <= end) {
+    const next = BusinessTime.addMonths(month, 1);
+    for (let t = month; t < next; t += step) {
+      ticks.push(t);
+    }
+    month = next;
+  }
+  return ticks;
+}
+/** 时间轴的刻度和文字，都按北京时间：两天以内写几点，零点和更长的范围写日期 */
+function timeAxisLabel(from, to, count) {
+  const byDay = to - from > 2 * DAY;
+  return {
+    customValues: timeTicks(from, to, count, byDay ? DAY : 0),
+    formatter: (t) => {
+      const { month0, day, hour, minute } = BusinessTime.parts(t);
+      if (byDay || hour + minute === 0) {
+        return `${month0 + 1}/${day}`;
+      }
+      return [hour, minute].map((n) => String(n).padStart(2, "0")).join(":");
+    },
+  };
+}
+export {
+  toMbps,
+  percentAxis,
+  speedAxisFloor,
+  niceAxis,
+  timeTicks,
+  timeAxisLabel,
+};

@@ -13,6 +13,7 @@ import { WorldMap, RouteLabels, WORLD_OUTLINE_URL } from "./world-outline";
 import { WORLD_OUTLINE_DETAIL_URL } from "./world-outline-detail";
 import { apiFetch } from "./http";
 import { flagUrl } from "./flag-assets";
+import { BusinessTime } from "./business-time";
 const {
   isHopLocationReliable,
   isCloudUnderlaySquatHop,
@@ -963,9 +964,7 @@ function formatStamp(e) {
   if (!n) {
     return "--";
   }
-  const c = new Date(n * 1000);
-  const o = (d) => String(d).padStart(2, "0");
-  return `${o(c.getMonth() + 1)}-${o(c.getDate())} ${o(c.getHours())}:${o(c.getMinutes())}`;
+  return BusinessTime.dateTimeKey(n * 1000).slice(5).replace("T", " ");
 }
 function focusSummary(board_focus, n = Math.floor(Date.now() / 1000)) {
   if (!board_focus.destinationReached) {

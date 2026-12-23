@@ -32,6 +32,7 @@ import {
   PageHeader,
 } from "./admin-core";
 import "../app/runtime";
+import { BusinessTime } from "../app/business-time";
 import "../app/format";
 import "../app/traffic-libs";
 import "../app/shared-utils";
@@ -91,11 +92,7 @@ function formatLastCheck(n, a = Date.now()) {
   if (o < 604800) {
     return `${Math.floor(o / 86400)} 天前`;
   }
-  const h = String(i.getMonth() + 1).padStart(2, "0");
-  const g = String(i.getDate()).padStart(2, "0");
-  const v = String(i.getHours()).padStart(2, "0");
-  const p = String(i.getMinutes()).padStart(2, "0");
-  return `${h}-${g} ${v}:${p}`;
+  return BusinessTime.dateTimeKey(i.getTime()).slice(5).replace("T", " ");
 }
 function formatDiscoveredAt(n) {
   if (!n) {
@@ -105,25 +102,14 @@ function formatDiscoveredAt(n) {
   if (Number.isNaN(a.getTime())) {
     return "未知";
   }
-  const i = a.getFullYear();
-  const o = String(a.getMonth() + 1).padStart(2, "0");
-  const h = String(a.getDate()).padStart(2, "0");
-  const g = String(a.getHours()).padStart(2, "0");
-  const v = String(a.getMinutes()).padStart(2, "0");
-  return `${i}-${o}-${h} ${g}:${v}`;
+  return BusinessTime.dateTimeKey(a.getTime()).replace("T", " ");
 }
 function formatClock(n) {
   if (!n || !Number.isFinite(n)) {
     return "";
   }
-  const a = new Date(n);
-  if (Number.isNaN(a.getTime())) {
-    return "";
-  }
-  const i = String(a.getHours()).padStart(2, "0");
-  const o = String(a.getMinutes()).padStart(2, "0");
-  const h = String(a.getSeconds()).padStart(2, "0");
-  return `${i}:${o}:${h}`;
+  const a = BusinessTime.parts(n);
+  return [a.hour, a.minute, a.second].map((i) => String(i).padStart(2, "0")).join(":");
 }
 function mergePendingRows(n, a, i, o = {}) {
   const h = o.clearDone === true;

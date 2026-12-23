@@ -19,6 +19,7 @@ import {
   readInitialPageData,
 } from "./admin-router";
 import { ChartTooltip as a_1, LazyChart as C_1 } from "../app/chart-base";
+import { BusinessTime } from "../app/business-time";
 import { StateView as S_3, StateNote as CB_1, staleText as r_1, ErrorState as R } from "../app/State";
 async function fetchSnapshot(n) {
   const t = await apiGet("/api/analytics/snapshot", {
@@ -108,12 +109,12 @@ function formatDuration(n) {
   return `${Math.max(1, s)} 分钟`;
 }
 function formatMonthDayTime(n) {
-  const t = new Date(Number(n));
-  if (Number.isNaN(t.getTime())) {
+  if (!Number.isFinite(Number(n))) {
     return "";
   }
+  const t = BusinessTime.parts(n);
   const a = (i) => String(i).padStart(2, "0");
-  return `${t.getMonth() + 1}月${t.getDate()}日 ${a(t.getHours())}:${a(t.getMinutes())}`;
+  return `${t.month0 + 1}月${t.day}日 ${a(t.hour)}:${a(t.minute)}`;
 }
 function attentionText(n, t, a) {
   if (t === "offline") {

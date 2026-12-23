@@ -126,7 +126,7 @@ const look = async () => {
   for (let i = 0; i < 40; i++) { try { if (sh(`curl -s ${BASE}/health`).includes('ok')) break; } catch {} await wait(500); } await wait(12000); // 等探针连回来
   B = await launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] }); console.log(`浏览器 ${NAME} ${B.version()}`);
   C = []; for (const z of ZONES) C.push(await mk(z));
-  if (PART !== 'fill') await look();
+  if (PART !== 'fill') { require('child_process').spawnSync(process.execPath, [__dirname + '/tz-lint.js'], { stdio: 'inherit' }); await look(); }
   if (PART !== 'look' && fs.existsSync(__dirname + '/tz-fill.js')) await require('./tz-fill')({ BASE, SID, ZONES, C, found, sh, wait, press, D, order });
   await B.close(); console.log(`结果：发现 ${bad} 条`);
 })().catch((e) => { console.log('FOUND [脚本] ' + e.stack); process.exit(1); });
