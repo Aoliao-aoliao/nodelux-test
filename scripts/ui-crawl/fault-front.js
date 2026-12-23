@@ -1,18 +1,20 @@
 // 故障检查（fault.js）里前台那两组的起点：前台按钮太多，全点一遍没有意义，这里直接列出站长在前台能改东西的地方。
-// 每一项：u 页面；path 先点哪几下（re 按名字找按钮，set 往输入框里填）；only 只点名字对得上的；depth 再往里点几层（默认 1）
-const tab = (h) => '/stats/@sid/#' + h, set = (sel, to) => ({ set: sel, to }), re = (r) => ({ re: r });
+// 每一项：u 页面；path 先点哪几下（re 按名字找按钮，css 直接找，set 往输入框里填，wait 等文字出来）；only 只点名字对得上的；depth 再往里点几层（默认 1）
+const tab = (h) => '/stats/@sid/#' + h, set = (sel, to) => ({ set: sel, to }), re = (r) => ({ re: r }), css = (c) => ({ css: c });
+const TAGS = [css('[aria-label^="管理 "]'), re(/^编辑标签$/)];
 const TCP = 'section[aria-label=TCPing]', IPERF = 'section[aria-label=iperf3]';
 module.exports = {
   home: [
     { u: '/', path: [], only: /^(剩余|已创造)/ },
     { u: '/', path: [], only: /^CPU使用率$/, lazy: 3000 },
     { u: '/', path: [re(/^CPU使用率/), re(/^排序/)], only: /设为访客默认/ },
-    { u: '/', path: [re(/^管理 /), re(/^编辑标签$/)], depth: 2 },
-    { u: '/', path: [re(/^管理 /), re(/^编辑标签$/), re(/^甲$/)], depth: 1 },
+    { u: '/', path: TAGS, depth: 1 },
+    { u: '/', path: [...TAGS, set('#tag-quick-input', '丙')], only: /^(新建|添加)$/ },
+    { u: '/', path: [...TAGS, re(/^甲$/)], depth: 0 },
     { u: '/', path: [re(/^切换延迟监控目标$/)], only: /上海电信/ },
     { u: '/', path: [re(/^列表视图$/), re(/^切换监控目标$/)], only: /上海电信/ },
-    { u: '/', path: [re(/^三网$/), re(/^切换(电信|三网)目标$/)], depth: 1 },
-    { u: '/', path: [re(/^主题与外观$/)], depth: 1 },
+    { u: '/', path: [re(/^三网$/), css('[data-action="select-isp-targets"]'), { wait: /点选即保存/ }], depth: 0 },
+    { u: '/', path: [re(/^主题与外观$/)], only: /^(?!浅色|深色|跟随系统)/ },
     { u: '/network-quality', path: [], only: /^(卡片|表格|跨节点对比|线路.*|运营商|管理.*|切换.*)$/, depth: 1 },
     { u: '/service-status', path: [], depth: 1 },
   ],

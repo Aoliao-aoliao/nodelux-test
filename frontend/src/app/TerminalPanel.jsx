@@ -8,6 +8,7 @@ import {
   HttpError,
   fetchJSON,
   getWsTicket,
+  refreshAuth,
 } from "./http";
 import { availableWidth } from "./available-width";
 import { BusinessTime } from "./business-time";
@@ -1194,11 +1195,24 @@ function useTerminalSession(sid, active, theme) {
             return false;
           }
           await _e();
-          se.setNextTicket(await getWsTicket());
+          let ticket = await getWsTicket();
+          if (!ticket) {
+            // 拿不到凭证，看是不是登录过期了：过期了再重连也没用，直接说明
+            if ((await refreshAuth()) === "invalid") {
+              throw new HttpError("登录已过期，请重新登录", 401, {
+                errorCode: "AUTH_EXPIRED",
+              });
+            }
+            ticket = await getWsTicket();
+          }
+          se.setNextTicket(ticket);
           return F();
         } catch (err) {
           const Z = errorPayload(err);
-          if (Z.errorCode === "WEBSSH_DISABLED") {
+          if (
+            Z.errorCode === "WEBSSH_DISABLED" ||
+            (err instanceof HttpError && err.status === 401)
+          ) {
             se.disconnect();
             be(err, "连接终端");
             return false;

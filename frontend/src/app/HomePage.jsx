@@ -7087,6 +7087,7 @@ function AssetOverview() {
   const { home, viewer } = useBootstrap();
   const home_assetPreview = home.assetPreview;
   const [s, r] = useState(home_assetPreview.valueDisplayMode);
+  const [saving, setSaving] = useState(false);
   const data = useStore(homeSdk().assetPreview).data;
   const o = useMemo(() => overviewFrom(data), [data]);
   const u = o?.stats ?? null;
@@ -7175,6 +7176,7 @@ function AssetOverview() {
     const valueDisplayMode = s === "remaining" ? "created" : "remaining";
     r(valueDisplayMode);
     if (viewer.admin) {
+      setSaving(true);
       fetchJSON("/admin/personalization", {
         method: "POST",
         body: JSON.stringify({
@@ -7184,7 +7186,22 @@ function AssetOverview() {
             },
           },
         }),
-      }).catch(() => {});
+      })
+        .then((o) => {
+          if (o?.code !== 1) {
+            throw Object.assign(new Error(o?.msg || o?.message || ""), {
+              kind: "failed",
+            });
+          }
+        })
+        .catch((error) => {
+          r(s); // 没存上就退回原来的显示
+          const m = describeRequestError(error, "保存资产显示方式");
+          if (m.message) {
+            toast(m.message, m.kind === "unknown" ? "warning" : "error");
+          }
+        })
+        .finally(() => setSaving(false));
     }
   };
   const hidden = s === "created";
@@ -7258,6 +7275,8 @@ function AssetOverview() {
         type="button"
         className="ov-foot-chip"
         title={`切换显示${hidden ? "剩余价值" : "已创造价值"}（计费节点 ${u ? u.billingNodes : 0} 台）`}
+        disabled={saving}
+        aria-busy={saving || undefined}
         onClick={N}
       >
         {hidden ? "已创造" : "剩余"}

@@ -705,30 +705,24 @@ function saveResultMessage(a) {
     }
     if (ue.status === "unknown") {
       if (X) {
-        return `${F}：保存结果未知，已重新读回当前值`;
+        return `${F}：没收到面板的回应，读回的还是原来的值，没有生效`;
       }
-      return `${F}：保存结果未知，重读失败`;
+      return `${F}：没收到面板的回应，也没读到当前值`;
     }
-    const I = ue.message || "保存失败";
-    if (X) {
-      return `${F}：未生效（${I}），已重新读回当前值`;
-    }
-    return `${F}：未生效（${I}），重读失败`;
+    return `${F}：未生效（${ue.message || "保存失败"}）`;
   };
   const i = d("探测调度参数", a.schedule, a.scheduleReloadOk);
   const u = d("并发保护参数", a.concurrency, a.concurrencyReloadOk);
-  const C = [a.schedule.status, a.concurrency.status];
-  const h = C.includes("saved");
-  const k = C.includes("unknown");
-  const V = C.every((F) => F === "unknown");
+  const h = [a.schedule, a.concurrency].some((F) => F.status === "saved");
+  const k =
+    (a.schedule.status === "unknown" && !a.scheduleReloadOk) ||
+    (a.concurrency.status === "unknown" && !a.concurrencyReloadOk);
   const [badge, ae] = h
     ? ["部分保存", "warning"]
-    : V
+    : k
       ? ["保存结果未知", "warning"]
-      : k
-        ? ["保存结果待确认", "warning"]
-        : ["保存未生效", "error"];
-  const re = !a.scheduleReloadOk || !a.concurrencyReloadOk ? "；请重试读取以核对当前配置" : "";
+      : ["保存未生效", "error"];
+  const re = "；填的内容还在，可以再点保存重试";
   return {
     tone: ae,
     badge,
@@ -1114,8 +1108,8 @@ function SettingsTab({ active, regions, targets, onRegionsChange, onReloadRegion
         n_2("探测调度与并发参数已保存", "success");
         return;
       }
-      const Ye = await ot(true);
-      const Qe = (mn, jt) => {
+      const Ye = await ot(); // 只读回当前值作对照，填的内容不动
+      const Qe = (mn, jt, now, keys) => {
         if (mn.status === "fulfilled") {
           return {
             status: "saved",
@@ -1126,7 +1120,7 @@ function SettingsTab({ active, regions, targets, onRegionsChange, onReloadRegion
         });
         if (zt.kind === "unknown") {
           return {
-            status: "unknown",
+            status: now && keys.every((key) => Number(now[key]) === g[key]) ? "saved" : "unknown",
           };
         }
         return {
@@ -1134,9 +1128,24 @@ function SettingsTab({ active, regions, targets, onRegionsChange, onReloadRegion
           message: zt.message || "保存失败",
         };
       };
+      const schedule = Qe(N, "保存探测调度参数", Ye.schedule, [
+        "intervalSec",
+        "probeCount",
+        "probeTimeoutSec",
+        "probeIntervalMs",
+      ]);
+      const concurrency = Qe(E, "保存并发保护参数", Ye.concurrency, [
+        "max_concurrent_tests",
+        "max_concurrent_per_node",
+      ]);
+      if (schedule.status === "saved" && concurrency.status === "saved") {
+        Ve(false);
+        n_2("探测调度与并发参数已保存", "success");
+        return;
+      }
       const en = saveResultMessage({
-        schedule: Qe(N, "保存探测调度参数"),
-        concurrency: Qe(E, "保存并发保护参数"),
+        schedule,
+        concurrency,
         scheduleReloadOk: Ye.scheduleOk,
         concurrencyReloadOk: Ye.concurrencyOk,
       });
@@ -1330,7 +1339,7 @@ function SettingsTab({ active, regions, targets, onRegionsChange, onReloadRegion
       n_2("曲线与提示上限须为不小于 0 的整数", "error");
       return;
     }
-    const E = pt;
+    const E = wt.data ?? pt; // 没存上就退回保存过的值
     yt(N);
     Rt(true);
     if (
@@ -4306,7 +4315,7 @@ function SchemeEditorDrawer({
     } catch (error) {
       x({
         tone: "danger",
-        text: d_3(error, "HTTP 测试失败").message,
+        text: d_3(error, "HTTP 测试").message,
       });
     } finally {
       l(false);
@@ -4475,7 +4484,7 @@ function SchemeEditorDrawer({
               Qe(error.message);
               n_2(error.message, "warning");
             } else {
-              n_2(d_3(error, "保存流媒体计划失败").message, "error");
+              n_2(d_3(error, "保存流媒体计划").message, "error");
             }
           }
           return;

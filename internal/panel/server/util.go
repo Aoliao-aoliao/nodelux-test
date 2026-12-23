@@ -5,9 +5,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
+	"regexp"
 	"strings"
 	"time"
 
@@ -31,9 +33,21 @@ func okMsg(w http.ResponseWriter, msg string, data any) {
 	writeJSON(w, 200, map[string]any{"success": true, "message": msg, "data": data})
 }
 
-// explain 「保存失败」这类提示：是因为硬盘满了、变成只读的，把原因补上。
+// rawDB 数据库自己报的英文错误，看不懂，也说不清是硬盘的问题。
+var rawDB = regexp.MustCompile(`(?i)constraint failed|database or disk is full|attempt to write a readonly database|database is locked|disk i/o error|sql logic error|SQLSTATE (53|25006)`)
+
+// explain 「保存失败」这类提示：带着数据库英文报错的，去掉英文；是因为硬盘满了、变成只读的，把原因补上。
 func explain(status int, msg string) string {
-	if status == http.StatusInternalServerError {
+	at := rawDB.FindStringIndex(msg)
+	if at != nil {
+		slog.Error("写数据库出错", "err", cutUTF8(msg, 500))
+		if i := strings.LastIndex(msg[:at[0]], "："); i > 0 {
+			msg = msg[:i]
+		} else {
+			msg = "保存失败"
+		}
+	}
+	if at != nil || status == http.StatusInternalServerError {
 		if why := store.WriteProblem(); why != "" && !strings.Contains(msg, why) {
 			return msg + "：" + why
 		}

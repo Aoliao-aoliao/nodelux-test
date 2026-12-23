@@ -61,6 +61,8 @@ const requestErrorsModule = {
   );
   const Z = /[\u3400-\u9fff\uf900-\ufaff\u3000-\u303f\uff00-\uffef]/;
   const ee = /^(?:请求失败|登录已失效)[:：（(]\s*\d{3}[）)]?$/;
+  // 后端只说「保存失败」、没写原因时，前面已经有「xx失败」了，不再重复一遍
+  const BARE = /^(?:保存|操作|删除|更新|添加|新增|创建|提交|设置|修改)失败(?:[：:]\s*|$)/;
   const X = 120;
   function u(e) {
     return !!e && typeof e === "object";
@@ -278,7 +280,7 @@ const requestErrorsModule = {
           ? `无法确认登录状态，${_(c)}未执行，请稍后重试`
           : `登录已失效，${_(c)}未执行，请重新登录`;
     } else if (kind === "rejected" || kind === "failed") {
-      const W = reason(e);
+      const W = reason(e).replace(BARE, "");
       message = W ? `${_(c)}失败：${W}` : `${_(c)}失败`;
     }
     const K = s.overrides && s.overrides[kind];
@@ -308,7 +310,7 @@ const requestErrorsModule = {
       if (A === false) {
         return {
           kind: "failed",
-          message: h ? `${_(h)}未完成` : "操作未完成",
+          message: `没收到面板的回应，${h ? _(h) : "操作"}没有完成，请重试`,
         };
       }
     } catch {}
@@ -598,7 +600,27 @@ async function rawFetch(url, rest, headers, method) {
     });
   }
 }
-async function apiFetch(n, { recoverAuth = true, ...rest } = {}) {
+// 正在发的写请求。网络慢时连点两次，第二次等第一次的结果，不再发一遍，免得多建一条、多执行一次
+const sending = new Map();
+async function apiFetch(url, options = {}) {
+  const { method = "GET", body, signal } = options;
+  const key =
+    WRITE_METHODS.has(String(method).toUpperCase()) &&
+    !signal &&
+    (body == null || typeof body === "string")
+      ? `${method} ${url} ${body ?? ""}`
+      : "";
+  if (!key) {
+    return sendRequest(url, options);
+  }
+  let job = sending.get(key);
+  if (!job) {
+    job = sendRequest(url, options).finally(() => sending.delete(key));
+    sending.set(key, job);
+  }
+  return (await job).clone();
+}
+async function sendRequest(n, { recoverAuth = true, ...rest } = {}) {
   const method = String(rest.method ?? "GET").toUpperCase();
   const isWrite = WRITE_METHODS.has(method);
   let csrfRetried = false;
