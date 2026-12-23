@@ -142,6 +142,10 @@ echo "== 7 重启、重装"
 [[ $LOCAL == 1 ]] || vm_reboot; booted "重启后面板和探针都自己起来" 'wait_http "$B/health" 60 && wait_online "$SID" 60' "$(G 'systemctl --failed --no-pager; journalctl -b -u nodelux -u nodelux-agent -n 30 --no-pager')"
 NB=$(nodes); R=$(nat); R2=$(G "curl -fsSL $BG/nodelux/install-nodelux-agent.sh | bash -s -- '$TOK' '$BG' active-report")
 check "面板、探针重新运行安装：都成功，节点没有多出来" '[[ $R == *已升级* && $R2 == *安装完成* && $(nodes) == "$NB" && $(G cat /etc/nodelux/agent.json | J1 "d[\"sid\"]") == "$SID" ]] && wait_online "$SID" 40' "$NB → $(nodes) $R $R2"
+if [[ $(G firewall-cmd --state 2>/dev/null) == running ]]; then # 开着 firewalld：被动模式要放行端口
+  R=$(G "${ACMD/active-report/passive 9999}"); C=$(grep -oE "firewall-cmd --permanent --add-rich-rule=.*" <<<"$R"); R2=$(G "$(sed 's/面板IP/10.0.2.2/' <<<"$C")")
+  check "被动模式安装：系统防火墙开着，给出放行的命令，照着运行没有报错" '[[ -n $C && $R2 == *success* && $(G "firewall-cmd --list-rich-rules") == *10.0.2.2*9999* ]]' "$R ---- $R2"; G "$ACMD" >/dev/null; wait_online "$SID" 40
+fi
 
 echo "== 8 卸载"
 R=$(G nlxa uninstall --yes); check "nlxa uninstall：进程、服务、文件都没了" '[[ $R == *已卸载* && -z $(G "pgrep -xa nodelux-agent; ls -d /etc/nodelux /usr/local/bin/nlxa /usr/local/bin/nodelux-agent* /etc/systemd/system/nodelux-agent* /etc/systemd/system/*/nodelux-agent* /var/log/nodelux-agent* /home/tester/.nodelux /home/tester/.config/systemd/user/*nodelux* 2>/dev/null; crontab -l -u tester 2>/dev/null | grep nodelux") ]]' "$R $(G 'pgrep -xa nodelux-agent; ls -d /etc/nodelux /usr/local/bin/nlxa /usr/local/bin/nodelux-agent* /etc/systemd/system/*nodelux-agent* /home/tester/.nodelux 2>/dev/null')"
