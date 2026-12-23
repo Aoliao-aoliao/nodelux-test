@@ -49,7 +49,9 @@ sudo launchctl bootout system/com.nodelux.agent; sleep 1; sudo launchctl bootstr
 check "配置文件归 root、不是谁都能改（不然 launchd 开机时不加载）" '[[ $(stat -f "%Su:%Sg %Lp" "$LD") == "root:wheel 644" ]]' "$(stat -f "%Su:%Sg %Lp" "$LD")"
 R=$(inst); check "已有系统级探针时普通用户再装：拦下并写明" '[[ $R == *已经装了系统级探针* && ! -e ~/.nodelux ]]' "$R"
 sudo mkdir -p /private/tmp/nx-share /private/tmp/nx-nfs; echo '/private/tmp/nx-share -maproot=root localhost' | sudo tee /etc/exports >/dev/null; sudo nfsd enable >/dev/null 2>&1; sudo nfsd start >/dev/null 2>&1; sleep 4
-R=$(perl -e 'alarm shift; exec @ARGV' 30 sudo mount -t nfs -o resvport,vers=3,nolocks localhost:/private/tmp/nx-share /private/tmp/nx-nfs 2>&1; mount | grep nx-nfs)
+for i in 1 2 3 4 5 6; do # 刚启动的 NFS 服务要等一会儿才接受连接
+  R=$(perl -e 'alarm shift; exec @ARGV' 30 sudo mount -t nfs -o resvport,vers=3,locallocks localhost:/private/tmp/nx-share /private/tmp/nx-nfs 2>&1; mount | grep nx-nfs); [[ $R != *"(nfs"* ]] || break; sleep 5
+done
 if [[ $R == *"(nfs"* ]]; then # 网络盘不算进硬盘；断线时读容量会卡住，探针不能跟着停报
   sleep 45; echo "  （挂着网络盘）"; cmp_ "$SID"
   sudo nfsd stop >/dev/null 2>&1; sudo pkill -x nfsd; sleep 75; check "网络盘断线后探针照常上报" 'reporting "$SID"' "$(pgrep -lx nfsd) $(sudo tail -3 /var/log/nodelux-agent.log)"
