@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 故障检查要点的几样东西：两台待审核的节点、一份备份、一个接收入口、一个随附插件、一张公开图片、一条路由方案、几个令牌、一台删掉的节点。先跑 seed.sh。
-set -u; B=http://127.0.0.1:18140; D=/tmp/nlx-ui; J=$D/jar; A=$D/data/agents/nodelux-agent-linux-amd64
+set -u; case "${PAGES:-}" in admin7|admin8) bash "$(dirname "$0")/fix/front-login.sh" "$PWD/bin";; esac   # 这两组要连假的 GitHub，面板重新起一次
+B=http://127.0.0.1:18140; D=/tmp/nlx-ui; J=$D/jar; A=$D/data/agents/nodelux-agent-linux-amd64
 SID=$(grep -oE '"sid": "[a-z0-9]+"' $D/agent.json | cut -d'"' -f4)
 CSRF=$(curl -s -b $J $B/admin/servers | grep -oE '"csrfToken":"[0-9a-f]{64}"' | cut -d'"' -f4)
 p(){ local r; r=$(curl -s -b $J -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF" ${3:+-X $3} -d "$2" $B$1); [[ $r == *'"success":true'* || $r == *'"code":1'* ]] || echo "SEED $1 -> ${r:0:200}" >&2; echo "$r"; }
