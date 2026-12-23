@@ -1,0 +1,4 @@
+# 换成 PostgreSQL 时不适用的检查：测试名<TAB>检查名<TAB>原因。run-suites.sh 在 pg 模式下遇到这些失败不算数。
+e2e-maint	设置概览	升级前自动备份只有 SQLite 才有，概览里 autoBackup 应为 false（系统设置文档已写明）
+e2e-maint	下载轻量备份	PostgreSQL 不支持轻量备份，页面上没有这一项（系统设置文档已写明）
+e2e-maint	旧库已移走	previous.db 是 SQLite 换文件的做法；PostgreSQL 在一个事务里导入，没有这个文件

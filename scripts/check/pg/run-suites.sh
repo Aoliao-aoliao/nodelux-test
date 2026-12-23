@@ -23,7 +23,15 @@ for s in "$@"; do
   dbs=$(cat "$OUT"/trace/$s/*.jsonl 2>/dev/null | grep -c '"k":"db"')
   r=$(grep -aE "结果" "$OUT/$s.log" | tail -1)
   printf '%s\t%s\t%ss\t建库 %s 个\t%s\n' "$MODE" "$s" "$(( $(date +%s) - t0 ))" "$dbs" "${r:-没有结果行}" | tee -a "$OUT/summary.tsv"
-  [[ $r == *"失败 0"* || $r == *"FAIL 0"* ]] || { bad=1; grep -aE "^ *FAIL" "$OUT/$s.log" | cut -c1-500 | sed "s/^/  $s: /"; }
+  if [[ $r != *"失败 0"* && $r != *"FAIL 0"* ]]; then
+    # 不适用于 PostgreSQL 的检查单独列出来，不算失败；没有结果行（中途退出）一律算失败
+    grep -aE "^ *FAIL" "$OUT/$s.log" | cut -c1-500 > "$OUT/.f"; : > "$OUT/.na"
+    [ "$MODE" = pg ] && awk -F'\t' -v s="$s" '$1==s{print $2}' scripts/check/pg/lib/na.tsv | while read -r n; do grep -F "FAIL $n" "$OUT/.f" >> "$OUT/.na"; done
+    grep -vxFf "$OUT/.na" "$OUT/.f" > "$OUT/.real" || true; [ -s "$OUT/.na" ] || cp "$OUT/.f" "$OUT/.real"
+    sed "s/^ *FAIL/  $s: 不适用/" "$OUT/.na"; sed "s/^/  $s: /" "$OUT/.real"
+    [ -n "$r" ] && [ ! -s "$OUT/.real" ] || bad=1
+    printf '%s\t%s\t\t不适用 %s 项\t真正失败 %s 项\n' "$MODE" "$s" "$(wc -l < "$OUT/.na")" "$(wc -l < "$OUT/.real")" >> "$OUT/summary.tsv"
+  fi
 done
 grep -ahE "ERROR|FATAL|PANIC" /var/log/postgresql/*.log 2>/dev/null | sed -E 's/^[^ ]+ [^ ]+ [^ ]+ [^ ]+ //' | sort | uniq -c | sort -rn | head -60 > "$OUT/pg-errors.txt"
 echo "== PostgreSQL 日志里的报错"; cat "$OUT/pg-errors.txt"

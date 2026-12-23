@@ -22,6 +22,6 @@ log_min_error_statement = error
 fsync = off
 CONF
 systemctl daemon-reload; systemctl enable -q postgresql; systemctl start postgresql@$V-main; systemctl start postgresql
-for i in $(seq 1 30); do pg_isready -q && break; sleep 1; done
+for i in $(seq 1 30); do su postgres -c "pg_isready -q" && break; sleep 1; done
 su postgres -c "psql -qc \"CREATE ROLE nlxtest LOGIN CREATEDB PASSWORD 'nlxtest-pw'\""
-su postgres -c "psql -tAc \"SELECT version()\" -c \"SHOW lc_collate\" -c \"SHOW server_encoding\"" 2>/dev/null || su postgres -c "psql -tAc \"SELECT version()\" -c \"SELECT datcollate, pg_encoding_to_char(encoding) FROM pg_database WHERE datname='postgres'\""
+su postgres -c "psql -tAc \"SELECT version()\" -c \"SELECT datcollate, pg_encoding_to_char(encoding) FROM pg_database WHERE datname='postgres'\""

@@ -3,7 +3,7 @@
 # what 里空格分开写要跑的项（留空全部），每项可带 @PostgreSQL 版本：
 #   suites@16            现有全部 e2e 测试都用 PostgreSQL 16 跑一遍，并核对哪些 SQL 没跑到
 #   one@16:e2e,e2e-nq    只跑指定的几套
-#   unit@16              单元测试里的数据库换成 PostgreSQL
+#   unit@16              单元测试里的数据库换成 PostgreSQL（unit@16:TestXxx 只跑这几个）
 #   compare@16           同一份数据放 SQLite 和 PostgreSQL，对比接口返回、切换、备份恢复
 #   outage@16            数据库重启、断开、改密码、连接占满、磁盘写满时的表现
 #   pgconn@16            各种编码、权限、PgBouncer 等数据库设置
@@ -22,7 +22,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       suites: ${{ steps.p.outputs.suites }}
-      unit: ${{ steps.p.outputs.unit }}
       real: ${{ steps.p.outputs.real }}
     steps:
       - uses: actions/checkout@v4
@@ -58,7 +57,7 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      max-parallel: 8
+      max-parallel: 5
       matrix:
         job: ${{ fromJson(needs.build.outputs.suites) }}
     name: "suites ${{ matrix.job.db }} ${{ matrix.job.name }}"
@@ -98,31 +97,20 @@ jobs:
           retention-days: 5
 
   unit:
-    needs: build
-    if: needs.build.outputs.unit != '[]'
+    if: inputs.what == '' || contains(inputs.what, 'unit@')
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      max-parallel: 3
-      matrix:
-        db: ${{ fromJson(needs.build.outputs.unit) }}
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with: { go-version: "1.27", check-latest: true }
-      - run: sudo bash scripts/check/pg/setup-pg.sh ${{ matrix.db }}
       - name: 单元测试（数据库换成 PostgreSQL）
-        run: |
-          python3 scripts/check/pg/lib/overlay.py . "$RUNNER_TEMP/ov"
-          echo 'postgresql://nlxtest:nlxtest-pw@127.0.0.1:5432/postgres' | sudo tee /etc/nodelux-pgtest >/dev/null
-          mkdir -m 777 /var/tmp/nlx-trace
-          sudo env "PATH=$PATH" HOME=/root GOTOOLCHAIN=local go test -overlay "$RUNNER_TEMP/ov/overlay.json" -count=1 ./internal/panel/... 2>&1 | tee unit.log | grep -vE '^(=== |--- PASS|PASS)' || true
-          mkdir -p "out-${{ matrix.db }}-unit/trace/unit"; sudo cp /var/tmp/nlx-trace/*.jsonl "out-${{ matrix.db }}-unit/trace/unit/"; cp unit.log "out-${{ matrix.db }}-unit/"; sudo chown -R "$USER" out-*
-          grep -E '^(--- FAIL|FAIL|panic)' unit.log && exit 1 || exit 0
+        run: sudo env "PATH=$PATH" HOME=/root GOTOOLCHAIN=local RUNNER_TEMP="$RUNNER_TEMP" bash scripts/check/pg/unit.sh "${{ inputs.what }}"
+      - if: always()
+        run: sudo chown -R "$USER" out-*; mkdir -p up; mv out-* up/
       - if: always()
         uses: actions/upload-artifact@v4
-        with: { name: "out-${{ matrix.db }}-unit", path: "out-${{ matrix.db }}-unit", retention-days: 5 }
+        with: { name: out-unit, path: up, retention-days: 5 }
 
   real:
     needs: build
@@ -131,7 +119,7 @@ jobs:
     timeout-minutes: 40
     strategy:
       fail-fast: false
-      max-parallel: 8
+      max-parallel: 2
       matrix:
         job: ${{ fromJson(needs.build.outputs.real) }}
     name: "real ${{ matrix.job.name }}"

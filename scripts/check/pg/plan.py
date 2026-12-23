@@ -16,9 +16,9 @@ BINS = {
 }
 REAL = ("compare", "outage", "pgconn", "mail", "webdav", "proxy", "docker")
 what = sys.argv[1].split() if len(sys.argv) > 1 else []
-suites, unit, real = [], [], []
+suites, real = [], []
 if not what:
-    what = ["suites@14", "suites@16", "suites@18", "unit@16", "compare@16", "outage@16", "pgconn@16", "mail", "webdav:apache,nginx", "webdav:rclone,nextcloud",
+    what = ["suites@14", "suites@16", "suites@18", "compare@16", "outage@16", "pgconn@16", "mail", "webdav:apache,nginx", "webdav:rclone,nextcloud",
             "proxy:nginx,caddy,split-nginx", "proxy:1panel,split-1panel,baota", "proxy:openresty,traefik,split-caddy", "proxy:npm,inner", "docker:iperf", "docker:install,bind,pg,v6only"]
 for w in what:
     head, _, names = w.partition(":")
@@ -28,12 +28,11 @@ for w in what:
         suites += [{"db": ver, "name": k, "list": v} for k, v in BINS.items() if not names or k in names.split(",")]
     elif kind == "one":
         suites.append({"db": ver, "name": "one-" + str(len(suites)), "list": names.replace(",", " ")})
-    elif kind == "unit":
-        unit.append(ver)
+    elif kind == "unit":  # 见 unit.sh，不用等编译
+        pass
     elif kind in REAL:
         real.append({"kind": kind, "db": ver, "arg": names, "name": "-".join(x for x in (kind, ver if kind in REAL[:3] else "", names.replace(",", "-")) if x)})
     else:
         sys.exit(f"不认识的项：{w}")
 print("suites=" + json.dumps(suites))
-print("unit=" + json.dumps(unit))
 print("real=" + json.dumps(real))
