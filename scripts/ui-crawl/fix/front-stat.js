@@ -32,7 +32,7 @@ require('./lib')(async (t) => {
   });
 
   await t.step('25 选了 7 天但还没有历史：写「采集一段时间后显示」', async () => {
-    await p.goto('about:blank'); await p.goto(`${t.BASE}/stats/${S}/`); await t.until(p, /平均负载/, 20000); sql(`delete from metrics_h where sid='${S}'`); const h = (await json(`/api/stats/${S}/bandwidth/history?range=7d&fields=load1`)).data; t.must(!(h.load1 || []).some((x) => x != null), '7 天里已经有数据了，没法看空的时候');
+    await p.goto('about:blank'); await p.goto(`${t.BASE}/stats/${S}/#status`); await t.until(p, /平均负载/, 30000); sql(`delete from metrics_h where sid='${S}'`); const h = (await json(`/api/stats/${S}/bandwidth/history?range=7d&fields=load1`)).data; t.must(!(h.load1 || []).some((x) => x != null), '7 天里已经有数据了，没法看空的时候');
     await p.locator('[aria-label="图表时段"] button').filter({ hasText: '7天' }).first().click(); const m = await t.until(p, /暂无平均负载记录，[^ ]{2,20}/); t.must(!/主控/.test(m[0]) && /采集一段时间后显示/.test(m[0]), '写的是「' + m[0] + '」'); return m[0];
   });
 

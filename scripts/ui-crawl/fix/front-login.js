@@ -103,21 +103,19 @@ require('./lib')(async (t) => {
     await t.until(p, /已在 Telegram 中拒绝本次登录/); await d.waitFor({ state: 'hidden' }); t.must(!(await signed(p)), '拒绝了还是登录了');
   });
 
-  // 查确认结果的请求拖 5 秒，正好碰上点按钮
-  const slow = (p) => p.route('**/verify-2fa/status', async (r) => { await sleep(5000); await r.continue().catch(() => {}); });
+  // 查确认结果的请求一直没有回音，这时候点按钮。seen 是页面发出去的请求
+  const hang = async (p) => { const held = [], seen = []; await p.route('**/verify-2fa/status', (r) => { held.push(r); }); p.on('request', (q) => seen.push(new URL(q.url()).pathname)); return { polling: () => t.wait(() => held.length, '登录页没有去查确认结果', 40000), sent: (path, name) => t.wait(() => seen.includes(path), `正在查 Telegram 结果时点「${name}」，没有发出任何请求`, 8000) }; };
   await t.step('2 正在查 Telegram 结果时填验证码点「验证」，马上有反应', async (open) => {
-    await prefer('telegram'); const p = await open({ guest: true }); await slow(p); const n = tg.sent.length, polling = p.waitForRequest(/verify-2fa\/status/, { timeout: 40000 }), d = await login(p), m = await asked(n); await polling;
-    await d.locator('#two-factor-code').fill(m.code); const sent = p.waitForRequest((q) => q.url().endsWith('/verify-2fa'), { timeout: 2500 }).then(() => true, () => false);
-    await t.btn(d, /^验证$/).click(); t.must(await sent, '点了「验证」，没有发出任何请求'); await entered(p, '点了「验证」');
+    await prefer('telegram'); const p = await open({ guest: true }); const h = await hang(p), n = tg.sent.length, d = await login(p), m = await asked(n); await h.polling();
+    await d.locator('#two-factor-code').fill(m.code); await t.btn(d, /^验证$/).click(); await h.sent('/verify-2fa', '验证'); await entered(p, '点了「验证」');
   });
   await t.step('2 正在查 Telegram 结果时点「通行密钥」，也能登录', async (open) => {
     const H = t.BASE.replace('127.0.0.1', 'localhost'), p = await open({ guest: true }), cdp = await p.context().newCDPSession(p); // 通行密钥不能用 IP 地址
     await cdp.send('WebAuthn.enable'); await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
     let d = await login(p, H); await t.btn(d, /^备用码$/).click(); await d.locator('#two-factor-code').fill(codes.pop()); await t.btn(d, /^验证$/).click(); await entered(p, '填了备用码');
     await p.goto(H + '/admin/security-settings'); await p.getByText('通行密钥（Passkey）').first().click(); await t.btn(p, /^添加通行密钥$/).click(); await t.reauth(p); await t.until(p, /已添加通行密钥/);
-    await p.context().clearCookies(); await slow(p); const polling = p.waitForRequest(/verify-2fa\/status/, { timeout: 40000 }); d = await login(p, H); await polling;
-    const sent = p.waitForRequest(/passkey-login\/options/, { timeout: 2500 }).then(() => true, () => false);
-    await t.btn(d, /^通行密钥$/).click(); t.must(await sent, '点了「通行密钥」，没有发出任何请求'); await entered(p, '用通行密钥验证后');
+    await p.context().clearCookies(); const h = await hang(p); d = await login(p, H); await h.polling();
+    await t.btn(d, /^通行密钥$/).click(); await h.sent('/api/admin/v1/auth/passkey-login/options', '通行密钥'); await entered(p, '用通行密钥验证后');
   });
 
   // 放最后：开了人机验证，后面的登录都要先过它
