@@ -21,8 +21,11 @@ cp ca.pem /usr/local/share/ca-certificates/mailtest.crt; update-ca-certificates 
 id vmail >/dev/null 2>&1 || useradd -r -u 5000 -d /var/mail/vhosts vmail; mkdir -p /var/mail/vhosts; chown -R vmail:vmail /var/mail/vhosts
 for u in alice bob carol dave erin; do echo "$u@mail.test:{PLAIN}pw-$u-9:::::"; done > /etc/dovecot/users
 echo '中文@mail.test:{PLAIN}密码-9:::::' >> /etc/dovecot/users
-cat > /etc/dovecot/local.conf <<'C'
+DV=$(dovecot --version | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+')
+if [[ $DV == 2.3.* ]]; then
+  cat > /etc/dovecot/dovecot.conf <<'C'
 protocols = imap lmtp
+ssl = no
 mail_location = maildir:/var/mail/vhosts/%d/%n
 auth_mechanisms = plain login
 disable_plaintext_auth = no
@@ -35,6 +38,31 @@ userdb {
   driver = static
   args = uid=vmail gid=vmail home=/var/mail/vhosts/%d/%n
 }
+C
+else # 2.4 起配置写法换了，开头要写明版本
+  cat > /etc/dovecot/dovecot.conf <<C
+dovecot_config_version = $DV
+dovecot_storage_version = $DV
+protocols = imap lmtp
+ssl = no
+mail_driver = maildir
+mail_path = /var/mail/vhosts/%{user|domain}/%{user|username}
+auth_mechanisms = plain login
+auth_allow_cleartext = yes
+auth_username_format = %{user|lower}
+passdb passwd-file {
+  passwd_file_path = /etc/dovecot/users
+}
+userdb static {
+  fields {
+    uid = vmail
+    gid = vmail
+    home = /var/mail/vhosts/%{user|domain}/%{user|username}
+  }
+}
+C
+fi
+cat >> /etc/dovecot/dovecot.conf <<'C'
 service lmtp {
   unix_listener /var/spool/postfix/private/dovecot-lmtp {
     mode = 0600
@@ -50,7 +78,6 @@ service auth {
   }
 }
 C
-sed -i 's/^!include auth-system.conf.ext/#&/' /etc/dovecot/conf.d/10-auth.conf
 cat > /etc/postfix/vmail <<'C'
 alice@mail.test ok
 bob@mail.test ok
@@ -58,10 +85,9 @@ carol@mail.test ok
 dave@mail.test ok
 erin@mail.test ok
 C
-postmap /etc/postfix/vmail
-printf 'legacy.test smtp:[127.0.0.1]:2529\n' > /etc/postfix/transport; postmap /etc/postfix/transport
-postconf -e "virtual_mailbox_domains = mail.test" "virtual_mailbox_maps = hash:/etc/postfix/vmail" "virtual_transport = lmtp:unix:private/dovecot-lmtp" "mydestination = localhost" \
-  "smtpd_sasl_type = dovecot" "smtpd_sasl_path = private/auth" "transport_maps = hash:/etc/postfix/transport" "maillog_file = /var/log/postfix-test.log" \
+printf 'legacy.test smtp:[127.0.0.1]:2529\n' > /etc/postfix/transport
+postconf -e "virtual_mailbox_domains = mail.test" "virtual_mailbox_maps = texthash:/etc/postfix/vmail" "virtual_transport = lmtp:unix:private/dovecot-lmtp" "mydestination = localhost" \
+  "smtpd_sasl_type = dovecot" "smtpd_sasl_path = private/auth" "transport_maps = texthash:/etc/postfix/transport" "maillog_file = /var/log/postfix-test.log" \
   "grey_restrictions = check_policy_service inet:127.0.0.1:10023, permit_mynetworks, reject_unauth_destination"
 A="  -o smtpd_sasl_auth_enable=yes
   -o smtpd_client_restrictions=permit_sasl_authenticated,reject"
@@ -107,7 +133,8 @@ $G
 C
 chmod 640 $T/*.key; chgrp postfix $T/*.key
 postconf -M >/dev/null
-systemctl restart dovecot; systemctl restart postfix || true; systemctl is-active -q postfix@- || postfix start
+systemctl restart dovecot || { doveconf -n; journalctl -u dovecot --no-pager | tail -20; exit 1; }
+systemctl restart postfix || true; systemctl is-active -q postfix@- || postfix start
 printf 'POSTGREY_OPTS="--inet=127.0.0.1:10023 --delay=4 --auto-whitelist-clients=0 --whitelist-clients=/dev/null"\n' > /etc/default/postgrey; systemctl restart postgrey
 mkdir -p /tmp/sink; chmod 777 /tmp/sink; (cd /tmp/sink && nohup /usr/sbin/smtp-sink -u nobody -d "/tmp/sink/m." 127.0.0.1:2529 100 >/tmp/sink.log 2>&1 &)
 for p in 25 587 465 2525 2526 2527 2528 2529 2530 2587 2465 143; do for i in $(seq 1 20); do (exec 3<>/dev/tcp/127.0.0.1/$p) 2>/dev/null && break; sleep .5; done; (exec 3<>/dev/tcp/127.0.0.1/$p) 2>/dev/null && echo "端口 $p 好了" || echo "端口 $p 没起来"; done

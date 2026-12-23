@@ -107,6 +107,8 @@ class Panel:
         t = t.decode("utf-8", "replace")
         try:
             v = json.loads(t)
+            if isinstance(v, dict) and isinstance(v.get("data"), str):  # 出错时 data 是一句话，统一放到 message 里
+                v = {**v, "message": v.get("message") or v["data"], "data": None}
             return v if isinstance(v, dict) else {"_list": v}
         except ValueError:
             return {"_code": c, "_raw": t}
