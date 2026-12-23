@@ -342,3 +342,38 @@ func TestSendOrder(t *testing.T) {
 		t.Errorf("都发完了，队伍应该是空的：%d %d，已发 %d", len(l.wait), len(l.push), len(l.sent))
 	}
 }
+
+// 数据库写不进去（硬盘满了）时，掉线、恢复照样通知，不会每轮重复发；靠数据库记「发过没有」的提醒不发。
+func TestAlertWhenDBUnwritable(t *testing.T) {
+	s := testServer(t)
+	wait := hookTo(t, s)
+	r := offlineRule(t, s)
+	list := []*store.Server{{SID: "a", Name: "hk", Status: 1, AgentVersion: "0.3.6"}}
+	t0 := time.Now()
+	s.nt().started = t0.Add(-time.Hour)
+	s.nt().watchNodes(list, t0.Unix())
+	store.PauseWrites(true)
+	defer store.PauseWrites(false)
+	at := func(sec int, online bool) {
+		now := t0.Add(time.Duration(sec) * time.Second)
+		live := map[string]hub.Live{}
+		if online {
+			live["a"] = hub.Live{Connected: true, UpdatedAt: now.UnixMilli()}
+		}
+		s.evalOffline(r, list, live, now)
+	}
+	at(130, false)
+	at(140, false)
+	if got := wait(1); !strings.Contains(got[0], "离线") {
+		t.Fatalf("%q", got)
+	}
+	at(200, true)
+	at(210, true)
+	if got := wait(2); !strings.Contains(got[1], "恢复在线") {
+		t.Fatalf("%q", got)
+	}
+	if id := s.emit(r, nEvent{TargetKey: "summary", Phase: "notice", Category: "summary", Title: "状态汇总"}); id != "" {
+		t.Error("状态汇总记不下发没发过，不该发")
+	}
+	wait(2)
+}

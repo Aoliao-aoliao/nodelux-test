@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"nodelux/internal/panel/store"
 )
 
 // 数据库备份：用一条只读连接做 VACUUM INTO 拿一致的快照，不占主连接。
@@ -94,6 +96,14 @@ func gzipFile(src, dst string) error {
 	return os.Rename(tmp, dst)
 }
 
+// roomErr 备份、压缩数据库都要先写一份完整的副本：空间不够时说清楚要空出多少。
+func (s *Server) roomErr(err error) error {
+	if store.DiskFull(err) {
+		return fmt.Errorf("硬盘剩余空间不够，要先写一份完整的副本，请至少空出 %s", mb(s.dbBytes()))
+	}
+	return err
+}
+
 func stamp(t time.Time) string { return t.In(cst).Format("20060102-150405") }
 
 // ---------- 备份任务 ----------
@@ -143,13 +153,13 @@ func (s *Server) createBackup(syncWebDav, auto bool, j *backupJob) (name string,
 		setJob(j, func() { j.Progress, j.Message = 20, "正在生成快照" })
 	}
 	if err := s.snapshotDB(tmp); err != nil {
-		return "", nil, fmt.Errorf("生成快照失败：%w", err)
+		return "", nil, fmt.Errorf("生成快照失败：%w", s.roomErr(err))
 	}
 	if j != nil {
 		setJob(j, func() { j.Progress, j.Message = 60, "正在压缩" })
 	}
 	if err := gzipFile(tmp, filepath.Join(s.backupDir(), name)); err != nil {
-		return "", nil, fmt.Errorf("压缩失败：%w", err)
+		return "", nil, fmt.Errorf("压缩失败：%w", s.roomErr(err))
 	}
 	if syncWebDav {
 		if cfg := s.webdavCfg(); cfg.on() {
@@ -560,7 +570,7 @@ func (s *Server) downloadCurrent(kind string) http.HandlerFunc {
 		tmp := filepath.Join(dir, ".dl-"+randHex(6)+".db")
 		defer os.Remove(tmp)
 		if err := s.snapshotDB(tmp); err != nil {
-			fail(w, 500, "BACKUP_FAILED", "生成快照失败："+err.Error())
+			fail(w, 500, "BACKUP_FAILED", "生成快照失败："+s.roomErr(err).Error())
 			return
 		}
 		name := "nodelux-" + stamp(time.Now())

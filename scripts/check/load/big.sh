@@ -34,7 +34,7 @@ say "删一个监控目标、删一台节点"
 TID=$(sqlite3 "$D/nodelux.db" "SELECT id FROM nq_targets WHERE test_type='tcping' LIMIT 1")
 during "删目标" curl -s -m 300 -b "$J" -H "X-CSRF-Token: $CSRF" -X DELETE -w " HTTP %{http_code}\n" "$B/api/admin/monitor/targets/$TID"
 want "删掉的目标没留下历史" "[[ $(sqlite3 "$D/nodelux.db" "SELECT count(*) FROM nq_h WHERE tid='$TID'") == 0 ]]"
-during "删节点" curl -s -m 300 -b "$J" -H "X-CSRF-Token: $CSRF" -H "Content-Type: application/json" -d '{}' -w " HTTP %{http_code}\n" "$B/admin/servers/load000007/delete"
+during "删节点" curl -s -m 300 -b "$J" -H "X-CSRF-Token: $CSRF" -H "Content-Type: application/json" -d '{}' -w " HTTP %{http_code}\n" "$B/admin/servers/load000007/del"
 
 say "备份、导出、恢复"
 bk() { local id s; id=$(api /api/admin/database-backups '{}' | js "d.get('jobId') or d['data'].get('jobId') or d['data'].get('id')"); while :; do s=$(api "/api/admin/database-backups/jobs/$id"); [[ $s == *'"completed"'* || $s == *'"failed"'* ]] && break; sleep 1; done; echo "${s:0:300}"; }

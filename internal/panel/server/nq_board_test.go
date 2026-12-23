@@ -89,3 +89,72 @@ func TestBoard(t *testing.T) {
 		t.Errorf("没有数据的节点：%v", priv)
 	}
 }
+
+// 按节点概览（公开接口）：节点和目标多时每条曲线合并得粗一点，指标照样按全部数据算。
+func TestLegacyOverview(t *testing.T) {
+	s := fullServer(t)
+	defer func(n int) { legacyPoints = n }(legacyPoints)
+	now := time.Now().Unix()
+	wm := now / 300 * 300
+	var tids []string
+	for _, n := range []string{"电信", "联通"} {
+		tg := &nq.Target{Name: n, Host: "192.0.2.1", Port: 80, TestType: "tcping", Mode: "all"}
+		if err := s.nq.SaveTarget(tg, nil); err != nil {
+			t.Fatal(err)
+		}
+		tids = append(tids, tg.ID)
+	}
+	for _, id := range []string{"a", "b"} {
+		if err := s.store.SaveServer(&store.Server{SID: id, Name: id, Status: 1, APIKey: id}); err != nil {
+			t.Fatal(err)
+		}
+		for i := int64(1); i <= 240; i++ {
+			for k, tid := range tids {
+				if _, err := s.store.DB.Exec(`INSERT INTO nq_5m(sid,tid,ts,avg,min,max,loss,lossmax,jit,sent,recv) VALUES(?,?,?,?,1,300,0,0,2,20,20)`, id, tid, wm-i*300, 100*(k+1)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	if err := s.nq.SetKV("wm.5m", wm); err != nil {
+		t.Fatal(err)
+	}
+	get := func() (points int, over bool, avg []any) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		s.legacyOverview(w, httptest.NewRequest("GET", "/api/network-quality/nodes-overview?timeRange=24h", nil), false)
+		var out struct {
+			Data struct {
+				Nodes []struct {
+					Targets []struct {
+						Metrics   map[string]any
+						ChartData struct {
+							Times    []string
+							Sampling struct{ BudgetExceeded bool }
+						}
+					}
+				}
+			}
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range out.Data.Nodes {
+			for _, x := range n.Targets {
+				points += len(x.ChartData.Times)
+				over = over || x.ChartData.Sampling.BudgetExceeded
+				avg = append(avg, x.Metrics["avgLatency"])
+			}
+		}
+		return
+	}
+	n, over, avg := get()
+	if n != 4*240 || over || len(avg) != 4 || avg[0] != 100.0 || avg[1] != 200.0 {
+		t.Errorf("数据不多时原样给：%d 个点，超了 %v，平均 %v", n, over, avg)
+	}
+	legacyPoints = 200
+	n, over, avg = get()
+	if n > 4*52 || n < 4*30 || !over || len(avg) != 4 || avg[0] != 100.0 || avg[1] != 200.0 {
+		t.Errorf("超出总数时合并：%d 个点，超了 %v，平均 %v", n, over, avg)
+	}
+}

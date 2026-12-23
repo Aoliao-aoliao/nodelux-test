@@ -63,6 +63,7 @@ PY
   serve good; reg "https://panel.test:18443"; agent_up; sleep 20; want "正常证书能连" '[[ $(on) == 1 ]]' "$(tail -2 "$W/agent.log")"
   for k in old:过期 other:域名不对; do say "证书${k#*:}"; m=$(stat -c %s "$W/agent.log"); serve "${k%%:*}"; sleep 100; echo "在线：$(on)；探针日志："; tail -c "+$m" "$W/agent.log" | sed -E 's/time=[^ ]+ //; s/wait=.*//' | sort | uniq -c | sort -rn | head -3 | cut -c1-300; done
   say "换回正常证书"; serve good; t0=$(ms); for i in $(seq 1 120); do [[ $(on) == 1 ]] && break; sleep 1; done; echo "$(secs $t0) 秒后自己连上"; want "证书修好后自己连回来" '[[ $(on) == 1 ]]'
+  sleep 70 # 连够一分钟，重连间隔才回到最短
   say "换新证书（同一个域名，重新签发）"; mk good2 panel.test 20260101000000Z 20360101000000Z; serve good2; sleep 40; want "换新证书不影响" '[[ $(on) == 1 ]]'
 fi
 systemctl stop $AG 2>/dev/null; stop_panel; finish

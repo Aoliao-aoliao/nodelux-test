@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"nodelux/internal/panel/hub"
+	"nodelux/internal/panel/store"
 )
 
 // ---------- 硬盘范围 ----------
@@ -384,6 +385,23 @@ func (s *Server) systemRule(event string) map[string]any {
 		}
 	}
 	return nil
+}
+
+// checkWrites 数据存不进去（硬盘满了、变成只读）时提醒，一天最多一次。这时候什么都存不了，发没发过只能记在内存里。
+func (s *Server) checkWrites(now time.Time) {
+	why, n := store.WriteProblem(), s.nt()
+	if why == "" || now.Sub(n.writeTold) < 24*time.Hour {
+		return
+	}
+	if r := s.systemRule("storageCapacity"); r != nil {
+		n.writeTold = now
+		where := "面板所在机器的"
+		if s.store.IsPG() {
+			where = "数据库服务器的"
+		}
+		s.emit(r, nEvent{TargetKey: "system:write", Phase: "notice", Severity: "critical", Category: "other", Live: true, Type: "storageCapacity",
+			Title: "面板存不进数据", Body: where + why + "。这段时间的监控曲线、设置都没有记下来"})
+	}
 }
 
 // checkStorage 数据库超过预警线、或增长太快时提醒；每天最多一次，恢复后重新计。

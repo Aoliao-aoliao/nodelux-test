@@ -240,7 +240,7 @@ func (s *Server) vacuum(log func(string)) error {
 		}
 	} else {
 		if _, err := s.store.DB.Exec(`VACUUM`); err != nil {
-			return err
+			return s.roomErr(err)
 		}
 		_, _ = s.store.DB.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 	}

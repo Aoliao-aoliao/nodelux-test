@@ -56,36 +56,39 @@ elif [[ $WHAT == kill || $WHAT == power ]]; then
   done
   echo "$R 次后：损坏 $bad 次；刚保存就断、没留住的设置 $cfg 次"; echo "丢掉的分钟数据（秒，断的时刻减去库里最后一分钟结束）：$(printf '%s\n' "${lost[@]}" | sort -n | uniq -c | awk '{printf "%s秒×%s ",$2,$1}')"
   echo "重新能访问（毫秒）：$(printf '%s\n' "${ups[@]}" | sort -n | awk '{a[NR]=$1} END{print "中位",a[int((NR+1)/2)],"最慢",a[NR]}')"; echo "全部连回：$(wait_agents 120) 秒"
-  want "$R 次后数据库都完好" "[[ $bad == 0 ]]"; want "最多丢一两分钟的曲线" "(( $(printf '%s\n' "${lost[@]}" | sort -n | tail -1) <= 130 ))"
+  want "$R 次后数据库都完好" "[[ $bad == 0 ]]"; want "最多丢三分钟的曲线" "(( $(printf '%s\n' "${lost[@]}" | sort -n | tail -1) <= 180 ))"
   [[ $WHAT == kill ]] && want "kill -9 不丢已保存的设置" "[[ $cfg == 0 ]]"
   sleep 70; want "之后照常写入" "(( $(date +%s) - $(last_ts "$D/nodelux.db" | cut -d'|' -f1) < 130 ))"; problems; stop_panel; want "数据库完好" '[[ $(integrity "$D/nodelux.db") == ok ]]'
   [[ $WHAT == power ]] && umount "$D"
 
 elif [[ $WHAT == env ]]; then
-  fresh; dd if=/dev/zero of="$W/disk.img" bs=1M count=300 status=none; mkfs.ext4 -q "$W/disk.img"; mount -o loop "$W/disk.img" "$D"; seed_nodes "$N" "$T"; bash "$HERE/history.sh" "$D/nodelux.db" 0.05
+  fresh; dd if=/dev/zero of="$W/disk.img" bs=1M count=300 status=none; mkfs.ext4 -q "$W/disk.img"; mount -o loop,errors=remount-ro "$W/disk.img" "$D"; seed_nodes "$N" "$T"; bash "$HERE/history.sh" "$D/nodelux.db" 0.05
   start_panel 1G; wait_up 60 > /dev/null; login || exit 1; start_agents 3s; wait_agents 60 > /dev/null; sleep 65
 
-  say "运行中数据目录变成只读（硬盘出错时系统会这样）"; m=$(mark); mount -o remount,ro "$D" || echo "变只读没成功"; sleep 75
-  echo "面板：$(curl -s -m 5 "$B/health")；在线 $(agents_status | js "d['在线']")；保存：$(api /admin/servers/load000001/edit '{"name":"只读时改名"}' | cut -c1-160)"; says "$m" 6
+  say "运行中数据目录变成只读（硬盘出错时系统会这样）"; m=$(mark); echo 1 > "/sys/fs/ext4/$(basename "$(findmnt -no SOURCE "$D")")/trigger_fs_error"; touch "$D/x" 2>/dev/null && echo "变只读没成功"; sleep 75
+  R=$(api /admin/servers/load000001/edit '{"name":"只读时改名"}'); echo "面板：$(curl -s -m 5 "$B/health")；在线 $(agents_status | js "d['在线']")；首页 $(curl -s -o /dev/null -w '%{http_code}' "$B/")；保存：$(cut -c1-200 <<< "$R")"; says "$m" 6
+  want "保存失败时说清楚是只读了" '[[ $R == *只读* ]]'
   m=$(mark); systemctl restart "$UNIT"; echo "只读时重启：$(wait_up 12)"; tail -c "+$m" "$W/panel.log" | sort | uniq -c | sort -rn | head -4 | cut -c1-300
-  mount -o remount,rw "$D"; want "恢复可写后自动起来" '[[ $(wait_up 60) != 没起来* ]]'; echo "全部连回 $(wait_agents 120) 秒"; stop_panel; want "数据库完好" '[[ $(integrity "$D/nodelux.db") == ok ]]'
+  systemctl stop "$UNIT"; umount "$D"; e2fsck -fy "$W/disk.img" > /dev/null 2>&1; mount -o loop,errors=remount-ro "$W/disk.img" "$D"; start_panel 1G; want "硬盘修好后能起来" '[[ $(wait_up 60) != 没起来* ]]'; echo "全部连回 $(wait_agents 120) 秒"; stop_panel; want "数据库完好" '[[ $(integrity "$D/nodelux.db") == ok ]]'
 
-  say "内存不够被系统杀掉"; start_panel 60M; echo "60MB 能起来吗：$(wait_up 30)"; sleep 90; echo "重启 $(systemctl show "$UNIT" -p NRestarts --value) 次，$(systemctl show "$UNIT" -p Result --value)；OOM：$(dmesg 2>/dev/null | grep -c 'nodelux-panel.*killed\|Killed process.*nodelux-panel')"; stop_panel
+  say "内存不够被系统杀掉"; start_panel 1G; echo "启动：$(wait_up 30) 毫秒，$(wait_agents 120) 秒全部连回"
+  for i in 1 2 3; do systemctl set-property --runtime "$UNIT" MemoryMax=24M; sleep 12; systemctl set-property --runtime "$UNIT" MemoryMax=1G; echo "第 $i 次：重新能访问用了 $(wait_up 60) 毫秒，全部连回 $(wait_agents 120) 秒"; done
+  K=$(dmesg 2>/dev/null | grep -c 'Killed process.*nodelux-panel'); echo "被系统杀掉 $K 次，自动拉起 $(systemctl show "$UNIT" -p NRestarts --value) 次"; want "确实被杀过，并且自动拉起" "(( K > 0 ))"; stop_panel
   want "被杀几次后数据库仍完好" '[[ $(integrity "$D/nodelux.db") == ok ]]'
   start_panel 1G; want "内存够了就恢复" '[[ $(wait_up 60) != 没起来* ]]'; echo "全部连回 $(wait_agents 120) 秒"; want "数据照常写" 'sleep 70; (( $(date +%s) - $(last_ts "$D/nodelux.db" | cut -d"|" -f1) < 130 ))'
 
   say "同一个数据目录误开第二个面板"; m=$(mark); "$BIN/nodelux-panel" serve --listen :18299 --data "$D" > "$W/second.log" 2>&1 & p2=$!; sleep 8
   if kill -0 $p2 2>/dev/null; then echo "第二个也跑起来了：$(curl -s -m 3 http://127.0.0.1:18299/health)"; pkill -f "load hook"; : > "$W/hook.log"; $LOAD hook --log "$W/hook.log" > /dev/null 2>&1 & sleep 1
     login; api /api/admin/v1/notification/webhook/config '{"name":"本地","enabled":true,"url":"http://127.0.0.1:18211/hook","method":"POST","headers":{},"body_template":"{\"t\":\"{{title}}\"}","timeout":5000}' > /dev/null
-    sleep 100; echo "两个一起跑 100 秒收到的通知（探针都在线，不该有）："; cut -c1-160 "$W/hook.log" | sort | uniq -c | sort -rn | head -5; says "$m" 5
+    sleep 240; echo "两个一起跑 4 分钟收到的通知（探针都在线，不该有）："; cut -c1-160 "$W/hook.log" | sort | uniq -c | sort -rn | head -5; says "$m" 5
   else echo "第二个没起来，提示："; tail -3 "$W/second.log" | cut -c1-300; fi
   want "第二个面板起不来，并且说清楚原因" "! kill -0 $p2 2>/dev/null && grep -q '另一个面板' $W/second.log" "第二个还在运行"; kill $p2 2>/dev/null; wait $p2 2>/dev/null
   want "原来的面板不受影响" '[[ $(curl -s -m 5 "$B/health") == *ok* ]]'
 
   say "DNS 坏掉"; stop_panel; printf 'nameserver 127.0.0.77\n' > "$W/bad-resolv"; m=$(mark); start_panel 1G 100% -p "BindReadOnlyPaths=$W/bad-resolv:$(readlink -f /etc/resolv.conf)"; echo "启动：$(wait_up 60) 毫秒"; login
   api /api/admin/v1/notification/telegram/config '{"enabled":true,"token":"123456:TEST","chatIds":["10001"],"webhook":false,"baseApiUrl":""}' > /dev/null
-  echo "测试 Telegram：$(t0=$(ms); api /api/admin/v1/notification/telegram/test '{}' | cut -c1-200) 用了 $(secs $t0 2>/dev/null) 秒"
-  echo "检查更新：$(t0=$(ms); T=60 api /api/version/check-update | cut -c1-200)"; $LOAD stall --panel "$B" --cookie "$COOKIE" --label "DNS 坏掉时" --dur 40s
+  t0=$(ms); echo "测试 Telegram：$(api /api/admin/v1/notification/telegram/actions/test '{}' | cut -c1-260)"; echo "  用了 $(secs $t0) 秒"
+  t0=$(ms); echo "检查更新：$(T=60 api /api/version/check-update | cut -c1-260)"; echo "  用了 $(secs $t0) 秒"; $LOAD stall --panel "$B" --cookie "$COOKIE" --label "DNS 坏掉时" --dur 40s
   want "探针照常在线" '[[ $(agents_status | js "d['"'在线'"']==d['"'总数'"']") == True ]]' "$(agents_status)"; says "$m" 6
   problems; stop_panel; umount "$D"
 

@@ -98,11 +98,25 @@ func (c *wrapConn) Begin() (driver.Tx, error) {
 }
 
 func (c *wrapConn) BeginTx(ctx context.Context, o driver.TxOptions) (driver.Tx, error) {
+	var tx driver.Tx
+	var err error
 	if b, ok := c.inner.(driver.ConnBeginTx); ok {
-		return b.BeginTx(ctx, o)
+		tx, err = b.BeginTx(ctx, o)
+	} else {
+		tx, err = c.inner.Begin() //nolint:staticcheck
 	}
-	return c.inner.Begin() //nolint:staticcheck
+	if err != nil {
+		return nil, err
+	}
+	return wrapTx{tx, c.gate}, nil
 }
+
+type wrapTx struct {
+	driver.Tx
+	gate bool
+}
+
+func (t wrapTx) Commit() error { return noteWrite(t.Tx.Commit(), t.gate) }
 
 func (c *wrapConn) ExecContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Result, error) {
 	e, ok := c.inner.(driver.ExecerContext)
@@ -113,7 +127,8 @@ func (c *wrapConn) ExecContext(ctx context.Context, q string, args []driver.Name
 	if err != nil {
 		return nil, err
 	}
-	return e.ExecContext(ctx, q2, args)
+	r, err := e.ExecContext(ctx, q2, args)
+	return r, noteWrite(err, c.gate && !strings.EqualFold(firstWord(q), "VACUUM")) // 压缩要临时占一倍空间，它不够不等于硬盘满了
 }
 
 func (c *wrapConn) QueryContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Rows, error) {
@@ -201,7 +216,8 @@ func (s *wrapStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (d
 		return nil, ErrPaused
 	}
 	if e, ok := s.inner.(driver.StmtExecContext); ok {
-		return e.ExecContext(ctx, args)
+		r, err := e.ExecContext(ctx, args)
+		return r, noteWrite(err, s.write)
 	}
 	return s.inner.Exec(namedToValues(args)) //nolint:staticcheck
 }

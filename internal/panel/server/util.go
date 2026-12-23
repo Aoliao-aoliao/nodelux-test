@@ -10,6 +10,8 @@ import (
 	"net/netip"
 	"strings"
 	"time"
+
+	"nodelux/internal/panel/store"
 )
 
 // 演示站统一返回格式：成功 {success:true,data}；失败 {success:false,message,errorCode,timestamp}。
@@ -29,9 +31,19 @@ func okMsg(w http.ResponseWriter, msg string, data any) {
 	writeJSON(w, 200, map[string]any{"success": true, "message": msg, "data": data})
 }
 
+// explain 「保存失败」这类提示：是因为硬盘满了、变成只读的，把原因补上。
+func explain(status int, msg string) string {
+	if status == http.StatusInternalServerError {
+		if why := store.WriteProblem(); why != "" && !strings.Contains(msg, why) {
+			return msg + "：" + why
+		}
+	}
+	return msg
+}
+
 func fail(w http.ResponseWriter, status int, code, msg string) {
 	writeJSON(w, status, map[string]any{
-		"success": false, "message": msg, "errorCode": code,
+		"success": false, "message": explain(status, msg), "errorCode": code,
 		"timestamp": time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
 	})
 }
@@ -42,6 +54,7 @@ func legacyOK(w http.ResponseWriter, data any) {
 }
 
 func legacyFail(w http.ResponseWriter, status int, code, msg string) {
+	msg = explain(status, msg)
 	// data 也放一份文字：旧版登录页直接显示 data
 	writeJSON(w, status, map[string]any{"status": 0, "code": 0, "success": false, "errorCode": code, "message": msg, "data": msg})
 }
