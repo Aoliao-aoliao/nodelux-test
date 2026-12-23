@@ -24,6 +24,7 @@ type sample struct {
 	rss, anon, heap, sys, total float64 // MB
 	fds, goros, socks           int
 	db, wal                     float64 // MB
+	wrote                       float64 // 写到硬盘的 MB，累计
 	gcs                         float64
 	restarts                    int
 }
@@ -87,6 +88,13 @@ func take(unit, data, pprof string, gc bool) (s sample) {
 			if v, ok := strings.CutPrefix(l, "VmRSS:"); ok {
 				f, _ := strconv.ParseFloat(strings.Fields(v)[0], 64)
 				s.rss = f / 1024
+			}
+		}
+		disk, _ := os.ReadFile(fmt.Sprintf("/proc/%d/io", s.pid))
+		for _, l := range strings.Split(string(disk), "\n") {
+			if v, ok := strings.CutPrefix(l, "write_bytes: "); ok {
+				f, _ := strconv.ParseFloat(v, 64)
+				s.wrote = f / (1 << 20)
 			}
 		}
 		ents, _ := os.ReadDir(fmt.Sprintf("/proc/%d/fd", s.pid))
@@ -160,7 +168,7 @@ func watch(args []string) {
 	}
 	first := take(*unit, *data, *pprof, *gc)
 	prev, last := first, first
-	var cpuMax, cpuSum, rssMax, anonMax, walMax, heapMax float64
+	var cpuMax, cpuSum, rssMax, anonMax, walMax, heapMax, wrote float64
 	goMax, fdMax := 0, 0
 	t := time.NewTicker(*every)
 	defer t.Stop()
@@ -175,6 +183,7 @@ func watch(args []string) {
 			used = s.cpu
 		}
 		cpuSum += used
+		wrote += max(s.wrote-prev.wrote, 0)
 		cpu := used / s.at.Sub(prev.at).Seconds() * 100
 		cpuMax, rssMax, anonMax, walMax, heapMax = max(cpuMax, cpu), max(rssMax, s.rss), max(anonMax, s.anon), max(walMax, s.wal), max(heapMax, s.heap)
 		goMax, fdMax = max(goMax, s.goros), max(fdMax, s.fds)
@@ -188,7 +197,7 @@ func watch(args []string) {
 		prev, last = s, s
 	}
 	sec := last.at.Sub(first.at).Seconds()
-	fmt.Printf("%s（%.0f 秒）：CPU 平均 %.1f%% 最高 %.1f%%；内存 RSS %.0f→%.0f MB 最高 %.0f（匿名最高 %.0f，堆最高 %.0f）；协程 %d→%d 最多 %d；句柄 %d→%d 最多 %d；数据库 %.1f→%.1f MB（每小时 %.1f MB），WAL 最大 %.1f MB；GC %.0f 次；重启 %d 次\n",
+	fmt.Printf("%s（%.0f 秒）：CPU 平均 %.1f%% 最高 %.1f%%；内存 RSS %.0f→%.0f MB 最高 %.0f（匿名最高 %.0f，堆最高 %.0f）；协程 %d→%d 最多 %d；句柄 %d→%d 最多 %d；数据库 %.1f→%.1f MB（每小时 %.1f MB），WAL 最大 %.1f MB，写盘每分钟 %.1f MB；GC %.0f 次；重启 %d 次\n",
 		*label, sec, cpuSum/sec*100, cpuMax, first.rss, last.rss, rssMax, anonMax, heapMax, first.goros, last.goros, goMax, first.fds, last.fds, fdMax,
-		first.db, last.db, (last.db-first.db)/sec*3600, walMax, last.gcs-first.gcs, last.restarts-first.restarts)
+		first.db, last.db, (last.db-first.db)/sec*3600, walMax, wrote/sec*60, last.gcs-first.gcs, last.restarts-first.restarts)
 }

@@ -7,7 +7,7 @@ say() { echo; echo "==== $(date +%T) $*"; }
 ok() { echo "  PASS $*"; }
 bad() { FAILN=$((FAILN + 1)); echo "  FAIL $*"; }
 want() { if eval "$2"; then ok "$1"; else bad "$1 :: ${3:-}"; fi; }   # 名称 条件 出错时显示的内容
-finish() { echo; echo "结果：失败 $FAILN"; [[ $FAILN == 0 ]]; }
+finish() { pkill -P $$ 2>/dev/null; echo; echo "结果：失败 $FAILN"; [[ $FAILN == 0 ]]; }   # 先停掉还在后台的程序：它们占着输出，任务会一直等到超时
 ms() { date +%s%3N; }
 secs() { awk "BEGIN{printf \"%.1f\", ($(ms) - $1) / 1000}"; }   # 从某个毫秒时刻到现在几秒
 
