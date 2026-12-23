@@ -95,9 +95,14 @@ DBT=""
 [ -n "$DBT" ] || DBT="$(sed -n 's/^ *"type": *"\([a-z]*\)".*/\1/p' "$DIR/data/database.json" 2>/dev/null | head -1)"
 case "$DBT" in postgres*|pg) PG=1 ;; *) PG=0 ;; esac
 if [ "$PG" = 0 ] && [ -f "$DB" ]; then
-  B="$DB.rescue-$(date +%Y%m%d%H%M%S)"
-  # data 目录容器里也能写：备份的位置上已经有东西（可能是指向别处的链接）就不写
-  { [ ! -e "$B" ] && [ ! -L "$B" ] && [ ! -L "$B-wal" ] && backup && [ -s "$B" ]; } || { rm -f "$B" "$B-wal"; red "数据库备份失败（看看磁盘空间够不够），没有做任何修改"; exit 1; }
+  # data 目录容器里也能写：备份的位置上已经有东西（刚做的另一份备份，或指向别处的链接）就换个名字，不碰它
+  for i in 1 2 3 4 5; do
+    B="$DB.rescue-$(date +%Y%m%d%H%M%S)"
+    [ -e "$B" ] || [ -L "$B" ] || [ -L "$B-wal" ] || break
+    B=""; sleep 1
+  done
+  [ -n "$B" ] || { red "备份文件的位置被别的文件占着（$DB.rescue-…），没有做任何修改"; exit 1; }
+  { backup && [ -s "$B" ]; } || { rm -f "$B" "$B-wal"; red "数据库备份失败（看看磁盘空间够不够），没有做任何修改"; exit 1; }
   chmod 600 "$B" "$B-wal" 2>/dev/null
   green "已备份数据库：$B"
   [ ! -f "$B-wal" ] || echo "（旁边的 $(basename "$B")-wal 是同一份备份的一部分，恢复时要一起放回去）"

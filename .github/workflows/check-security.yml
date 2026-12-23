@@ -137,8 +137,8 @@ jobs:
           export NODE_PATH="$PWD/node_modules" NODE_OPTIONS="--require $PWD/scripts/check/security/xss-hook.js"
           mkdir ctl && python3 -c "import sys; sys.path.insert(0, 'scripts/check/security'); import xss; open('ctl/index.html', 'w').write('<meta charset=utf-8><main><button>x</button>' + xss.EVIL + '<a href=\"' + xss.LINK + '\">y</a></main>')"
           python3 -m http.server 18142 -d ctl >/dev/null 2>&1 & sleep 1
-          AS=guest MODE=click LIMIT_MS=70000 node scripts/ui-crawl/crawl.js http://127.0.0.1:18142 x / | tee ctl.log
-          for k in hit img link; do grep -q "/api/xss-$k" ctl.log || { echo "::error::对照网页里的 xss-$k 没有被发现，检查本身不对"; exit 1; }; done
+          AS=guest MODE=click LIMIT_MS=150000 node scripts/ui-crawl/crawl.js http://127.0.0.1:18142 x / | tee ctl.log
+          for k in hit img link; do grep -qE "\| [A-Z]+ /api/xss-$k" ctl.log || { echo "::error::对照网页里的 xss-$k 没有被发现，检查本身不对"; exit 1; }; done
       - name: 打开每一页，把按钮都点一遍
         env: { AS: "${{ matrix.j.as }}", PAGES: "${{ matrix.j.pages }}", MODE: click, LIMIT_MS: "240000" }
         run: |
@@ -147,7 +147,8 @@ jobs:
           echo "== 面板日志里的错误"; grep -E "panic|level=ERROR" /tmp/nlx-ui/panel.log | cut -c1-300 | sort | uniq -c | head -20 || true
           n=$(grep -c "^NOTE .*个界面状态" out.log); echo "打开了 $n 页"; R=0
           [ "$n" -ge "$(tr ',' '\n' <<<"$PAGES" | grep -c .)" ] || { echo "::error::有的页没打开"; R=1; }
-          if grep -E "^FOUND.*/api/xss-" out.log; then echo "::error::恶意内容被当成网页或脚本执行了"; R=1; fi
+          # 只看真的发到 /api/xss- 的请求；素材文件名里带这串字的不算
+          if grep -E "^FOUND.*\| [A-Z]+ /api/xss-" out.log; then echo "::error::恶意内容被当成网页或脚本执行了"; R=1; fi
           exit $R
 
   scan:
