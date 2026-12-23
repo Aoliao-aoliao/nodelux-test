@@ -23,12 +23,12 @@ let old = false, cur = null, k = 0, bad = 0; const T0 = Date.now(), LIMIT = 32 *
       if (Date.now() - T0 > LIMIT) { console.log(`  时间到，还有 ${pages.length - seen} 页没看`); break; } seen++;
       const [u, btn] = at.replace('@sid', SID).split('|'), [path, hash] = u.split('#'); try { sim('terminate', ID, 'com.apple.mobilesafari'); } catch {} await sleep(1500);
       cur = { n: ++k, loads: 0, last: 0, info: null }; sim('openurl', ID, `${U}${path}?__n=${k}_${btn ? '&__open=' + encodeURIComponent(btn) : ''}${hash ? '#' + hash : ''}`);
-      const ready = async (ms) => { for (const t = Date.now(); Date.now() - t < 25000 && !cur.info;) await sleep(500); await sleep(ms); }; await ready(btn ? 11000 : at.includes('orbit') ? 9000 : 6000);
+      const till = async (f, ms) => { for (const t = Date.now(); Date.now() - t < ms && !f();) await sleep(500); }; await till(() => cur.info, 30000); if (btn) await till(() => cur.info && /完|没/.test(cur.info.pop), 45000); await sleep(btn ? 1000 : at.includes('orbit') ? 9000 : 6000);
       const { loads: l, last, info } = cur, quiet = last ? Date.now() - last : -1, dead = !info || quiet > 3000 || l > 1; try { sim('io', ID, 'screenshot', `${OUT}/ios${VER}_${String(k).padStart(2, '0')}_${(back ? '对照_' : '') + at.replace(/[^\p{L}\p{N}]+/gu, '_')}.png`); } catch {}
-      const p = info && btn ? info.pop.split(' ').map(Number) : null, off = p && (p.length < 6 ? info.pop || '还没弹出来' : p[0] < -2 || p[1] < -2 || p[2] > p[4] + 2 || p[3] > p[5] + 2 ? `弹窗停在 左${p[0]} 上${p[1]} 右${p[2]} 下${p[3]}（屏幕 ${p[4]}×${p[5]}）` : '');
-      console.log(`  ${dead ? '崩溃' : '没事'} ${at} | 加载了 ${l} 次，${info ? `${(quiet / 1000).toFixed(1)} 秒前报过平安，字数 ${info.len}${btn ? '，弹窗 ' + info.pop : ''}${info.e.length ? '，报错 ' + info.e.join(' / ') : ''}` : '页面没报过平安'}`);
+      const p = info && btn ? info.pop.split(' ').map((x) => Number(x)) : null, off = p && (p.length < 7 ? info.pop || '还没弹出来' : p[0] < -2 || p[1] < -2 || p[2] > p[4] + 2 || p[3] > p[5] + 2 ? `弹窗停在 左${p[0]} 上${p[1]} 右${p[2]} 下${p[3]}（屏幕 ${p[4]}×${p[5]}）` : '');
+      console.log(`  ${dead ? '崩溃' : '没事'} ${at} | 加载了 ${l} 次，${info ? `${(quiet / 1000).toFixed(1)} 秒前报过平安，字数 ${info.len}${btn ? '，弹窗 左上右下、屏幕宽高、毫秒 ' + info.pop : ''}${at.includes('orbit') ? '，' + info.fs : ''}${info.e.length ? '，报错 ' + info.e.join(' / ') : ''}` : '页面没报过平安'}`);
       if (dead) crash++; if (back) continue; const say = (kind, d) => { bad++; console.log(`FOUND [${kind}] iOS ${VER} ${at} | ${d}`); };
-      if (dead) say('崩溃', `加载了 ${l} 次，${info ? '字数 ' + info.len : '页面没报过平安'}`); else { if (info.e.length) say('报错', info.e.join(' / ')); if (info.len < 40) say('页面是空的', info.text); if (off) say('弹窗位置', off); }
+      if (dead) say('崩溃', `加载了 ${l} 次，${info ? '字数 ' + info.len : '页面没报过平安'}`); else { if (info.e.length) say('报错', info.e.join(' / ')); if (info.len < 40) say('页面是空的', info.text); if (off) say('弹窗位置', off); if (at.includes('orbit') && info.fs === '不能全屏，有按钮') say('用不了', '大屏的全屏按钮'); }
     }
     console.log(`  ${seen} 页里 ${crash} 页崩溃`);
   }

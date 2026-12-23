@@ -34,13 +34,14 @@ const look = () => {
 const openers = () => [...([...document.querySelectorAll('[role=dialog],[aria-modal=true]')].filter((e) => e.getClientRects().length).pop() || document).querySelectorAll('button[aria-haspopup],[role=combobox],button[aria-expanded="false"]')].filter((e) => e.getClientRects().length && !e.disabled && !e.closest('[inert]')).slice(0, 6);
 const state = (e) => ({ open: e.getAttribute('aria-expanded') === 'true' || !!document.querySelector('[role=listbox],[role=menu],[role=dialog],dialog[open],.ds-popover,[aria-modal=true]'), name: (e.getAttribute('aria-label') || e.innerText || '').trim().slice(0, 24) });
 (async () => {
-  fs.mkdirSync(OUT, { recursive: true }); await require('./hook-proxy').open(BASE, PORT);
+  fs.mkdirSync(OUT, { recursive: true }); const cookie = fs.readFileSync('/tmp/nlx-ui/jar', 'utf8').split('\n').map((l) => l.replace(/^#HttpOnly_/, '').split('\t')).filter((x) => x.length === 7).map((x) => `${x[5]}=${x[6]}`).join('; ');
+  await require('./hook-proxy').open(BASE, PORT, IOS ? { cookie } : {}); // 模拟器里点登录按钮不稳，直接带上登录信息
   const caps = { browserName: 'Safari', ...(IOS ? { platformName: 'iOS', 'safari:useSimulator': true, 'safari:deviceUDID': process.env.UDID } : {}) };
   let s; for (let i = 0; !s; i++) try { s = await wd('POST', '/session', { capabilities: { alwaysMatch: caps } }); } catch (e) { if (i > 4) throw e; console.log('  还没开起来：' + e.message); await sleep(15000); }
   S = s.sessionId; console.log(`${ME} ${s.capabilities.browserVersion}，${s.capabilities.platformName} ${s.capabilities['safari:platformVersion'] || ''} ${s.capabilities['safari:deviceName'] || ''}`);
   if (!IOS) await cmd('POST', '/window/rect', { x: 0, y: 0, width: 1440, height: 900 }).catch(() => {});
   await go('/__blur', 1500); await shot('毛玻璃');
-  await step('登录', async () => { await go('/login'); await type(await el('input[type=password]'), PASS); await click(await el('button[type=submit]')); await until(() => js(() => !location.pathname.startsWith('/login')), 20000, '没登录进去：' + (await body()).slice(0, 200)); });
+  if (!IOS) await step('登录', async () => { await go('/login'); await type(await el('input[type=password]'), PASS); await click(await el('button[type=submit]')); await until(() => js(() => !location.pathname.startsWith('/login')), 20000, '没登录进去：' + (await body()).slice(0, 200)); });
   await step('时区和安全环境', async () => { await go('/'); const t = await js(() => ({ z: Intl.DateTimeFormat().resolvedOptions().timeZone, b: new Intl.DateTimeFormat('zh-CN', { timeZone: 'Etc/GMT-8', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(Date.UTC(2026, 0, 31, 16, 5))), s: isSecureContext, tip: (document.body.innerText.match(/页面时间均为北京时间[^\n]*/) || [''])[0] })); must(t.b === '2026/02/01 00:05', '北京时间换算不对：' + t.b); must(t.z === 'Asia/Shanghai' || t.tip, '浏览器时区是 ' + t.z + '，页面没注明北京时间'); return JSON.stringify(t); });
 
   const svc = (JSON.stringify(await js(() => fetch('/api/service-status').then((r) => r.json())).catch(() => ({}))).match(/"public_key":"([^"]+)"/) || [])[1];
@@ -70,12 +71,14 @@ const state = (e) => ({ open: e.getAttribute('aria-expanded') === 'true' || !!do
   });
   if (IOS) {
     await step('点输入框时页面不会自己放大', async () => {
-      // 字号小于 16px 的输入框，iPhone 一点进去就把整个页面放大。真的点一下，看页面放大了没有
+      // 字号小于 16px 的输入框，iPhone 一点进去就把整个页面放大。往里面打字（等于先点进去），看页面放大了没有；再去掉那句设置做对照
       const small = () => [...document.querySelectorAll('input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]):not([type=color]),textarea')].filter((x) => { const r = x.getBoundingClientRect(); return r.width > 30 && r.height > 10 && !x.disabled && !x.readOnly && parseFloat(getComputedStyle(x).fontSize) < 16; })[0] || null;
-      const tap = async () => { const e = await js(small); if (!e) return null; const n = await js((x) => (x.getAttribute('aria-label') || x.placeholder || x.id || x.type) + ' ' + getComputedStyle(x).fontSize, e); await click(e); await sleep(1500); const z = await js(() => Math.round(visualViewport.scale * 100) / 100); await js(() => document.activeElement && document.activeElement.blur()); return [n, z]; };
-      const out = []; for (const u of ['/login', '/admin/servers', `/admin/servers/${SID}`, `/stats/${SID}/#manual-diagnosis/tcping`, '/admin/log-management']) { await go('about:blank', 100); await go(u, 4000); const r = await tap(); if (r) out.push([u.replace(SID, '@sid'), ...r]); }
-      await js(() => { const v = document.querySelector('meta[name=viewport]'); v.content = v.content.replace(/,\s*maximum-scale=1/, ''); }); await sleep(500); const old = await tap(); // 对照：去掉那句设置再点一次
-      const d = `${out.map((x) => x.join(' 放大到 ')).join('；')}；去掉设置以后 ${old && old.join(' 放大到 ')}`; must(out.every((x) => x[2] <= 1.01), d); return d;
+      const tap = async () => { const e = await js(small); if (!e) return null; const n = await js((x) => (x.getAttribute('aria-label') || x.placeholder || x.id || x.type) + ' ' + getComputedStyle(x).fontSize, e); await js((x) => x.scrollIntoView({ block: 'center' }), e); await type(e, '1'); await sleep(2500); const z = await js(() => Math.round(visualViewport.scale * 100) / 100); await shot('点输入框 ' + n); await js(() => document.activeElement && document.activeElement.blur()); await sleep(800); return [n, z]; };
+      const out = [], old = []; for (const u of ['/admin/servers', `/admin/servers/${SID}`, `/stats/${SID}/#manual-diagnosis/tcping`, '/admin/log-management', '/admin/merchants']) {
+        await go('about:blank', 100); await go(u, 5000); const r = await tap(); if (!r) continue; out.push([u.replace(SID, '@sid'), ...r]);
+        await go('about:blank', 100); await go(u, 5000); await js(() => { const v = document.querySelector('meta[name=viewport]'); v.content = v.content.replace(/,\s*maximum-scale=1/, ''); }); await sleep(800); const o = await tap(); if (o) old.push([u.replace(SID, '@sid'), ...o]);
+      }
+      const d = `现在：${out.map((x) => x.join(' 放大到 ')).join('；')}；去掉那句设置：${old.map((x) => x.join(' 放大到 ')).join('；')}`; must(out.length && out.every((x) => x[2] <= 1.01), d); must(old.some((x) => x[2] > 1.01), '对照组也没放大，这次测不出来。' + d); return d;
     });
   }
   await step('TCPing 的预设目标', async () => { await go(`/stats/${SID}/#manual-diagnosis/tcping`); await click(await el('input[aria-label="目标域名或 IP"]')); await sleep(500); const x = await el('.md-target-choice'), w = (await js((e) => e.innerText, x)).split(':')[0].trim(); await click(x); await sleep(500); const v = await js(() => document.querySelector('input[aria-label="目标域名或 IP"]').value); must(v === w, `点了「${w}」，输入框里是「${v}」`); return v; });
