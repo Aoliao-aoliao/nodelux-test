@@ -112,7 +112,11 @@ post -d '{"name":"ping","host":"10.0.2.2","test_type":"ping","address_family":"a
 post -d '{"name":"web","test_type":"http","mode":"all","auto_assign":"all","node_ids":[],"probe_config":{"version":2,"enabled":true,"url":"'$BG'/health","method":"GET","bodyType":"json","expectedStatus":[],"assertion":{"operator":"","value":""},"followRedirects":true,"timeoutSec":10,"publicStatusEnabled":true}}' "$B/api/admin/monitor/targets" >/dev/null
 post -d '{"name":"https","test_type":"http","mode":"all","auto_assign":"all","node_ids":[],"probe_config":{"version":2,"enabled":true,"url":"https://example.com/","method":"GET","bodyType":"json","expectedStatus":[],"assertion":{"operator":"","value":""},"followRedirects":true,"timeoutSec":10,"publicStatusEnabled":true}}' "$B/api/admin/monitor/targets" >/dev/null
 sleep 65; R=$(get "$B/api/admin/monitor/targets"); echo "$R" | python3 -c "import json,sys; [print('    ', t['test_type'], t['name'], t['display_status'], t.get('display_text'), t.get('latest_avg_time')) for t in json.load(sys.stdin)['data']]"
-check "TCPing、Ping、HTTP、HTTPS 都有数据" '[[ $(J1 "all((t.get(\"latest_avg_time\") or 0)>0 for t in d[\"data\"])" <<<"$R") == True ]]' "$(echo "$R" | cut -c1-600)"
+mtr(){ local t i r; t=$(post -d "{\"host\":\"$1\",\"count\":3}" "$B/api/admin/v1/servers/$SID/mtr/diagnose" | J1 "d['data']['taskId']"); for i in $(seq 1 60); do r=$(get "$B/api/admin/v1/servers/$SID/manual-diagnosis/tasks/$t"); [[ $r =~ \"status\":\"(done|failed|canceled|expired)\" ]] && break; sleep 1; done; echo "$r"; }
+hops(){ J1 "' → '.join(str(h.get('host'))+'('+str(h.get('avgMs'))+')' for h in ((d['data'].get('result') or {}).get('hops') or [])) or d['data'].get('error')" <<<"$1"; }
+echo "    到公网的路由（虚拟机的网络是模拟的，只作参考）：$(hops "$(mtr 1.1.1.1)")"
+R=$(mtr 10.0.2.2); check "路由检测能用：$(hops "$R")" '[[ $(J1 "d[\"data\"][\"result\"][\"reached\"]" <<<"$R") == True ]]' "$R"
+R=$(get "$B/api/admin/monitor/targets"); check "TCPing、Ping、HTTP、HTTPS 都有数据" '[[ $(J1 "all((t.get(\"latest_avg_time\") or 0)>0 for t in d[\"data\"])" <<<"$R") == True ]]' "$(echo "$R" | cut -c1-600)"
 
 echo "== 4 在线升级、重启、重装"
 panel "$V2"; api_pwlogin; wait_online "$SID" 90; F=$W/data/agents/nodelux-agent-$(G uname -s | tr A-Z a-z)-$([[ $D == openwrtmips ]] && echo mipsle || echo amd64)
