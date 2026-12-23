@@ -7,6 +7,7 @@
 //	load watch   按固定间隔记录面板的 CPU、内存、协程、句柄、数据库大小
 //	load stall   不停地请求，看面板有没有卡住
 //	load hook    假的 Telegram 接口和 Webhook，可以按频率返回 429
+//	load gz      同一个文件用不同档位压缩各要多久
 package main
 
 import (
@@ -17,9 +18,9 @@ import (
 )
 
 func main() {
-	cmds := map[string]func([]string){"seed": seed, "agents": agents, "visit": visit, "bench": bench, "watch": watch, "hook": hook, "stall": stall}
+	cmds := map[string]func([]string){"seed": seed, "agents": agents, "visit": visit, "bench": bench, "watch": watch, "hook": hook, "stall": stall, "gz": gz}
 	if len(os.Args) < 2 || cmds[os.Args[1]] == nil {
-		fmt.Fprintln(os.Stderr, "用法：load seed|agents|visit|bench|watch|stall|hook [参数]")
+		fmt.Fprintln(os.Stderr, "用法：load seed|agents|visit|bench|watch|stall|hook|gz [参数]")
 		os.Exit(2)
 	}
 	cmds[os.Args[1]](os.Args[2:])

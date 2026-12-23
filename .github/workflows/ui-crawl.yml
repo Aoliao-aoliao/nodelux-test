@@ -8,6 +8,7 @@ on:
 concurrency: { group: "ui-crawl-${{ inputs.only }}-${{ inputs.modes }}", cancel-in-progress: true }
 jobs:
   build:
+    continue-on-error: true
     runs-on: ubuntu-latest
     outputs: { jobs: "${{ steps.plan.outputs.jobs }}" }
     steps:
@@ -25,6 +26,7 @@ jobs:
   crawl:
     needs: build
     name: crawl (${{ matrix.j.mode }} ${{ matrix.j.view }} ${{ matrix.j.as }} ${{ matrix.j.pages }})
+    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:

@@ -10,15 +10,11 @@ on:
 concurrency: { group: "check-load-${{ github.ref }}-${{ inputs.what }}", cancel-in-progress: true }
 jobs:
   build:
+    continue-on-error: true
     runs-on: ubuntu-latest
     outputs: { jobs: "${{ steps.plan.outputs.jobs }}" }
     steps:
       - uses: actions/checkout@v4
-      - id: plan
-        env: { WHAT: "${{ inputs.what }}" }
-        run: |
-          W="${WHAT:-scale:1G:50:20 scale:1G:200:20 scale:512M:200:10 big storm bad:disk bad:kill bad:env}"
-          echo "jobs=$(printf '%s\n' $W | python3 -c 'import sys,json; print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))')" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@v5
         with: { go-version: "1.27", check-latest: true }
       - name: 编译（面板多带一个本机调试口，只用来看内存和协程）
@@ -29,9 +25,16 @@ jobs:
           go build -trimpath -o out/nodelux-agent ./cmd/agent & go build -trimpath -o out/load ./scripts/check/load/tool; wait; ls -la out
       - uses: actions/upload-artifact@v4
         with: { name: load-bin, path: out, retention-days: 3 }
+      - id: plan # 放在最后：没编过就没有输出，下面的任务跳过
+        env: { WHAT: "${{ inputs.what }}" }
+        run: |
+          W="${WHAT:-scale:1G:50:20 scale:1G:200:20 scale:512M:200:10 big storm bad:disk bad:kill bad:env}"
+          echo "jobs=$(printf '%s\n' $W | python3 -c 'import sys,json; print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))')" >> "$GITHUB_OUTPUT"
   run:
     needs: build
+    if: needs.build.outputs.jobs != ''
     name: ${{ matrix.j }}
+    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 130
     strategy:

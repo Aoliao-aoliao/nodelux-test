@@ -64,7 +64,8 @@ async function why(b, p, label) {
       const anim = await p.evaluate(() => { const c = {}; for (const a of document.getAnimations()) { const n = (a.animationName || a.transitionProperty || '脚本动画') + '@' + (a.effect?.target?.className?.toString?.().slice(0, 40) || ''); c[n] = (c[n] || 0) + 1; } return Object.entries(c).sort((x, y) => y[1] - x[1]).slice(0, 6); });
       console.log('    正在播放的动画：' + (anim.map(([n, k]) => `${n} ×${k}`).join('，') || '没有'));
       await p.addStyleTag({ content: '*,*::before,*::after{animation:none!important;transition:none!important}' }); await p.waitForTimeout(1500); await why(b, p, '停掉 CSS 动画');
-      await p.evaluate(() => { window.requestAnimationFrame = () => 0; }); await p.waitForTimeout(500); await why(b, p, '再停掉逐帧脚本');
+      await p.evaluate(() => { window.__raf = window.requestAnimationFrame; window.requestAnimationFrame = () => 0; }); await p.waitForTimeout(500); await why(b, p, '再停掉逐帧脚本');
+      await p.evaluate(() => { window.requestAnimationFrame = window.__raf; });
     }
     // 滚动 6 秒看帧率
     const fps = await p.evaluate(async () => {

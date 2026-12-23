@@ -10,7 +10,7 @@ during() { # 名称 命令…：执行期间不停请求，最后报告卡了多
 }
 fresh; say "造 90 天 × $N 台 × $T 个目标的数据（另加一倍过期的），内存 $MEM"
 seed_nodes "$N" "$T"; t0=$(ms); LOGS=1 OVERDUE=1 bash "$HERE/history.sh" "$D/nodelux.db" 1; echo "造数据用了 $((($(ms) - t0) / 1000)) 秒"
-cp "$D/nodelux.db" "$W/seed.db"
+cp "$D/nodelux.db" "$W/seed.db"; echo "压缩档位："; GOMAXPROCS=1 taskset -c 1 "$BIN/load" gz --file "$W/seed.db"
 
 say "升级后第一次启动：先备份整个库，再改表结构"
 sqlite3 "$D/nodelux.db" "INSERT OR REPLACE INTO settings(k,v) VALUES('app.version','\"0.1.0\"'),('schema_version','24'); DROP INDEX IF EXISTS idx_mtr_snap_at; DROP INDEX IF EXISTS idx_mtr_changes_key; DROP TABLE IF EXISTS mtr_changes;"
