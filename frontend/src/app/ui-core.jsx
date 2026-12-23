@@ -846,31 +846,38 @@ function usePopoverPosition(
         o_current.scrollTop = scrollTop;
       }
     };
-    const k = (u) => {
-      if (!(u.target instanceof Node && o.current?.contains(u.target))) {
-        b();
-      }
-    };
     if (window.ResizeObserver) {
       w = new ResizeObserver(b);
-      w.observe(m);
     }
     b();
-    const O = requestAnimationFrame(b);
-    window.addEventListener("scroll", k, true);
-    window.addEventListener("resize", b);
-    window_visualViewport?.addEventListener("scroll", b);
-    window_visualViewport?.addEventListener("resize", b);
+    // 开着的时候每一帧看一眼：点开它的按钮（输入框）或者屏幕上看得见的那一块动了，就重新算位置。
+    // 不靠 scroll、resize 事件：iPhone 弹出键盘时 Safari 会自己把页面往上推，推完不一定再发事件
+    let was = "";
+    let O = requestAnimationFrame(function k() {
+      const p = m.getBoundingClientRect();
+      const v = window_visualViewport;
+      const now = [
+        p.left,
+        p.top,
+        p.width,
+        p.height,
+        v?.offsetLeft,
+        v?.offsetTop,
+        v?.width ?? innerWidth,
+        v?.height ?? innerHeight,
+      ].join();
+      if (now !== was) {
+        was = now;
+        b();
+      }
+      O = requestAnimationFrame(k);
+    });
     return () => {
       cancelAnimationFrame(O);
       w?.disconnect();
       if (H) {
         delete H.dataset.placed;
       }
-      window.removeEventListener("scroll", k, true);
-      window.removeEventListener("resize", b);
-      window_visualViewport?.removeEventListener("scroll", b);
-      window_visualViewport?.removeEventListener("resize", b);
     };
   }, [t, e, o, align, preferTop, gap, edge, matchWidth, leftBoundary]);
 }

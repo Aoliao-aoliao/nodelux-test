@@ -29,7 +29,7 @@ exports.probe = () => {
   for (const e of document.querySelectorAll('button,input,select,textarea,a[href]')) check(e, e.getBoundingClientRect());
   const sw = document.scrollingElement.scrollWidth; if (sw > W + 1) out.add(`整页能左右滑 ${sw} > ${W} ` + [...document.querySelectorAll('body *')].filter((e) => e.getClientRects().length && e.getBoundingClientRect().right > W + 1).slice(0, 3).map((e) => e.tagName + '.' + String(e.className?.baseVal ?? e.className).slice(0, 40)).join(' > '));
   for (const i of document.images) if (i.complete && !i.naturalWidth && i.getAttribute('src')) out.add('图片打不开 ' + i.getAttribute('src').slice(0, 100));
-  const st = document.getAnimations().filter((a) => a.playState === 'running' && a.effect.getComputedTiming().endTime !== Infinity && a.currentTime < a.effect.getComputedTiming().endTime).length;
+  const st = document.getAnimations().filter((a) => a.playState === 'running' && a.effect.getComputedTiming().endTime !== Infinity && a.currentTime < a.effect.getComputedTiming().endTime).map((a) => `${a.animationName || a.transitionProperty || '脚本动画'} ${a.effect.target ? name(a.effect.target) : ''}${a.effect.pseudoElement || ''} 播到 ${Math.round(a.currentTime)}/${Math.round(a.effect.getComputedTiming().endTime)} 毫秒`);
   return { out: [...out], size: `${W}×${H}`, screen: `${screen.width}×${screen.height}`, zoom: Math.round(visualViewport.scale * 100) / 100, edge: [top, right, bottom, left].join(' '), st, full: (document.fullscreenEnabled ? '能全屏' : '不能全屏') + (document.querySelector('[data-orbit-action="fullscreen"]') ? '，有按钮' : '，没有按钮') };
 };
 exports.start = async (base, o = {}) => {
