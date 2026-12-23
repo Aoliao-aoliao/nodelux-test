@@ -116,6 +116,11 @@ async function fetchDevMode(n) {
   )?.enabled;
 }
 async function fetchAllPluginData(n) {
+  const unread = []; // 没读到的几样：写在页面上，不当成「没有」
+  const missed = (name, value) => () => {
+    unread.push(name);
+    return value;
+  };
   const [a, s, c, frontendTheme, devMode] = await Promise.all([
     fetchPlugins(n),
     fetchMarket(false, n)
@@ -133,17 +138,22 @@ async function fetchAllPluginData(n) {
           updates: [],
         },
       })),
-    fetchThemes(n).catch(() => ({
-      themes: [],
-      broken: [],
-    })),
-    fetchFrontendTheme(n).catch(() => ({
-      active: null,
-      preview: null,
-    })),
-    fetchDevMode(n).catch(() => false),
+    fetchThemes(n).catch(
+      missed("已安装的主题", {
+        themes: [],
+        broken: [],
+      }),
+    ),
+    fetchFrontendTheme(n).catch(
+      missed("正在使用的主题", {
+        active: null,
+        preview: null,
+      }),
+    ),
+    fetchDevMode(n).catch(missed("开发者模式的开关", false)),
   ]);
   return {
+    unread,
     plugins: a.plugins,
     brokenPlugins: a.broken,
     themes: c.themes,
@@ -3891,6 +3901,19 @@ function PluginsManager(n) {
               }
             >
               {ie}
+            </Banner>
+          ) : null}
+          {!ie && G?.unread?.length > 0 ? (
+            <Banner
+              tone="warning"
+              role="alert"
+              actions={
+                <Button size="sm" onClick={() => void x()}>
+                  重试
+                </Button>
+              }
+            >
+              {`${G.unread.join("、")}读取失败，下面显示的可能不全`}
             </Banner>
           ) : null}
           {Be.length > 0 ? (

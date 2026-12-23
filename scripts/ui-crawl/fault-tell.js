@@ -56,6 +56,11 @@ module.exports = {
       await p.goto(BASE + '/admin/scheduled-tasks', { waitUntil: 'load' }); const sw = p.getByRole('switch', { name: /脚本任务/ }).first(); await sw.waitFor(); await sleep(1500); const on = () => sw.getAttribute('aria-checked'), was = await on(), U = (u) => u.pathname.includes('/api/admin/scheduled-tasks');
       await p.route(U, (r) => r.abort()); await sw.click(); await has(p, /未收到结果/, '没有提示'); await sleep(1500); must(await on() === was, `断网后开关成了 ${await on()}，原来是 ${was}`); await p.unroute(U);
     });
+    await step('插件页：只有主题没读到时在页面上写明，点重试恢复后消失', async (p) => {
+      const U = (u) => /^\/api\/admin\/(themes|frontend-theme)$/.test(u.pathname); await p.goto(BASE + '/admin/groups', { waitUntil: 'load' }); await sleep(1500); let hit = 0; await p.route(U, (r) => { hit++; return t.FAULTS.e500(r); });
+      await p.locator('a[href="/admin/plugins"]').first().click(); await p.waitForURL('**/admin/plugins', { timeout: 15000 }); await has(p, /已安装的主题.*读取失败，下面显示的可能不全/, '主题没读到却没有说'); must(hit, '没有拦到读主题的请求');
+      await p.unroute(U); await btn(p, /^重试$/).click(); await wait(async () => !/读取失败，下面显示的可能不全/.test(await text(p)), '恢复后还写着读取失败');
+    });
     await step('SSH 凭据迁移到本地保险箱：没读到时说中文原因；面板上的那份没清掉时说清楚停在哪一步', async (p) => {
       await api('POST', `/admin/servers/${sid}/edit`, { data: { ssh: { host: '127.0.0.1', port: 22, username: 'root', password: 'x' } } }); await api('PUT', '/api/admin/plugins/local-vault', { enabled: true });
       await t.q.post(BASE + '/api/admin/v1/auth/reauth', { headers: { 'X-CSRF-Token': t.csrf }, data: { secret: t.PASS } }); // 导出凭据要先验证身份
