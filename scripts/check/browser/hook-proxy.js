@@ -8,6 +8,7 @@ exports.open = (base, port, o = {}) => new Promise((done) => {
   const up = new URL(base), heads = (h) => o.cookie ? { ...h, cookie: o.cookie } : h;
   const proxy = http.createServer((q, s) => {
     if (q.url === '/__hook.js') { s.setHeader('Content-Type', 'text/javascript'); return s.end(HOOK + (o.alive ? ALIVE : '') + (o.extra || '')); }
+    if (q.url.startsWith('/__blank')) { s.setHeader('Content-Type', 'text/html'); return s.end('<!doctype html><head><meta name=viewport content="width=device-width,initial-scale=1"><script src="/__hook.js"></script></head><body style="height:100vh">'); }
     if (q.url === '/__blur') { s.setHeader('Content-Type', 'text/html'); return s.end(BLUR); }
     if (q.url.startsWith('/__alive?')) { if (o.alive) o.alive(JSON.parse(decodeURIComponent(q.url.slice(9)))); return s.end(); }
     const r = http.request({ host: up.hostname, port: up.port, method: q.method, path: q.url, agent: false /* 每次新开连接，不会碰上面板刚好关掉的旧连接 */, headers: { ...heads(q.headers), 'accept-encoding': 'identity' } }, (a) => {
