@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"nodelux/internal/panel/store"
 	"nodelux/internal/protocol"
 )
 
@@ -47,6 +48,18 @@ func (e *Engine) LatestFor(tid string) map[string]*Latest {
 		out[k] = &c
 	}
 	return out
+}
+
+// LatestOf 一台节点对一个目标的最近结果，没有就是 nil。
+func (e *Engine) LatestOf(tid, sid string) *Latest {
+	e.latMu.RLock()
+	defer e.latMu.RUnlock()
+	l := e.latest[tid][sid]
+	if l == nil {
+		return nil
+	}
+	c := *l
+	return &c
 }
 
 // mergeMinute 探测间隔不到一分钟时，同一分钟的几轮合在一起，不能后一轮盖掉前一轮（会漏掉丢包）。
@@ -510,9 +523,13 @@ func ptr(p *float64) any {
 func (e *Engine) Cleanup() {
 	now := time.Now().Unix()
 	for _, g := range []Gran{GranM, Gran5m, GranH, GranD} {
-		_, _ = e.db.Exec(`DELETE FROM `+g.Table+` WHERE ts < ?`, now-int64(KeepDays(g))*86400)
+		if _, err := store.Prune(e.db, g.Table, "ts", now-int64(KeepDays(g))*86400); err != nil {
+			e.log.Warn("nq cleanup", "err", err)
+		}
 	}
-	_, _ = e.db.Exec(`DELETE FROM nq_http WHERE ts < ?`, now-91*86400)
+	if _, err := store.Prune(e.db, "nq_http", "ts", now-91*86400); err != nil {
+		e.log.Warn("nq cleanup", "err", err)
+	}
 }
 
 // Run 后台：每分钟汇总，每 6 小时清理。

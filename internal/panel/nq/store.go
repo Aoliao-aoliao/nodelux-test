@@ -322,9 +322,13 @@ func (e *Engine) DeleteTarget(id string) error {
 		}
 	}
 	for _, x := range ids {
-		for _, q := range []string{`DELETE FROM nq_targets WHERE id=?`, `DELETE FROM nq_bind WHERE target_id=?`,
-			`DELETE FROM nq_m WHERE tid=?`, `DELETE FROM nq_5m WHERE tid=?`, `DELETE FROM nq_h WHERE tid=?`, `DELETE FROM nq_d WHERE tid=?`, `DELETE FROM nq_http WHERE tid=?`} {
+		for _, q := range []string{`DELETE FROM nq_targets WHERE id=?`, `DELETE FROM nq_bind WHERE target_id=?`, `DELETE FROM nq_http WHERE tid=?`} {
 			if _, err := e.db.Exec(q, x); err != nil {
+				return err
+			}
+		}
+		for _, g := range []Gran{GranM, Gran5m, GranH, GranD} {
+			if err := store.DeleteBy(e.db, g.Table, x); err != nil {
 				return err
 			}
 		}

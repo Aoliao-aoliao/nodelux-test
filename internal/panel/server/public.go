@@ -1,8 +1,6 @@
 package server
 
 import (
-	"bytes"
-	"compress/zlib"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -235,7 +233,7 @@ func (s *Server) buildFrame(admin, ws bool) map[string]any {
 // liveNode 单台节点，格式和 buildFrame 里的一样。
 func (s *Server) liveNode(v *store.Server, admin bool) map[string]any {
 	var lp *hub.Live
-	if l, okL := s.hub.Snapshot()[v.SID]; okL {
+	if l, okL := s.hub.Get(v.SID); okL {
 		lp = &l
 	}
 	now := time.Now()
@@ -385,14 +383,6 @@ func (s *Server) wsStillOK(r *http.Request, sess string) bool {
 	return s.mayView(r, s.accessConf())
 }
 
-func deflate(b []byte) []byte {
-	var buf bytes.Buffer
-	zw, _ := zlib.NewWriterLevel(&buf, zlib.BestSpeed)
-	_, _ = zw.Write(b)
-	_ = zw.Close()
-	return buf.Bytes()
-}
-
 // GET /ws/stats?view=home&enc=deflate[&ds_ws_ticket=]
 func (s *Server) wsStats(w http.ResponseWriter, r *http.Request) {
 	// 每个 IP 最多 20 条、全站最多 2000 条长连接，防止被刷连接拖垮
@@ -424,16 +414,16 @@ func (s *Server) wsStats(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	send := func(raw []byte) error {
+	send := func(f *hub.Frame) error {
 		wctx, wc := context.WithTimeout(ctx, 10*time.Second)
 		defer wc()
 		if compress {
-			return c.Write(wctx, websocket.MessageBinary, deflate(raw))
+			return c.Write(wctx, websocket.MessageBinary, f.Deflated())
 		}
-		return c.Write(wctx, websocket.MessageText, raw)
+		return c.Write(wctx, websocket.MessageText, f.Raw)
 	}
 	first, _ := json.Marshal(s.buildFrame(admin, true))
-	if send(first) != nil {
+	if send(&hub.Frame{Raw: first}) != nil {
 		return
 	}
 	sub := s.hub.Subscribe(admin)
@@ -455,7 +445,7 @@ func (s *Server) wsStats(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case f := <-sub.Events:
-			if send(f) != nil {
+			if send(&hub.Frame{Raw: f}) != nil {
 				return
 			}
 		}
@@ -498,7 +488,7 @@ func (s *Server) wsStatsNode(w http.ResponseWriter, r *http.Request) {
 		wctx, wc := context.WithTimeout(ctx, 10*time.Second)
 		defer wc()
 		if compress {
-			return c.Write(wctx, websocket.MessageBinary, deflate(raw))
+			return c.Write(wctx, websocket.MessageBinary, (&hub.Frame{Raw: raw}).Deflated())
 		}
 		return c.Write(wctx, websocket.MessageText, raw)
 	}

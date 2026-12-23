@@ -1,0 +1,91 @@
+package server
+
+import (
+	"encoding/json"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"nodelux/internal/panel/nq"
+	"nodelux/internal/panel/store"
+)
+
+func TestBoard(t *testing.T) {
+	s := fullServer(t)
+	for i, id := range []string{"a", "priv"} {
+		if err := s.store.SaveServer(&store.Server{SID: id, Name: id, Status: i + 1, APIKey: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tg := &nq.Target{Name: "电信", Host: "192.0.2.1", Port: 80, TestType: "tcping", Mode: "all", ISP: "telecom"}
+	if err := s.nq.SaveTarget(tg, nil); err != nil {
+		t.Fatal(err)
+	}
+	end := time.Now().Unix()/3600*3600 - 7200
+	spec := boardSpec{3600, 24, nq.Gran5m, 3600, end - 86400, end}
+	put := func(sid string, slot, i int64, avg, loss float64) {
+		t.Helper()
+		if _, err := s.store.DB.Exec(`INSERT INTO nq_5m(sid,tid,ts,avg,min,max,loss,lossmax,jit,sent,recv) VALUES(?,?,?,?,?,?,?,?,2,20,20)`,
+			sid, tg.ID, spec.start+slot*3600+i*300, avg, avg-1, avg+10, loss, loss); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for slot := int64(0); slot < 5; slot++ {
+		put("a", slot, 0, 50, 0)
+		put("a", slot, 1, 60, 0)
+	}
+	put("a", 5, 0, 200, 0)
+	put("a", 6, 0, 50, 4)
+	put("a", 7, 0, 50, 20)
+	put("priv", 0, 0, 50, 0)
+	if err := s.nq.SetKV("wm.5m", end+3600); err != nil {
+		t.Fatal(err)
+	}
+	c := s.board(spec)["a"][tg.ID]
+	if c == nil || c.health != "00000123"+"----------------" {
+		t.Fatalf("每格的状态不对：%+v", c)
+	}
+	if v := shown(c.slot[0][0], r1); v != 55.0 {
+		t.Errorf("第一格平均延迟 %v，应为 55", v)
+	}
+	if lat, loss, jit, mx := shown(c.all[0], r1), shown(c.all[1], r3), shown(c.all[2], r1), shown(c.max, r1); lat != 65.4 || loss != 1.846 || jit != 2.0 || mx != 210.0 {
+		t.Errorf("整段：延迟 %v 丢包 %v 抖动 %v 最高 %v", lat, loss, jit, mx)
+	}
+	if shown(c.slot[20][0], r1) != nil {
+		t.Error("没有数据的格子应该是空的")
+	}
+	put("a", 8, 0, 50, 0)
+	if h := s.board(spec)["a"][tg.ID].health; h[8] != '-' {
+		t.Error("过去的窗口算过一次就该用现成的")
+	}
+	s.nq.ForgetNode("priv")
+	if d := s.board(spec); d["a"][tg.ID].health[8] != '0' || len(d["priv"]) != 0 {
+		t.Error("删过数据以后要重新算")
+	}
+
+	get := func(view string, admin bool) map[string]any {
+		t.Helper()
+		w := httptest.NewRecorder()
+		if view == "board" {
+			s.nqBoard(w, admin, "24h", spec)
+		} else {
+			s.nqSlots(w, admin, "24h", spec)
+		}
+		var out struct {
+			Data map[string]any `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Data
+	}
+	for _, view := range []string{"board", "slots"} {
+		if v, a := len(get(view, false)["nodes"].([]any)), len(get(view, true)["nodes"].([]any)); v != 1 || a != 2 {
+			t.Errorf("%s：访客看到 %d 台，管理员 %d 台", view, v, a)
+		}
+	}
+	n := get("board", true)["nodes"].([]any)
+	if priv := mm(n[1]); priv["h"] != "------------------------" || len(priv["c"].([]any)[0].([]any)) != 9 {
+		t.Errorf("没有数据的节点：%v", priv)
+	}
+}

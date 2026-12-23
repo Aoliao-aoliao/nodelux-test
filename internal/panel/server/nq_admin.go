@@ -306,7 +306,8 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 			fail(w, 404, "NOT_FOUND", "节点不存在")
 			return
 		}
-		ok(w, s.nodeISPJSON(v.SID, v.Name))
+		cfg := s.ispConfig()
+		ok(w, s.nodeISPJSON(&cfg, v.SID, v.Name))
 	})
 	a("PUT /api/admin/servers/{sid}/isp-targets", func(w http.ResponseWriter, r *http.Request) {
 		v, err := s.store.Server(r.PathValue("sid"))
@@ -337,7 +338,8 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 			fail(w, 500, "INTERNAL", "保存节点三网配置失败")
 			return
 		}
-		ok(w, s.nodeISPJSON(v.SID, v.Name))
+		cfg = s.ispConfig()
+		ok(w, s.nodeISPJSON(&cfg, v.SID, v.Name))
 	})
 
 	a("GET /api/admin/v1/monitor/health/overview", s.apiNQHealth)

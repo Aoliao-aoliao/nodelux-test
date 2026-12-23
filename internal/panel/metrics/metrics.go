@@ -604,13 +604,18 @@ func (r *Recorder) rollup() {
 func (r *Recorder) cleanup() {
 	now := time.Now()
 	day := int64(24 * time.Hour / time.Millisecond)
-	_, _ = r.db.Exec(`DELETE FROM metrics_m WHERE ts < ?`, now.UnixMilli()-keepOr(&r.keepMinDays, 3)*day)
-	_, _ = r.db.Exec(`DELETE FROM metrics_h WHERE ts < ?`, now.UnixMilli()-keepOr(&r.keepHourDays, 91)*day)
+	prune := func(table, col string, cut int64) {
+		if _, err := store.Prune(r.db, table, col, cut); err != nil {
+			r.log.Warn("metrics cleanup", "table", table, "err", err)
+		}
+	}
+	prune("metrics_m", "ts", now.UnixMilli()-keepOr(&r.keepMinDays, 3)*day)
+	prune("metrics_h", "ts", now.UnixMilli()-keepOr(&r.keepHourDays, 91)*day)
 	if ev := keepOr(&r.keepEventDays, 365); ev > 0 {
-		_, _ = r.db.Exec(`DELETE FROM node_events WHERE at < ?`, now.UnixMilli()-ev*day)
+		prune("node_events", "at", now.UnixMilli()-ev*day)
 	}
 	r.compactTraffic(now.AddDate(-1, 0, 0))
-	_, _ = r.db.Exec(`DELETE FROM disk_h WHERE ts < ?`, now.AddDate(-1, 0, 0).UnixMilli())
+	prune("disk_h", "ts", now.AddDate(-1, 0, 0).UnixMilli())
 }
 
 // compactTraffic 早于 before 的流量每天合成一条。只合并不删除：累计不清零、两三年一个周期的节点还要用。

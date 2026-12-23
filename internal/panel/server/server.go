@@ -55,6 +55,7 @@ type Server struct {
 	nqPers          json.RawMessage
 	persDefaultsRaw []byte
 	resp            respCache // 访客统计接口的短时缓存
+	boards          boardCache
 	wpMu            sync.Mutex
 	wpCache         map[string]*wpEntry
 	wpAllow         map[string]bool

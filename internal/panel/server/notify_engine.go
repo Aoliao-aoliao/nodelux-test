@@ -1298,17 +1298,17 @@ func (s *Server) sendOne(d delivery, msg outMsg) error {
 		if len(privateChats([]string{chat})) == 0 {
 			perMin = 18
 		}
-		waitSendSlot(d.RecipientKey, perMin, push)
+		waitSendSlot(d.RecipientKey, perMin, push, msg.At)
 		return s.sendTelegram(s.tgConf(), chat, text)
 	case "email":
 		c := s.emailConf()
-		waitSendSlot("email", c.RatePerMin, push)
+		waitSendSlot("email", c.RatePerMin, push, msg.At)
 		return s.sendEmail(c, c.DefaultTo, "["+msg.Site+"] "+strings.TrimSpace(msg.Title), text)
 	case "webhook":
 		id := strings.TrimPrefix(d.RecipientKey, "webhook:")
 		for _, w := range s.webhooks() {
 			if w.ID == id {
-				waitSendSlot(d.RecipientKey, w.RateLimit, push)
+				waitSendSlot(d.RecipientKey, w.RateLimit, push, msg.At)
 				_, err := s.sendWebhook(w, webhookVars(msg))
 				return err
 			}
@@ -1355,6 +1355,7 @@ func (s *Server) deliver(d delivery, msg outMsg, also ...delivery) {
 		if e.after > 0 && limited < 10 { // 对方限速：按它要求的时间再发，不占重试次数
 			limited++
 			waits = slices.Insert(waits, i+1, e.after)
+			holdSend(d.RecipientKey, e.after)
 		}
 		if i < len(waits)-1 && e.code != "EMAIL_NOT_CONFIGURED" && e.code != "WEBHOOK_NOT_CONFIGURED" {
 			d.Status = "retrying"

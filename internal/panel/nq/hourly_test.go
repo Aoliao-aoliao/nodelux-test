@@ -110,6 +110,55 @@ func TestHourlySumsSameAsFetch(t *testing.T) {
 	}
 }
 
+// 过完的小时沿用上次的结果，要和整段重新算的一样；新来的数据也要算进去
+func TestHourlySumsIncremental(t *testing.T) {
+	e, now := hourlyEngine(t, 1, 2)
+	from := now/3600*3600 - 23*3600
+	if _, err := e.HourlySums("sa", from-3600, now+1); err != nil { // 上一个小时打开过首页
+		t.Fatal(err)
+	}
+	if _, err := e.db.Exec(`UPDATE nq_m SET avg=avg+500, loss=50 WHERE ts=(SELECT MAX(ts) FROM nq_m)`); err != nil {
+		t.Fatal(err)
+	}
+	e.hourly.m["sa"].at = time.Now().Add(-time.Minute)
+	got, err := e.HourlySums("sa", from, now+1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, done, err := e.hourlySums("sa", from, now+1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done <= from || done > now {
+		t.Fatalf("汇总到哪了：%d（%d ~ %d）", done, from, now)
+	}
+	if len(got) != 2 || len(got) != len(want) {
+		t.Fatalf("目标数：%d / %d", len(got), len(want))
+	}
+	for tid, m := range want {
+		if len(got[tid]) != len(m) {
+			t.Fatalf("%s 小时数：%d / %d", tid, len(got[tid]), len(m))
+		}
+		for h, w := range m {
+			g := got[tid][h]
+			if g == nil || g.LatN != w.LatN || g.LossN != w.LossN || math.Abs(g.LatSum-w.LatSum) > 1e-6 || math.Abs(g.LossSum-w.LossSum) > 1e-6 {
+				t.Fatalf("%s %d：%+v / %+v", tid, h, g, w)
+			}
+		}
+	}
+}
+
+func TestLatestOf(t *testing.T) {
+	e, _ := hourlyEngine(t, 0, 0)
+	e.latest["t"] = map[string]*Latest{"a": {At: 5, Sent: 4, Recv: 3}}
+	if l := e.LatestOf("t", "a"); l == nil || l.At != 5 || l.Loss() != 25 {
+		t.Errorf("%+v", l)
+	}
+	if e.LatestOf("t", "b") != nil || e.LatestOf("x", "a") != nil {
+		t.Error("没有结果的应为空")
+	}
+}
+
 func BenchmarkHome15x12(b *testing.B) {
 	e, now := hourlyEngine(b, 15, 12)
 	from := now/3600*3600 - 23*3600

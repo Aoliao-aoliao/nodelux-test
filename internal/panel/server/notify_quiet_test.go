@@ -296,3 +296,49 @@ func TestSendSlotReserve(t *testing.T) {
 		t.Error("满了要等，一分钟后恢复")
 	}
 }
+
+// 名额不够时按通知产生的先后发；对方限速时全都等着，被退回来的那条仍然先发。
+func TestSendOrder(t *testing.T) {
+	const key = "t-order"
+	base := time.Now()
+	for i := range 5 { // 半秒后开始，每 0.1 秒空出一个名额
+		if !takeSendSlot(key, 5, base.Add(time.Duration(i*100-59500)*time.Millisecond)) {
+			t.Fatal("前 5 条不该排队")
+		}
+	}
+	got := make(chan int, 8)
+	send := func(i int) {
+		waitSendSlot(key, 5, false, base.Add(time.Duration(i)*time.Second))
+		got <- i
+	}
+	for _, i := range []int{4, 1, 3, 2, 0} { // 排队的先后和产生的先后不一样
+		go send(i)
+		time.Sleep(20 * time.Millisecond)
+	}
+	for want := range 5 {
+		select {
+		case i := <-got:
+			if i != want {
+				t.Errorf("第 %d 个发的是 %d", want, i)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("一直没轮到")
+		}
+	}
+
+	const slow = "t-order-429"
+	holdSend(slow, 300*time.Millisecond)
+	start := time.Now()
+	go func() { waitSendSlot(slow, 5, false, base.Add(2*time.Second)); got <- 2 }()
+	time.Sleep(20 * time.Millisecond)
+	go func() { waitSendSlot(slow, 5, false, base); got <- 0 }()
+	go func() { waitSendSlot(slow, 5, true, base); got <- 9 }()
+	if a := <-got; time.Since(start) < 700*time.Millisecond {
+		t.Errorf("对方限速期间还在发：%d（%v）", a, time.Since(start))
+	}
+	<-got
+	<-got
+	if l := sendRate.at[slow]; len(l.wait)+len(l.push) != 0 || len(l.sent) != 3 {
+		t.Errorf("都发完了，队伍应该是空的：%d %d，已发 %d", len(l.wait), len(l.push), len(l.sent))
+	}
+}

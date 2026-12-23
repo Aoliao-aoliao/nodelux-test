@@ -96,8 +96,7 @@ type ispEff struct {
 }
 
 // effectiveISP 节点三网各自用哪些目标。
-func (s *Server) effectiveISP(sid string) map[string]ispEff {
-	cfg := s.ispConfig()
+func (s *Server) effectiveISP(cfg *ispCfg, sid string) map[string]ispEff {
 	node := cfg.Nodes[sid]
 	out := map[string]ispEff{}
 	for _, c := range ispCodes {
@@ -157,8 +156,7 @@ func (s *Server) namesOf(ids []string) []string {
 	return out
 }
 
-func (s *Server) nodeISPJSON(sid, name string) map[string]any {
-	cfg := s.ispConfig()
+func (s *Server) nodeISPJSON(cfg *ispCfg, sid, name string) map[string]any {
 	n := cfg.Nodes[sid]
 	ov := cleanISP(n.Overrides)
 	ro := map[string]any{"telecom": nil, "unicom": nil, "mobile": nil}
@@ -177,10 +175,10 @@ func (s *Server) nodeISPJSON(sid, name string) map[string]any {
 			hasRo = true
 		}
 	}
-	eff := s.effectiveISP(sid)
+	eff := s.effectiveISP(cfg, sid)
 	effJ, re := map[string]any{}, map[string]any{}
 	for _, c := range ispCodes {
-		re[c] = s.ispRoute(&cfg, sid, c)
+		re[c] = s.ispRoute(cfg, sid, c)
 	}
 	for _, c := range ispCodes {
 		e := eff[c]
@@ -200,7 +198,7 @@ func (s *Server) apiISPDisplay(w http.ResponseWriter, r *http.Request) {
 	nodes := []map[string]any{}
 	overridden, routeOv, fallback := 0, 0, 0
 	for _, n := range s.nqNodes(true) {
-		j := s.nodeISPJSON(n.SID, n.Name)
+		j := s.nodeISPJSON(&cfg, n.SID, n.Name)
 		if j["hasOverride"] == true {
 			overridden++
 		}
@@ -208,10 +206,8 @@ func (s *Server) apiISPDisplay(w http.ResponseWriter, r *http.Request) {
 			routeOv++
 		}
 		isFallback := false
-		for _, c := range ispCodes {
-			if s.effectiveISP(n.SID)[c].source == "fallback" {
-				isFallback = true
-			}
+		for _, e := range s.effectiveISP(&cfg, n.SID) {
+			isFallback = isFallback || e.source == "fallback"
 		}
 		if isFallback {
 			fallback++

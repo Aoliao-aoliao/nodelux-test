@@ -67,7 +67,7 @@ func main() {
 	logStore := logs.New(*dataDir)
 	log := slog.New(logs.NewHandler(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: &logs.Level}), logStore))
 	if os.Getenv("GOMEMLIMIT") == "" {
-		debug.SetMemoryLimit(96 << 20) // 软上限 96MB：小内存机器上更积极回收
+		debug.SetMemoryLimit(softMemory(machineMemory("/")))
 	}
 	// 后台"恢复数据库"后会重启进程，在打开数据库前换上新库
 	var rollback func(why string) error

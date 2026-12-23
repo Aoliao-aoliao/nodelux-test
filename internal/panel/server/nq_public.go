@@ -113,8 +113,6 @@ type boardSpec struct {
 	start, end     int64
 }
 
-func beijingHour(ts int64) int { return time.Unix(ts, 0).In(tzCN).Hour() }
-
 func specFor(rng string, now int64) (boardSpec, bool) {
 	switch rng {
 	case "1h":
@@ -138,12 +136,6 @@ func specFor(rng string, now int64) (boardSpec, bool) {
 	return boardSpec{}, false
 }
 
-type cellAgg struct {
-	lat, loss, jit []float64
-	max            float64
-	hasMax         bool
-}
-
 func avgOf(xs []float64) *float64 {
 	if len(xs) == 0 {
 		return nil
@@ -164,40 +156,6 @@ func median(xs []float64) *float64 {
 	sort.Float64s(c)
 	v := c[len(c)/2]
 	return &v
-}
-
-func (a *cellAgg) add(r nq.Row) {
-	if r.Avg != nil {
-		a.lat = append(a.lat, *r.Avg)
-	}
-	if r.Loss != nil {
-		a.loss = append(a.loss, *r.Loss)
-	}
-	if r.Jit != nil {
-		a.jit = append(a.jit, *r.Jit)
-	}
-	if r.Max != nil && (!a.hasMax || *r.Max > a.max) {
-		a.max, a.hasMax = *r.Max, true
-	}
-}
-
-// slotHealth 0 良好 / 1 延迟突增 / 2 丢包告警 / 3 丢包严重 / - 无数据。
-func slotHealth(a *cellAgg, usual *float64) byte {
-	if a == nil || (len(a.lat) == 0 && len(a.loss) == 0) {
-		return '-'
-	}
-	if l := avgOf(a.loss); l != nil {
-		if *l >= lossCrit {
-			return '3'
-		}
-		if *l >= lossWarn {
-			return '2'
-		}
-	}
-	if lat := avgOf(a.lat); lat != nil && usual != nil && *lat > *usual*2 && *lat-*usual >= 30 {
-		return '1'
-	}
-	return '0'
 }
 
 func (s *Server) apiNQOverview(w http.ResponseWriter, r *http.Request) {
@@ -272,59 +230,24 @@ func targetName(t *nq.Target) string {
 	return t.Name
 }
 
-func (s *Server) boardData(admin bool, spec boardSpec) ([]nqNode, []*nq.Target, map[string]map[string]map[int64]*cellAgg, map[string]map[string]*cellAgg, map[string]map[string]*cellAgg) {
+// boardNodes 总览里给当前访问者看的节点和目标。
+func (s *Server) boardNodes(admin bool) ([]nqNode, []*nq.Target) {
 	nodes := s.nqNodes(admin)
 	targets := s.latencyTargets()
 	if !admin { // 只用在私有节点上的线路，名称也不告诉访客
 		targets = s.usedTargets(targets, nodes)
 	}
-	rows, _ := s.nq.Fetch(spec.gran, "", "", spec.start, spec.end)
-	slot := map[string]map[string]map[int64]*cellAgg{} // sid -> tid -> slot
-	all := map[string]map[string]*cellAgg{}
-	peak := map[string]map[string]*cellAgg{}
-	get := func(m map[string]map[string]*cellAgg, sid, tid string) *cellAgg {
-		if m[sid] == nil {
-			m[sid] = map[string]*cellAgg{}
-		}
-		if m[sid][tid] == nil {
-			m[sid][tid] = &cellAgg{}
-		}
-		return m[sid][tid]
-	}
-	for _, rw := range rows {
-		if rw.TS < spec.start || rw.TS >= spec.end {
-			continue
-		}
-		i := (rw.TS - spec.start) / spec.slotSec
-		if i < 0 || i >= spec.slots {
-			continue
-		}
-		if slot[rw.SID] == nil {
-			slot[rw.SID] = map[string]map[int64]*cellAgg{}
-		}
-		if slot[rw.SID][rw.TID] == nil {
-			slot[rw.SID][rw.TID] = map[int64]*cellAgg{}
-		}
-		c := slot[rw.SID][rw.TID][i]
-		if c == nil {
-			c = &cellAgg{}
-			slot[rw.SID][rw.TID][i] = c
-		}
-		c.add(rw)
-		get(all, rw.SID, rw.TID).add(rw)
-		if h := beijingHour(rw.TS); h >= 20 && h < 24 {
-			get(peak, rw.SID, rw.TID).add(rw)
-		}
-	}
-	return nodes, targets, slot, all, peak
+	return nodes, targets
 }
 
 func (s *Server) nqBoard(w http.ResponseWriter, admin bool, rng string, spec boardSpec) {
-	nodes, targets, slot, all, peak := s.boardData(admin, spec)
+	nodes, targets := s.boardNodes(admin)
+	data := s.board(spec)
 	tj := make([]map[string]any, 0, len(targets))
 	for i, t := range targets {
 		tj = append(tj, map[string]any{"id": t.ID, "name": targetName(t), "group": s.nq.RegionName(t.RegionID), "isp": ispOf(t), "order": i})
 	}
+	none := strings.Repeat("-", int(spec.slots))
 	nj := []map[string]any{}
 	for _, n := range nodes {
 		idx := s.nodeTargetIndex(n.SID, targets)
@@ -332,51 +255,31 @@ func (s *Server) nqBoard(w http.ResponseWriter, admin bool, rng string, spec boa
 			continue
 		}
 		cells := []any{}
-		perSlot := make([][]byte, spec.slots)
+		hs := make([]string, 0, len(idx))
 		for _, i := range idx {
-			t := targets[i]
-			a := all[n.SID][t.ID]
-			p := peak[n.SID][t.ID]
-			// 该目标各时段的常态延迟（中位数），用于判断"突增"
-			var slotAvgs []float64
-			for k := int64(0); k < spec.slots; k++ {
-				if c := slot[n.SID][t.ID][k]; c != nil {
-					if v := avgOf(c.lat); v != nil {
-						slotAvgs = append(slotAvgs, *v)
-					}
-				}
+			c := data[n.SID][targets[i].ID]
+			if c == nil {
+				cells = append(cells, []any{i, nil, nil, nil, nil, nil, nil, nil, none})
+				continue
 			}
-			usual := median(slotAvgs)
-			hs := make([]byte, spec.slots)
-			for k := int64(0); k < spec.slots; k++ {
-				hs[k] = slotHealth(slot[n.SID][t.ID][k], usual)
-				perSlot[k] = append(perSlot[k], hs[k])
-			}
-			cell := []any{i, nil, nil, nil, nil, nil, nil, nil, string(hs)}
-			if a != nil {
-				cell[1], cell[2], cell[3] = numOrNil(avgOf(a.lat), r1), numOrNil(avgOf(a.loss), r3), numOrNil(avgOf(a.jit), r1)
-				if a.hasMax {
-					cell[4] = r1(a.max)
-				}
-			}
-			if p != nil {
-				cell[5], cell[6], cell[7] = numOrNil(avgOf(p.lat), r1), numOrNil(avgOf(p.loss), r3), numOrNil(avgOf(p.jit), r1)
-			}
-			cells = append(cells, cell)
+			hs = append(hs, c.health)
+			cells = append(cells, []any{i, shown(c.all[0], r1), shown(c.all[1], r3), shown(c.all[2], r1), shown(c.max, r1),
+				shown(c.peak[0], r1), shown(c.peak[1], r3), shown(c.peak[2], r1), c.health})
 		}
 		h := make([]byte, spec.slots)
+		var ds []byte
 		for k := range h {
-			var ds []byte
-			for _, c := range perSlot[k] {
-				if c != '-' {
-					ds = append(ds, c)
+			ds = ds[:0]
+			for _, x := range hs {
+				if x[k] != '-' {
+					ds = append(ds, x[k])
 				}
 			}
 			if len(ds) == 0 {
 				h[k] = '-'
 				continue
 			}
-			sort.Slice(ds, func(a, b int) bool { return ds[a] < ds[b] })
+			slices.Sort(ds)
 			h[k] = ds[len(ds)/2]
 		}
 		nj = append(nj, map[string]any{"id": n.SID, "name": n.Name, "group": n.Group, "country": countryJSON(n.Country),
@@ -388,7 +291,8 @@ func (s *Server) nqBoard(w http.ResponseWriter, admin bool, rng string, spec boa
 }
 
 func (s *Server) nqSlots(w http.ResponseWriter, admin bool, rng string, spec boardSpec) {
-	nodes, targets, slot, _, _ := s.boardData(admin, spec)
+	nodes, targets := s.boardNodes(admin)
+	data := s.board(spec)
 	nj := []map[string]any{}
 	for _, n := range nodes {
 		idx := s.nodeTargetIndex(n.SID, targets)
@@ -397,14 +301,13 @@ func (s *Server) nqSlots(w http.ResponseWriter, admin bool, rng string, spec boa
 		}
 		cs := []any{}
 		for _, i := range idx {
-			t := targets[i]
 			lat, loss, jit := make([]any, spec.slots), make([]any, spec.slots), make([]any, spec.slots)
-			for k := int64(0); k < spec.slots; k++ {
-				if c := slot[n.SID][t.ID][k]; c != nil {
-					lat[k], loss[k], jit[k] = numOrNil(avgOf(c.lat), r1), numOrNil(avgOf(c.loss), r3), numOrNil(avgOf(c.jit), r1)
+			if c := data[n.SID][targets[i].ID]; c != nil {
+				for k, v := range c.slot {
+					lat[k], loss[k], jit[k] = shown(v[0], r1), shown(v[1], r3), shown(v[2], r1)
 				}
 			}
-			cs = append(cs, []any{t.ID, lat, loss, jit})
+			cs = append(cs, []any{targets[i].ID, lat, loss, jit})
 		}
 		nj = append(nj, map[string]any{"id": n.SID, "c": cs})
 	}
@@ -698,6 +601,7 @@ func (s *Server) apiBatchNetworkSummary(w http.ResponseWriter, r *http.Request) 
 	hour := now / 3600 * 3600
 	from := hour - 24*3600 // 24 个完整小时，加上这一小时到现在
 	out := map[string]any{}
+	cfg, prefs := s.ispConfig(), s.netPrefs()
 	for _, sid := range ids {
 		if !visible[sid] {
 			continue
@@ -708,7 +612,7 @@ func (s *Server) apiBatchNetworkSummary(w http.ResponseWriter, r *http.Request) 
 				mine = append(mine, t)
 			}
 		}
-		m := s.nodeSummary(sid, mine, now, from, req.ISP && !avgOnly, req.ISPTrend)
+		m := s.nodeSummary(&cfg, prefs[sid], sid, mine, now, from, req.ISP && !avgOnly, req.ISPTrend)
 		if avgOnly {
 			hideLines(m)
 		}
@@ -762,7 +666,7 @@ func hourNow(h *nq.HourStat, l *nq.Latest) (lat *float64, loss float64) {
 	return
 }
 
-func (s *Server) nodeSummary(sid string, mine []*nq.Target, now, from int64, wantISP, ispTrend bool) map[string]any {
+func (s *Server) nodeSummary(cfg *ispCfg, pref nodeNetPref, sid string, mine []*nq.Target, now, from int64, wantISP, ispTrend bool) map[string]any {
 	freshSec := s.nq.FreshSec()
 	statuses := []map[string]any{}
 	var curLat, curLoss []float64
@@ -771,7 +675,7 @@ func (s *Server) nodeSummary(sid string, mine []*nq.Target, now, from int64, wan
 	byTarget := map[string]*nq.Latest{}
 	recent := s.nq.HourStats(sid, now)
 	for _, t := range mine {
-		l := s.nq.LatestFor(t.ID)[sid]
+		l := s.nq.LatestOf(t.ID, sid)
 		st := map[string]any{"targetId": t.ID, "targetName": targetName(t), "isp": ispOf(t), "selected": false, "latencyMs": nil, "packetLossPct": nil,
 			"sampledAt": nil, "ageSec": nil, "statusAgeSec": nil, "state": "no_data", "failureKind": nil}
 		if l != nil {
@@ -848,10 +752,10 @@ func (s *Server) nodeSummary(sid string, mine []*nq.Target, now, from int64, wan
 			"latestAttemptStatus": attempt, "latestAttemptAt": latestAt},
 		"readStatus": map[string]any{"current": "ok", "probe": "ok", "history24h": "ok"},
 	}
-	s.applyNetPref(sid, res, mine, now, from)
+	s.applyNetPref(pref, sid, res, mine, now, from)
 	if wantISP {
 		isps := map[string]any{}
-		eff, cfg := s.effectiveISP(sid), s.ispConfig()
+		eff := s.effectiveISP(cfg, sid)
 		for _, code := range []string{"telecom", "unicom", "mobile"} {
 			e := eff[code]
 			if len(e.ids) == 0 {
@@ -868,7 +772,7 @@ func (s *Server) nodeSummary(sid string, mine []*nq.Target, now, from int64, wan
 					continue
 				}
 				names = append(names, t.Name)
-				l := s.nq.LatestFor(id)[sid]
+				l := s.nq.LatestOf(id, sid)
 				if l == nil || now-l.At > freshSec {
 					continue
 				}
@@ -905,7 +809,7 @@ func (s *Server) nodeSummary(sid string, mine []*nq.Target, now, from int64, wan
 				}
 				item["trend24h"] = mkTrend(tm)
 			}
-			if rt := s.ispRoute(&cfg, sid, code); rt != nil {
+			if rt := s.ispRoute(cfg, sid, code); rt != nil {
 				item["route"] = rt
 			}
 			isps[code] = item
