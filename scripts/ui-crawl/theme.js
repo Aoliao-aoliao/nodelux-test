@@ -107,12 +107,12 @@ void main();
   check('点「启用」成功', await enable('我的主题'), await a.locator('body').innerText().then((t) => t.slice(-300)));
   await g0.goto(B + '/'); await g0.waitForFunction(() => document.querySelectorAll('#app .card').length > 0).catch(() => {});
   const cards = await g0.locator('#app .card').allInnerTexts();
-  check('访客看到主题：每台节点一张卡片，名称、在线、CPU 都有', cards.length === names.length && names.every((x) => cards.some((c) => c.startsWith(x))) && cards.some((c) => c.startsWith(REAL.name) && /在线　CPU [\d.]+%/.test(c)) && cards.filter((c) => /离线/.test(c)).length === names.length - 1, cards);
+  check('访客看到主题：每台节点一张卡片，名称、在线、CPU 都有', cards.length === names.length && names.every((x) => cards.some((c) => c.startsWith(x))) && cards.some((c) => c.startsWith(REAL.name) && /在线　CPU [\d.]+\s?%/.test(c)) && cards.filter((c) => /离线/.test(c)).length === names.length - 1, cards);
   await g0.waitForTimeout(12000); check('10 秒后没有被换回官方页面', (await themed(g0)) === true && !g0.url().includes('nlx_theme'), g0.url());
   const color = () => g0.locator('#app .card').first().evaluate((e) => getComputedStyle(e).borderColor);
   check('卡片边框是设置里的默认颜色', (await color()) === 'rgb(37, 99, 235)', await color());
   await card('我的主题').getByRole('button', { name: '设置', exact: true }).click(); await a.getByLabel('主题强调色').fill('#ff0000'); await a.getByRole('button', { name: '保存设置' }).click();
-  await a.waitForTimeout(1500); let sec = 0; while (sec < 100 && (await color()) !== 'rgb(255, 0, 0)') { await g0.waitForTimeout(2000); sec += 2; }
+  check('保存设置有提示', await a.getByText('已保存主题设置').first().waitFor().then(() => true, () => false), ''); await a.getByRole('button', { name: '关闭', exact: true }).last().click(); let sec = 0; while (sec < 100 && (await color()) !== 'rgb(255, 0, 0)') { await g0.waitForTimeout(2000); sec += 2; }
   check('后台改颜色，访客不用刷新，页面自己变', (await color()) === 'rgb(255, 0, 0)', `${sec} 秒后还是 ${await color()}`); console.log(`  （约 ${sec} 秒后变色）`);
   noErr('示例主题没有报错');
 
@@ -131,8 +131,11 @@ n.ready(); window.__ready = true;`;
   r = await upload(probe); check('上传第二个主题', /已安装主题/.test(r), r); check('直接换成第二个主题', await enable('主题 probe-theme'), '');
   const gc = await guest(), p = await open(gc, 'SDK'); const go = async (u) => { await p.goto(B + u); await p.waitForFunction(() => window.__ready, null, { timeout: 15000 }); };
 
+  let H, list = [], me = {}, gc2, key; // 一段出错不影响后面的
+  const part = async (name, run) => { try { await run(); } catch (e) { check(`${name}：跑到一半出错`, false, e.stack || String(e)); errs.length = 0; } };
+  await part('首页数据', async () => {
   await go('/');
-  const H = await p.evaluate(async () => {
+  H = await p.evaluate(async () => {
     const n = NodeluxTheme, o = { version: n.version, contract: n.contract, capabilities: [...n.capabilities], unknown: n.hasCapability('nope') };
     o.config = n.config; o.connection = await wait(n.connection, (v) => v.state === 'live', 20000);
     [o.configuration, o.nodes, o.overview, o.network, o.assetPreview, o.query, o.queryOptions, o.homeResults] = await Promise.all([res(n.configuration), res(n.nodes), res(n.overview), res(n.network), res(n.assetPreview), res(n.nodes.query({})), res(n.nodes.queryOptions()), res(n.homeQuery.results)]);
@@ -140,7 +143,7 @@ n.ready(); window.__ready = true;`;
     return o;
   });
   for (const k of ['config', 'configuration', 'connection', 'nodes', 'overview', 'network', 'assetPreview', 'query', 'homeResults', 'features', 'appearance', 'homeQuery', 'colorMode', 'route', 'capabilities']) typed(k, H[k]);
-  const list = H.nodes.data ? H.nodes.data.list : [], me = list.find((x) => x.sid === SID) || {};
+  list = H.nodes.data ? H.nodes.data.list : []; me = list.find((x) => x.sid === SID) || {};
   check('版本号和文档一致，未知能力返回 false', H.version === '1.1.0' && H.contract === '1.0' && H.unknown === false && H.capabilities.length > 20, [H.version, H.contract, H.unknown]);
   check('实时连接已接通', H.connection.state === 'live', H.connection);
   check('节点列表：台数、顺序、在线状态和官方接口一致', list.length === names.length && list.map((x) => x.sid).join() === all.order.join() && list.filter((x) => x.online).map((x) => x.sid).join() === SID, list.map((x) => [x.name, x.online]));
@@ -153,6 +156,8 @@ n.ready(); window.__ready = true;`;
   check('站点名、导航、访客身份', H.config.site.name && H.config.navigation.items.length > 0 && H.config.viewer.signedIn === false && H.config.pages.join() === PAGES.join() && JSON.stringify(H.config.themeSettings) === '{}', H.config);
   check('资产：访客能看，有一台计费节点', H.assetPreview.availability === 'ok' && H.assetPreview.data && H.assetPreview.data.billingNodeCount === 1, H.assetPreview);
 
+  });
+  await part('排序和筛选', async () => {
   const Q = await p.evaluate(async (sid) => {
     const n = NodeluxTheme, o = {}, q = (x) => res(n.nodes.query(x)).then((v) => (v.data ? v.data.list.map((y) => y.sid) : v));
     const full = await q({}); o.full = full; o.sorts = {};
@@ -172,6 +177,8 @@ n.ready(); window.__ready = true;`;
   check('首页筛选：设置、读回、清除', Q.home.join() === '东京机' && Q.homeGet === '东京' && Q.homeReset === names.length, [Q.home, Q.homeGet, Q.homeReset]);
   check('置顶：排到最前，计数对，空编号被忽略', Q.pin[0] === Q.full.at(-1) && Q.pinned.join() === Q.full.at(-1) && Q.pinCount === 1 && Q.pinBad === 1, [Q.pin, Q.pinned, Q.pinCount, Q.pinBad]);
 
+  });
+  await part('格式化和素材', async () => {
   const F = await p.evaluate(async (sid) => {
     const n = NodeluxTheme, f = n.format, out = {}, all = [], t = (k, v) => { out[k] = v.fullText; all.push(v); };
     const nodes = (await res(n.nodes)).data.list, me = nodes.find((x) => x.sid === sid);
@@ -212,7 +219,9 @@ n.ready(); window.__ready = true;`;
   const z = F.lazy; check('地图：国家轮廓、2D 和 3D 投影、反投影、飞线、锚点', z.countries > 150 && z.ring > 3 && near(z.center[0], 180, 0.01) && near(z.center[1], 90, 0.01) && z.flat.every((x) => x > 0) && z.globe[2] > 0 && near(z.back[0], 114, 0.01) && near(z.back[1], 22, 0.01) && z.out === null && near(z.arc[2][0], 45, 0.01) && z.arc.length === 5 && near(z.hk[0], 114, 1.5) && near(z.hk[1], 22, 1.5) && z.none === null, z);
   check('图标：能取到 SVG，没有的返回 null', z.icon.startsWith('<svg') && z.iconNone === null, [z.icon, z.iconNone]);
 
+  });
   // 偏好、本机存储、明暗：设了要能读回，刷新后还在，也和官方页面通用
+  await part('访客偏好', async () => {
   const P = await p.evaluate((sid) => {
     const n = NodeluxTheme, q = n.preferences, o = {}, S = { homeView: 'list', homeSort: { by: 'cpu', dir: 'desc' }, homeNetwork: 'isp', homeRealtimeSort: true, homeMemory: { value: 'used', detail: 'swap' }, homeGroupSelection: 'multiple', assetDisplay: 'created', nodeNetworkGranularity: 'h', nodeNetworkConnectNulls: true, networkQuality: { view: 'cards', columns: 3, targetIds: null, soloTargetId: null, groupBy: 'target' } };
     for (const [k, v] of Object.entries(S)) { const before = q[k].get(); let heard = 0; const off = q[k].subscribe(() => heard++); q[k].set(v); off(); o[k] = { before, after: q[k].get(), want: v, heard }; }
@@ -227,9 +236,10 @@ n.ready(); window.__ready = true;`;
   check('切到夜间：立刻生效，刷新后还在', P.dark[0].mode === 'dark' && P.dark[1] === 'dark' && P2.dark[0].preference === 'dark' && P2.dark[1] === 'dark', [P.dark, P2.dark]);
   await p.goto(B + '/?nlx_theme=off'); check('官方页面也跟着是夜间', (await p.evaluate(() => document.documentElement.dataset.colorMode || document.documentElement.className)).includes('dark'), await p.evaluate(() => document.documentElement.outerHTML.slice(0, 200)));
 
-  // 站内跳转
-  const gc2 = await guest(), p2 = await open(gc2, '跳转'); await p2.goto(B + '/'); await p2.waitForFunction(() => window.__ready); await p2.evaluate(() => { window.__same = 1; });
-  const key = (await p2.evaluate(() => fetch('/api/service-status').then((x) => x.json()))).data.services[0].public_key;
+  });
+  await part('站内跳转', async () => {
+  gc2 = await guest(); const p2 = await open(gc2, '跳转'); await p2.goto(B + '/'); await p2.waitForFunction(() => window.__ready); await p2.evaluate(() => { window.__same = 1; });
+  key = (await p2.evaluate(() => fetch('/api/service-status').then((x) => x.json()))).data.services[0].public_key;
   const nav = await p2.evaluate(async ([sid, key]) => {
     const R = NodeluxTheme.router, o = { hrefs: [R.href('home'), R.href('node', { sid, tab: 'network-quality' }), R.href('network-quality', { sid, query: { range: '7d' } }), R.href('service-status'), R.href('service-status', { key })], steps: [] }; const at = () => o.steps.push([location.pathname, document.querySelector('#app').textContent, document.title]);
     at(); R.navigate(R.href('node', { sid })); at(); R.navigate(R.href('network-quality')); at(); R.navigate(R.href('service-status', { key })); at(); const back = () => new Promise((ok) => { addEventListener('popstate', () => setTimeout(ok, 100), { once: true }); history.back(); }); await back(); at(); await back(); at(); o.log = window.__log; o.route = R.route.get(); return o;
@@ -242,6 +252,8 @@ n.ready(); window.__ready = true;`;
   await p2.goto(`${B}/stats/${SID}/#terminal`); await p2.waitForURL(/nlx_theme=off/).catch(() => {}); check('节点的终端页仍用官方页面', p2.url().includes('nlx_theme=off'), p2.url());
   noErr('首页和跳转没有报错');
 
+  });
+  await part('节点详情', async () => {
   await go(`/stats/${SID}/`);
   const N = await p.evaluate(async ([sid, RANGES, HIST]) => {
     const n = NodeluxTheme, h = n.node(sid), o = { h: {}, t: {}, d: {}, q: {} }, jobs = []; const put = (box, k, store) => jobs.push(res(store).then((v) => { box[k] = v; }));
@@ -262,6 +274,8 @@ n.ready(); window.__ready = true;`;
   check('不存在的节点：明确说不存在，不给数据', N.none.data === null && N.none.error && N.none.error.code === 'NOT_FOUND', N.none);
   noErr('节点详情页没有报错');
 
+  });
+  await part('网络质量', async () => {
   await go('/network-quality');
   const K = await p.evaluate(async ([sid, RANGES, other]) => {
     const q = NodeluxTheme.networkQuality, o = { ranges: q.ranges.get(), board: {}, slots: {}, series: {} }, jobs = [], put = (box, k, s) => jobs.push(res(s).then((v) => { box[k] = v; })); const first = await res(q.board('1h')); const id = first.data && first.data.targets[0] && first.data.targets[0].id;
@@ -274,12 +288,15 @@ n.ready(); window.__ready = true;`;
   check('不存在的线路：给出错误，不是一直加载', K.none.phase === 'ready' && K.none.data === null, K.none);
   noErr('网络质量页没有报错');
 
+  });
+  await part('服务状态', async () => {
   await go('/service-status');
   const V = await p.evaluate(async (key) => { const s = NodeluxTheme.serviceStatus, f = NodeluxTheme.format, o = { overview: await res(s.overview), detail: {}, fmt: [] }; for (const r of ['24h', '7d', '90d']) o.detail[r] = await res(s.service(key).history(r)); o.none = await res(s.service('没有').history()); if (o.overview.data) { for (const x of ['title', 'message']) o.fmt.push(f.serviceOverall(o.overview.data, x)); for (const v of o.overview.data.services) for (const x of ['label', 'message']) o.fmt.push(f.serviceStatus(v, x)); } const inc = { serviceKey: key, serviceName: '甲', status: 'resolved', kind: 'outage', startedAt: 1798041600, resolvedAt: 1798045200, duration: 3600, brief: false }; o.inc = ['title', 'short', 'message', 'span'].map((x) => f.serviceIncident(inc, x)); return o; }, key);
   typed('serviceOverview', V.overview); for (const [k, v] of Object.entries(V.detail)) typed('serviceDetail', v, `serviceDetail ${k}`); typed('formatted', [...V.fmt, ...V.inc], '服务状态的文字');
   const sv = V.overview.data; check('服务状态：总览、单个服务、三种范围', okay(V.overview) && sv.serviceCount === 1 && sv.services[0].name === '本机网页' && sv.services[0].state === 'operational' && sv.services[0].history.length === 90 && Object.values(V.detail).every(okay) && V.detail['24h'].data.history.length === 24 && V.detail['90d'].data.history.length === 90, [V.overview, Object.values(V.detail).map((x) => [x.availability, x.error, x.data && x.data.history.length])]);
   check('公开状态里没有真实网址', !js(V).includes('18141'), ''); check('故障的 4 种写法', V.inc.map((x) => sq(x.fullText)).slice(0, 3).join('|') === '甲中断1小时|服务中断1小时|已自动恢复' && /00:00/.test(V.inc[3].fullText), V.inc.map((x) => x.fullText));
   check('不存在的服务：明确说不存在', V.none.data === null && V.none.error && V.none.error.code === 'NOT_FOUND', V.none); noErr('服务状态页没有报错');
+  });
   const left = Object.keys(TYPES).filter((k) => !seen[k]); check(`${Object.values(seen).reduce((x, y) => x + y, 0)} 个返回值逐字段和类型说明核对过`, !left.length, left);
 
   console.log('== 3 主题有问题时');

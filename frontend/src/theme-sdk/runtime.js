@@ -15051,6 +15051,7 @@ export function createRuntime(e) {
   let t = createResource({
     initial: readyResource(e.store.get()),
     freshFor: 60,
+    interval: 60000, // 有人订阅时每分钟看一次，后台改了设置，开着的页面也会跟着变
     load: (o) => e.refresh(o),
   });
   let configuration = combine(
