@@ -496,8 +496,8 @@ func (s *Server) dueTasks(now time.Time) []schedTask {
 	tasks := s.loadTasks()
 	moved := back && replan(tasks, now)
 	due, changed := s.planDue(tasks, now)
-	if changed || moved {
-		_ = s.saveTasks(tasks)
+	if (changed || moved) && s.saveTasks(tasks) != nil {
+		return nil // 下一次记不下来（硬盘满了）：先不跑，不然每半分钟都会再跑一遍；存得进去了马上补上
 	}
 	return due
 }
