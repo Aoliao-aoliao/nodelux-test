@@ -184,3 +184,34 @@ func BenchmarkHome15x12(b *testing.B) {
 		}
 	})
 }
+
+// 系统时间跳到过将来、又改回来：汇总要接着走，不能等到那一天。
+func TestRollupAfterClockJump(t *testing.T) {
+	e, now := hourlyEngine(t, 1, 1) // 最近半小时只有分钟数据
+	for _, g := range []Gran{Gran5m, GranH, GranD} {
+		if err := e.SetKV("wm."+g.Name, bucketStart(now+10*86400, g.Bucket)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	last := func() (ts int64) {
+		_ = e.db.QueryRow(`SELECT MAX(ts) FROM nq_5m WHERE ts<=?`, now).Scan(&ts)
+		return
+	}
+	gen, before := e.DataGen(), last()
+	e.Rollup()
+	for _, g := range []Gran{Gran5m, GranH, GranD} {
+		if wm := e.watermark(g); wm > now || wm < bucketStart(now, g.Bucket)-g.Bucket {
+			t.Errorf("%s：汇总到 %d，现在 %d", g.Name, wm, now)
+		}
+	}
+	if after := last(); after <= before || after < now-900 {
+		t.Errorf("改回来以后应该有新的 5 分钟数据：%d → %d，现在 %d", before, after, now)
+	}
+	if e.DataGen() == gen {
+		t.Error("缓存着的历史数据要作废")
+	}
+	rows, err := e.Fetch(Gran5m, "sa", "ta", now-900, now)
+	if err != nil || len(rows) == 0 || rows[len(rows)-1].TS < now-600 {
+		t.Errorf("曲线应该到现在为止：%d 行，%v", len(rows), err)
+	}
+}

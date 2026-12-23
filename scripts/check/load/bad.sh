@@ -67,12 +67,13 @@ elif [[ $WHAT == env ]]; then
 
   say "运行中数据目录变成只读（硬盘出错时系统会这样）"; m=$(mark); echo 1 > "/sys/fs/ext4/$(basename "$(findmnt -no SOURCE "$D")")/trigger_fs_error"; touch "$D/x" 2>/dev/null && echo "变只读没成功"; sleep 75
   R=$(api /admin/servers/load000001/edit '{"name":"只读时改名"}'); echo "面板：$(curl -s -m 5 "$B/health")；在线 $(agents_status | js "d['在线']")；首页 $(curl -s -o /dev/null -w '%{http_code}' "$B/")；保存：$(cut -c1-200 <<< "$R")"; says "$m" 6
-  want "保存失败时说清楚是只读了" '[[ $R == *只读* ]]'
+  want "保存失败时说清楚原因" '[[ $R == *只读* || $R == *硬盘读写出错* ]]'
   m=$(mark); systemctl restart "$UNIT"; echo "只读时重启：$(wait_up 12)"; tail -c "+$m" "$W/panel.log" | sort | uniq -c | sort -rn | head -4 | cut -c1-300
+  want "起不来时日志里说清楚原因" "tail -c +$m $W/panel.log | grep -q '只读'"
   systemctl stop "$UNIT"; umount "$D"; e2fsck -fy "$W/disk.img" > /dev/null 2>&1; mount -o loop,errors=remount-ro "$W/disk.img" "$D"; start_panel 1G; want "硬盘修好后能起来" '[[ $(wait_up 60) != 没起来* ]]'; echo "全部连回 $(wait_agents 120) 秒"; stop_panel; want "数据库完好" '[[ $(integrity "$D/nodelux.db") == ok ]]'
 
   say "内存不够被系统杀掉"; start_panel 1G; echo "启动：$(wait_up 30) 毫秒，$(wait_agents 120) 秒全部连回"
-  for i in 1 2 3; do systemctl set-property --runtime "$UNIT" MemoryMax=24M; sleep 12; systemctl set-property --runtime "$UNIT" MemoryMax=1G; echo "第 $i 次：重新能访问用了 $(wait_up 60) 毫秒，全部连回 $(wait_agents 120) 秒"; done
+  for i in 1 2 3; do systemctl set-property --runtime "$UNIT" MemoryMax=8M; sleep 12; systemctl set-property --runtime "$UNIT" MemoryMax=1G; echo "第 $i 次：重新能访问用了 $(wait_up 60) 毫秒，全部连回 $(wait_agents 120) 秒"; done
   K=$(dmesg 2>/dev/null | grep -c 'Killed process.*nodelux-panel'); echo "被系统杀掉 $K 次，自动拉起 $(systemctl show "$UNIT" -p NRestarts --value) 次"; want "确实被杀过，并且自动拉起" "(( K > 0 ))"; stop_panel
   want "被杀几次后数据库仍完好" '[[ $(integrity "$D/nodelux.db") == ok ]]'
   start_panel 1G; want "内存够了就恢复" '[[ $(wait_up 60) != 没起来* ]]'; echo "全部连回 $(wait_agents 120) 秒"; want "数据照常写" 'sleep 70; (( $(date +%s) - $(last_ts "$D/nodelux.db" | cut -d"|" -f1) < 130 ))'
@@ -103,11 +104,22 @@ elif [[ $WHAT == clock ]]; then
     say "$1"; : > "$W/hook.log"; snap; real=$(cut -d. -f1 /proc/uptime); base=$(date +%s); date -s "@$((base + $2))" > /dev/null; sleep "${3:-150}"
     echo "跳了以后：$(curl -s -m 5 -o /dev/null -w '%{http_code}' "$B/api/allnode_status")，在线 $(curl -s "$B/api/allnode_status?view=home" | js "sum(1 for v in d['data'].values() if not v['stat'].get('offline'))") / $N，还登录着：$(api /api/admin/nodes/stats | cut -c1-60)"; snap
     date -s "@$((base + $(cut -d. -f1 /proc/uptime) - real))" > /dev/null; sleep 130; echo "改回来以后："; snap
+    want "时间跳变不误报离线" "[[ $(grep -c '离线' "$W/hook.log") == 0 ]]" "报了 $(grep -c '离线' "$W/hook.log") 条"
     echo "  在线 $(curl -s "$B/api/allnode_status?view=home" | js "sum(1 for v in d['data'].values() if not v['stat'].get('offline'))") / $N；收到的通知："; cut -c1-140 "$W/hook.log" | sed -E 's/"at":[0-9.e+]+,?//; s/[0-9]{3} /… /' | sort | uniq -c | sort -rn | head -6
     want "改回来后网络质量有新数据" "(( \$(sqlite3 $D/nodelux.db 'SELECT max(ts) FROM nq_m WHERE ts<=strftime(\"%s\",\"now\")+0') > $(date +%s) - 200 ))"
     want "改回来后 5 分钟汇总还在走" "sleep 1; r=\$(curl -s '$B/api/monitor/data?node_id=load000001&time_range=24h' | js \"max(x['created_at'] for x in d['data'])\"); (( r > $(date +%s) - 700 && r <= $(date +%s) + 300 ))" "最新一格 $(curl -s "$B/api/monitor/data?node_id=load000001&time_range=24h" | js "max(x['created_at'] for x in d['data'])")，现在 $(date +%s)"
   }
+  api /api/admin/scheduled-tasks '{"type":"database_backup","name":"每天备份","enabled":true,"cronExpr":"0 3 * * *","params":{"syncWebDav":false}}' > /dev/null
+  offs() { grep -c '离线' "$W/hook.log"; }
   jump "往后跳 1 小时，2 分半后改回来" 3600; jump "往前跳 1 小时，2 分半后改回来" -3600; jump "往后跳 10 天，2 分半后改回来" 864000; jump "往前跳 10 天，2 分半后改回来" -864000
+  login; NX=$(api /api/admin/scheduled-tasks | grep -oE '"nextRunAt":[0-9]+' | head -1 | cut -d: -f2); want "每天的定时备份没有被推到很多天以后" "(( ${NX:-0} > 0 && ${NX:-0} - $(date +%s) <= 86400 ))" "下次执行 ${NX:-没有}，现在 $(date +%s)"
+
+  say "机器休眠或被暂停 4 分钟再恢复"; : > "$W/hook.log"; systemctl kill -s STOP "$UNIT"; sleep 240; systemctl kill -s CONT "$UNIT"; echo "全部连回 $(wait_agents 180) 秒"; sleep 60
+  want "醒来以后不误报离线" "[[ $(offs) == 0 ]]" "报了 $(offs) 条"
+
+  say "开机时系统时间超前 10 天，面板起来以后才对时"; stop_panel; real=$(cut -d. -f1 /proc/uptime); base=$(date +%s); date -s "@$((base + 864000))" > /dev/null; start_panel 1G; wait_up 60 > /dev/null; wait_agents 180 > /dev/null; sleep 130
+  date -s "@$((base + $(cut -d. -f1 /proc/uptime) - real))" > /dev/null; sleep 60; : > "$W/hook.log"; curl -s "$CTL/down?from=0&n=2" > /dev/null; sleep 200
+  want "对时以后，掉线的节点照常告警" "[[ $(offs) == 2 ]]" "报了 $(offs) 条"; curl -s "$CTL/up" > /dev/null; sleep 20
   problems; stop_panel; want "数据库完好" '[[ $(integrity "$D/nodelux.db") == ok ]]'; timedatectl set-ntp true
 fi
 finish

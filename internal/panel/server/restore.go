@@ -29,7 +29,6 @@ import (
 const (
 	uploadChunk   = 8 << 20
 	uploadMax     = 2 << 30 // 上传文件最大 2GB
-	unpackMax     = 4 << 30 // 解压后最大 4GB
 	sqliteMagic   = "SQLite format 3\x00"
 	stageTTL      = time.Hour
 	uploadTTL     = 24 * time.Hour
@@ -114,6 +113,15 @@ func (p *progressWriter) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
+// unpackRoom 准备文件最多能有多大：不能把硬盘写满，给正在用的数据库留 200MB。读不到剩余空间时按 4GB 算。
+// 不能写死一个大小：几百台节点的数据库有好几 GB，面板自己做的备份会恢复不了。
+var unpackRoom = func(dir string) int64 {
+	if free, okF := diskFree(dir); okF {
+		return max(free-200<<20, 0)
+	}
+	return 4 << 30
+}
+
 // stageCopy 把源文件复制（gzip 的就解压）到 dst，并检查是 SQLite 文件。
 func stageCopy(src, dst string, j *prepJob) error {
 	in, err := os.Open(src)
@@ -151,16 +159,16 @@ func stageCopy(src, dst string, j *prepJob) error {
 	if err != nil {
 		return err
 	}
-	pw := &progressWriter{j: j}
-	written, err := io.Copy(io.MultiWriter(out, pw), io.LimitReader(rd, unpackMax+1))
+	pw, room := &progressWriter{j: j}, unpackRoom(filepath.Dir(dst))
+	written, err := io.Copy(io.MultiWriter(out, pw), io.LimitReader(rd, room+1))
 	if cerr := out.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
 		return errors.New("读取备份失败：" + err.Error())
 	}
-	if written > unpackMax {
-		return errors.New("解压后超过 4GB，已拒绝")
+	if written > room {
+		return fmt.Errorf("硬盘剩余空间不够：解压出来超过了 %s，先清理一些空间再恢复", mb(room))
 	}
 	f, err := os.Open(dst)
 	if err != nil {

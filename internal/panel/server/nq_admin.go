@@ -1365,7 +1365,7 @@ func (s *Server) apiNQHealth(w http.ResponseWriter, r *http.Request) {
 		set("unknown", "还没有监控目标", "添加监控目标后，这里会显示探测是否正常。")
 	case want == 0:
 		set("attention", "没有可执行的节点", "当前没有在线节点可以执行探测任务。")
-	case got == 0 && now.Sub(s.nt().started) < time.Duration(s.nq.FreshSec()+60)*time.Second:
+	case got == 0 && now.Sub(s.nt().since()) < time.Duration(s.nq.FreshSec()+60)*time.Second:
 		set("attention", "等待首轮结果", "面板刚启动，等待节点上报结果。")
 	case got == 0:
 		set("critical", "没有收到探测结果", "在线节点都没有上报探测结果。")

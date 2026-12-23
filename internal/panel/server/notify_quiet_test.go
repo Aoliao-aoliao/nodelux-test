@@ -377,3 +377,61 @@ func TestAlertWhenDBUnwritable(t *testing.T) {
 	}
 	wait(2)
 }
+
+// 面板所在的机器休眠了很久再醒来：探针还没连回来，不能每台都报一次离线；真没回来的，过一会儿照样报。
+func TestNoFalseOfflineAfterSleep(t *testing.T) {
+	s := testServer(t)
+	wait := hookTo(t, s)
+	r := offlineRule(t, s)
+	list := []*store.Server{{SID: "a", Name: "hk", Status: 1, AgentVersion: "0.3.6"}, {SID: "b", Name: "jp", Status: 1, AgentVersion: "0.3.6"}}
+	t0 := time.Now()
+	n := s.nt()
+	n.started = t0.Add(-time.Hour)
+	n.watchNodes(list, t0.Unix())
+	wake := t0.Add(8 * time.Hour)
+	seen := map[string]time.Time{"a": t0, "b": t0}
+	at := func(sec int) {
+		now, live := wake.Add(time.Duration(sec)*time.Second), map[string]hub.Live{}
+		for id, x := range seen {
+			live[id] = hub.Live{Connected: now.Sub(x) < 10*time.Second, UpdatedAt: x.UnixMilli()}
+		}
+		s.evalOffline(r, list, live, now)
+	}
+	n.resume(wake)
+	at(1)
+	at(80)
+	seen["a"] = wake.Add(85 * time.Second)
+	at(91)
+	if c := eventCount(t, s, "triggered"); c != 0 {
+		t.Fatalf("刚醒来不该报离线：%d", c)
+	}
+	seen["a"] = wake.Add(125 * time.Second)
+	at(130)
+	if got := wait(1); !strings.Contains(got[0], "jp 离线") {
+		t.Fatalf("一直没回来的要报：%q", got)
+	}
+}
+
+// 系统时间跳到过将来、又改回来：记下的时间都在将来，掉线照样要报，重复间隔从现在算。
+func TestAlertAfterClockJumpBack(t *testing.T) {
+	s := testServer(t)
+	wait := hookTo(t, s)
+	r := offlineRule(t, s)
+	list := []*store.Server{{SID: "a", Name: "hk", Status: 1, AgentVersion: "0.3.6"}}
+	now := time.Now()
+	future := now.Add(240 * time.Hour)
+	n := s.nt()
+	n.started = future
+	n.watchNodes(list, future.Unix())
+	n.state["x|sid:a"] = &alertState{FiredAt: future.Unix(), RecoveredAt: future.Unix(), LastSent: future.Unix()}
+	n.resume(now)
+	if st := n.state["x|sid:a"]; st.FiredAt > now.Unix() || st.RecoveredAt > now.Unix() || st.LastSent > now.Unix() {
+		t.Errorf("记下的时间不能比现在晚：%+v", st)
+	}
+	live := map[string]hub.Live{"a": {UpdatedAt: future.UnixMilli()}} // 时间不对的那会儿断开的
+	s.evalOffline(r, list, live, now.Add(100*time.Second))
+	s.evalOffline(r, list, live, now.Add(125*time.Second))
+	if got := wait(1); !strings.Contains(got[0], "hk 离线") {
+		t.Fatalf("%q", got)
+	}
+}

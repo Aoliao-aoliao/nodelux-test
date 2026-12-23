@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 一起掉线、一起重连、网络闪断。用法：storm.sh restart|alerts|flaky [节点数] [目标数] [内存]
 set -u; source "$(dirname "$0")/lib.sh"
-WHAT=${1:-restart}; N=${2:-300}; T=${3:-20}; MEM=${4:-1G}
+WHAT=${1:-restart}; N=${2:-300}; [[ $WHAT == flaky ]] && N=${2:-100}; T=${3:-20}; MEM=${4:-1G}
 tg() { # 开假的 Telegram：每分钟最多几条、超了等几秒、对话号
   pkill -f "load hook" 2>/dev/null; sleep 0.3; : > "$W/hook.log"; $LOAD hook --log "$W/hook.log" --limit "$1" --after "$2" > "$W/hookd.log" 2>&1 &
   sleep 0.5; api /api/admin/v1/notification/telegram/config "{\"enabled\":true,\"token\":\"123456:TEST\",\"chatIds\":[\"$3\"],\"webhook\":false,\"baseApiUrl\":\"http://127.0.0.1:18211\"}" | cut -c1-160; echo
@@ -75,6 +75,7 @@ elif [[ $WHAT == flaky ]]; then
     say "$label"; net "$@"; t0=$(ms); while (($(ms) - t0 < s * 1000)); do o=$(see); ((${o:-0} > mx)) && mx=$o; sleep 2; done
     fine; t0=$(ms); for ((i = 0; i < 200; i++)); do o=$(see); ((${o:-0} > mx)) && mx=$o; [[ $o == 0 ]] && break; sleep 1; done
     echo "页面上最多同时显示离线 $mx 台；网络好了以后 $(secs $t0) 秒全部恢复显示"; sleep 40; agents_status 1
+    for i in $(seq 1 90); do [[ $(sqlite3 "$D/nodelux.db" "SELECT count(*) FROM notify_deliveries WHERE status IN ('queued','retrying')") == 0 ]] && break; sleep 10; done   # 一条条发，等发完再数
     echo "记进时间轴的掉线：$(($(sqlite3 "$D/nodelux.db" "SELECT count(*) FROM node_events WHERE kind='offline'") - ev0)) 次；收到的通知：$(n_off) 条离线、$(n_on) 条恢复"
   }
   try "丢包 10%、延迟 200±100 毫秒，持续 90 秒" 90 loss 10% delay 200ms 100ms

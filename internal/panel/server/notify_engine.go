@@ -160,7 +160,7 @@ func (s *Server) RunNotifier(ctx context.Context) {
 	s.resumeDeliveries()
 	t := time.NewTicker(10 * time.Second)
 	defer t.Stop()
-	n := 0
+	n, last := 0, time.Now()
 	for {
 		select {
 		case <-ctx.Done():
@@ -168,6 +168,11 @@ func (s *Server) RunNotifier(ctx context.Context) {
 		case <-t.C:
 		}
 		n++
+		now := time.Now()
+		if gap := now.Unix() - last.Unix(); gap > 60 || gap < -60 { // 10 秒一轮
+			s.nt().resume(now)
+		}
+		last = now
 		func() {
 			defer func() {
 				if r := recover(); r != nil {
@@ -368,7 +373,7 @@ func (n *notifier) wants(id string, sup map[string]any, met bool, level float64,
 }
 
 func (s *Server) evalOffline(r map[string]any, servers []*store.Server, live map[string]hub.Live, now time.Time) {
-	if now.Sub(s.nt().started) < 90*time.Second { // 刚启动时探针还没连回来
+	if now.Sub(s.nt().since()) < 90*time.Second { // 刚启动时探针还没连回来
 		return
 	}
 	ev := mm(mm(r["condition_json"])["events"])
@@ -390,7 +395,7 @@ func (s *Server) evalOffline(r map[string]any, servers []*store.Server, live map
 		l, has := live[v.SID]
 		online := has && l.Online(now)
 		since, seen := s.nt().watchedSince(v.SID), v.LastOnline
-		if has && l.UpdatedAt > 0 {
+		if has && l.UpdatedAt > 0 && l.UpdatedAt/1000 <= now.Unix()+60 { // 记在将来的，是系统时间跳过以后留下的，不能算
 			since, seen = max(since, l.UpdatedAt/1000), max(seen, l.UpdatedAt/1000)
 		}
 		off := now.Unix() - since // 用来判断：面板自己没在运行的时间不算

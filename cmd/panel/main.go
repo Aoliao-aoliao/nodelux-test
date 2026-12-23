@@ -111,6 +111,9 @@ func main() {
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "打开数据库失败:", err)
+		if why := store.WhyNot(err); why != "" {
+			fmt.Fprintln(os.Stderr, why)
+		}
 		os.Exit(1)
 	}
 	if cmd == "serve" {

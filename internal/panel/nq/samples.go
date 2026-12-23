@@ -458,6 +458,16 @@ func (e *Engine) Rollup() {
 			}
 			wm = bucketStart(first.Int64, g.Bucket)
 		}
+		if wm > now { // 系统时间跳到过将来、又改回来了：不退回来的话，要等到那一天图表才会再更新
+			wm = bucketStart(now, g.Bucket)
+			if g.Bucket < 86400 { // 刚改回来的那一格多半已经过完了；按天的不能退，昨天的分钟数据可能不全
+				wm -= g.Bucket
+			}
+			if err := e.SetKV("wm."+g.Name, wm); err != nil {
+				continue
+			}
+			e.forgetHourly()
+		}
 		end := bucketStart(now-90, g.Bucket) // 留 90 秒给晚到的上报
 		if end <= wm {
 			continue
