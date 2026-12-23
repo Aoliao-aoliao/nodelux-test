@@ -95,7 +95,10 @@ const enter = async () => { await p.fill('input[type=password]', PASS); await p.
   await step('登录', async () => { await login(h, HTTP); must(!(await p.evaluate(() => isSecureContext)), '这个地址算安全环境，测不出问题'); return p.url(); });
   await step('复制：登录页的命令', () => copy(p.locator('button[aria-label^="复制"]:visible').first(), /^nlx reset-password$/));
   await step('复制：网络质量的节点链接', async () => { await enter(); return nq(HTTP); });
-  if (!MOBILE) await step('终端', async () => { await go(`${HTTP}/stats/${SID}/#terminal`); await sleep(2500); must(/终端|SSH/.test(await text()), '终端页没打开'); return '打得开'; });
+  if (!MOBILE && fs.existsSync(D + '/ip-sid')) await step('终端里运行一条命令', async () => { // func-env.sh 配好了 SSH 才测
+    await go(`${HTTP}/stats/${SID}/#terminal`); await sleep(3000); await p.locator('input[aria-label="单条命令"]').fill('echo nlx-$((40+2))'); await p.locator('.terminal-oneshot button[type=submit]').click();
+    const r = await until(async () => { const t = await text(); return t.match(/.{0,20}(未收到执行结果|执行命令失败|is not a function).{0,60}/)?.[0] || ((await p.locator('.xterm-rows').first().innerText().catch(() => '')).includes('nlx-42') && 'ok'); }, 40000, async () => '等不到结果：' + (await text()).slice(0, 400)); must(r === 'ok', r); return '终端里看到了结果';
+  });
   if (p !== keep) { await p.close(); p = keep; }
 
   console.log('== 面板重启');

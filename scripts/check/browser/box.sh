@@ -8,6 +8,7 @@ case $KIND in
   crawl) timeout 2400 node /w/$C/crawl.js $B Test-Pass-123 "$PAGES" || echo "FOUND [脚本] 退出码 $?" ;;
   data)  timeout 900 node /w/$C/front-data.js $B Test-Pass-123 || echo "FOUND [脚本] 退出码 $?" ;;
   func)  bash /w/$C/func-env.sh; timeout 1200 node /w/$C/front-func.js $B Test-Pass-123 || echo "FOUND [脚本] 退出码 $?" ;;
+  feat)  bash /w/$C/func-env.sh; timeout 2400 node /w/$S/feat.js $B Test-Pass-123 || echo "FOUND [脚本] 退出码 $?" ;;
   *)     timeout 2400 node /w/$S/$KIND.js $B Test-Pass-123 || echo "FOUND [脚本] 退出码 $?" ;;
 esac
 echo "== 前端发了、后端没读的字段"; grep -E "字段没有被读取|空值被当成没填" $D/panel.log | sed -E 's/^time=[^ ]+ //; s/^/FIELD /' | sort | uniq -c || true
