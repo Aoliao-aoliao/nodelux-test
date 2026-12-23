@@ -181,7 +181,7 @@ class Win { // 一个窗口：记着正在发的请求，出故障时拦请求
   async go(u, path) {
     this.at = [u, label(path)]; await this.open(u);
     for (const x of path) {
-      if (x.fill) { await this.fill(x.fill); continue; }
+      if (x.fill) { await this.arm('abort'); await this.fill(x.fill); await this.disarm(); continue; } // 有的项一改就存，填表时也拦着
       if (!(await this.run((it) => window.__f.click(it), x))) return false;
       await this.quiet(250); await this.p.waitForFunction(() => !document.documentElement.dataset.dsTabTransition, null, { timeout: 1500 }).catch(() => {});
     }
@@ -300,7 +300,7 @@ async function visit(w, { u, path }) {
       for (const x of cand) {
         if (left() < 45000) break; if (dirty && !(await reset(p1))) break;
         w.at = [u, label([...p1, x])]; const r = await once(w, { x }, PROBE, { filled: true }); if (r.gone) { dirty = true; continue; }
-        if (r.none) { tried.set(key(x), { page: u, path: label([...p1, x]), said: r.a ? [...r.a.toasts, ...r.a.fresh].slice(0, 4) : [] }); if (r.a) push([...p1, x], r.a.look); dirty = true; continue; }
+        if (r.none) { if (r.a && r.a.look.url === s.url && r.a.look.dialogs <= t.dialogs && r.a.look.pops <= t.pops) tried.set(key(x), { page: u, path: label([...p1, x]), said: [...r.a.toasts, ...r.a.fresh].slice(0, 4) }); if (r.a) push([...p1, x], r.a.look); dirty = true; continue; }
         sent.add(key(x)); doneKeys.add(key(x)); tried.delete(key(x)); const last = await runOp(w, u, p1, { x }, r, { filled: true }); dirty = !same(last);
       }
       dirty = true;
