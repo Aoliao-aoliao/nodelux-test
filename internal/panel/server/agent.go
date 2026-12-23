@@ -37,6 +37,7 @@ func (s *Server) agentRegister(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "BAD_REQUEST", "请求格式错误")
 		return
 	}
+	protocol.Clean(&req.Hello)
 	limKey := "agent:" + clientIP(r)
 	if !s.loginLimit.take(limKey, loginMax) {
 		fail(w, 429, "TOO_MANY_ATTEMPTS", "尝试次数过多")
@@ -161,6 +162,10 @@ func bearer(r *http.Request) string {
 
 func (s *Server) agentWS(w http.ResponseWriter, r *http.Request) {
 	v, err := s.store.ServerByKey(bearer(r))
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		fail(w, 503, "DB_READ_FAILED", dbDownText)
+		return
+	}
 	if err != nil {
 		fail(w, 401, "AGENT_KEY_INVALID", "节点密钥无效")
 		return
@@ -239,6 +244,7 @@ func (s *Server) agentSession(ctx context.Context, c *websocket.Conn, v *store.S
 		case "hello":
 			var h protocol.Hello
 			if json.Unmarshal(env.D, &h) == nil {
+				protocol.Clean(&h)
 				ac.hostname.Store(h.Hostname)
 				ac.panel.Store(strings.TrimRight(h.Panel, "/"))
 				oldNoV6 = !verGE(h.Version, "0.3.7") && h.IPv6 == ""
@@ -261,6 +267,7 @@ func (s *Server) agentSession(ctx context.Context, c *websocket.Conn, v *store.S
 			var st protocol.Stat
 			if json.Unmarshal(env.D, &st) == nil {
 				st.Offline = false
+				protocol.Clean(&st)
 				s.hub.Update(sid, st, int(ac.intervalMs.Load()))
 				s.metrics.Add(sid, &st, time.Now())
 				if time.Since(lastTouch) > time.Minute {
@@ -276,7 +283,9 @@ func (s *Server) agentSession(ctx context.Context, c *websocket.Conn, v *store.S
 			var rep protocol.ProbeReport
 			if json.Unmarshal(env.D, &rep) == nil {
 				rep.Shift(clockSkew(env.TS, time.Now()))
-				s.nq.Ingest(sid, rep, oldNoV6)
+				if rep.Clean(time.Now().Unix()) {
+					s.nq.Ingest(sid, rep, oldNoV6)
+				}
 			}
 		case "probe_run_result":
 			s.probeRunResult(env.D)

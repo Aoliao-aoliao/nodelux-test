@@ -1609,7 +1609,13 @@ function fetchServiceDetail(e, n, s) {
     s,
   );
 }
+// 访客能不能打开节点详情（后台可以关掉「访客查看节点详情」）
+const nodeDetailOpen = (e) =>
+  !!e.viewer?.admin || e.stat?.guestDetailEnabled !== false;
 const ipInfoAllowed = (e) => {
+  if (!nodeDetailOpen(e)) {
+    return false;
+  }
   if (e.stat?.tabs) {
     return e.stat.tabs.allowed.includes("ip-info");
   }
@@ -3146,6 +3152,7 @@ export {
   fetchTcpingAlerts,
   PageSkeleton,
   ipInfoAllowed,
+  nodeDetailOpen,
   NQ_RANGES,
   TabSkeleton,
   TOOLBAR_EXPANDED_KEY,

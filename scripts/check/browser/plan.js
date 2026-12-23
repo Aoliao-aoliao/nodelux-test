@@ -41,7 +41,7 @@ for (const w0 of (W === 'all' ? ALL : W).split(/\s+/)) {
   } else if (k === 'crash') {
     task('crash ' + b, { KIND: 'crash' }, { pw: b });
   } else if (k === 'safari') {
-    macs.push(...(b ? [b] : ['safari', 'ios', 'ios-16.4', 'kit']));
+    macs.push(...(b ? [b] : ['safari', 'ios', 'ios-16.4', 'kit']).map((kind) => ({ kind, os: tz || 'macos-latest' }))); // @ 后面换一种机器：safari:diag@macos-26-intel
   } else if (['click', 'save', 'danger', 'mobile', 'front', 'data', 'func'].includes(k)) {
     for (const j of list(k, some ? some.replace(/;/g, ' ') : O)) task(`${k} ${b || 'chromium'} ${tz || ''} ${j.view} ${j.as} ${j.pages}`, { ...zone, KIND: ['data', 'func'].includes(j.mode) ? j.mode : 'crawl', MODE: j.mode, VIEW: j.view, AS: j.as, PAGES: j.pages, BROWSER: b || 'chromium', DEBUG: O });
   } else { console.error('不认识：' + w0); process.exit(1); }

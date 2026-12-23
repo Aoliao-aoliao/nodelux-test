@@ -24,12 +24,11 @@ func (s *Server) apiDashboardCost(w http.ResponseWriter, r *http.Request) {
 	nodes := []any{}
 	missingPrice, missingExpire := 0, 0
 	type dayAgg struct {
-		count   int
-		cny     float64
-		noFX    int
-		curs    map[string]float64
-		events  []any
-		hasData bool
+		count  int
+		cny    float64
+		noFX   int
+		curs   map[string]float64
+		events []any
 	}
 	days := map[string]*dayAgg{}
 	addEvent := func(v *store.Server, b map[string]any, cur string, price float64, due, orig int64, overdue bool) {

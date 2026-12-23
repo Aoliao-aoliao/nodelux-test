@@ -85,7 +85,7 @@ export interface ConnectionValue {
     paused: boolean;
 }
 /** 官方计费周期语义；未知不默认为月付。 */
-export type BillingCycle = 'monthly' | 'quarterly' | 'yearly' | 'two-yearly' | 'three-yearly' | 'custom' | 'one-time' | 'unknown';
+export type BillingCycle = 'monthly' | 'quarterly' | 'semiannual' | 'yearly' | 'two-yearly' | 'three-yearly' | 'custom' | 'one-time' | 'unknown';
 /** 流量统计周期；名称和重置说明经 format.trafficPeriod。 */
 export interface TrafficPeriod {
     /** 按自然月、账单周期、自定周期或一次性统计；unknown 表示边界未确定。 */
@@ -2416,13 +2416,13 @@ export interface PreferencesApi {
     homeNetwork: PreferenceStore<HomeNetworkMode>;
     /** 首页实时排序开关。 */
     homeRealtimeSort: PreferenceStore<boolean>;
-    /** 内存主值与明细。 */
+    /** 内存主值与明细；只在当前页面有效，刷新后恢复默认。 */
     homeMemory: PreferenceStore<HomeMemoryValue>;
     /** 分组菜单多选模式。 */
     homeGroupSelection: PreferenceStore<'single' | 'multiple'>;
-    /** 资产展示剩余/已创造。 */
+    /** 资产展示剩余/已创造；只在当前页面有效，刷新后恢复站点默认。 */
     assetDisplay: PreferenceStore<'remaining' | 'created'>;
-    /** 网络看板布局/曲线选择。 */
+    /** 网络看板布局/曲线选择；刷新后保留 view 和 groupBy，列数和选中的目标恢复默认。 */
     networkQuality: PreferenceStore<NetworkPreferencesValue>;
     /** 节点网络粒度偏好；当前范围有效性看 NodeNetworkHistoryValue.granularity。 */
     nodeNetworkGranularity: PreferenceStore<NetworkGranularity>;

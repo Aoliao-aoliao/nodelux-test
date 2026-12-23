@@ -13,6 +13,7 @@ import {
 } from "react";
 import { createPortal, flushSync } from "react-dom";
 import {
+  nodeDetailOpen,
   useBootstrap,
   TagIcon,
   readHomeView,
@@ -1543,6 +1544,7 @@ function sensorText(node) {
 const CYCLE_NAMES = {
   monthly: "月度",
   quarterly: "季度",
+  semiannual: "半年",
   yearly: "年度",
   "two-yearly": "两年",
   "three-yearly": "三年",
@@ -1551,6 +1553,7 @@ const CYCLE_NAMES = {
 };
 const CYCLE_MONTHS = {
   quarterly: 3,
+  semiannual: 6,
   yearly: 12,
   "two-yearly": 24,
   "three-yearly": 36,
@@ -4355,6 +4358,7 @@ function ListRow({
 }) {
   const u = useHomeState();
   const c = useIsPhone();
+  const canOpen = nodeDetailOpen(useBootstrap());
   const {
     online,
     region,
@@ -4460,18 +4464,24 @@ function ListRow({
                       title=""
                     >
                       <span className="truncate">
-                        <a href={`/stats/${sid}/`} className="card-title-link">
+                        {/* 没有 href 就只是文字：访客打不开详情时不能让他点进去看到报错 */}
+                        <a
+                          href={canOpen ? `/stats/${sid}/` : undefined}
+                          className="card-title-link"
+                        >
                           {node.name}
                         </a>
                       </span>
-                      <a
-                        href={`/stats/${sid}/`}
-                        className="dashboard-card-details-link inline-flex items-center justify-center w-3.5 h-3.5 rounded-full hover-theme-inner text-theme-secondary hover:text-theme-accent theme-transition flex-shrink-0"
-                        data-tooltip="查看详情"
-                        aria-label="查看详情"
-                      >
-                        <Icon name="external-link" size="xs" />
-                      </a>
+                      {canOpen ? (
+                        <a
+                          href={`/stats/${sid}/`}
+                          className="dashboard-card-details-link inline-flex items-center justify-center w-3.5 h-3.5 rounded-full hover-theme-inner text-theme-secondary hover:text-theme-accent theme-transition flex-shrink-0"
+                          data-tooltip="查看详情"
+                          aria-label="查看详情"
+                        >
+                          <Icon name="external-link" size="xs" />
+                        </a>
+                      ) : null}
                       {D ? (
                         <span
                           data-protocol-badge
@@ -6040,6 +6050,7 @@ function ListItem({
   tags,
 }) {
   const d = useHomeState();
+  const canOpen = nodeDetailOpen(useBootstrap());
   const i = trafficInfo(node.traffic);
   const N = protocolBadge(node.protocol);
   const network_1 = network ?? EMPTY_NETWORK;
@@ -6124,7 +6135,10 @@ function ListItem({
         <ListOsIcon platform={f} variant="stack" />
         <div className="ds-list-name">
           <div className="ds-list-title">
-            <a href={`/stats/${sid}/`} data-tooltip={node.name}>
+            <a
+              href={canOpen ? `/stats/${sid}/` : undefined}
+              data-tooltip={node.name}
+            >
               {node.name}
             </a>
             {N ? (
@@ -7073,6 +7087,7 @@ function AssetOverview() {
   const { home, viewer } = useBootstrap();
   const home_assetPreview = home.assetPreview;
   const [s, r] = useState(home_assetPreview.valueDisplayMode);
+  const [saving, setSaving] = useState(false);
   const data = useStore(homeSdk().assetPreview).data;
   const o = useMemo(() => overviewFrom(data), [data]);
   const u = o?.stats ?? null;
@@ -7099,11 +7114,15 @@ function AssetOverview() {
     const y = () => projectCounter(stats, at, Date.now());
     const w = (S) => {
       i.current = S;
-      if (c.current) {
-        c.current.textContent = k.format(S.remain);
-      }
-      if (m.current) {
-        m.current.textContent = k.format(S.created);
+      // 逐帧调用：显示的位数没变就不碰页面，不然每秒重排 60 次
+      for (const [el, val] of [
+        [c.current, S.remain],
+        [m.current, S.created],
+      ]) {
+        const text = k.format(val);
+        if (el && el.textContent !== text) {
+          el.textContent = text;
+        }
       }
     };
     let T = 0;
@@ -7157,6 +7176,7 @@ function AssetOverview() {
     const valueDisplayMode = s === "remaining" ? "created" : "remaining";
     r(valueDisplayMode);
     if (viewer.admin) {
+      setSaving(true);
       fetchJSON("/admin/personalization", {
         method: "POST",
         body: JSON.stringify({
@@ -7166,7 +7186,22 @@ function AssetOverview() {
             },
           },
         }),
-      }).catch(() => {});
+      })
+        .then((o) => {
+          if (o?.code !== 1) {
+            throw Object.assign(new Error(o?.msg || o?.message || ""), {
+              kind: "failed",
+            });
+          }
+        })
+        .catch((error) => {
+          r(s); // 没存上就退回原来的显示
+          const m = describeRequestError(error, "保存资产显示方式");
+          if (m.message) {
+            toast(m.message, m.kind === "unknown" ? "warning" : "error");
+          }
+        })
+        .finally(() => setSaving(false));
     }
   };
   const hidden = s === "created";
@@ -7240,6 +7275,8 @@ function AssetOverview() {
         type="button"
         className="ov-foot-chip"
         title={`切换显示${hidden ? "剩余价值" : "已创造价值"}（计费节点 ${u ? u.billingNodes : 0} 台）`}
+        disabled={saving}
+        aria-busy={saving || undefined}
         onClick={N}
       >
         {hidden ? "已创造" : "剩余"}
@@ -7404,7 +7441,15 @@ function RegionFilter({ regions }) {
       return;
     }
     const f = (k) => {
-      if (!k.target?.closest?.("[data-region], .ov-map")) {
+      // 有的图标点了就换样子，被点的线条这时已经不在页面上，所以按点下去那一刻的层级找
+      const inside = k
+        .composedPath()
+        .some((el) =>
+          el.matches?.(
+            "[data-region], .ov-map, #dashboard-toolbar, #dashboard-dropdown-host",
+          ),
+        );
+      if (!inside) {
         filterActions.toggleRegion(n.region);
       }
     };

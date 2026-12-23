@@ -182,7 +182,8 @@ const deleteMonitorTarget = async (e) => {
   });
 };
 export { deleteMonitorTarget };
-async function batchDeleteTargets(e) {
+// 有没删掉的就当失败抛出来；partial 时把个数交给调用的地方自己说
+async function batchDeleteTargets(e, { partial = false } = {}) {
   const t = await apiPost(
     "/api/admin/monitor/targets/batch-delete",
     {
@@ -196,9 +197,13 @@ async function batchDeleteTargets(e) {
   if (t.success !== true && t.status !== 1) {
     throw new H_1(t.message || "批量删除失败", 200, t);
   }
+  const failed = Number(t.failed) || 0;
+  if (failed > 0 && !partial) {
+    throw new H_1(`有 ${failed} 个没有删除，请刷新后重试`, 200, t);
+  }
   return {
     deleted: Number(t.deleted) || 0,
-    failed: Number(t.failed) || 0,
+    failed,
   };
 }
 const saveTargetOrder = (e) =>
@@ -824,7 +829,7 @@ function validateDualHost(e) {
           ok: true,
           ipv4Host: i.ipv4,
           ipv6Host: i.ipv6,
-          ipv6Family: "auto",
+          ipv6Family: "ipv6",
         };
       }
       return {

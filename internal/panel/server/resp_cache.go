@@ -2,6 +2,8 @@ package server
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -83,6 +85,7 @@ func hasShareCookie(r *http.Request) bool {
 }
 
 // cached 只缓存普通访客的请求：管理员要马上看到改动；拿着分享链接的人能看到别人看不到的节点，不能混在一起。
+// POST 的按请求内容分开算；还没输口令、进不了站的访客看到的也不一样，不缓存。
 func (s *Server) cached(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.currentSession(r) != nil {
@@ -101,14 +104,21 @@ func (s *Server) cached(h http.HandlerFunc) http.HandlerFunc {
 			fail(w, http.StatusServiceUnavailable, "BUSY", "现在访问的人太多，请稍后再试")
 			return false
 		}
-		if hasShareCookie(r) {
+		key, own := r.URL.Path+"?"+r.URL.Query().Encode(), hasShareCookie(r)
+		if r.Method == http.MethodPost {
+			b, _ := readBody(r)
+			r.Body = io.NopCloser(bytes.NewReader(b))
+			sum := sha256.Sum256(b)
+			key, own = key+"#"+string(sum[:]), own || !s.accessOpen(r, s.accessConf())
+		}
+		if own {
 			if slot() {
 				defer func() { <-respSlots }()
 				h(w, r)
 			}
 			return
 		}
-		e := s.resp.entry(r.URL.Path + "?" + r.URL.Query().Encode())
+		e := s.resp.entry(key)
 		e.mu.Lock()
 		defer e.mu.Unlock()
 		if e.code == 0 || time.Since(e.at) > respTTL {

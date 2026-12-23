@@ -64,9 +64,8 @@ func (s *Server) netPrefRoutes(a func(string, http.HandlerFunc)) {
 }
 
 // applyNetPref 有默认目标时，把节点汇总换成只看这一个目标（current、24 小时汇总、趋势、scope、selected）
-func (s *Server) applyNetPref(sid string, res map[string]any, mine []*nq.Target, now, from int64) {
-	p, okP := s.netPrefs()[sid]
-	if !okP || p.TargetID == "" {
+func (s *Server) applyNetPref(p nodeNetPref, sid string, res map[string]any, mine []*nq.Target, now, from int64) {
+	if p.TargetID == "" {
 		return
 	}
 	scope := res["scope"].(map[string]any)
@@ -91,7 +90,7 @@ func (s *Server) applyNetPref(sid string, res map[string]any, mine []*nq.Target,
 		}
 	}
 	cur := map[string]any{"latencyMs": nil, "packetLossPct": nil, "sampledAt": nil}
-	if l := s.nq.LatestFor(t.ID)[sid]; l != nil && now-l.At <= s.nq.FreshSec() {
+	if l := s.nq.LatestOf(t.ID, sid); l != nil && now-l.At <= s.nq.FreshSec() {
 		lat, loss := hourNow(s.nq.HourStats(sid, now)[t.ID], l)
 		cur["latencyMs"] = numOrNil(lat, math.Round)
 		cur["packetLossPct"], cur["sampledAt"] = r1(loss), l.At

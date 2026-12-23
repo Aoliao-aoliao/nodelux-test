@@ -757,7 +757,7 @@ function NotFoundPage(a) {
       <S_2
         kind="empty"
         title="未找到该后台页面"
-        reason="该路径尚未接入新后台或不存在，可返回控制台继续操作。"
+        reason="页面不存在或已改名，可以返回控制台继续操作。"
         action={{
           label: "返回控制台",
           onClick: () => navigate("/admin/dashboard"),
@@ -1334,7 +1334,7 @@ const ONBOARDING_STEPS = {
   billing: {
     eyebrow: "可选配置",
     title: "填写到期时间与价格",
-    detail: "填入每期价格和到期时间并保存后，控制台会自动生成续费日历与持有成本。",
+    detail: "填入每期价格和到期时间并保存后，控制台会自动算出每月费用和续费日历。",
     actionLabel: "前往服务器管理",
     targetPath: "/admin/servers",
     ctaLabel: "知道了",
@@ -2495,7 +2495,7 @@ function swatchStyle(a) {
 }
 function saveWithToast(a, t, n) {
   return a.then(
-    () => n && n_1(n, "success"),
+    (done) => n && done !== false && n_1(n, "success"),
     (o) => {
       const i = d_3(o, `保存${t}`);
       if (i.message) {
@@ -2724,6 +2724,7 @@ function ThemePanel({ themeConfig }) {
                   className="admin-theme-swatches"
                   role="radiogroup"
                   aria-label="配色预设"
+                  aria-busy={saving.has("branding") || undefined}
                 >
                   {B.map((p) => (
                     <button
@@ -2731,6 +2732,7 @@ function ThemePanel({ themeConfig }) {
                       role="radio"
                       className="ds-swatch"
                       aria-checked={g === p.id}
+                      aria-disabled={saving.has("branding") || undefined}
                       aria-label={p.label}
                       title={p.label}
                       onClick={() => saveWithToast(t_1.setPreset(p), "配色", "配色已更新为全站默认")}

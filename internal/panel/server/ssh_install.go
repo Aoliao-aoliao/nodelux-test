@@ -340,6 +340,7 @@ func (s *Server) strategyRoutes(a func(string, http.HandlerFunc)) {
 	a("POST /api/admin/servers/active-probes/strategy", func(w http.ResponseWriter, r *http.Request) {
 		var b map[string]any
 		_ = readJSON(r, &b)
+		defer editing("agents.strategy")()
 		st := s.agentStrategy()
 		if v, okV := b["reportServer"].(string); okV {
 			v = strings.TrimRight(strings.TrimSpace(v), "/")

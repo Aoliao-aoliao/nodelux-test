@@ -963,16 +963,11 @@ const fetchAuthSettings = () =>
   apiGet("/api/admin/security/auth-settings", {
     fallbackError: "读取登录方式失败",
   });
-const setPasswordLoginDisabled = (passwordLoginDisabled, n = false) =>
+const setPasswordLoginDisabled = (passwordLoginDisabled) =>
   apiPost(
     "/api/admin/security/auth-settings",
     {
       passwordLoginDisabled,
-      ...(n
-        ? {
-            force: true,
-          }
-        : {}),
     },
     {
       fallbackError: "更新密码登录设置失败",
@@ -1168,7 +1163,7 @@ function domainSplitView(t, n, s = "兼容单域名") {
   return {
     frontendDomain: String(n.frontendDomain || n.publicDomain || ""),
     backendDomain: String(n.backendDomain || n.adminDomain || ""),
-    sourceOrigin: String(n.sourceOrigin || n.origin || "127.0.0.1:5555"),
+    sourceOrigin: String(n.originHostPort || ""),
     enabled: a,
     mode: String(t.mode || s),
     statusText: String(t.statusText || (a ? "已启用" : "未启用")),
@@ -1450,7 +1445,7 @@ function passwordFormError(t, n) {
   };
 }
 function isValidLoginPath(t) {
-  return /^\/[a-zA-Z0-9\-_]{5,50}$/.test(t.trim());
+  return /^\/[a-zA-Z0-9\-_]{4,49}$/.test(t.trim());
 }
 function normalizeHttpsOrigin(t) {
   const n = String(t || "").trim();
@@ -2364,6 +2359,8 @@ function AccessControlPanel({
   policy,
   guestVisible,
   loading = false,
+  error = "",
+  onRetry,
   embeddedInDrawer = false,
   onPolicyUpdated,
   onGuestVisibleChange,
@@ -2551,6 +2548,9 @@ function AccessControlPanel({
   };
   if (loading && !policy) {
     return <CA_1 count={4} />;
+  }
+  if (!policy) {
+    return <EmptyState kind="error" title="访问设置读取失败" reason={error || undefined} onRetry={onRetry} />;
   }
   return (
     <div className="admin-form-stack" data-testid="access-control-panel">
@@ -3031,7 +3031,7 @@ const MCP_SETTING_FIELDS = [
   {
     key: "readRatePerMinute",
     id: "sec-mcp-read-rate",
-    label: "读请求 / 分",
+    label: "每分钟请求数",
     min: 1,
     max: 10000,
     fallback: 120,
@@ -3899,7 +3899,7 @@ function McpDrawer({ open, onClose, requestReauth, onUpdated }) {
                   <div className="sec-mcp-fold-body">
                     <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 min-w-0">
                       <Input
-                        maxLength={100}
+                        maxLength={40}
                         placeholder="Token 名称，例如：本机备用连接"
                         aria-label="MCP Token 名称"
                         value={f}
@@ -4073,16 +4073,15 @@ function useDrawerData(open, n, s, a) {
     reload,
   };
 }
-const LOGIN_PATH_REASONS = {
-  randomize: "随机化",
-  generate: "生成",
-  manual: "手动",
-  config: "配置更新",
-  config_update: "配置更新",
+const LOGIN_PATH_METHODS = {
+  enabled: "开启动态入口",
+  disabled: "恢复 /login",
+  manual: "手动设置",
+  random: "随机更换",
 };
 function loginPathReason({ event_data }) {
-  if (event_data?.reason && typeof event_data.reason === "string") {
-    return LOGIN_PATH_REASONS[event_data.reason] || event_data.reason;
+  if (LOGIN_PATH_METHODS[event_data?.method]) {
+    return LOGIN_PATH_METHODS[event_data.method];
   }
   if (Array.isArray(event_data?.channels) && event_data.channels.length > 0) {
     return `渠道：${event_data.channels.join(", ")}`;
@@ -4439,19 +4438,9 @@ function GithubLoginDrawer({ open, onClose, requestReauth, onUpdated }) {
     }
   };
   const ee = async (S) => {
-    let I = false;
     if (S && !z?.githubConfigured) {
-      if (
-        !(await confirm({
-          title: "确认禁用密码登录",
-          message: "未配置 GitHub OAuth，禁用密码登录可能导致无法再次登录后台。",
-          confirmLabel: "强制禁用",
-          tone: "danger",
-        }))
-      ) {
-        return;
-      }
-      I = true;
+      n_2("先配置好 GitHub 登录并绑定账号，才能关闭密码登录", "warning");
+      return;
     }
     const action = S ? "禁用密码登录" : "启用密码登录";
     await run(
@@ -4460,7 +4449,7 @@ function GithubLoginDrawer({ open, onClose, requestReauth, onUpdated }) {
           if (
             (
               await runWithReauthCancel(requestReauth, action, () =>
-                setPasswordLoginDisabled(S, I),
+                setPasswordLoginDisabled(S),
               )
             ).cancelled
           ) {
@@ -4547,7 +4536,7 @@ function GithubLoginDrawer({ open, onClose, requestReauth, onUpdated }) {
         }
         const I = window.open(S.value, "githubBind", "width=480,height=620");
         if (!I || I.closed) {
-          n_2("授权弹窗被拦截，允许弹窗后重试", "warning");
+          n_2("浏览器拦截了弹出的窗口，请允许本站弹出窗口后再试", "warning");
           return;
         }
         const N = (q) => {
@@ -4669,7 +4658,7 @@ function GithubLoginDrawer({ open, onClose, requestReauth, onUpdated }) {
                       try {
                         const S = await testGithubLogin();
                         if (!I || I.closed) {
-                          n_2("授权弹窗被拦截，允许弹窗后重试", "warning");
+                          n_2("浏览器拦截了弹出的窗口，请允许本站弹出窗口后再试", "warning");
                           return;
                         }
                         I.location.href = S;
@@ -5585,6 +5574,7 @@ function CaptchaDrawer({ open, onClose, onUpdated }) {
       a.capChallengeCount !== o.capChallengeCount ||
       a.capChallengeSize !== o.capChallengeSize ||
       a.capChallengeDifficulty !== o.capChallengeDifficulty ||
+      a.capExpiresMs !== o.capExpiresMs ||
       a.verifyTimeoutMs !== o.verifyTimeoutMs)
   );
   return (
@@ -6079,13 +6069,14 @@ function DomainSplitDrawer({ open, onClose }) {
         : {
             frontendDomain: w(data.frontendDomain),
             backendDomain: w(data.backendDomain),
-            sourceOrigin: data.sourceOrigin.trim() || "127.0.0.1:5555",
+            sourceOrigin: data.sourceOrigin.trim(), // 留空时后端按面板的端口填
           };
     const z = await run(() => domainSplitAction(action, L), {
       action: "执行域名分离操作",
     });
     if (z.ok) {
-      if (z.value.config) {
+      if (z.value.ok && z.value.config && action !== "precheck" && action !== "snippets") {
+        // 预检、生成片段和没通过时，返回的是以前保存的配置，不能盖掉刚填的
         s.current = z.value.config;
         setData(z.value.config);
       }
@@ -6241,14 +6232,11 @@ function CspDrawer({ open, onClose }) {
   const { busy, run } = useAsyncAction();
   const [b, k] = useState("");
   const p = async (f, domains, successMessage) => {
-    if (
-      (
-        await run(() => saveCspDomains(f, domains), {
-          action: "保存 CSP 白名单",
-          successMessage,
-        })
-      ).ok
-    ) {
+    const { ok } = await run(() => saveCspDomains(f, domains), {
+      action: "保存 CSP 白名单",
+      successMessage,
+    });
+    if (ok) {
       setData(
         (g) =>
           g && {
@@ -6258,6 +6246,7 @@ function CspDrawer({ open, onClose }) {
           },
       );
     }
+    return ok;
   };
   const x = async () => {
     if (!data) {
@@ -6273,8 +6262,9 @@ function CspDrawer({ open, onClose }) {
     if (data.domains.length >= 20) {
       return n_2("最多支持 20 个域名", "error");
     }
-    await p(data.enabled, [...data.domains, f], data.enabled ? "已添加并保存" : CSP_OFF_TEXT);
-    k("");
+    if (await p(data.enabled, [...data.domains, f], data.enabled ? "已添加并保存" : CSP_OFF_TEXT)) {
+      k("");
+    }
   };
   const y = data?.source === "env";
   useEffect(() => {
@@ -7009,6 +6999,14 @@ function SecondFactorSection({
       if (!(!C || document.hidden)) {
         try {
           const R = await confirmChannelEnable("telegram");
+          if (C && (R.state === "denied" || R.state === "expired")) {
+            X(null);
+            n_2(
+              R.state === "denied" ? "已在 Telegram 里点了「不是我」，没有开启" : "确认已过期，请重新开启",
+              "warning",
+            );
+            return;
+          }
           if (!C || R.state !== "enabled") {
             return;
           }
@@ -7055,6 +7053,9 @@ function SecondFactorSection({
   const d = useMemo(() => {
     if (!f?.qrCodeUrl) {
       return null;
+    }
+    if (f.qrCodeUrl.startsWith("data:image/")) {
+      return f.qrCodeUrl; // 后端已经画好的图
     }
     const C = tryEncodeQr(f.qrCodeUrl);
     if (C) {
@@ -7216,7 +7217,12 @@ function SecondFactorSection({
             await onRefresh();
           },
           {
-            action: "更新 2FA 设置",
+            action:
+              C.kind === "disable-channel"
+                ? `关闭${q(C.channel)}`
+                : C.kind === "clear-trusted"
+                  ? "清除已记住的浏览器"
+                  : "重新生成备用码",
           },
         );
       } finally {
@@ -7701,8 +7707,9 @@ function SecuritySettingsPage({ route }) {
     accessControl: f?.accessControl ?? null,
     sessions: f?.sessions ?? [],
     sessionsError: "",
+    readError: "", // 有哪样没读到：页面上不能拿默认值充数
     context: f?.context ?? null,
-    githubConfigured: false,
+    githubConfigured: null,
     loginPathStatus: null,
     loginPathConfig: null,
     captchaSummary: null,
@@ -7814,8 +7821,16 @@ function SecuritySettingsPage({ route }) {
           fetchCaptchaSettings(),
           fetchMcp(),
         ]);
+        const lost = [j, Ae, tt, gt, on, cn, dn, un].find((x) => x.status === "rejected");
         m((Pt) => ({
           ...Pt,
+          readError: lost
+            ? d_1(lost.reason, "读取安全设置", {
+                read: true,
+                method: "GET",
+                object: "安全设置",
+              }).message || "读取安全设置失败"
+            : "",
           ...(j.status === "fulfilled"
             ? {
                 stats: j.value,
@@ -7870,7 +7885,12 @@ function SecuritySettingsPage({ route }) {
                 mcpUnavailableReason: "",
               }
             : {
-                mcpUnavailableReason: wt.reason instanceof Error ? wt.reason.message : "",
+                mcpUnavailableReason:
+                  d_1(wt.reason, "读取远程 MCP 状态", {
+                    read: true,
+                    method: "GET",
+                    object: "远程 MCP 状态",
+                  }).message || "读取远程 MCP 状态失败",
               }),
         }));
         if (gt.status === "fulfilled") {
@@ -8076,6 +8096,7 @@ function SecuritySettingsPage({ route }) {
     accessControl,
     sessions,
     sessionsError,
+    readError,
     context,
     githubConfigured,
     loginPathStatus,
@@ -8263,11 +8284,11 @@ function SecuritySettingsPage({ route }) {
       Ne("stats-share-tokens");
       return true;
     }
+    if (p !== "main") {
+      return false; // 在别的子页：按普通链接打开，切回主页后再开对应的抽屉
+    }
     const A = v.href.indexOf("#");
     const j = A >= 0 ? v.href.slice(A) : "";
-    if (p !== "main") {
-      Ne("main");
-    }
     if (j) {
       const ae = parseDrawerHash(j);
       if (ae.drawer) {
@@ -8313,12 +8334,14 @@ function SecuritySettingsPage({ route }) {
           {
             key: "2fa",
             label: "双重认证 2FA",
-            dot: secondFactor?.anyEnabled ? "success" : "warning",
+            dot: !secondFactor ? "neutral" : secondFactor.anyEnabled ? "success" : "warning",
             loading: L && !secondFactor,
-            value: secondFactor?.anyEnabled ? "已开启" : "未开启",
-            meta: secondFactor?.anyEnabled
-              ? `剩余备用码 ${secondFactor.backupCodes} 个`
-              : "开启后登录需二次确认",
+            value: !secondFactor ? "—" : secondFactor.anyEnabled ? "已开启" : "未开启",
+            meta: !secondFactor
+              ? "没有读取到"
+              : secondFactor.anyEnabled
+                ? `剩余备用码 ${secondFactor.backupCodes} 个`
+                : "开启后登录需二次确认",
             actionLabel: "配置 →",
             onClick: () =>
               document.getElementById("security-section-totp")?.scrollIntoView?.({
@@ -8328,10 +8351,15 @@ function SecuritySettingsPage({ route }) {
           {
             key: "sessions",
             label: "活跃会话",
-            dot: "success",
+            dot: sessionsError && !sessions.length ? "neutral" : "success",
             loading: L && sessions.length === 0 && !stats,
-            value: `${sessions.length}`,
-            meta: sessions.length > 1 ? `含其他设备 ${sessions.length - 1} 个` : "仅当前会话在线",
+            value: sessionsError && !sessions.length ? "—" : `${sessions.length}`,
+            meta:
+              sessionsError && !sessions.length
+                ? "没有读取到"
+                : sessions.length > 1
+                  ? `含其他设备 ${sessions.length - 1} 个`
+                  : "仅当前会话在线",
             actionLabel: "管理 →",
             onClick: () =>
               document.getElementById("security-section-sessions")?.scrollIntoView?.({
@@ -8343,8 +8371,8 @@ function SecuritySettingsPage({ route }) {
             label: "今日登录",
             dot: stats && stats.lockedAccounts > 0 ? "danger" : "neutral",
             loading: Fe,
-            value: stats ? `${stats.todayLogins}` : "0",
-            meta: `失败 ${stats?.failedAttempts ?? 0} · 锁定 ${stats?.lockedAccounts ?? 0}`,
+            value: stats ? `${stats.todayLogins}` : "—",
+            meta: stats ? `失败 ${stats.failedAttempts ?? 0} · 锁定 ${stats.lockedAccounts ?? 0}` : "没有读取到",
             actionLabel: "审计 →",
             onClick: () => navigate("/admin/audit"),
           },
@@ -8366,7 +8394,9 @@ function SecuritySettingsPage({ route }) {
         <AccessControlPanel
           policy={accessControl}
           guestVisible={context?.guestVisible ?? null}
-          loading={L && !accessControl}
+          loading={(L || disabled) && !accessControl}
+          error={readError}
+          onRetry={() => void U(true)}
           onPolicyUpdated={(v) =>
             m((A) => ({
               ...A,
@@ -8385,6 +8415,18 @@ function SecuritySettingsPage({ route }) {
         />
       ) : null}
       {p === "stats-share-tokens" ? <SiteTokensPanel mode={accessControl?.mode} allowQueryPrefill /> : null}
+      {readError && (p === "main" || (p === "access-control" && accessControl)) ? (
+        <Banner
+          tone="danger"
+          actions={
+            <Button size="sm" loading={disabled} onClick={() => void U(true)}>
+              重试
+            </Button>
+          }
+        >
+          {readError}。有的内容没有显示，或者不是最新的
+        </Banner>
+      ) : null}
       {p === "main" ? (
         <>
           <section className="flex flex-col gap-2 min-w-0" aria-label="安全概览">
@@ -8407,21 +8449,25 @@ function SecuritySettingsPage({ route }) {
                 ) : (
                   <>
                     <div className={`admin-inline-row${sn ? " ds-value-emerge" : ""}`}>
-                      <Badge tone={githubConfigured ? "success" : "neutral"} dot>
-                        {"GitHub OAuth "}
-                        {githubConfigured ? "已配置" : "未配置"}
-                      </Badge>
+                      {githubConfigured === null ? null : (
+                        <Badge tone={githubConfigured ? "success" : "neutral"} dot>
+                          {"GitHub OAuth "}
+                          {githubConfigured ? "已配置" : "未配置"}
+                        </Badge>
+                      )}
                       {noticeText ? (
                         <Badge tone={noticeTone} dot>
                           {noticeText}
                         </Badge>
                       ) : null}
-                      <Badge
-                        tone={et === "private" ? "danger" : et === "passphrase" ? "info" : "success"}
-                        dot
-                      >
-                        {ACCESS_MODE_LABELS[et]}
-                      </Badge>
+                      {accessControl ? (
+                        <Badge
+                          tone={et === "private" ? "danger" : et === "passphrase" ? "info" : "success"}
+                          dot
+                        >
+                          {ACCESS_MODE_LABELS[et]}
+                        </Badge>
+                      ) : null}
                     </div>
                     <div className={`admin-inline-row${sn ? " ds-value-emerge" : ""}`}>
                       {stats && stats.issues.length > 0 ? (
@@ -8612,7 +8658,7 @@ function SecuritySettingsPage({ route }) {
             <SettingsGrid columns={2}>
               <SettingsCell
                 title="站点访问"
-                description={ACCESS_MODE_DESCS[et]}
+                description={accessControl || L ? ACCESS_MODE_DESCS[et] : "没有读取到现在的访问方式"}
                 onClick={() => G("access-control")}
                 control={
                   <Button size="sm" onClick={() => G("access-control")}>
@@ -8750,7 +8796,9 @@ function SecuritySettingsPage({ route }) {
       <Drawer open={F === "access-control"} title="站点访问控制" size="wide" dirty={accessDirty} onClose={oe}>
         <AccessControlPanel
           policy={accessControl}
-          loading={!accessControl}
+          loading={(L || disabled) && !accessControl}
+          error={readError}
+          onRetry={() => void U(true)}
           embeddedInDrawer
           onDirtyChange={setAccessDirty}
           onPolicyUpdated={(v) =>

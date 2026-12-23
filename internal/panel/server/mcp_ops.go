@@ -17,10 +17,12 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -313,10 +315,6 @@ func (s *Server) mcpRecords(cred, sid string, limit int) []any {
 		}
 	}
 	return out
-}
-
-func (s *Server) mcpDropRecords(cred string) {
-	_, _ = s.store.DB.Exec(`DELETE FROM mcp_records WHERE cred=?`, cred)
 }
 
 // ---------- 新网段 ----------
@@ -917,6 +915,69 @@ func validNodePath(p string) bool {
 	return strings.HasPrefix(p, "/") && len(p) <= 1024 && !strings.ContainsAny(p, "\x00\n")
 }
 
+// mcpBilling 账单汇总，数字和控制台首页的花费是同一份。账单页的原始数据带着每台节点的实时状态，节点一多 AI 就装不下，所以不用它。
+func mcpBilling(code int, raw map[string]any) (any, error) {
+	res, err := apiResult(code, raw)
+	if err != nil {
+		return nil, err
+	}
+	d, now := mm(mm(res)["data"]), time.Now().Unix()
+	yuan := func(cents any) any {
+		if f, okF := cents.(float64); okF {
+			return f / 100
+		}
+		return nil
+	}
+	totals, nodes, soon := []any{}, []any{}, []map[string]any{}
+	buckets, _ := d["currencyBuckets"].([]any)
+	for _, x := range buckets {
+		b := mm(x)
+		totals = append(totals, map[string]any{"currency": b["currency"], "perMonth": yuan(b["monthlyDueCents"]), "perYear": yuan(b["annualizedCents"]), "due30Days": yuan(b["next30dExpiringCents"])})
+	}
+	rows, _ := d["nodes"].([]any)
+	for _, x := range rows {
+		n := mm(x)
+		row := map[string]any{"sid": n["sid"], "name": n["name"]}
+		if p := yuan(n["totalFeeCents"]); p != nil {
+			row["price"], row["currency"], row["cycle"] = p, n["currency"], n["cycle"]
+			if n["cycle"] == "custom" {
+				row["periodDays"] = n["periodDays"]
+			}
+		}
+		if exp := int64(fnum(n["expireTime"], 0)); exp > 0 {
+			row["expireDays"] = daysLeft(exp, now)
+			if exp <= now+30*86400 {
+				soon = append(soon, row)
+			}
+		}
+		nodes = append(nodes, row)
+	}
+	sort.SliceStable(soon, func(i, j int) bool { return soon[i]["expireDays"].(int) < soon[j]["expireDays"].(int) })
+	q := mm(d["quality"])
+	return map[string]any{"totals": totals, "expiring": soon, "nodes": nodes, "missingPrice": q["missingPrice"], "missingExpire": q["missingExpire"],
+		"note": "perMonth / perYear 按付款周期折算，一次性付款不算；due30Days 是未来 30 天要续费的钱，含过期不久还没续的；expireDays 负数 = 已过期"}, nil
+}
+
+// mcpPluginList 插件列表里 AI 用得上的几项；界面用的图标、宣传文字、权限说明不带
+func mcpPluginList(code int, raw map[string]any) (any, error) {
+	res, err := apiResult(code, raw)
+	if err != nil {
+		return nil, err
+	}
+	rows, _ := res.(map[string]any)["data"].([]any)
+	out := []any{}
+	for _, x := range rows {
+		p, row := mm(x), map[string]any{}
+		for _, k := range []string{"id", "name", "description", "enabled", "state", "version", "official", "error"} {
+			if v := p[k]; v != nil && v != "" {
+				row[k] = v
+			}
+		}
+		out = append(out, row)
+	}
+	return map[string]any{"plugins": out}, nil
+}
+
 // ---------- 工具定义 ----------
 
 var mcpToolGroup = map[string]string{
@@ -946,8 +1007,16 @@ func mcpExtraToolDefs() []any {
 		return o
 	}
 	str := func(d string) map[string]any { return map[string]any{"type": "string", "description": d} }
+	oneOf := func(d string, opts ...string) map[string]any {
+		return map[string]any{"type": "string", "enum": opts, "description": d}
+	}
+	num := func(d string, lo int) map[string]any {
+		return map[string]any{"type": "integer", "minimum": lo, "description": d}
+	}
+	sw := func(d string) map[string]any { return map[string]any{"type": "boolean", "description": d} }
 	ro := map[string]any{"readOnlyHint": true, "openWorldHint": false}
 	wr := map[string]any{"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
+	out := map[string]any{"readOnlyHint": false, "destructiveHint": false, "openWorldHint": true} // 会连到外面，但不改东西
 	dz := map[string]any{"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false}
 	ex := map[string]any{"readOnlyHint": false, "destructiveHint": true, "openWorldHint": true} // 能对节点做任何事
 	t := func(name, title, desc string, ann map[string]any, schema map[string]any) map[string]any {
@@ -957,60 +1026,124 @@ func mcpExtraToolDefs() []any {
 	sids := map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "maxItems": 20, "description": "多台节点 ID（并行执行）"}
 	return []any{
 		t("load_ranking", "负载排行", "按 CPU / 内存 / 硬盘 / 网速给在线节点排序。", ro, obj(map[string]any{
-			"by":    map[string]any{"type": "string", "enum": []string{"cpu", "memory", "disk", "netIn", "netOut"}, "description": "默认 cpu"},
-			"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 100}})),
+			"by":    oneOf("默认 cpu", "cpu", "memory", "disk", "netIn", "netOut"),
+			"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "description": "返回前几台，默认 10"}})),
 		t("disk_forecast", "硬盘写满预测", "按最近 7 天硬盘使用趋势估算各挂载点多少天写满。", ro, obj(map[string]any{})),
 		t("idle_servers", "疑似闲置节点", "近 30 天 CPU 和流量都很低的节点，附月费和到期提醒。", ro, obj(map[string]any{})),
 		t("list_discoveries", "自动发现待审核", "列出自动发现里等待审核的节点。", ro, obj(map[string]any{})),
 		t("alert_rules", "告警规则", "列出告警规则及启用状态。", ro, obj(map[string]any{})),
 		t("list_scheduled_tasks", "定时任务", "列出定时任务、上次执行结果和下次执行时间。传 id 再看这个任务的脚本正文和最近一次输出（需要「执行命令」权限）。", ro, obj(map[string]any{"id": str("任务 ID，可不填")})),
-		t("billing_summary", "账单汇总", "按币种汇总月度 / 年度花费和即将到期的节点。", ro, obj(map[string]any{})),
+		t("billing_summary", "账单汇总", "按币种汇总每月、每年的花费和未来 30 天要续费的钱，列出每台节点的价格和到期天数，以及已过期和 30 天内到期的节点。", ro, obj(map[string]any{})),
 		t("list_plugins", "插件", "列出插件及启用状态。", ro, obj(map[string]any{})),
 
 		t("run_command", "执行命令", "在单台（sid）或多台（sids，并行）节点上执行非交互 shell 命令。前台最多等 30 秒，没跑完会转后台并返回 jobId，用 command_output 查询输出，不要重复提交。"+
 			"需要密码时先用 secure_input 让管理员在浏览器里填写，再把返回的代号（如 {{secure:xxxx}}）写进命令，面板会替换成加了引号的真实值，输出里会遮回代号。", ex,
 			obj(map[string]any{"sid": str("节点 ID"), "sids": sids, "command": str("要执行的命令（bash，非交互）"),
-				"timeoutMs": map[string]any{"type": "integer", "minimum": 1000, "maximum": 3600000, "description": "单条命令超时，默认取面板设置"}}, "command")),
+				"timeoutMs": map[string]any{"type": "integer", "minimum": 1000, "maximum": 3600000, "description": "单条命令超时（毫秒），默认取面板设置"}}, "command")),
 		t("command_output", "查看命令输出", "按 jobId 查询后台命令的状态和输出；输出太长时用 offset 分段读取。", ro,
-			obj(map[string]any{"jobId": str("run_command 返回的 jobId"), "offset": map[string]any{"type": "integer", "minimum": 0}}, "jobId")),
-		t("cancel_command", "取消命令", "取消排队中或正在运行的命令。", wr, obj(map[string]any{"jobId": str("jobId")}, "jobId")),
+			obj(map[string]any{"jobId": str("run_command 返回的 jobId"), "offset": num("从输出的第几个字节开始，填上次返回的 nextOffset 接着读", 0)}, "jobId")),
+		t("cancel_command", "取消命令", "取消排队中或正在运行的命令。", wr, obj(map[string]any{"jobId": str("run_command 返回的 jobId")}, "jobId")),
 		t("secure_input", "安全输入", "需要 SSH 密码、私钥或其他密码时调用：返回一个链接（30 分钟有效）让管理员在浏览器里填写，AI 只拿到代号。"+
 			"kind=password/private_key 并带 sid 时，填写后这台节点执行命令会自动用它做 SSH 认证（管理员可选择加密保存到面板）。", wr,
-			obj(map[string]any{"purpose": str("用途，会显示给管理员"), "kind": map[string]any{"type": "string", "enum": []string{"password", "private_key", "secret"}},
+			obj(map[string]any{"purpose": str("用途，会显示给管理员"), "kind": oneOf("password 密码 / private_key 私钥 / secret 其他要保密的内容", "password", "private_key", "secret"),
 				"sid": str("用作这台节点的 SSH 认证时填写")}, "purpose", "kind")),
 		t("secure_input_status", "安全输入状态", "查询安全输入是否已经填写。", ro, obj(map[string]any{"id": str("secure_input 返回的 id")}, "id")),
 
 		t("list_files", "列目录", "列出节点上某个目录的文件（类型 f/d/l、大小、修改时间）。", ro, obj(map[string]any{"sid": str("节点 ID"), "path": str("绝对路径")}, "sid", "path")),
 		t("read_file", "读取文件", "读取节点上的文件。文本直接返回；二进制（或 encoding=base64，即下载）返回 base64。大文件用 offset / maxBytes 分段。", ro,
-			obj(map[string]any{"sid": str("节点 ID"), "path": str("绝对路径"), "offset": map[string]any{"type": "integer", "minimum": 0},
-				"maxBytes": map[string]any{"type": "integer", "minimum": 1, "maximum": 1048576}, "encoding": map[string]any{"type": "string", "enum": []string{"auto", "base64"}}}, "sid", "path")),
+			obj(map[string]any{"sid": str("节点 ID"), "path": str("绝对路径"),
+				"offset":   num("从第几个字节开始，默认 0；接着读填上次返回的 nextOffset", 0),
+				"maxBytes": map[string]any{"type": "integer", "minimum": 1, "maximum": 1048576, "description": "这次最多读多少字节，默认 262144"},
+				"encoding": oneOf("默认 auto：文本直接返回，二进制返回 base64；填 base64 一律返回 base64", "auto", "base64")}, "sid", "path")),
 		t("write_file", "写入文件", "写入（或 append 追加）节点上的文件，最大 1MB；encoding=base64 用于上传二进制。覆盖前自动备份到节点的 ~/.nodelux/file-backups/（每个文件留最近 3 份，追加不备份）。", ex,
-			obj(map[string]any{"sid": str("节点 ID"), "path": str("绝对路径"), "content": str("文件内容"),
-				"encoding": map[string]any{"type": "string", "enum": []string{"text", "base64"}}, "append": map[string]any{"type": "boolean"}}, "sid", "path", "content")),
+			obj(map[string]any{"sid": str("节点 ID"), "path": str("绝对路径"), "content": str("文件内容；写 JSON 时先转成文本，要清空文件就传空字符串"),
+				"encoding": oneOf("content 是普通文本还是 base64，默认 text", "text", "base64"),
+				"append":   sw("true = 追加到文件末尾，默认 false 覆盖整个文件")}, "sid", "path", "content")),
 
 		t("update_server", "修改节点", "修改节点名称、可见性、分组、到期时间、流量上限。只传要改的字段。", wr, obj(map[string]any{"sid": str("节点 ID"), "name": str("新名称"),
-			"visibility": map[string]any{"type": "string", "enum": []string{"public", "private", "disabled"}}, "groupIds": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			"visibility":        oneOf("public 所有人可见 / private 只有管理员可见 / disabled 停用", "public", "private", "disabled"),
+			"groupIds":          map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "分组 ID（groups 返回的 id），会替换掉原来的全部分组"},
 			"expireAt":          map[string]any{"type": "integer", "description": "到期时间，Unix 秒；0 = 不设到期"},
 			"trafficLimitBytes": map[string]any{"type": "integer", "minimum": 0, "description": "每月流量上限（字节），0 = 不限"}}, "sid")),
 		t("approve_discovery", "批准自动发现", "批准自动发现里等待审核的节点。", wr, obj(map[string]any{"sid": str("节点 ID")}, "sid")),
-		t("reject_discovery", "拒绝自动发现", "拒绝自动发现里等待审核的节点。", wr, obj(map[string]any{"sid": str("节点 ID")}, "sid")),
+		t("reject_discovery", "拒绝自动发现", "拒绝自动发现里等待审核的节点，并从面板移除（想再接入要重新安装探针）。", dz, obj(map[string]any{"sid": str("节点 ID")}, "sid")),
 		t("upgrade_agents", "升级探针", "让节点的探针升级到面板自带的最新版本，多台同时进行。45 秒内没完成的返回 running，面板在后台继续；过一会儿用同样的 sids 再调用一次就能看到结果，不会重复升级。", wr, obj(map[string]any{"sids": sids}, "sids")),
 		t("create_group", "新建分组", "新建节点分组。", wr, obj(map[string]any{"name": str("分组名称")}, "name")),
 		t("delete_server", "删除节点", "删除节点，监控历史随之删除且无法恢复（服务器本身和上面的 Agent 不受影响）。", dz, obj(map[string]any{"sid": str("节点 ID")}, "sid")),
 
-		t("set_alert_rule", "启停告警规则", "启用或停用告警规则。", wr, obj(map[string]any{"id": str("规则 ID"), "enabled": map[string]any{"type": "boolean"}}, "id", "enabled")),
-		t("test_alert_rule", "测试告警规则", "按规则配置的渠道发一条测试通知。", wr, obj(map[string]any{"id": str("规则 ID")}, "id")),
-		t("network_diagnose", "网络诊断", "从节点发起路由追踪（mtr）或 TCPing，返回 taskId，用 diagnose_result 查结果。", wr, obj(map[string]any{"sid": str("节点 ID"),
-			"type": map[string]any{"type": "string", "enum": []string{"mtr", "tcping"}}, "target": str("域名或 IP"), "port": map[string]any{"type": "integer", "minimum": 1, "maximum": 65535}}, "sid", "type", "target")),
+		t("set_alert_rule", "启停告警规则", "启用或停用告警规则。", wr, obj(map[string]any{"id": str("规则 ID（alert_rules 返回的 id）"), "enabled": sw("true 启用 / false 停用")}, "id", "enabled")),
+		t("test_alert_rule", "测试告警规则", "按规则配置的渠道发一条测试通知。", out, obj(map[string]any{"id": str("规则 ID（alert_rules 返回的 id）")}, "id")),
+		t("network_diagnose", "网络诊断", "从节点发起路由追踪（mtr）或 TCPing，返回 taskId，用 diagnose_result 查结果。", out, obj(map[string]any{"sid": str("节点 ID"),
+			"type": oneOf("mtr 路由追踪 / tcping 测端口通不通", "mtr", "tcping"), "target": str("域名或 IP"),
+			"port": map[string]any{"type": "integer", "minimum": 1, "maximum": 65535, "description": "tcping 测的端口，默认 443"}}, "sid", "type", "target")),
 		t("diagnose_result", "诊断结果", "查询网络诊断任务的结果。", ro, obj(map[string]any{"sid": str("节点 ID"), "taskId": str("network_diagnose 返回的 taskId")}, "sid", "taskId")),
-		t("unlock_check", "流媒体解锁检测", "在节点上立即跑一次流媒体解锁检测。", wr, obj(map[string]any{"sid": str("节点 ID")}, "sid")),
+		t("unlock_check", "流媒体解锁检测", "在节点上立即跑一次流媒体解锁检测。这里只提交，结果到面板的流媒体检测页看。", out, obj(map[string]any{"sid": str("节点 ID")}, "sid")),
 
-		t("run_scheduled_task", "立即执行定时任务", "立即执行一次定时任务。", wr, obj(map[string]any{"id": str("任务 ID")}, "id")),
-		t("set_scheduled_task", "启停定时任务", "启用或停用定时任务。", wr, obj(map[string]any{"id": str("任务 ID"), "enabled": map[string]any{"type": "boolean"}}, "id", "enabled")),
+		t("run_scheduled_task", "立即执行定时任务", "立即执行一次定时任务（节点脚本任务会在节点上运行它的脚本，内容用 list_scheduled_tasks 带 id 查看）。", ex, obj(map[string]any{"id": str("任务 ID（list_scheduled_tasks 返回的 id）")}, "id")),
+		t("set_scheduled_task", "启停定时任务", "启用或停用定时任务。", wr, obj(map[string]any{"id": str("任务 ID（list_scheduled_tasks 返回的 id）"), "enabled": sw("true 启用 / false 停用")}, "id", "enabled")),
 		t("renew_server", "节点续费", "把节点到期时间顺延一个周期。", wr, obj(map[string]any{"sid": str("节点 ID"),
-			"period": map[string]any{"type": "string", "enum": []string{"1m", "3m", "6m", "1y"}}}, "sid", "period")),
-		t("set_plugin", "插件开关", "启用或停用插件。", wr, obj(map[string]any{"id": str("插件 ID"), "enabled": map[string]any{"type": "boolean"}}, "id", "enabled")),
+			"period": oneOf("1m 一个月 / 3m 三个月 / 6m 半年 / 1y 一年", "1m", "3m", "6m", "1y")}, "sid", "period")),
+		t("set_plugin", "插件开关", "启用或停用插件。", wr, obj(map[string]any{"id": str("插件 ID（list_plugins 返回的 id）"), "enabled": sw("true 启用 / false 停用")}, "id", "enabled")),
 	}
+}
+
+// mcpToolSchema 自带工具的参数定义，核对客户端传来的参数用
+var mcpToolSchema = func() map[string]map[string]any {
+	out := map[string]map[string]any{}
+	for _, x := range append(mcpToolDefs(), mcpExtraTools...) {
+		m := x.(map[string]any)
+		b, _ := json.Marshal(m["inputSchema"])
+		var sch map[string]any
+		_ = json.Unmarshal(b, &sch)
+		out[m["name"].(string)] = sch
+	}
+	return out
+}()
+
+// mcpArgError 按工具的参数定义核对，说清楚哪个参数不对、该怎么传；空串表示没问题。
+// 参数写错以前会被当成没传，结果看着成功其实没改，或者没筛选就全返回了。
+func mcpArgError(name string, a map[string]any) string {
+	sch := mcpToolSchema[name]
+	props, _ := sch["properties"].(map[string]any)
+	for _, k := range slices.Sorted(maps.Keys(a)) {
+		p, okP := props[k].(map[string]any)
+		if !okP {
+			if len(props) == 0 {
+				return "这个工具不用传参数，去掉 " + k
+			}
+			return "没有 " + k + " 这个参数，可以用的有：" + strings.Join(slices.Sorted(maps.Keys(props)), "、")
+		}
+		if a[k] == nil { // 有的客户端把没填的选项写成 null
+			delete(a, k)
+			continue
+		}
+		if en, okE := p["enum"].([]any); okE && !slices.Contains(en, a[k]) {
+			opts := []string{}
+			for _, x := range en {
+				opts = append(opts, fmt.Sprint(x))
+			}
+			return k + " 只能是 " + strings.Join(opts, " / ")
+		}
+		if msg := validateValue(p, a[k], k); msg != "" {
+			return msg + argHint(p)
+		}
+	}
+	req, _ := sch["required"].([]any)
+	for _, x := range req {
+		k, _ := x.(string)
+		if _, has := a[k]; !has {
+			p, _ := props[k].(map[string]any)
+			return "缺少参数 " + k + argHint(p)
+		}
+	}
+	return ""
+}
+
+func argHint(p map[string]any) string {
+	if d, _ := p["description"].(string); d != "" {
+		return "（" + d + "）"
+	}
+	return ""
 }
 
 // mcpVisibleTools tools/list：只列出这个凭据有权限的工具。
@@ -1052,6 +1185,9 @@ func argStrs(a map[string]any, k string) []string {
 	return out
 }
 
+// mcpGrantHint 权限没开时去哪里开：全局有默认的，单个客户端也能单独设
+const mcpGrantHint = "可在面板「安全与访问 → 远程操作 → 默认工具权限」开启；这个客户端单独设过权限的，在它那一行的「权限」里开。"
+
 // mcpCallOp 有权限检查的工具调用（含查看类以外的全部工具）。
 func (s *Server) mcpCallOp(ctx context.Context, mc *mcpCaller, name string, a map[string]any) (any, error) {
 	g, known := mcpToolGroup[name]
@@ -1062,17 +1198,20 @@ func (s *Server) mcpCallOp(ctx context.Context, mc *mcpCaller, name string, a ma
 		return nil, errUnknownTool
 	}
 	if !mc.Groups[g] {
-		why := "「" + groupTitle(g) + "」权限已关闭"
+		why, how := "「"+groupTitle(g)+"」权限已关闭", mcpGrantHint
 		if (g == "terminal" || g == "files") && s.misc().WebSSHOff {
-			why = "需先在「安全与访问 → 远程操作」开启「网页终端与命令执行」"
+			why, how = "需先在「安全与访问 → 远程操作」开启「网页终端与命令执行」", ""
 		}
 		if g != "view" {
 			s.mcpRecord(mc, name, firstNonEmpty(mcpToolTitle[name], name), why, argStr(a, "sid"), false, true)
 		}
-		return nil, mcpError("已拦截：" + why + "。可在面板「安全与访问 → 远程操作 → 工具权限」开启。")
+		return nil, mcpError("已拦截：" + why + "。" + how)
 	}
 	if a == nil {
 		a = map[string]any{}
+	}
+	if msg := mcpArgError(name, a); msg != "" {
+		return nil, mcpError(msg)
 	}
 	switch name {
 	case "status", "servers", "server", "alerts", "groups":
@@ -1116,9 +1255,9 @@ func (s *Server) mcpCallOp(ctx context.Context, mc *mcpCaller, name string, a ma
 		}
 		return map[string]any{"by": by, "servers": rows}, nil
 	case "disk_forecast":
-		return apiResult(s.mcpAPI(ctx, mc, "GET", "/api/admin/v1/dashboard/disk-forecast", nil))
+		return apiResult(s.mcpAPI(ctx, mc, "GET", "/api/admin/v1/dashboard/disk-forecast?pageSize=100", nil))
 	case "idle_servers":
-		return apiResult(s.mcpAPI(ctx, mc, "GET", "/api/admin/v1/dashboard/idle", nil))
+		return apiResult(s.mcpAPI(ctx, mc, "GET", "/api/admin/v1/dashboard/idle?pageSize=100", nil))
 	case "list_discoveries":
 		list := s.discoveryList("pending")
 		if !mc.Groups["nodes"] { // 待审核节点的 IP 和名称（默认就是主机名）只给能管理节点的客户端
@@ -1133,9 +1272,9 @@ func (s *Server) mcpCallOp(ctx context.Context, mc *mcpCaller, name string, a ma
 	case "list_scheduled_tasks":
 		return s.mcpSchedList(argStr(a, "id"), mc.Groups["terminal"])
 	case "billing_summary":
-		return apiResult(s.mcpAPI(ctx, mc, "GET", "/api/admin/billing-report/summary", nil))
+		return mcpBilling(s.mcpAPI(ctx, mc, "GET", "/api/admin/v1/dashboard/cost", nil))
 	case "list_plugins":
-		return apiResult(s.mcpAPI(ctx, mc, "GET", "/api/admin/plugins/", nil))
+		return mcpPluginList(s.mcpAPI(ctx, mc, "GET", "/api/admin/plugins/", nil))
 
 	case "run_command":
 		cmd := argStr(a, "command")
@@ -1318,9 +1457,9 @@ func (s *Server) mcpCallOp(ctx context.Context, mc *mcpCaller, name string, a ma
 				wantSize = len(raw)
 			}
 		}
-		cctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+		cctx, cancel := context.WithTimeout(ctx, 45*time.Second) // 很多客户端一次最多等 60 秒，加上等它停下的时间，要赶在它放弃之前说清楚原因
 		defer cancel()
-		run, via, err := s.nodeExec(cctx, mc.CredKey, v, script, 60*time.Second, 3<<20)
+		run, via, err := s.nodeExec(cctx, mc.CredKey, v, script, 40*time.Second, 3<<20)
 		out := run.Output
 		sz, _ := scanMarker(out, "NLX_SIZE:")
 		sz = strings.TrimSpace(sz)

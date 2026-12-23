@@ -262,9 +262,10 @@ func (s *Server) keepBillingHistory(v *store.Server) {
 			mname = m.Name
 		}
 	}
-	h := s.billingHistory()
-	h = append(h, histItem{SID: v.SID, Name: v.Name, IsDeleted: true, DeletedAt: time.Now().Unix(), ExpireTime: v.ExpireTime, MerchantName: mname,
-		Billing: b, BillingSummary: mm(s.billingSummary(v)["summary"]), Data: map[string]any{"billing": b}})
+	it := histItem{SID: v.SID, Name: v.Name, IsDeleted: true, DeletedAt: time.Now().Unix(), ExpireTime: v.ExpireTime, MerchantName: mname,
+		Billing: b, BillingSummary: mm(s.billingSummary(v)["summary"]), Data: map[string]any{"billing": b}}
+	defer editing("billing.history")()
+	h := append(s.billingHistory(), it)
 	if len(h) > 500 {
 		h = h[len(h)-500:]
 	}
@@ -323,7 +324,7 @@ func (s *Server) billingReportRoutes(m *http.ServeMux) {
 			hasStart := st > 0
 			sum["supported"], sum["has_price"], sum["is_one_time"] = true, hasPrice, oneTime
 			sum["has_expire_time"], sum["has_start_time"] = v.ExpireTime > 0, hasStart
-			sum["missing_expire_time"], sum["missing_start_time"] = v.ExpireTime <= 0 && !oneTime, !hasStart
+			sum["missing_expire_time"], sum["missing_start_time"] = hasPrice && v.ExpireTime <= 0 && !oneTime, hasPrice && !hasStart
 			sum["include_in_spent"], sum["include_in_forecast"], sum["include_in_history"] = hasPrice, hasPrice && !oneTime, hasPrice && hasStart
 			sum["billing_mode"] = firstNonEmpty(fmtStr(b["billingMode"]), "fixed")
 			sum["cycle"], sum["period_label"] = firstNonEmpty(fmtStr(b["cycle"]), "monthly"), sum["period_type"]
@@ -339,10 +340,10 @@ func (s *Server) billingReportRoutes(m *http.ServeMux) {
 			if oneTime {
 				q["one_time_nodes"]++
 			}
-			if v.ExpireTime <= 0 && !oneTime {
+			if hasPrice && v.ExpireTime <= 0 && !oneTime { // 没填价格的不进账单，不用催着补
 				q["missing_expire_time"]++
 			}
-			if !hasStart {
+			if hasPrice && !hasStart {
 				q["missing_start_time"]++
 			}
 			gid := firstOr(v.GroupIDs, "default")
@@ -434,6 +435,7 @@ func (s *Server) billingReportRoutes(m *http.ServeMux) {
 		legacyOK(w, map[string]any{"items": h})
 	})
 	a("DELETE /api/admin/billing-report/history/{sid}", func(w http.ResponseWriter, r *http.Request) {
+		defer editing("billing.history")()
 		h := s.billingHistory()
 		out := []histItem{}
 		for _, x := range h {
@@ -445,11 +447,16 @@ func (s *Server) billingReportRoutes(m *http.ServeMux) {
 			fail(w, 404, "NOT_FOUND", "历史账单不存在")
 			return
 		}
-		_ = s.store.SetSetting("billing.history", out)
+		if saveFailed(w, s.store.SetSetting("billing.history", out)) {
+			return
+		}
 		legacyOK(w, "已删除")
 	})
 	a("POST /api/admin/billing-report/history/clear-deleted", func(w http.ResponseWriter, r *http.Request) {
-		_ = s.store.SetSetting("billing.history", []histItem{})
+		defer editing("billing.history")()
+		if saveFailed(w, s.store.SetSetting("billing.history", []histItem{})) {
+			return
+		}
 		legacyOK(w, "已清空")
 	})
 	a("POST /api/admin/servers/{sid}/renew", func(w http.ResponseWriter, r *http.Request) {

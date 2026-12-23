@@ -31,7 +31,7 @@ import {
 import { StateView } from "./State";
 import { Icon } from "./Icon";
 import { Dialog, toast } from "./ui-core";
-import { fetchJSON, apiFetch } from "./http";
+import { fetchJSON, apiFetch, describeRequestError } from "./http";
 import { copyText } from "./clipboard";
 import { isPluginDisabledError, TabSkeleton, SkelFill } from "./app";
 import { WorldMap } from "./world-map";
@@ -109,7 +109,10 @@ function useIpProfile(sid, admin, c = fetchJSON, d = true) {
     const m = ++s;
     const abortController = new AbortController();
     p = abortController;
-    const x = (b = setTimeout(() => abortController.abort(), 15000));
+    const x = (b = setTimeout(
+      () => abortController.abort(new DOMException("timeout", "TimeoutError")),
+      15000,
+    ));
     y({
       loading: true,
     });
@@ -138,9 +141,13 @@ function useIpProfile(sid, admin, c = fetchJSON, d = true) {
               streamingDisabled: true,
             });
           } else {
-            const reason = error?.payload?.message;
+            const object = k === "streaming" ? "平台结果" : "IP 信息";
+            const m = describeRequestError(error, `读取${object}`, {
+              read: true,
+              object,
+            });
             y({
-              [`${k}Error`]: reason ? `${reason}${t[k] ? "，当前保留上次结果。" : ""}` : `${k === "streaming" ? "平台结果" : "IP 信息"}读取失败，请稍后刷新。${t[k] ? "当前保留上次结果。" : ""}`,
+              [`${k}Error`]: `${m.message || `${object}读取失败，请稍后刷新`}${t[k] ? "，当前保留上次结果。" : ""}`,
             });
           }
         }
@@ -164,7 +171,10 @@ function useIpProfile(sid, admin, c = fetchJSON, d = true) {
     const m = ++s;
     const abortController = new AbortController();
     p = abortController;
-    const x = (b = setTimeout(() => abortController.abort(), 30000));
+    const x = (b = setTimeout(
+      () => abortController.abort(new DOMException("timeout", "TimeoutError")),
+      30000,
+    ));
     y({
       refreshingIP: true,
     });
@@ -187,10 +197,10 @@ function useIpProfile(sid, admin, c = fetchJSON, d = true) {
       };
     } catch (error) {
       if (m === s) {
+        const m = describeRequestError(error, "更新 IP 信息");
         return {
-          message:
-            error?.payload?.message || "IP 信息更新失败，已保留上次结果",
-          tone: "error",
+          message: m.message || "更新 IP 信息失败",
+          tone: m.kind === "unknown" ? "warning" : "error",
         };
       }
       return null;
@@ -1551,7 +1561,9 @@ const IPProfile = memo(function ({
                     <p>
                       {o.locationError && !r_location
                         ? "IP 质量信息加载失败"
-                        : "尚未获取该节点的 IP 归属与风险评分"}
+                        : r_location
+                          ? "这次没有查到代理和风险信息，可稍后再查"
+                          : "尚未获取该节点的 IP 归属与风险评分"}
                     </p>
                     {o.locationError && !r_location ? (
                       <button

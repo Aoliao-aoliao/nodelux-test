@@ -418,7 +418,7 @@ export function createRailView(page, { onChange, onShowNode, onTogglePatrol } = 
               showLongOffline +
               '"><span>长期离线<b>' +
               longOffline.length +
-              "</b>台（超过 7 天）</span><i>" +
+              "</b>台（超过 7 天或从未上线）</span><i>" +
               (showLongOffline ? "收起" : "展开") +
               "</i></button>" +
               (showLongOffline ? longOffline.map((n) => offlineRow(n, now, "off", focusedId)).join("") : "")

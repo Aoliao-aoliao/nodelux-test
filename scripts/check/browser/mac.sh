@@ -7,6 +7,7 @@
 mouse() { swiftc -O -o /tmp/mac-mouse "$S/mac-mouse.swift"; }
 drag() { pkill -x safaridriver; pkill -x Safari; sleep 3; echo "== 用系统的鼠标拖动排序"; mouse && node "$S/mac-drag.js" $B /tmp/mac-mouse || echo "FOUND [脚本] 拖动没跑成"; pkill -x Safari; }
 set -u; cd "$(dirname "$0")/../../.."; W=$PWD; B=http://127.0.0.1:18140; S=$W/scripts/check/browser; export OUT=$W/out; mkdir -p "$OUT"; chmod -R +x bin
+[[ $1 != diag ]] || exec bash "$S/ios.sh" diag "${2:-}"
 sw_vers; echo "127.0.0.1 panel.test" | sudo tee -a /etc/hosts >/dev/null
 [[ $1 == ios* || $1 == tap ]] || sudo systemsetup -settimezone America/Chicago >/dev/null 2>&1 || true; date
 bash scripts/ui-crawl/seed.sh "$W/bin" || echo "FOUND [脚本] 面板没起来"

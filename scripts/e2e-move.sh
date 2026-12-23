@@ -52,7 +52,7 @@ TOK=$(post -d '{"validityMinutes":30}' $B/api/admin/v1/node-enrollments | grep -
 # 几台探针跑在同一台机器上：各用各的主机名，面板才会当成不同的服务器
 as()   { unshare --uts bash -c 'hostname "$1"; shift; exec -a "$1" "${@:2}"' _ "nlx-$1" "${@:2}"; }
 # 切换上报地址后探针会退出，由服务管理器拉起；这里用循环代替
-start(){ rm -f $D/$1.stop; (while [[ ! -e $D/$1.stop ]]; do as $1 nlx-mv-agent-$1 $A run --config $D/$1.json >> $D/$1.log 2>&1; sleep 1; done) & }
+start(){ rm -f $D/$1.stop; (while [[ -d $D && ! -e $D/$1.stop ]]; do as $1 nlx-mv-agent-$1 $A run --config $D/$1.json >> $D/$1.log 2>&1; sleep 1; done) & }
 halt() { touch $D/$1.stop; pkill -f "nlx-mv-agent-$1"; }
 declare -A SID
 for n in a b c d; do

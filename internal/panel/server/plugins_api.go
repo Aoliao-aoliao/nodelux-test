@@ -17,8 +17,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"sort"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -436,9 +434,6 @@ func safeDetails(raw json.RawMessage) any {
 	return d
 }
 
-var knownIcons = map[string]bool{"extension": true, "world-www": true, "bell": true, "clock": true, "database": true, "report": true, "key": true,
-	"unlock-status": true, "network": true, "server": true, "chart": true, "shield": true, "cloud": true, "calendar": true, "code": true, "settings": true}
-
 func gnIcon(s string) string {
 	if s == "" {
 		return "extension"
@@ -675,8 +670,10 @@ func (s *Server) pluginHTTP(w http.ResponseWriter, r *http.Request) {
 
 // ---------- 开发者模式 ----------
 
-func (p *plugMgr) setDevMode(on bool) {
-	_ = p.s.store.SetSetting(settingPluginDevMode, on)
+func (p *plugMgr) setDevMode(on bool) error {
+	if err := p.s.store.SetSetting(settingPluginDevMode, on); err != nil {
+		return err
+	}
 	if !on {
 		for _, r := range p.list() {
 			if r.dev() {
@@ -684,7 +681,7 @@ func (p *plugMgr) setDevMode(on bool) {
 				p.apply(r.ID)
 			}
 		}
-		return
+		return nil
 	}
 	p.scanDev(true)
 	for _, r := range p.list() {
@@ -692,6 +689,7 @@ func (p *plugMgr) setDevMode(on bool) {
 			p.apply(r.ID)
 		}
 	}
+	return nil
 }
 
 func dirFingerprint(dir string) string {
@@ -1047,7 +1045,54 @@ func (t plugToolRef) schema() map[string]any {
 		props["dryRun"] = map[string]any{"type": "boolean", "description": "true 只预览将要发生什么，不真正写入"}
 		sch["properties"] = props
 	}
+	stdSchema(sch)
 	return sch
+}
+
+// stdSchema 把插件的参数定义换成标准 JSON Schema（就地修改）：nullable 写成类型里多一个 null，color 换成正则。
+// 形状不对的 properties / required / enum 直接去掉：AI 客户端是整张工具列表一起检查的，一个插件写错会让所有工具都看不到。
+func stdSchema(s map[string]any) {
+	if en, _ := s["enum"].([]any); len(en) == 0 {
+		delete(s, "enum")
+	}
+	if t, _ := s["type"].(string); s["nullable"] == true && t != "" {
+		s["type"] = []any{t, "null"}
+		if en, okE := s["enum"].([]any); okE {
+			s["enum"] = append(en, nil)
+		}
+	}
+	delete(s, "nullable")
+	if s["format"] == "color" {
+		delete(s, "format")
+		if s["pattern"] == nil {
+			s["pattern"] = hexColorRe.String()
+		}
+	}
+	props, okP := s["properties"].(map[string]any)
+	if !okP {
+		delete(s, "properties")
+	}
+	for _, v := range props {
+		if m, okM := v.(map[string]any); okM {
+			stdSchema(m)
+		}
+	}
+	if req, okR := s["required"].([]any); okR {
+		keep := []any{}
+		for _, k := range req {
+			if n, okN := k.(string); okN && props[n] != nil {
+				keep = append(keep, n)
+			}
+		}
+		s["required"] = keep
+	} else {
+		delete(s, "required")
+	}
+	for _, k := range []string{"items", "additionalProperties"} {
+		if m, okM := s[k].(map[string]any); okM {
+			stdSchema(m)
+		}
+	}
 }
 
 func (t plugToolRef) title() string {
@@ -1085,23 +1130,6 @@ func (s *Server) runPluginTool(ctx context.Context, t plugToolRef, args map[stri
 	return v, nil
 }
 
-// pluginToolDefs 给 AI 的函数清单
-func (s *Server) pluginToolDefs() []map[string]any {
-	var out []map[string]any
-	for _, t := range s.pluginTools() {
-		desc := t.tool.Description
-		if t.tool.Category == "write" {
-			desc += "（写入操作：会请管理员确认后执行"
-			if t.tool.DryRun {
-				desc += "；可先传 dryRun:true 预览"
-			}
-			desc += "）"
-		}
-		out = append(out, map[string]any{"type": "function", "function": map[string]any{"name": t.tool.Name, "description": cutUTF8(desc, 1000), "parameters": t.schema()}})
-	}
-	return out
-}
-
 // mcpGroup 工具归哪个 MCP 权限：读→「查看数据」，写→「账单、插件与个性化」
 func (t plugToolRef) mcpGroup() string {
 	if t.tool.Category == "write" {
@@ -1129,19 +1157,6 @@ func (s *Server) mcpPluginTools(groups map[string]bool) []any {
 	return out
 }
 
-// pluginPreviewText 写工具确认卡里显示的预览
-func pluginPreviewText(v any) string {
-	if m, ok := v.(map[string]any); ok {
-		for _, k := range []string{"preview", "summary", "message"} {
-			if s, okS := m[k].(string); okS && strings.TrimSpace(s) != "" {
-				return s
-			}
-		}
-	}
-	b, _ := json.MarshalIndent(v, "", "  ")
-	return cutUTF8(string(b), 4000)
-}
-
 // ---------- 路由 ----------
 
 func (s *Server) pluginExtRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)) {
@@ -1165,7 +1180,7 @@ func (s *Server) pluginExtRoutes(m *http.ServeMux, a func(string, http.HandlerFu
 			writeJSON(w, 400, map[string]any{"success": false, "errorCode": we.Code, "message": we.Message})
 			return
 		}
-		fail(w, 500, "INTERNAL", def+"："+err.Error())
+		fail(w, 500, "INTERNAL", def+"："+whyText(err))
 	}
 	builtin := func(id string) map[string]any {
 		for _, x := range builtinPlugins {
@@ -1202,6 +1217,7 @@ func (s *Server) pluginExtRoutes(m *http.ServeMux, a func(string, http.HandlerFu
 			return
 		}
 		if x := builtin(id); x != nil {
+			defer editing(settingPlugins)()
 			mm := map[string]bool{}
 			_, _ = s.store.GetSetting(settingPlugins, &mm)
 			mm[id] = b.Enabled
@@ -1467,7 +1483,9 @@ func (s *Server) pluginExtRoutes(m *http.ServeMux, a func(string, http.HandlerFu
 		if b.Enabled && s.needReauth(w, r) {
 			return
 		}
-		p.setDevMode(b.Enabled)
+		if saveFailed(w, p.setDevMode(b.Enabled)) {
+			return
+		}
 		s.audit(r, "plugin_dev_mode", map[string]any{"enabled": b.Enabled})
 		okMsg(w, "已保存", map[string]any{"enabled": b.Enabled})
 	})
@@ -1490,7 +1508,7 @@ func (s *Server) pluginExtRoutes(m *http.ServeMux, a func(string, http.HandlerFu
 		if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
 			r.Body = http.MaxBytesReader(w, r.Body, pkgMaxZip+1<<20)
 			if e := r.ParseMultipartForm(8 << 20); e != nil {
-				fail(w, 400, "BAD_REQUEST", "上传失败或超过 50 MiB")
+				uploadFail(w, e, "BAD_REQUEST", "上传失败或超过 50 MiB")
 				return
 			}
 			f, _, e := r.FormFile("package")
@@ -1584,18 +1602,6 @@ func (s *Server) pluginPageData(rest string) any {
 	return data
 }
 
-// sortedKeys 小工具
-func sortedKeys(m map[string]any) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
-}
-
-var _ = strconv.Itoa
-
 // mcpPluginCall MCP 调插件工具：没有对应权限的一律拦下，只预览（dryRun）也不行
 func (s *Server) mcpPluginCall(ctx context.Context, mc *mcpCaller, t plugToolRef, a map[string]any) (any, error) {
 	if a == nil {
@@ -1605,7 +1611,7 @@ func (s *Server) mcpPluginCall(ctx context.Context, mc *mcpCaller, t plugToolRef
 	if g := t.mcpGroup(); mc == nil || !mc.Groups[g] {
 		why := "「" + groupTitle(g) + "」权限已关闭"
 		s.mcpRecord(mc, t.tool.Name, t.title(), why, "", false, true)
-		return nil, mcpError("已拦截：" + why + "。可在面板「安全与访问 → 远程操作 → 工具权限」开启。")
+		return nil, mcpError("已拦截：" + why + "。" + mcpGrantHint)
 	}
 	res, err := s.runPluginTool(ctx, t, a, dry)
 	if t.tool.Category == "write" {

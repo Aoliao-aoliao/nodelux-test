@@ -27,8 +27,16 @@ func (s *Server) loadAlertState() {
 	defer n.mu.Unlock()
 	for k, st := range saved {
 		if st != nil && n.state[k] == nil {
+			st.notAfter(time.Now().Unix())
 			n.state[k] = st
 		}
+	}
+}
+
+// notAfter 记下的时间不能比现在晚（系统时间跳到过将来、又改回来了），不然「多久内不重复提醒」要等到那一天才算过完。
+func (st *alertState) notAfter(now int64) {
+	for _, p := range []*int64{&st.FiredAt, &st.LastSent, &st.RecoveredAt, &st.Since} {
+		*p = min(*p, now)
 	}
 }
 

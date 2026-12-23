@@ -31,8 +31,6 @@ R=$(post -d '{"site":{"name":"<b>x"}}' $B/admin/setting); check "站点名含尖
 R=$(post -d '{"site":{"url":"javascript:alert(1)"}}' $B/admin/setting); check "站点网址只能 http(s)" '[[ $R == *INVALID_URL* ]]' "$R"
 R=$(post -d '{"database_backups_storage.webdav.enabled":true,"database_backups_storage.webdav.base_url":"ftp://x"}' $B/admin/setting); check "WebDAV 地址校验" '[[ $R == *INVALID_URL* ]]' "$R"
 R=$(post -d '{"database_backups_storage.webdav.root_path":"/a/../../etc"}' $B/admin/setting); check "WebDAV 根目录不能有 .." '[[ $R == *INVALID_PATH* ]]' "$R"
-post -d '{"database_backups_storage.webdav.enabled":false,"database_backups_storage.webdav.base_url":"https://dav.example.com","database_backups_storage.webdav.username":"u","database_backups_storage.webdav.password":"DAV_secret"}' $B/admin/setting >/dev/null
-R=$(curl -s -b $J $B/api/admin/settings/overview); check "WebDAV 密码保存后不回传" '[[ $R == *'"'"'"hasPassword":true'"'"'* && $R != *DAV_secret* ]]' "$(echo $R | head -c 300)"
 R=$(post -X PUT -d '{"mode":"eco"}' $B/api/settings/performance-mode); check "切换性能档位" '[[ $R == *'"'"'"mode":"eco"'"'"'* ]]' "$R"
 R=$(curl -s $B/ | grep -oE '"pushIntervalMs":[0-9]+' | head -1); check "性能档位马上生效" '[[ $R == *5000 ]]' "$R"
 R=$(post -d '{"agent_link_enabled":false}' $B/admin/setting); check "没有的设置项要报错" '[[ $R == *UNKNOWN_SETTING* ]]' "$R"
@@ -43,9 +41,12 @@ C=$(curl -s -o /dev/null -w %{http_code} $B/api/admin/settings/overview); check 
 
 echo "== 2 身份再验证"
 C=$(curl -s -b $J $B/admin/db/backup); check "未再验证不能下载数据库" '[[ $C == *REAUTH_REQUIRED* ]]' "$C"
+R=$(post -d '{"database_backups_storage.webdav.enabled":false,"database_backups_storage.webdav.base_url":"https://dav.example.com","database_backups_storage.webdav.username":"u","database_backups_storage.webdav.password":"DAV_secret"}' $B/admin/setting); check "未再验证不能换备份地址" '[[ $R == *REAUTH_REQUIRED* && $(curl -s -b $J $B/api/admin/settings/overview) != *dav.example.com* ]]' "$R"
 R=$(curl -s -b $J $B/api/admin/v1/auth/reauth); check "验证方式" '[[ $R == *'"'"'"fresh":false'"'"'* && $R == *password* ]]' "$R"
 R=$(post -d '{"secret":"wrong"}' $B/api/admin/v1/auth/reauth); check "密码错误被拒" '[[ $R == *REAUTH_INVALID* ]]' "$R"
 R=$(post -d '{"secret":"Test-Pass-123"}' $B/api/admin/v1/auth/reauth); check "密码正确通过" '[[ $R == *'"'"'"fresh":true'"'"'* ]]' "$R"
+post -d '{"database_backups_storage.webdav.enabled":false,"database_backups_storage.webdav.base_url":"https://dav.example.com","database_backups_storage.webdav.username":"u","database_backups_storage.webdav.password":"DAV_secret"}' $B/admin/setting >/dev/null
+R=$(curl -s -b $J $B/api/admin/settings/overview); check "WebDAV 密码保存后不回传" '[[ $R == *'"'"'"hasPassword":true'"'"'* && $R != *DAV_secret* ]]' "$(echo $R | head -c 300)"
 
 echo "== 3 下载与备份"
 curl -s -b $J $B/admin/db/backup -o $D/full.db; check "下载完整备份是 SQLite" '[[ $(head -c 15 $D/full.db) == "SQLite format 3" ]]' "$(head -c 40 $D/full.db)"
@@ -174,7 +175,7 @@ c = sqlite3.connect(d + "/stage-bad.db"); c.execute("CREATE VIEW settings AS SEL
 json.dump({"restoreId": "badbadbad0", "file": "stage-bad.db", "preOpBackup": True, "at": 0}, open(d + "/pending.json", "w"))
 PY
 start
-R=$(curl -s "$B/api/db/restore-status?restoreId=badbadbad0"); check "打不开就换回原数据库，并给出原因" '[[ $R == *'"'"'"restarted":false'"'"'* && $R == *已换回原数据库* ]]' "$R"
+R=$(curl -s "$B/api/db/restore-status?restoreId=badbadbad0"); check "打不开就换回原数据库，并给出原因" '[[ $R == *'"'"'"restarted":false'"'"'* && ( $R == *已换回原数据库* || $R == *原数据库没有改动* ) ]]' "$R"
 R=$(curl -s -b $J $B/api/admin/settings/overview); check "原来的数据还在" '[[ $R == *备份前* ]]' "$(echo $R | head -c 200)"
 
 pkill -f "listen :18085"

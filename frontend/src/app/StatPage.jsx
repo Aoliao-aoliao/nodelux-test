@@ -3717,7 +3717,7 @@ function diskSeries(t, n, s) {
         grid: {
           top: o ? (l.mobile ? 36 : 32) : 8,
           left: 0,
-          right: 8,
+          right: 16, // 最后一个日期在图的右边线上，留半个字的宽度
           bottom: 0,
           containLabel: true,
         },
@@ -5312,7 +5312,7 @@ function ExtraChart({ title, icon, spec }) {
           status={extra.status}
           hasData={g}
           subject={`${title}历史`}
-          empty={`暂无${title}记录，主控升级后开始记录`}
+          empty={`暂无${title}记录，采集一段时间后显示`}
           retry={extra.retry}
           liveOnly={extra.data === null}
         />
@@ -6197,7 +6197,7 @@ function NetworkList({ stat, isAdmin }) {
             <StateView
               kind="empty"
               size="compact"
-              title="暂无网络设备数据"
+              title={isAdmin ? "暂无网络设备数据" : "网络设备明细仅管理员可见"}
               className="col-span-full py-8"
             />
           )}
@@ -9359,7 +9359,12 @@ function StatView({ detail }) {
   const choose = (x) => {
     const k = d.includes(x) ? x : "status";
     if (k !== x) {
-      toast("这个标签未对访客开放", "error");
+      toast(
+        viewer.admin
+          ? "这个页签没有开启，可在后台设置里打开"
+          : "这个标签未对访客开放",
+        "error",
+      );
     }
     p(k);
     saveStatTab(k);
@@ -9604,7 +9609,13 @@ function StatLoader({ sid }) {
       })
       .catch((u) => {
         if (!d) {
-          r(u instanceof HttpError && u.status === 404 ? "missing" : "failed");
+          r(
+            u instanceof HttpError && u.status === 404
+              ? "missing"
+              : u?.payload?.errorCode === "GUEST_DETAIL_HIDDEN"
+                ? "denied"
+                : "failed",
+          );
         }
       })
       .finally(() => clearTimeout(m));
@@ -9616,6 +9627,9 @@ function StatLoader({ sid }) {
   }, [sid, s, o]);
   if (i === "missing") {
     return <NotFound />;
+  }
+  if (i === "denied") {
+    return <StateView kind="empty" title="节点详情不对访客开放" />;
   }
   if (i) {
     return (

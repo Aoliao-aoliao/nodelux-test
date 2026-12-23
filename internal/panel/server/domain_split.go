@@ -49,7 +49,12 @@ func (s *Server) splitConf() domainSplit {
 		return x.c
 	}
 	var c domainSplit
-	_, _ = s.store.GetSetting(settingDomainSplit, &c)
+	if _, err := s.store.GetSetting(settingDomainSplit, &c); err != nil {
+		if x := splitCache.Load(); x != nil {
+			return x.c // 数据库暂时读不到：按原来的，不能当成没开
+		}
+		return c
+	}
 	splitCache.Store(&splitCached{c, time.Now()})
 	return c
 }
@@ -219,7 +224,7 @@ func (s *Server) splitSnippets(c domainSplit) map[string]any {
 `
 	block := "    # 前台域名不提供后台（面板自身也会拦，这里再拦一层）\n    location ~ " + re + " { return 404; }\n"
 	wrap := func(domain, body string) string {
-		return "server {\n    listen 443 ssl http2;\n    server_name " + domain + ";\n    # ssl_certificate     /path/to/fullchain.pem;\n    # ssl_certificate_key /path/to/privkey.pem;\n\n" + body + "}\n"
+		return "server {\n    listen 80;\n    server_name " + domain + ";\n    return 301 https://$host$request_uri;\n}\n\nserver {\n    listen 443 ssl http2;\n    server_name " + domain + ";\n    # ssl_certificate     /path/to/fullchain.pem;\n    # ssl_certificate_key /path/to/privkey.pem;\n\n" + body + "}\n"
 	}
 	caddyAdmin := "/admin* /api/admin/* /login* /logout* /verify-2fa* /send-login-path* /api/analytics/* /github/* /mcp* /api/captcha/* /api/storage/* /api/settings/* /api/system/* /demo* /oauth/* /secure-input/* /.well-known/oauth-*"
 	caddy := c.PublicDomain + " {\n    @admin path " + caddyAdmin + "\n    respond @admin 404\n    reverse_proxy " + o + "\n}\n\n" +
@@ -263,6 +268,9 @@ func (s *Server) domainSplitRoutes(a func(string, http.HandlerFunc)) {
 			for k, v := range extra {
 				d[k] = v
 			}
+			if !okR {
+				msg = explain(200, msg)
+			}
 			writeJSON(w, 200, map[string]any{"success": okR, "message": msg, "data": d})
 		}
 		switch act {
@@ -280,7 +288,7 @@ func (s *Server) domainSplitRoutes(a func(string, http.HandlerFunc)) {
 			}
 			c.HostOnly = c.Enabled && sameHost(r.Host, c.AdminDomain)
 			if err := s.saveSplit(c); err != nil {
-				reply(false, "保存失败", cur, nil)
+				reply(false, saveText("保存失败"), cur, nil)
 				return
 			}
 			s.audit(r, "domain_split_save", map[string]any{"public": c.PublicDomain, "admin": c.AdminDomain})
@@ -300,7 +308,7 @@ func (s *Server) domainSplitRoutes(a func(string, http.HandlerFunc)) {
 			}
 			c.Enabled, c.HostOnly = true, sameHost(r.Host, c.AdminDomain)
 			if err := s.saveSplit(c); err != nil {
-				reply(false, "保存失败", cur, nil)
+				reply(false, saveText("保存失败"), cur, nil)
 				return
 			}
 			s.audit(r, "domain_split_enable", map[string]any{"public": c.PublicDomain, "admin": c.AdminDomain})
@@ -308,7 +316,7 @@ func (s *Server) domainSplitRoutes(a func(string, http.HandlerFunc)) {
 		case "disable":
 			c.Enabled = false
 			if err := s.saveSplit(c); err != nil {
-				reply(false, "保存失败", cur, nil)
+				reply(false, saveText("保存失败"), cur, nil)
 				return
 			}
 			s.audit(r, "domain_split_disable", nil)

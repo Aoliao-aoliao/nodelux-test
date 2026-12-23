@@ -141,10 +141,7 @@ func (s *Server) adminRoutes(m *http.ServeMux) {
 	a("POST /api/admin/v1/node-enrollments", s.apiEnrollCreate)
 	a("GET /api/admin/v1/node-enrollments/{id}", s.apiEnrollGet)
 	a("GET /api/admin/v1/node-enrollments/{id}/nodes", s.apiEnrollNodes)
-	a("DELETE /api/admin/v1/node-enrollments/{id}", func(w http.ResponseWriter, r *http.Request) {
-		_ = s.store.DeleteEnrollment(r.PathValue("id"))
-		okMsg(w, "已撤销", map[string]any{})
-	})
+	a("DELETE /api/admin/v1/node-enrollments/{id}", s.apiEnrollRevoke)
 
 	// 控制台
 	s.onboardingRoutes(a)                                             // onboarding.go
@@ -362,6 +359,7 @@ type serverForm struct {
 	TrafficLimit *int64         `json:"traffic_limit"`
 	TrafficReset *int           `json:"traffic_reset_day"`
 	ExpireTime   *int64         `json:"expire_time"`
+	RenewDay     int            `json:"renew_day"` // 点「顺延」改的到期时间：原来是几号
 
 	TrafficDirection *string `json:"traffic_direction"`
 	TrafficAlert     *int64  `json:"traffic_alert_percent"`
@@ -407,6 +405,7 @@ func (s *Server) applyForm(v *store.Server, f *serverForm) {
 	if f.TrafficReset != nil {
 		v.TrafficReset = min(max(*f.TrafficReset, 1), 31)
 	}
+	was := v.ExpireTime
 	if f.ExpireTime != nil && *f.ExpireTime >= 0 {
 		v.ExpireTime = *f.ExpireTime
 	}
@@ -419,6 +418,7 @@ func (s *Server) applyForm(v *store.Server, f *serverForm) {
 		}
 	}()
 	defer s.applyTraffic(v, f)
+	defer keepRenewDay(v, was, f.RenewDay)
 	if f.Data != nil {
 		// SSH 密码 / 私钥加密存到 ssh_credentials，不进 data
 		if ssh, okS := f.Data["ssh"].(map[string]any); okS {
@@ -534,7 +534,7 @@ func (s *Server) apiServerAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := f.saveRest(s, v); err != nil { // 认证没存上：节点也不留，重新提交不会多出一台
 		_ = s.dropServer(v.SID)
-		fail(w, 500, "INTERNAL", "保存失败："+err.Error())
+		fail(w, 500, "INTERNAL", "保存失败："+whyText(err))
 		return
 	}
 	defer s.pushProbes(v.SID)
@@ -724,6 +724,7 @@ func (s *Server) apiEnrollCreate(w http.ResponseWriter, r *http.Request) {
 		TargetSID       string `json:"targetSid"`
 		GroupID         string `json:"groupId"`
 		ValidityMinutes *int   `json:"validityMinutes"`
+		Replace         bool   `json:"replace"` // 重新生成：以前的一键安装命令作废
 		Mode            string `json:"communicationMode"`
 		AgentPort       int    `json:"agentPort"`
 	}
@@ -771,8 +772,27 @@ func (s *Server) apiEnrollCreate(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "INTERNAL", "生成安装授权失败")
 		return
 	}
+	if req.Replace && e.TargetSID == "" {
+		_ = s.store.DropOpenEnrollments(e.ID)
+	}
 	ok(w, map[string]any{"id": e.ID, "token": e.Token, "panelUrl": s.enrollURL(r, req.TargetSID), "communicationMode": mode, "agentPort": port,
 		"validityMinutes": validity, "permanent": mins <= 0, "expiresAt": expires, "groupName": groups[e.GroupID]})
+}
+
+// apiEnrollRevoke 撤销安装授权。一键接入的页面上只看得到最近一条，以前复制过、还没过期的命令一起作废。
+func (s *Server) apiEnrollRevoke(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	e, err := s.store.EnrollmentByID(id)
+	if err == nil && e.TargetSID == "" {
+		err = s.store.DropOpenEnrollments("")
+	} else {
+		err = s.store.DeleteEnrollment(id)
+	}
+	if err != nil {
+		fail(w, 500, "INTERNAL", "撤销安装授权失败")
+		return
+	}
+	okMsg(w, "已撤销", map[string]any{})
 }
 
 func (s *Server) enrollUsable(e *store.Enrollment) bool {

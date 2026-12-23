@@ -10,7 +10,6 @@ package server
 import (
 	"bufio"
 	"context"
-	"database/sql"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -62,7 +61,6 @@ type plugRec struct {
 
 	State, Failure, Err string
 	Revoked             string
-	stopped             map[string]any
 }
 
 func (r *plugRec) dev() bool { return r.Source == "dev" }
@@ -1278,10 +1276,4 @@ func (s *Server) RunPlugins(ctx context.Context) {
 	p.startAll()
 	<-ctx.Done()
 	p.shutdown()
-}
-
-func scanCount(row *sql.Row) int {
-	var n int
-	_ = row.Scan(&n)
-	return n
 }

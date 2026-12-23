@@ -2118,6 +2118,12 @@ function RouteMap({
     },
     [mode, zeroGeo, Q, S.scale, y],
   );
+  useEffect(() => {
+    // 直接写 onWheel 拦不住浏览器自己的滚动和缩放，网页会跟着一起动
+    const el = et.current;
+    el?.addEventListener("wheel", onWheel, { passive: false });
+    return () => el?.removeEventListener("wheel", onWheel);
+  });
   const onDoubleClick = useCallback(
     (a) => {
       if (
@@ -2976,6 +2982,7 @@ function RouteMap({
             }
             pinned={pinnedStopId === stop.id}
             masked={masked}
+            compact={compact}
             box={k}
             onUnpin={() => onPinStopId(null)}
           />
@@ -2994,7 +3001,6 @@ function RouteMap({
       data-ov-motion={mt ? "hover" : "all"}
       data-ov-has-focus={ne ? "true" : "false"}
       data-ghost-hot={ghostHot ? "true" : "false"}
-      onWheel={onWheel}
       onDoubleClick={onDoubleClick}
       onPointerMove={onPointerMove}
       onPointerDown={onPointerDown}
@@ -3511,6 +3517,7 @@ function RouteMap({
           }
           pinned={pinnedStopId === stop.id}
           masked={masked}
+          compact={compact}
           box={k}
           onUnpin={() => onPinStopId(null)}
         />
@@ -3574,7 +3581,7 @@ function RouteMap({
           aria-label={Q ? "解锁滚轮缩放" : "锁定页面滚动"}
           data-tooltip={
             Q
-              ? "滚轮缩放已锁定，点击解锁（也可双击或按住 ⌘ 滚轮缩放）"
+              ? "滚轮缩放已锁定，点击解锁（也可双击，或按住 Ctrl / ⌘ 滚轮缩放）"
               : "滚轮缩放已解锁，点击恢复锁定"
           }
           onClick={() => X((a) => !a)}
@@ -3586,7 +3593,7 @@ function RouteMap({
     </div>
   );
 }
-function StopCard({ stop, trend, pinned, masked, box, onUnpin }) {
+function StopCard({ stop, trend, pinned, masked, compact, box, onUnpin }) {
   const r = regionName(stop.country);
   const b = Math.min(280, Math.max(220, box.width - 24));
   const f = stop.sx > box.width * 0.56;
@@ -3777,7 +3784,13 @@ function StopCard({ stop, trend, pinned, masked, box, onUnpin }) {
       ) : null}
       <div className="rk-inspector-foot">
         <span>{pinned ? "已固定" : "悬停预览"}</span>
-        <span>{pinned ? "按 ESC 或点击空白处关闭" : "点击节点固定"}</span>
+        <span>
+          {pinned
+            ? compact
+              ? "点击空白处关闭"
+              : "按 ESC 或点击空白处关闭"
+            : "点击节点固定"}
+        </span>
       </div>
     </div>
   );
@@ -4300,7 +4313,14 @@ function RouteWorkspace({
         host: maskHost(Ct.host, masked),
         hopIp: maskHost(Ct.hopIp, masked),
       })),
-      events: board_focus.events,
+      events: board_focus.events.map((e) => ({
+        ...e,
+        hops: (e.hops || []).map((h) => ({
+          ...h,
+          host: maskHost(h.host, masked),
+          hopIp: maskHost(h.hopIp, masked),
+        })),
+      })),
     };
     const I = new Blob([JSON.stringify(p, null, 2)], {
       type: "application/json;charset=utf-8",
@@ -4657,7 +4677,7 @@ function RouteWorkspace({
                     data-size="sm"
                     onClick={() => q((s) => !s)}
                   >
-                    {compact ? "切换目标" : "切换目标 ⌘K"}
+                    {compact ? "切换目标" : "切换目标 Ctrl / ⌘ K"}
                   </button>
                 </div>
               ) : null}

@@ -4218,7 +4218,7 @@ function webhookFieldErrors(e, draft_presetKey) {
   }
   return null;
 }
-function ChannelPicker({ selected, availability, disableUnavailable = false, onToggle }) {
+function ChannelPicker({ selected, availability, problems, disableUnavailable = false, onToggle }) {
   return (
     <div className="flex flex-wrap gap-2">
       {CHANNEL_KEYS.map((a) => {
@@ -4228,7 +4228,13 @@ function ChannelPicker({ selected, availability, disableUnavailable = false, onT
         return (
           <span
             className="inline-flex"
-            data-tooltip={l ? undefined : `请先在通知渠道中配置${CHANNEL_LABELS[a]}`}
+            data-tooltip={
+              l
+                ? undefined
+                : problems?.[a] === "未启用"
+                  ? `${CHANNEL_LABELS[a]}已填好，还没打开「启用」`
+                  : `请先在通知渠道中配置${CHANNEL_LABELS[a]}`
+            }
             key={a}
           >
             <Checkbox
@@ -4239,7 +4245,7 @@ function ChannelPicker({ selected, availability, disableUnavailable = false, onT
               label={
                 <>
                   <span>{CHANNEL_LABELS[a]}</span>
-                  {l ? null : <span className="notif-chip-note">未配置</span>}
+                  {l ? null : <span className="notif-chip-note">{problems?.[a] || "未配置"}</span>}
                 </>
               }
             />
@@ -4255,6 +4261,7 @@ function ChannelsPanel({
   incidents,
   incidentsLoading = false,
   onOpenDrawer,
+  onReload,
 }) {
   const [l, o] = useState(null);
   const c = useRef(null);
@@ -4361,9 +4368,16 @@ function ChannelsPanel({
         ) : undefined
       }
       actions={
-        <Button size="sm" icon="settings" onClick={() => onOpenDrawer("policy")}>
-          通知设置
-        </Button>
+        <>
+          {onReload && CHANNEL_CARDS.some((k) => slotError(overview, k.slot)) ? (
+            <Button size="sm" icon="retry" loading={!!overviewLoading} onClick={onReload}>
+              重试
+            </Button>
+          ) : null}
+          <Button size="sm" icon="settings" onClick={() => onOpenDrawer("policy")}>
+            通知设置
+          </Button>
+        </>
       }
     >
       {noChannel ? (
@@ -4597,6 +4611,7 @@ function PolicyDrawer({ open, overview, sourceSite, onClose, onSaved, onSlotLoad
             <ChannelPicker
               selected={draft.defaultChannels}
               availability={overview.availability}
+              problems={channelProblems(overview)}
               onToggle={(_) =>
                 setField(
                   "defaultChannels",
@@ -5487,7 +5502,7 @@ function WebhookDrawer({ open, overview, siteName, onClose, onSaved, onSlotLoade
                   values={{
                     method: draft.method,
                     timeout: draft.timeout,
-                    retryCount: draft.retryCount || 2,
+                    retryCount: draft.retryCount === "" ? "" : draft.retryCount || 2,
                   }}
                   errors={A}
                   onChange={(T, Q) =>
@@ -5498,7 +5513,7 @@ function WebhookDrawer({ open, overview, siteName, onClose, onSaved, onSlotLoade
                           }
                         : T === "retryCount"
                           ? {
-                              retryCount: Number(Q) || 0,
+                              retryCount: Q === "" ? "" : Number(Q) || 0,
                             }
                           : {
                               timeout: String(Q),
@@ -6861,6 +6876,7 @@ const INBOUND_KINDS = {
 };
 const INBOUND_SKIP_REASONS = {
   ...SKIP_REASONS,
+  duplicate: "1 分钟内重复，已合并",
   incident_open: "同一 key 告警仍在进行，已合并",
   no_open_incident: "无对应告警，恢复未发送",
   resolved_before_delivery: "告警发出前已恢复",
@@ -7011,6 +7027,9 @@ function nextDeadlineText(e, n, s) {
       return `服务器${i}刚恢复，宽限等待中`;
     }
     return "当前暂停超时判定";
+  }
+  if (e.status === "missed") {
+    return "已超时，收到下一次上报后重新计算截止时间";
   }
   if (e.dueAt) {
     return `下一次截止：${s}`;
@@ -7483,7 +7502,7 @@ function InboundTab({ active, servers, serversLoaded }) {
     });
     if (x.ok) {
       invalidateResources(cacheKey);
-      tt(x.value);
+      A(x.value); // 只换地址，还没保存的改动留着
     }
   };
   const Q = async (f) => {
@@ -8019,7 +8038,7 @@ function InboundTab({ active, servers, serversLoaded }) {
                           {nextDeadlineText(detail, x?.name || null, y)}
                         </span>
                       </div>
-                      {!N && detail.enabled && detail.dueAt ? (
+                      {!N && detail.enabled && detail.dueAt && detail.status !== "missed" ? (
                         <span className="notif-muted-text">
                           {"下次截止 "}
                           {y}
@@ -10131,6 +10150,7 @@ function RuleDrawer({
                   <ChannelPicker
                     selected={r.delivery.channels}
                     availability={overview.availability}
+                    problems={channelProblems(overview)}
                     disableUnavailable
                     onToggle={(d) =>
                       Ae({
@@ -10701,6 +10721,7 @@ function RuleDrawer({
                               <ChannelPicker
                                 selected={d.channels}
                                 availability={overview.availability}
+                                problems={channelProblems(overview)}
                                 disableUnavailable
                                 onToggle={(E) => {
                                   const levels = [...r.levels];
@@ -10952,6 +10973,7 @@ function coverageSids(rule) {
 function RulesTab({
   overview,
   overviewLoading = false,
+  onReloadOverview,
   incidents,
   incidentsLoading = false,
   rules,
@@ -11502,6 +11524,7 @@ function RulesTab({
         incidents={incidents}
         incidentsLoading={incidentsLoading}
         onOpenDrawer={onOpenChannelDrawer}
+        onReload={onReloadOverview}
       />
       <Card
         title="通知规则"
@@ -11669,7 +11692,11 @@ function RulesTab({
       {de ? (
         <D_2
           title={de.kind === "preview" ? "选择预览目标服务器" : "选择测试目标服务器"}
-          description="该规则覆盖多个服务器，可指定单台服务器，或留空按全部目标执行。"
+          description={
+            de.kind === "preview"
+              ? "该规则覆盖多个服务器，可指定单台服务器，或留空按全部目标执行。"
+              : "可以指定一台服务器；留空只发一条通用的测试消息。"
+          }
           onClose={() => _e(null)}
           footer={
             <div className="admin-dialog-actions">
@@ -12207,6 +12234,7 @@ function NotificationPage(e) {
           <RulesTab
             overview={overview}
             overviewLoading={overviewLoading}
+            onReloadOverview={() => void re()}
             incidents={Ae}
             incidentsLoading={N}
             rules={rules}

@@ -325,7 +325,7 @@ function formatAgo(n) {
   if (!n) {
     return "-";
   }
-  const t = Date.parse(n);
+  const t = typeof n === "number" ? n : Date.parse(n);
   if (!Number.isFinite(t)) {
     return "-";
   }
@@ -663,7 +663,7 @@ function LogDetailDrawer({ target, hours, searchQuery, onShowProblemEntries, onC
               icon="copy"
               onClick={() =>
                 void H(
-                  c.samples.map((o) => `${o.timestamp} ${o.message}`).join(`
+                  c.samples.map((o) => `${formatLogTime(o.timestamp)} ${o.message}`).join(`
 `),
                 )
               }
@@ -675,7 +675,7 @@ function LogDetailDrawer({ target, hours, searchQuery, onShowProblemEntries, onC
           <Button
             size="sm"
             icon="copy"
-            onClick={() => void H(`${w.timestamp} [${w.level}] [${w.source}] ${w.message}`)}
+            onClick={() => void H(`${formatLogTime(w.timestamp)} [${w.level}] [${w.source}] ${w.message}`)}
           >
             复制
           </Button>
@@ -708,7 +708,7 @@ function LogDetailDrawer({ target, hours, searchQuery, onShowProblemEntries, onC
                   void H(
                     O.map(
                       (o) =>
-                        `${o.timestamp || ""} [${String(o.level || o.type || "INFO").toUpperCase()}] ${o.message || ""}`,
+                        `${o.timestamp ? formatLogTime(o.timestamp) : ""} [${String(o.level || o.type || "INFO").toUpperCase()}] ${o.message || ""}`,
                     ).join(`
 `),
                   )
@@ -2173,6 +2173,8 @@ function LogManagementPage(n) {
   const onShowProblemEntries = (l) => {
     Ge(null);
     ge(null);
+    Z(""); // 上次搜的关键词不能还留着
+    d("");
     te(l.key);
     le(l.title);
     D("ERROR,WARN");

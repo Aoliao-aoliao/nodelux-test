@@ -236,7 +236,7 @@ function buildContext(e, u, dark, matches, origin) {
         dayAutoLift: e.theme.glass.dayAutoLift,
       },
       pageTransitions: e.theme.pageTransitions,
-      customCss: e.theme.customCss,
+      customCss: e.theme.customCssOff ? null : e.theme.customCss, // 关着的只有管理员能拿到，自制主题里不套用
       wallpaper: {
         enabled: wallpaper.enabled,
         url: c?.url ?? null,

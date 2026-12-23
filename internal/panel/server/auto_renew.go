@@ -22,6 +22,21 @@ func expireDay(b map[string]any, base time.Time) int {
 	return day
 }
 
+// keepRenewDay 手动改了到期时间以后，下次续到几号。was 是改之前的到期时间；day 是点「顺延」时带上的原来的到期日
+// （31 日到期的顺延到 2 月 28 日，3 月还要回到 31 日），直接填日期的没有，就按新日子续。
+func keepRenewDay(v *store.Server, was int64, day int) {
+	b := v.Billing()
+	if b == nil || v.ExpireTime == was {
+		return
+	}
+	if t := time.Unix(expireSec(v), 0).In(tzCN); day > t.Day() && day <= 31 && t.AddDate(0, 0, 1).Day() == 1 {
+		b["renewDay"] = day
+	} else {
+		delete(b, "renewDay")
+	}
+	v.SetData("billing", b)
+}
+
 // shiftMonths 把到期时间挪 n 个月（可以是负数），落在 day 号；当月没有这一天就取月底。
 func shiftMonths(base time.Time, n, day int) time.Time {
 	t := addMonths(base, n)

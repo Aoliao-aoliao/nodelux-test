@@ -1,13 +1,193 @@
-# 手动运行：权限、恶意输入和漏洞扫描
+# 手动运行：权限、恶意输入和漏洞扫描。what 的写法见 scripts/check/security/plan.js
 name: check-security
 on:
   workflow_dispatch:
     inputs:
-      what: { description: "只跑哪几项（留空全部）", required: false, default: "" }
+      what: { description: "只跑哪几项（留空全部），例如 unit scan:gosec race:e2e-nq fuzz:FuzzCron", required: false, default: "" }
+      minutes: { description: "每个模糊测试跑几分钟", required: false, default: "6" }
 concurrency: { group: "check-security-${{ github.ref }}-${{ inputs.what }}", cancel-in-progress: true }
 jobs:
-  todo:
+  plan:
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    outputs:
+      unit: ${{ steps.p.outputs.unit }}
+      raceunit: ${{ steps.p.outputs.race_unit }}
+      race: ${{ steps.p.outputs.race }}
+      scan: ${{ steps.p.outputs.scan }}
+      fuzz: ${{ steps.p.outputs.fuzz }}
+      xss: ${{ steps.p.outputs.xss }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: p
+        env: { WHAT: "${{ inputs.what }}", FUZZ_MINUTES: "${{ inputs.minutes }}" }
+        run: node scripts/check/security/plan.js
+
+  unit:
+    needs: plan
+    if: needs.plan.outputs.unit == 'true'
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.27", check-latest: true }
+      - run: go vet ./...
+      - run: sudo env "PATH=$PATH" HOME=/root go test ./...
+      - name: 每个接口的实测结果
+        if: always()
+        run: sudo env "PATH=$PATH" HOME=/root go test -count=1 -v -run 'TestSec' ./... 2>&1 | grep -v "no test files" | tail -900
+
+  raceunit:
+    needs: plan
+    if: needs.plan.outputs.raceunit == 'true'
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.27", check-latest: true }
+      - run: |
+          sudo sysctl -w vm.mmap_rnd_bits=28 >/dev/null
+          set -o pipefail
+          sudo env "PATH=$PATH" HOME=/root CGO_ENABLED=1 go test -race -count=1 -timeout 35m ./... 2>&1 | tee out.log | grep -vE "no test files" | tail -400 || R=1
+          node scripts/check/security/race-report.js out.log || R=1
+          exit ${R:-0}
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.race != '[]' || needs.plan.outputs.xss != '[]'
     continue-on-error: true
     runs-on: ubuntu-latest
     steps:
-      - run: echo todo
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.27", check-latest: true }
+      - name: 编译（一份普通的，一份带竞态检测）
+        run: |
+          VER=$(sed -n 's/^const AppVersion = "\(.*\)"/\1/p' internal/panel/server/server.go)
+          PUB=$(go run ./cmd/agentsign -gen "$RUNNER_TEMP/agent.key" | tail -1)
+          export NODELUX_AGENT_SIGN_KEY=$(cat "$RUNNER_TEMP/agent.key")
+          make -f Makefile -f website.mk all website AGENT_SIGN_PUB=$PUB >/dev/null
+          echo "$PUB" > bin/agent-sign.pub
+          mkdir plain && cp -r bin plain/ && tar czf plain.tgz -C plain bin
+          CGO_ENABLED=1 go build -race -trimpath -o bin/nodelux-panel ./cmd/panel
+          CGO_ENABLED=1 go build -race -trimpath -ldflags "-X main.agentSignPub=$PUB" -o bin/agents/nodelux-agent-linux-amd64 ./cmd/agent
+          go run ./cmd/agentsign bin/agents
+          mkdir -p dist/$VER pkg && cp bin/nodelux-panel pkg/ && cp -r bin/agents pkg/
+          for a in amd64 arm64; do tar czf dist/$VER/nodelux-$VER-linux-$a.tar.gz -C pkg nodelux-panel agents; (cd dist/$VER && sha256sum nodelux-$VER-linux-$a.tar.gz > nodelux-$VER-linux-$a.tar.gz.sha256); done
+          cp bin/agents/* dist/$VER/
+          tar czf race.tgz bin dist
+      - uses: actions/upload-artifact@v4
+        with: { name: sec-plain, path: plain.tgz, retention-days: 1 }
+      - uses: actions/upload-artifact@v4
+        with: { name: sec-race, path: race.tgz, retention-days: 1 }
+
+  race:
+    needs: [plan, build]
+    if: needs.plan.outputs.race != '[]'
+    name: race (${{ matrix.suite }})
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 7
+      matrix: { suite: "${{ fromJSON(needs.plan.outputs.race) }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.27", check-latest: true }
+      - uses: actions/download-artifact@v4
+        with: { name: sec-race }
+      - uses: actions/setup-node@v4
+        if: startsWith(matrix.suite, 'e2e-plug') || matrix.suite == 'e2e-official'
+        with: { node-version: 26 }
+      - run: bash scripts/check/security/race-env.sh race.tgz
+      - name: 跑 ${{ matrix.suite }}
+        run: |
+          sudo env "PATH=$PATH" HOME=/root GOCACHE=/root/.cache/go-build "GORACE=$(cat /tmp/gorace)" timeout 2400 bash scripts/${{ matrix.suite }}.sh > out.log 2>&1 || true
+          grep -E "FAIL" out.log | head -30 || true; grep -E "结果" out.log | tail -1 || tail -5 out.log
+          sudo journalctl -o cat --no-pager 2>/dev/null > journal.log || true
+          sudo chmod -R a+rX /tmp/nlxrace; sudo env "PATH=$PATH" node scripts/check/security/race-report.js /tmp/nlxrace out.log journal.log
+
+  xss:
+    needs: [plan, build]
+    if: needs.plan.outputs.xss != '[]'
+    name: xss (${{ matrix.j.as }} ${{ matrix.j.pages }})
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      max-parallel: 7
+      matrix: { j: "${{ fromJSON(needs.plan.outputs.xss) }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: sec-plain }
+      - run: |
+          tar xzf plain.tgz && mkdir b && cp bin/nodelux-panel bin/agents/nodelux-agent-linux-amd64 b/
+          npm i -s --no-save playwright-core@1.49 >/dev/null
+          bash scripts/check/security/xss-env.sh "$PWD/b"
+      - name: 先用一个有问题的网页确认查得出来
+        run: |
+          export NODE_PATH="$PWD/node_modules" NODE_OPTIONS="--require $PWD/scripts/check/security/xss-hook.js"
+          mkdir ctl && python3 -c "import sys; sys.path.insert(0, 'scripts/check/security'); import xss; open('ctl/index.html', 'w').write('<meta charset=utf-8><main><button>x</button>' + xss.EVIL + '<a href=\"' + xss.LINK + '\">y</a></main>')"
+          python3 -m http.server 18142 -d ctl >/dev/null 2>&1 & sleep 1
+          AS=guest MODE=click LIMIT_MS=150000 node scripts/ui-crawl/crawl.js http://127.0.0.1:18142 x / | tee ctl.log
+          for k in hit img link; do grep -qE "\| [A-Z]+ /api/xss-$k" ctl.log || { echo "::error::对照网页里的 xss-$k 没有被发现，检查本身不对"; exit 1; }; done
+      - name: 打开每一页，把按钮都点一遍
+        env: { AS: "${{ matrix.j.as }}", PAGES: "${{ matrix.j.pages }}", MODE: click, LIMIT_MS: "240000" }
+        run: |
+          export NODE_PATH="$PWD/node_modules" NODE_OPTIONS="--require $PWD/scripts/check/security/xss-hook.js"
+          for pg in ${PAGES//,/ }; do timeout 330 node scripts/ui-crawl/crawl.js http://127.0.0.1:18140 Test-Pass-123 "$pg" | tee -a out.log || true; done
+          echo "== 面板日志里的错误"; grep -E "panic|level=ERROR" /tmp/nlx-ui/panel.log | cut -c1-300 | sort | uniq -c | head -20 || true
+          n=$(grep -c "^NOTE .*个界面状态" out.log); echo "打开了 $n 页"; R=0
+          [ "$n" -ge "$(tr ',' '\n' <<<"$PAGES" | grep -c .)" ] || { echo "::error::有的页没打开"; R=1; }
+          # 只看真的发到 /api/xss- 的请求；素材文件名里带这串字的不算
+          if grep -E "^FOUND.*\| [A-Z]+ /api/xss-" out.log; then echo "::error::恶意内容被当成网页或脚本执行了"; R=1; fi
+          exit $R
+
+  scan:
+    needs: plan
+    if: needs.plan.outputs.scan != '[]'
+    name: scan (${{ matrix.tool }})
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: { tool: "${{ fromJSON(needs.plan.outputs.scan) }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.27", check-latest: true }
+      - run: bash scripts/check/security/scan.sh ${{ matrix.tool }}
+
+  fuzz:
+    needs: plan
+    if: needs.plan.outputs.fuzz != '[]'
+    name: fuzz (${{ matrix.g.name }})
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 7
+      matrix: { g: "${{ fromJSON(needs.plan.outputs.fuzz) }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.27", check-latest: true }
+      - env: { LIST: "${{ matrix.g.list }}", MINUTES: "${{ inputs.minutes }}" }
+        run: |
+          R=0
+          for x in $LIST; do
+            pkg=${x%%:*}; fn=${x##*:}; echo "== $pkg $fn"
+            go test -run '^$' -fuzz "^$fn\$" -fuzztime "${MINUTES}m" "./$pkg" > f.log 2>&1 || { R=1; echo "::error title=$fn::发现问题"; }
+            tail -40 f.log | cut -c1-1500
+            for f in $(git status --porcelain -uall "$pkg/testdata" 2>/dev/null | awk '{print $2}'); do echo "-- 出错的输入 $f"; head -c 4000 "$f"; echo; done
+          done; exit $R

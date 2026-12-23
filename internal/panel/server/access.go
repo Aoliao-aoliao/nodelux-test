@@ -342,7 +342,17 @@ func (s *Server) accessGate(h http.Handler) http.Handler {
 				return
 			}
 		}
+		unsure := func() bool { // 数据库暂时读不到，不知道登录了没有：不能当成没权限
+			_, err := s.session(r)
+			if err != nil {
+				dbDown(w, r)
+			}
+			return err != nil
+		}
 		if s.adminOnly(p) && s.currentSession(r) == nil && (s.accessOpen(r, c) || s.shareAllows(r)) { // 分享链接也看不到仅管理员的内容
+			if unsure() {
+				return
+			}
 			if isPagePath(p) && r.Method == http.MethodGet {
 				http.Redirect(w, r, "/", http.StatusFound)
 			} else {
@@ -352,6 +362,9 @@ func (s *Server) accessGate(h http.Handler) http.Handler {
 		}
 		if s.mayView(r, c) {
 			h.ServeHTTP(w, r)
+			return
+		}
+		if unsure() {
 			return
 		}
 		s.deny(w, r, c)
@@ -413,7 +426,7 @@ func nodeTabMode(p map[string]any, id string) string {
 
 func (s *Server) deny(w http.ResponseWriter, r *http.Request, c accessConf) {
 	p := r.URL.Path
-	if c.Mode == "public" { // 只因节点详情对访客关闭
+	if s.accessOpen(r, c) { // 已经能进站（口令也输对了），只因节点详情对访客关闭
 		if isPagePath(p) && r.Method == http.MethodGet {
 			http.Redirect(w, r, "/", http.StatusFound)
 			return
@@ -504,9 +517,18 @@ func (s *Server) accessRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 			ok(w, map[string]any{"returnTo": safeReturn(b.ReturnTo)})
 			return
 		}
+		shared := s.spoofable(r, clientIP(r)) // 转发头里的来源地址能伪造，换着假地址猜口令的，全站合计限次
+		if shared && !s.loginLimit.take(passFwd, fwdMax) {
+			s.loginLimit.refund(ip)
+			fail(w, 429, "TOO_MANY_ATTEMPTS", "尝试次数过多，请 10 分钟后再试")
+			return
+		}
 		if subtle.ConstantTimeCompare([]byte(strings.TrimSpace(b.Passphrase)), []byte(want)) != 1 {
 			fail(w, 401, "PASSPHRASE_INVALID", "口令错误")
 			return
+		}
+		if shared {
+			s.loginLimit.refund(passFwd)
 		}
 		s.loginLimit.reset(ip)
 		s.setGuest(w, r, "p", time.Now().Unix()+int64(c.GuestTTL))
@@ -653,7 +675,9 @@ func (s *Server) accessRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 		}
 		if t.RevokedAt == 0 {
 			t.RevokedAt = time.Now().Unix()
-			_, _ = s.store.DB.Exec(`UPDATE share_tokens SET revoked_at=? WHERE id=?`, t.RevokedAt, t.ID)
+			if _, err := s.store.DB.Exec(`UPDATE share_tokens SET revoked_at=? WHERE id=?`, t.RevokedAt, t.ID); saveFailed(w, err) {
+				return
+			}
 			s.audit(r, "share_link_revoked", map[string]any{"id": t.ID, "sid": t.SID})
 		}
 		okMsg(w, "已撤销", s.shareView(r, t))
@@ -697,7 +721,9 @@ func (s *Server) accessRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 		list, _ := s.store.ListSessions()
 		for _, v := range list {
 			if sessHash(v.ID) == r.PathValue("id") {
-				_ = s.store.DeleteSession(v.ID)
+				if saveFailed(w, s.store.DeleteSession(v.ID)) {
+					return
+				}
 				s.dropSessionSecrets(v.ID + "|")
 				self := cur != nil && cur.ID == v.ID
 				s.audit(r, "session_revoked", map[string]any{"ip": v.IP, "self": self})
@@ -736,7 +762,8 @@ func (s *Server) accessRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 			okI := true
 			switch k {
 			case "sessions":
-				list, _ := s.store.ListSessions()
+				list, err := s.store.ListSessions()
+				okI = err == nil
 				for _, v := range list {
 					if b.KeepCurrent && cur != nil && v.ID == cur.ID {
 						continue
@@ -783,7 +810,7 @@ func (s *Server) createShare(sid string, sec int, remark string) (shareToken, st
 	t := shareToken{ID: randHex(8), SID: sid, Token: randHex(24), Remark: remark, CreatedAt: now, ExpiresAt: now + int64(sec)}
 	if _, err := s.store.DB.Exec(`INSERT INTO share_tokens(id,sid,token,remark,created_at,expires_at) VALUES(?,?,?,?,?,?)`,
 		t.ID, t.SID, t.Token, t.Remark, t.CreatedAt, t.ExpiresAt); err != nil {
-		return shareToken{}, "保存失败"
+		return shareToken{}, saveText("保存失败")
 	}
 	return t, ""
 }

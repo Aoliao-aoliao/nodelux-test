@@ -19,7 +19,6 @@ type discoveryConfig struct {
 	ReportServerURL          string `json:"reportServerUrl"`
 	DefaultGroup             string `json:"defaultGroup"`
 	RequireApproval          bool   `json:"requireApproval"`
-	CurrentEnrollmentGrantID string `json:"currentEnrollmentGrantId"`
 }
 
 func (s *Server) discoveryConfig() discoveryConfig {
@@ -39,7 +38,7 @@ func (s *Server) discoveryConfigView(r *http.Request) map[string]any {
 	}
 	return map[string]any{"defaultCommunicationMode": c.DefaultCommunicationMode, "defaultAgentPort": c.DefaultAgentPort,
 		"enrollmentValidityMinutes": c.EnrollmentValidity, "reportServerUrl": c.ReportServerURL, "defaultGroup": c.DefaultGroup,
-		"requireApproval": c.RequireApproval, "currentEnrollmentGrantId": c.CurrentEnrollmentGrantID,
+		"requireApproval": c.RequireApproval, "currentEnrollmentGrantId": s.store.OpenEnrollment(time.Now().Unix()),
 		"installScriptUrl": s.reportURL(r, &store.Server{}) + installScriptPath, "agent_download_mode": "panel", "defaultReportServer": def}
 }
 
@@ -209,6 +208,7 @@ func (s *Server) autodiscoveryRoutes(a func(string, http.HandlerFunc)) {
 	a("POST /api/admin/autodiscovery/config", func(w http.ResponseWriter, r *http.Request) {
 		var b map[string]any
 		_ = readJSON(r, &b)
+		defer editing("autodiscovery.config")()
 		c := s.discoveryConfig()
 		if v, okV := b["defaultCommunicationMode"].(string); okV {
 			if v != "active" && v != "passive" {
@@ -252,9 +252,6 @@ func (s *Server) autodiscoveryRoutes(a func(string, http.HandlerFunc)) {
 		}
 		if v, okV := b["requireApproval"].(bool); okV {
 			c.RequireApproval = v
-		}
-		if v, okV := b["currentEnrollmentGrantId"].(string); okV {
-			c.CurrentEnrollmentGrantID = strings.TrimSpace(v)
 		}
 		if err := s.store.SetSetting("autodiscovery.config", c); err != nil {
 			fail(w, 500, "INTERNAL", "保存失败")

@@ -441,7 +441,11 @@ async function uploadRestoreChunk(t, n, body, signal) {
   });
   const l = await r.json().catch(() => null);
   if (!r.ok || !l?.success) {
-    throw new H(l?.error || `分片上传失败：HTTP ${r.status}`, r.status, l, "POST");
+    const why =
+      r.status === 413
+        ? "反向代理不让传这么大的内容，请调大它的上传上限（Nginx 加一行 client_max_body_size 16m;）"
+        : `HTTP ${r.status}`;
+    throw new H(l?.error || `分片上传失败：${why}`, r.status, l, "POST");
   }
 }
 const abortRestoreUpload = (uploadId) =>
@@ -1877,6 +1881,20 @@ function DatabaseDrawer({ open, capabilities, postgresQuery, onAskConfirm, onRef
           const y = Math.min(100, Math.max(0, Number(ee.progress || 0)));
           const k = ee.message || "";
           const details = ee.details || "";
+          if (y === 0 && k === "切换尚未开始") {
+            // 切换好以后面板马上重启，没赶上看「准备重启」：重启后的面板不记得刚才的进度
+            v((pe) => (pe === "switch" ? null : pe));
+            h({
+              visible: true,
+              progress: 100,
+              message: "面板已重启，正在确认切换结果",
+              details: "",
+              done: true,
+              error: "",
+            });
+            te(w, false);
+            return true;
+          }
           if (y >= 100 || k.includes("数据库切换完成") || k.includes("准备重启")) {
             v((pe) => {
               if (pe === "switch") {
@@ -1926,6 +1944,7 @@ function DatabaseDrawer({ open, capabilities, postgresQuery, onAskConfirm, onRef
               error: k,
             });
             n_2(k, "error");
+            onRefresh();
             return true;
           }
           h({
@@ -2464,6 +2483,7 @@ function BackupDrawer({
   onWebDavConfigSaved,
   onRefreshBackups,
   onAskConfirm,
+  onWithReauth,
   onDownloadHistory,
   onDownloadCurrent,
   onRestoreFromBackup,
@@ -2546,11 +2566,12 @@ function BackupDrawer({
     if (pass) {
       ne["database_backups_storage.webdav.password"] = pass;
     }
-    const res = await run(() => saveSetting(ne), {
+    // 换备份地址要再验证身份；取消验证就当没点
+    const res = await run(() => onWithReauth("更换备份地址", () => saveSetting(ne)), {
       action: "保存 WebDAV 设置",
     });
-    if (res.ok) {
-      const davError = res.value?.webdavError;
+    if (res.ok && res.value.ok) {
+      const davError = res.value.value?.webdavError;
       if (!enabled) {
         n_2("已保存，但还没启用：没有检测，也不会上传", "warning");
       } else if (davError) {
@@ -3409,7 +3430,7 @@ function MaintenanceDrawer({ open, capabilities, status, history, onAskConfirm, 
         ? undefined
         : {
             title: "按保留策略清理",
-            message: "将删除超出保留时长的数据并压缩数据库，删除后无法恢复。",
+            message: `将删除超出保留时长的数据并压缩数据库，删除后无法恢复。${A ? "压缩时面板会停住、页面打不开，数据库每 1 GB 大约半分钟到两分钟；探针不受影响。" : ""}`,
             confirmLabel: "立即清理",
             tone: "danger",
           },
@@ -3417,7 +3438,7 @@ function MaintenanceDrawer({ open, capabilities, status, history, onAskConfirm, 
   const te = () =>
     P("optimize", "压缩数据库", () => optimizeDatabase(), b, {
       title: "压缩数据库",
-      message: "不删除数据，仅回收已删除数据占用的磁盘空间。数据量大时期间响应可能变慢，并需临时空闲磁盘。",
+      message: "不删除数据，仅回收已删除数据占用的磁盘空间。期间面板会停住、页面打不开，数据库每 1 GB 大约半分钟到两分钟；探针不受影响。需要和数据库差不多大的空闲磁盘。",
       confirmLabel: "开始压缩",
       tone: "primary",
     });
@@ -5748,6 +5769,21 @@ function friendlyError(t) {
   }
   return `${n}，当前数据库未改动。`;
 }
+// 恢复前上传、下载、检查备份时出错：面板说了原因就照说，没连上、登录过期分别说明
+function restoreFailText(error) {
+  if (error?.status === 413) {
+    return error.message;
+  }
+  return (
+    d_1(error, "准备恢复", {
+      method: "POST",
+      overrides: {
+        unknown: "没收到面板的回应，请检查网络后重试",
+        auth: "登录已失效，请重新登录后再恢复",
+      },
+    }).message || "准备恢复失败"
+  );
+}
 function normalize(t) {
   if (t && t.site) {
     return t;
@@ -5886,7 +5922,7 @@ function SettingsPage({ route }) {
   const [category, je] = useState(null);
   const [openChannelSignal, it] = useState(0);
   const { confirm, dialog } = useConfirm();
-  const { reauth, dialog: dialog_1 } = useReauthDialog();
+  const { reauth, withReauth, dialog: dialog_1 } = useReauthDialog();
   const [Rt, Je] = useState(false);
   const [preflight, ze] = useState(null);
   const [statusText, Xe] = useState("");
@@ -6114,6 +6150,11 @@ function SettingsPage({ route }) {
               return false;
             }
             return true;
+          },
+          onErrorStop: (error) => {
+            he((re) => re.filter((O) => O.id !== i));
+            n_2(`${readErrorMessage(error, "备份进度")}；备份可能还在进行，稍后刷新备份列表查看`, "warning");
+            void onRefreshBackups();
           },
         });
       }
@@ -6347,7 +6388,7 @@ function SettingsPage({ route }) {
         });
       } catch (error) {
         if (Ce.current === B) {
-          se(friendlyError(error.message || String(error)));
+          se(friendlyError(restoreFailText(error)));
         }
       }
     },
@@ -6460,7 +6501,7 @@ function SettingsPage({ route }) {
         if (error?.name === "AbortError" || Ce.current !== N) {
           return;
         }
-        se(friendlyError(error.message || String(error)));
+        se(friendlyError(restoreFailText(error)));
       }
     },
     [capabilities, st, se],
@@ -6494,7 +6535,7 @@ function SettingsPage({ route }) {
     } catch (error) {
       const me = Number(error?.status);
       if (me && ![502, 503, 504, 524].includes(me)) {
-        se(friendlyError(`恢复请求被拒绝（HTTP ${me}）`));
+        se(friendlyError(d_1(error, "恢复", { method: "POST" }).message || "恢复请求被拒绝"));
         return;
       }
     }
@@ -6588,12 +6629,7 @@ function SettingsPage({ route }) {
           }
         }
         if (Date.now() - re > 120000) {
-          const me =
-            N?.kind === "pm2"
-              ? `检查进程状态（pm2 status、pm2 logs ${N.name || "<进程名>"}）`
-              : N?.kind === "process"
-                ? "未检测到守护进程（Docker 或 PM2），需手动启动服务"
-                : `检查容器状态（docker ps、docker logs <容器名>）${N?.hostname ? `，主机名 ${N.hostname}` : ""}`;
+          const me = "在服务器上执行 nlx status 和 nlx logs 查看原因";
           se(
             `${V ? "备份已准备好，重启后换上" : "未收到结果，数据库可能已恢复"}，但服务未在 2 分钟内重新启动。${me}`,
             V ? "服务未重新启动" : "恢复结果未确认",
@@ -6667,15 +6703,16 @@ function SettingsPage({ route }) {
       : tn.hasUpdate === false
         ? `${CHANNEL_LABELS[At]} · 已是最新`
         : CHANNEL_LABELS[At];
-  const loading = !a_data;
+  const failed = !a_data && !!a.loadError; // 没读到就写「—」，不一直显示正在加载
+  const loading = !a_data && !failed;
   const strip = [
     {
       key: "version",
       label: "运行版本",
-      dot: loading ? "neutral" : Wa,
+      dot: loading || (failed && !en) ? "neutral" : Wa,
       loading: loading && !en,
-      value: en || CHANNEL_LABELS[At],
-      meta,
+      value: en || (failed ? "—" : CHANNEL_LABELS[At]),
+      meta: en || !failed ? meta : "",
       actionLabel: Wn ? "切换 →" : undefined,
       onClick: Wn
         ? () => {
@@ -6707,7 +6744,7 @@ function SettingsPage({ route }) {
       label: "Agent 长连接",
       dot: a_data?.agentLinkStatus.connected > 0 ? "success" : "neutral",
       loading,
-      value: `已连接 ${a_data?.agentLinkStatus.connected ?? 0} 台`,
+      value: failed ? "—" : `已连接 ${a_data?.agentLinkStatus.connected ?? 0} 台`,
       meta: "WebSocket 实时通道",
     },
   ];
@@ -6765,7 +6802,7 @@ function SettingsPage({ route }) {
             backupTask={backupTask}
             backupTaskError={backupTaskError}
             keepCount={keepCount}
-            creatingBackup={busy}
+            creatingBackup={busy || backupJobs.some((j) => j.status === "running" || j.status === "queued")}
             onRetryStorage={() => void le()}
             onCreateBackup={() => void Me()}
             onOpenDbSwitch={() => {
@@ -6837,6 +6874,7 @@ function SettingsPage({ route }) {
             }
             onRefreshBackups={onRefreshBackups}
             onAskConfirm={confirm}
+            onWithReauth={withReauth}
             onDownloadHistory={onDownloadHistory}
             onDownloadCurrent={onDownloadCurrent}
             onRestoreFromBackup={(i, x) => void Va(i, x)}
