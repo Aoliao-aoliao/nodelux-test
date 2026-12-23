@@ -10,8 +10,8 @@
 //   glass             开着毛玻璃时，弹窗后面的内容有没有糊住（在虚拟屏幕上开真窗口截图）
 //   old               旧版浏览器打开关键页面：能用的不报错，太旧的要看到「请升级」；old:1.32.3-focal 只跑一种（Playwright 镜像的版本）
 //   crash:1.32.3-focal  旧版浏览器一打开就崩溃时，逐样去掉网页里的写法，找是哪一样引起的
-//   safari            四台 mac：真 Safari、iPhone 模拟器里的 Safari、mac 版 WebKit；safari:ios 只跑一种（safari / ios / kit / click / tap / drag）；
-//                     safari:ios-16.4 用旧系统的 iPhone 模拟器打开每一页，看崩不崩溃
+//   safari            四台 mac：真 Safari、iPhone 模拟器里的 Safari（小屏、有刘海的大屏）、mac 版 WebKit；safari:ios 只跑一种（写法见 mac.sh、ios.sh）；
+//                     safari:ios-16.4 用旧系统的 iPhone 模拟器打开每一页，看崩不崩溃；后面接 @ 换一种机器：safari:ios@macos-26-intel
 //   留空 = 发版前那一套：open tz feat fixes notch glass old safari func:webkit func:firefox；all = 再加上全部逐页点击
 // ONLY 只跑某一页；PER 一台机器同时开几个（默认 4）
 const { execFileSync } = require('child_process');
@@ -41,7 +41,7 @@ for (const w0 of (W === 'all' ? ALL : W).split(/\s+/)) {
   } else if (k === 'crash') {
     task('crash ' + b, { KIND: 'crash' }, { pw: b });
   } else if (k === 'safari') {
-    macs.push(...(b ? [b] : ['safari', 'ios', 'ios-16.4', 'kit']).map((kind) => ({ kind, os: tz || 'macos-latest' }))); // @ 后面换一种机器：safari:diag@macos-26-intel
+    macs.push(...(b ? [b] : ['safari', 'ios', 'ios-big', 'kit']).map((kind) => ({ kind, os: tz || 'macos-latest' })));
   } else if (['click', 'save', 'danger', 'mobile', 'front', 'data', 'func'].includes(k)) {
     for (const j of list(k, some ? some.replace(/;/g, ' ') : O)) task(`${k} ${b || 'chromium'} ${tz || ''} ${j.view} ${j.as} ${j.pages}`, { ...zone, KIND: ['data', 'func'].includes(j.mode) ? j.mode : 'crawl', MODE: j.mode, VIEW: j.view, AS: j.as, PAGES: j.pages, BROWSER: b || 'chromium', DEBUG: O });
   } else { console.error('不认识：' + w0); process.exit(1); }
