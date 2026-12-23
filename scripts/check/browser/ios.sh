@@ -24,6 +24,9 @@ boot() { # boot <系统版本，空着用最新的> <机型，按顺序试>；�
   off=$(ls "$root/System/Library/LaunchDaemons" 2>/dev/null | sed -n 's/\.plist$//p' | grep -E "$OFF"); export UDID VER; say "iOS $VER ${d}，开机时不启动 $(wc -l <<<"$off" | tr -d ' ') 个后台服务（一共 $(ls "$root/System/Library/LaunchDaemons" | wc -l | tr -d ' ') 个）"
   xcrun simctl boot "$UDID" $(sed 's/^/--disabledJob=/' <<<"$off"); say "开机命令返回 $?"
   xcrun simctl bootstatus "$UDID" -b > /tmp/bootstatus 2>&1 & d=$!; for _ in $(seq 180); do kill -0 $d 2>/dev/null || break; sleep 5; done; kill $d 2>/dev/null; grep -v '^ *$' /tmp/bootstatus | tail -2; say "开机完成"
+  # 有的服务（推送、小组件、健康……）开机参数关不掉，照样在跑，开好以后再关一次
+  off=$(xcrun simctl spawn "$UDID" launchctl list | awk '$1 != "-" {print $3}' | grep '^com\.apple\.' | grep -E "$OFF"); say "还在跑的有 $(wc -l <<<"$off" | tr -d ' ') 个：$(tr '\n' ' ' <<<"$off" | cut -c1-900)"
+  xargs -P4 -I{} xcrun simctl spawn "$UDID" launchctl bootout system/{} <<<"$off" 2>&1 | sort | uniq -c | sort -rn | head -5; say "再关一次，还剩 $(xcrun simctl spawn "$UDID" launchctl list | awk '$1 != "-" {print $3}' | grep -cE "$OFF") 个"
   for d in $(seq 10); do [[ $(sysctl -n vm.loadavg | awk '{print int($2)}') -lt ${CALM:-12} ]] && break; sleep 8; done; say "负载 $(sysctl -n vm.loadavg)"
 }
 ssh_seed() { # 网页终端要连的本机 SSH（一次性密钥）

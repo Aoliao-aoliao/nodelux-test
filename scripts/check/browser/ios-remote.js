@@ -60,7 +60,9 @@ exports.start = async (base, o = {}) => {
   S.finger = async (bin) => {
     S.mouse = (...a) => new Promise((ok, no) => execFile(bin, a.map(String), { encoding: 'utf8', timeout: 30000 }, (e, out) => e ? no(e) : ok(out.trim())));
     execFile('open', ['-a', 'Simulator', '--args', '-CurrentDeviceUDID', ID]); let w = null; for (const t = Date.now(); !w && Date.now() - t < 120000;) { const l = (await S.mouse('win', 'Simulator')).split('\n')[0]; if (l) w = l.split(' ').map(Number); else await sleep(2000); }
-    if (!w) throw new Error('模拟器的窗口没出来'); await sleep(4000); w = (await S.mouse('win', 'Simulator')).split('\n')[0].split(' ').map(Number); exports.log('模拟器窗口 左 上 宽 高：' + w.join(' ')); if (await S.go('/__blank', 120000) < 0) throw new Error('空白页没打开'); await sleep(2500);
+    if (!w) throw new Error('模拟器的窗口没出来'); await sleep(4000); const win = async () => (await S.mouse('win', 'Simulator')).split('\n')[0].split(' ').map(Number);
+    // 系统的提示都弹在屏幕正中间，会盖住手机、把点的那一下吃掉，所以先把手机拖到最左边
+    for (let i = 0; i < 3 && (w = await win())[0] > 60; i++) { const x = w[0] + w[2] * 0.53, y = w[1] + 25; await S.mouse('drag', x, y, x - w[0] + 8, y + 6, 300, 300); await sleep(1500); } exports.log('模拟器窗口 左 上 宽 高：' + w.join(' ')); if (await S.go('/__blank', 120000) < 0) throw new Error('空白页没打开'); await sleep(2500);
     const pt = []; for (const [fx, fy] of [[0.5, 0.45], [0.35, 0.35]]) for (let i = 0, got = false; i < 5 && !got; i++) { const [x, y] = [w[0] + w[2] * fx, w[1] + w[3] * fy], n = await S.js(() => window.__taps.length); await S.mouse('tap', x, y); await sleep(1500); const t = await S.js((k) => window.__taps[k], n); if (t) { got = true; pt.push([x, y, t[0], t[1]]); } else exports.log('  点了窗口，网页没收到，再点'); } // 第一下常常只是关掉 Safari 自己的使用提示
     if (pt.length < 2) { execFile('screencapture', ['-x', `${OUT}/屏幕.png`]); await S.shot('点不到'); throw new Error('点了模拟器的窗口，页面没收到'); }
     const [p, q] = pt, kx = (q[2] - p[2]) / (q[0] - p[0]), ky = (q[3] - p[3]) / (q[1] - p[1]), H = await S.js(() => screen.height), top = H > 800 ? 62 : H > 700 ? 47 : 20; exports.log(`网页里 1 个点 = 电脑屏幕上 ${(1 / kx).toFixed(2)}×${(1 / ky).toFixed(2)}`);
