@@ -179,12 +179,12 @@ func (s *Server) apiBulkEdit(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if err := s.store.SaveServer(v); err != nil {
-			res["message"], res["errorCode"] = "保存失败", "INTERNAL"
+			res["message"], res["errorCode"] = saveText("保存失败"), "INTERNAL"
 			results = append(results, res)
 			continue
 		}
 		if err := s.saveAutoUpgrade(sid, ac); err != nil {
-			res["message"], res["errorCode"] = "自动升级开关保存失败", "INTERNAL"
+			res["message"], res["errorCode"] = saveText("自动升级开关保存失败"), "INTERNAL"
 			results = append(results, res)
 			continue
 		}

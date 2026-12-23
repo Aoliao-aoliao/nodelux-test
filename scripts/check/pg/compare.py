@@ -307,7 +307,7 @@ def canon(v, p=""):
     if isinstance(v, dict):
         return {k: canon(x, p + "." + k) for k, x in v.items() if not IGN.search(p + "." + k)}
     if isinstance(v, list):
-        new = lambda x: isinstance(x, dict) and any(isinstance(x.get(k), (int, float)) and T0 <= x[k] / (1000 if x[k] > 1e11 else 1) for k in ("created_at", "createdAt", "startedAt", "event_created_at"))
+        new = lambda x: isinstance(x, dict) and any(isinstance(x.get(k), (int, float)) and T0 <= x[k] / (1000 if x[k] > 1e11 else 1) for k in ("created_at", "createdAt", "startedAt", "event_created_at", "at"))
         xs = [canon(x, p) for x in v if not new(x)]
         return sorted(xs, key=lambda x: json.dumps(x, sort_keys=True, ensure_ascii=False, default=str)) if any(isinstance(x, (dict, list)) for x in xs) else xs
     return float("%.7g" % v) if isinstance(v, float) else v

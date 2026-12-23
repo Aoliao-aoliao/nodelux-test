@@ -41,6 +41,37 @@ def image():
     o = sh(f"docker build -q -t nodelux/nodelux:{VER} {c}", 600); check("镜像打好", "sha256" in o, o[-500:])
 
 
+def lockout(q):
+    """IPv6 直连的访客一直输错密码：来源都记成网关地址，会连累谁、锁多久、从域名进来的站长还能不能登录。"""
+    print("== IPv6 直连的访客一直输错密码时，别人还能不能登录", flush=True)
+    sh("apt-get install -y -qq nginx >/dev/null 2>&1", 300)
+    open("/etc/nginx/conf.d/nlx.conf", "w").write("server {\n  listen 203.0.113.1:8088;\n  location / {\n    proxy_pass http://127.0.0.1:5601;\n    proxy_set_header Host $http_host;\n    proxy_set_header X-Real-IP $remote_addr;\n"
+                                                  "    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n    proxy_set_header X-Forwarded-Proto $scheme;\n  }\n}\n")
+    note("反向代理：", sh("nginx -t; systemctl restart nginx; ip netns exec v6c ip addr add 203.0.113.3/24 dev d1; ip netns exec v6c ip addr add 203.0.113.4/24 dev d1; ip netns exec v6c ip -6 addr add 2001:db8:9::3/64 dev d1 nodad"))
+    V6, V4, DOM = "http://[2001:db8:9::1]:5601", "http://203.0.113.1:5601", "http://203.0.113.1:8088"
+
+    def go(base, pw=PW, src="", fwd="", ns=True):
+        cmd = [*(["ip", "netns", "exec", "v6c"] if ns else []), "curl", "-s", "-m", "8", *(["--interface", src] if src else []), *(["-H", "X-Forwarded-For: " + fwd] if fwd else []),
+               "-H", "Content-Type: application/json", "-d", json.dumps({"originalPassword": pw}), base + "/login"]
+        r = json.loads(sh(cmd) or "{}"); return "能登录" if r.get("success") else str(r.get("errorCode") or r)
+    LOCK = "TOO_MANY_ATTEMPTS"
+    sh("docker restart nodelux"); wait(lambda: "ok" in sh("curl -s http://127.0.0.1:5601/health"), 60, 1)  # 次数记在内存里，从零开始
+    check("平时从域名、IPv4、IPv6 都能登录", (go(DOM), go(V4), go(V6)) == ("能登录",) * 3, (go(DOM), go(V4), go(V6)))
+    t0 = time.time(); r = [go(V6, "nope") for _ in range(12)]; note("IPv6 连着输错 12 次：", r)
+    check("第 11 次起被锁住", r[:10] == ["INVALID_PASSWORD"] * 10 and r[10:] == [LOCK] * 2, r)
+    note("这时用对的密码：", {"另一个 IPv6 直连的人": go(V6, src="2001:db8:9::3"), "在服务器本机打开（SSH 隧道）": go("http://127.0.0.1:5601", ns=False)})
+    check("从域名进来的站长照常登录（用过的 IP、没用过的 IP）", (go(DOM), go(DOM, src="203.0.113.3")) == ("能登录",) * 2, (go(DOM), go(DOM, src="203.0.113.3")))
+    check("IPv4 直连的照常登录", go(V4) == "能登录"); check("已经登录的不受影响", q.raw("GET", "/api/admin/v1/servers/overview")[0] == 200)
+    # 再加上伪造来源：全站合计 100 次
+    r = [go(V6, "nope", fwd=f"9.8.{i // 250}.{i % 250 + 1}") for i in range(105)]; check("每次换一个假来源：100 次后被拦住", r[0] == "INVALID_PASSWORD" and r[-1] == LOCK, r[-8:]); t1 = time.time()
+    who = {"域名 + 最近登录过的 IP": go(DOM), "域名 + 从没登录过的 IP": go(DOM, src="203.0.113.4"), "IPv4 直连": go(V4)}; note("这时用对的密码：", who)
+    check("假来源刷满 100 次后，站长从登录过的 IP 走域名还能进", who["域名 + 最近登录过的 IP"] == "能登录", who); check("IPv4 直连的不受影响", who["IPv4 直连"] == "能登录", who)
+    a = wait(lambda: go(V6) == "能登录" and time.time() - t0, 700, 10); note("停手以后，IPv6 直连的过了", a and f"{a:.0f}", "秒能登录（从第一次输错算起）")
+    check("锁 10 分钟自动解开", a and 580 <= a <= 660, a)
+    b = wait(lambda: go(DOM, src="203.0.113.4") == "能登录" and time.time() - t1, 700, 10); note("没登录过的 IP 走域名，停手后过了", b and f"{b:.0f}", "秒能登录"); check("合计次数也是 10 分钟内解开", b and b <= 660, b)
+    sh("rm -f /etc/nginx/conf.d/nlx.conf; systemctl stop nginx")
+
+
 sh("systemctl start docker")
 if "iperf" in WHICH:
     print("== 不同系统自带的 iperf3 版本", flush=True)
@@ -85,6 +116,7 @@ if "install" in WHICH:
     # 来源是网关时，转发头能随便写：换着假地址猜密码，全站合计最多 100 次
     codes = [json.loads(bad("http://[2001:db8:9::1]:5601", f"X-Forwarded-For: 9.9.{i // 250}.{i % 250 + 1}") or "{}").get("errorCode") for i in range(115)]
     check("IPv6 访客每次换一个假来源猜密码：100 次以后被拦住", codes[5] == "INVALID_PASSWORD" and set(codes[-10:]) == {"TOO_MANY_ATTEMPTS"}, codes[-12:])
+    lockout(q)
     # 从已发布的旧版本升级（旧数据是直装版攒的，拷过来属于 root）
     old = "0.1.1"; sh(f"mkdir -p {W}/old; curl -fsSL https://github.com/Aoliao-aoliao/nodelux/releases/download/v{old}/nodelux-{old}-linux-amd64.tar.gz | tar xz -C {W}/old", 300); ox = (glob.glob(W + "/old/**/nodelux-panel", recursive=True) + [""])[0]
     if check("下载已发布的旧版本", ox):

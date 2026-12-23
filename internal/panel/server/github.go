@@ -367,7 +367,7 @@ func (s *Server) githubRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 				return
 			}
 			if err := s.updateGitHub(func(c *githubConf) { c.BoundID, c.BoundLogin = id, login; c.verified(g) }); err != nil {
-				done(false, "保存失败", "")
+				done(false, saveText("保存失败"), "")
 				return
 			}
 			s.audit(r, "github_bind", map[string]any{"user": login, "id": id})

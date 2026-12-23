@@ -284,6 +284,8 @@ func mailErr(step string, err error) *sendErr {
 	switch {
 	case code == 534 || code == 535:
 		m = "用户名或密码不对，很多邮箱要填授权码，不是登录密码（" + m + "）"
+	case code == 530 && strings.Contains(m, "STARTTLS"):
+		m = "服务器只收加密的邮件，但它的证书不受信任，要给它换上正规的证书（" + m + "）"
 	case code == 530:
 		m = "服务器要求先登录，请填用户名和密码（" + m + "）"
 	case code/100 == 4:
@@ -298,6 +300,45 @@ func mailErr(step string, err error) *sendErr {
 		m = zhNetErr(err)
 	}
 	return &sendErr{code: "PROVIDER_ERROR", text: trimErr(step + "：" + m)}
+}
+
+// smtpOpen 连上邮箱服务器、打好招呼。没开「安全连接」时服务器支持 STARTTLS 就用，plain 为真时不用。
+func smtpOpen(c emailConfig, addr string, secure, plain bool) (*smtp.Client, error) {
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	var conn net.Conn
+	var err error
+	if secure {
+		conn, err = tls.DialWithDialer(dialer, "tcp", addr, &tls.Config{ServerName: c.Host})
+	} else {
+		conn, err = dialer.Dial("tcp", addr)
+	}
+	if err != nil {
+		return nil, mailErr("连不上邮箱服务器", err)
+	}
+	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
+	cl, err := smtp.NewClient(conn, c.Host)
+	if err != nil {
+		conn.Close()
+		return nil, mailErr("连不上邮箱服务器", err)
+	}
+	if err := cl.Hello(heloName(conn)); err != nil {
+		cl.Close()
+		return nil, mailErr("和邮箱服务器打招呼", err)
+	}
+	if okTLS, _ := cl.Extension("STARTTLS"); okTLS && !secure && !plain {
+		if err := cl.StartTLS(&tls.Config{ServerName: c.Host}); err != nil {
+			cl.Close()
+			// Postfix 装好时用的是自己签的证书。没开「安全连接」、不用登录、服务器就在本机或内网的，按不加密发；
+			// 不可信的证书照样不认，要发密码的、在公网上的也不这样发。
+			var ce *tls.CertificateVerificationError
+			a, _ := conn.RemoteAddr().(*net.TCPAddr)
+			if errors.As(err, &ce) && c.AuthUser == "" && a != nil && !isPublicIP(a.IP.String()) {
+				return smtpOpen(c, addr, false, true)
+			}
+			return nil, mailErr("加密连接失败", err)
+		}
+	}
+	return cl, nil
 }
 
 // mailOut 发一封邮件，refused 是被拒收的收件人和原因；所有人都被拒收才算失败。
@@ -329,33 +370,11 @@ func mailOut(c emailConfig, to []string, subject, text string) (refused string, 
 	fmt.Fprintf(&msg, "Date: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n", time.Now().Format(time.RFC1123Z))
 	msg.WriteString(wrap76(b64(text)))
 
-	dialer := &net.Dialer{Timeout: 10 * time.Second}
-	var conn net.Conn
-	if secure {
-		conn, err = tls.DialWithDialer(dialer, "tcp", addr, &tls.Config{ServerName: c.Host})
-	} else {
-		conn, err = dialer.Dial("tcp", addr)
-	}
+	cl, err := smtpOpen(c, addr, secure, false)
 	if err != nil {
-		return "", mailErr("连不上邮箱服务器", err)
-	}
-	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
-	cl, err := smtp.NewClient(conn, c.Host)
-	if err != nil {
-		conn.Close()
-		return "", mailErr("连不上邮箱服务器", err)
+		return "", err
 	}
 	defer cl.Close()
-	if err := cl.Hello(heloName(conn)); err != nil {
-		return "", mailErr("和邮箱服务器打招呼", err)
-	}
-	if !secure {
-		if okTLS, _ := cl.Extension("STARTTLS"); okTLS {
-			if err := cl.StartTLS(&tls.Config{ServerName: c.Host}); err != nil {
-				return "", mailErr("加密连接失败", err)
-			}
-		}
-	}
 	if c.AuthUser != "" {
 		if err := cl.Auth(smtpAuth(cl, c)); err != nil {
 			return "", mailErr("SMTP 认证失败", err)

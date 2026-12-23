@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"nodelux/internal/panel/store"
 )
 
 // 数据库备份：用一条只读连接做 VACUUM INTO 拿一致的快照，不占主连接。
@@ -183,7 +185,7 @@ func (s *Server) startBackupJob(syncWebDav bool) *backupJob {
 		setJob(j, func() {
 			j.FinishedAt = time.Now().Unix()
 			if err != nil {
-				j.Status, j.Error, j.Message = "failed", err.Error(), "备份失败"
+				j.Status, j.Error, j.Message = "failed", saveText(store.NoteErr(err).Error()), "备份失败"
 				return
 			}
 			j.Status, j.Progress, j.Message = "completed", 100, "备份完成"

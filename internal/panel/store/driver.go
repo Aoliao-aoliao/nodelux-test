@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -30,6 +31,35 @@ func PauseWrites(on bool) { paused.Store(on) }
 
 // WritesPaused 当前是否暂停写入。
 func WritesPaused() bool { return paused.Load() }
+
+// fullNote 最近一次因为硬盘满了没写进去。
+type fullNote struct {
+	at   time.Time
+	text string
+}
+
+var full atomic.Pointer[fullNote]
+
+// DiskFull 刚才（3 秒内）因为硬盘满了没写进去的，返回说明，不是就返回空：保存失败时用来说清楚原因。
+func DiskFull() string {
+	if n := full.Load(); n != nil && time.Since(n.at) < 3*time.Second {
+		return n.text
+	}
+	return ""
+}
+
+// NoteErr 是硬盘满了的错误就记下来，原样返回。
+func NoteErr(err error) error {
+	var pe *pgconn.PgError
+	var se *sqlite.Error
+	switch {
+	case errors.As(err, &pe) && pe.Code == "53100":
+		full.Store(&fullNote{time.Now(), "PostgreSQL 所在的硬盘满了"})
+	case errors.As(err, &se) && se.Code()&0xff == 13, errors.Is(err, syscall.ENOSPC): // 13 是 SQLITE_FULL
+		full.Store(&fullNote{time.Now(), "硬盘满了"})
+	}
+	return err
+}
 
 const (
 	drvSQLite       = "nlx-sqlite"
@@ -117,11 +147,23 @@ func (c *wrapConn) Begin() (driver.Tx, error) {
 }
 
 func (c *wrapConn) BeginTx(ctx context.Context, o driver.TxOptions) (driver.Tx, error) {
+	var tx driver.Tx
+	var err error
 	if b, ok := c.inner.(driver.ConnBeginTx); ok {
-		return b.BeginTx(ctx, o)
+		tx, err = b.BeginTx(ctx, o)
+	} else {
+		tx, err = c.inner.Begin() //nolint:staticcheck
 	}
-	return c.inner.Begin() //nolint:staticcheck
+	if err != nil {
+		return nil, err
+	}
+	return wrapTx{tx}, nil
 }
+
+// wrapTx 硬盘满常常到提交时才报错。
+type wrapTx struct{ driver.Tx }
+
+func (t wrapTx) Commit() error { return NoteErr(t.Tx.Commit()) }
 
 func (c *wrapConn) ExecContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Result, error) {
 	e, ok := c.inner.(driver.ExecerContext)
@@ -132,7 +174,8 @@ func (c *wrapConn) ExecContext(ctx context.Context, q string, args []driver.Name
 	if err != nil {
 		return nil, err
 	}
-	return e.ExecContext(ctx, q2, args)
+	res, err := e.ExecContext(ctx, q2, args)
+	return res, NoteErr(err)
 }
 
 func (c *wrapConn) QueryContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Rows, error) {
@@ -150,7 +193,7 @@ func (c *wrapConn) QueryContext(ctx context.Context, q string, args []driver.Nam
 	if err != nil && again && pc.IsClosed() {
 		return nil, driver.ErrBadConn // 连接断了（数据库重启等）：只是读，换个新连接自动再查一次；写入不行，可能会做两遍
 	}
-	return rows, err
+	return rows, NoteErr(err)
 }
 
 // pgConn 底下的 PostgreSQL 连接，不是 PostgreSQL 返回 nil。
@@ -221,7 +264,8 @@ func (s *wrapStmt) Exec(args []driver.Value) (driver.Result, error) {
 	if s.write && paused.Load() {
 		return nil, ErrPaused
 	}
-	return s.inner.Exec(args) //nolint:staticcheck
+	res, err := s.inner.Exec(args) //nolint:staticcheck
+	return res, NoteErr(err)
 }
 func (s *wrapStmt) Query(args []driver.Value) (driver.Rows, error) {
 	if s.write && paused.Load() {
@@ -233,10 +277,14 @@ func (s *wrapStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (d
 	if s.write && paused.Load() {
 		return nil, ErrPaused
 	}
+	var res driver.Result
+	var err error
 	if e, ok := s.inner.(driver.StmtExecContext); ok {
-		return e.ExecContext(ctx, args)
+		res, err = e.ExecContext(ctx, args)
+	} else {
+		res, err = s.inner.Exec(namedToValues(args)) //nolint:staticcheck
 	}
-	return s.inner.Exec(namedToValues(args)) //nolint:staticcheck
+	return res, NoteErr(err)
 }
 func (s *wrapStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
 	if s.write && paused.Load() {

@@ -28,7 +28,7 @@ for w in what:
         suites += [{"db": ver, "name": k, "list": v} for k, v in BINS.items() if not names or k in names.split(",")]
     elif kind == "one":
         suites.append({"db": ver, "name": "one-" + str(len(suites)), "list": names.replace(",", " ")})
-    elif kind == "unit":  # 见 unit.sh，不用等编译
+    elif kind in ("unit", "old"):  # 见 unit.sh，不用等编译
         pass
     elif kind in REAL:
         real.append({"kind": kind, "db": ver, "arg": names, "name": "-".join(x for x in (kind, ver if kind in REAL[:3] else "", names.replace(",", "-")) if x)})

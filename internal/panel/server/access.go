@@ -753,7 +753,8 @@ func (s *Server) accessRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 			okI := true
 			switch k {
 			case "sessions":
-				list, _ := s.store.ListSessions()
+				list, err := s.store.ListSessions()
+				okI = err == nil
 				for _, v := range list {
 					if b.KeepCurrent && cur != nil && v.ID == cur.ID {
 						continue
@@ -800,7 +801,7 @@ func (s *Server) createShare(sid string, sec int, remark string) (shareToken, st
 	t := shareToken{ID: randHex(8), SID: sid, Token: randHex(24), Remark: remark, CreatedAt: now, ExpiresAt: now + int64(sec)}
 	if _, err := s.store.DB.Exec(`INSERT INTO share_tokens(id,sid,token,remark,created_at,expires_at) VALUES(?,?,?,?,?,?)`,
 		t.ID, t.SID, t.Token, t.Remark, t.CreatedAt, t.ExpiresAt); err != nil {
-		return shareToken{}, "保存失败"
+		return shareToken{}, saveText("保存失败")
 	}
 	return t, ""
 }

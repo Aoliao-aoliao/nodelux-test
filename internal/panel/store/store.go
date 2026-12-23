@@ -77,6 +77,9 @@ func Open(dir string) (*Store, error) {
 		return nil, err
 	}
 	_ = os.Chmod(dir, 0o700)
+	if err := checkDBConfig(dir); err != nil {
+		return nil, err
+	}
 	if Mode(dir) == KindPG {
 		return openPG(dir)
 	}

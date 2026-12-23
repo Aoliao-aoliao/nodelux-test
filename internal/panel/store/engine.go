@@ -6,6 +6,7 @@ package store
 // 连接用 DATABASE_URL=postgresql://用户:密码@主机:端口/库名，没有就用 database.json 里保存的。
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -73,6 +75,63 @@ func LoadDBConfig(dir string) DBConfig {
 		c.PG.Port = 5432
 	}
 	return c
+}
+
+var (
+	sqliteType     = regexp.MustCompile(`"type"\s*:\s*"sqlite"`)
+	containerMarks = []string{"/.dockerenv", "/run/.containerenv"} // 有其中一个就是在容器里
+)
+
+// checkDBConfig 启动前看配置文件读不读得出来：手动改错了、没有权限读时不能悄悄换回 SQLite，
+// 那样打开的是切换以前的旧数据，之后的新数据也会写错地方。面板自己写的文件都能通过。
+func checkDBConfig(dir string) error {
+	env := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	switch EnvMode() {
+	case KindSQLite:
+		return nil
+	case KindPG:
+		if env != "" {
+			if _, err := ParsePGURL(env); err != nil {
+				return fmt.Errorf("DATABASE_URL 不对：%w。密码里有 @ : / # %% 这类符号的，要写成 %%40 这样的转义", err)
+			}
+			return nil
+		}
+	}
+	p := filepath.Join(dir, dbConfName)
+	b, err := os.ReadFile(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	why := ""
+	switch {
+	case err != nil:
+		why = "文件读不了：" + err.Error()
+	case len(bytes.TrimSpace(b)) == 0:
+		why = "文件是空的"
+	default:
+		var c DBConfig
+		var se *json.SyntaxError
+		switch e := json.Unmarshal(b, &c); {
+		case errors.As(e, &se) && sqliteType.Match(b):
+			return nil // 本来就用 SQLite，照常启动
+		case errors.As(e, &se):
+			why = fmt.Sprintf("第 %d 行附近写得不对，常见的是少了英文双引号或逗号、最后一项后面多了逗号", 1+bytes.Count(b[:min(se.Offset, int64(len(b)))], []byte("\n")))
+		case c.Type != "" && c.Type != KindSQLite && c.Type != KindPG:
+			why = fmt.Sprintf("type 写的是 %q，只能写 sqlite 或 postgresql", c.Type)
+		case c.Type == "" && c.PG.Host != "":
+			why = "少了 type 这一项，要写 sqlite 或 postgresql"
+		default:
+			return nil // 个别项写法不规范（比如端口加了引号）的，和以前一样按默认值处理
+		}
+	}
+	where := p
+	for _, f := range containerMarks {
+		if _, e := os.Stat(f); e == nil {
+			where = "安装目录下的 data/" + dbConfName + "（默认是 /opt/nodelux/data/" + dbConfName + "）"
+			break
+		}
+	}
+	return fmt.Errorf("数据库设置文件有问题，不知道该用哪个数据库，面板没有启动，数据没有改动。\n原因：%s\n文件：%s\n改法：用文本编辑器打开它，照 \"名字\": \"内容\" 的写法改好，再重启面板（nlx restart）。数据本来就在 SQLite 里的，把这个文件改个名再重启", why, where)
 }
 
 // SaveDBConfig 写配置（权限 600，里面有数据库密码）。

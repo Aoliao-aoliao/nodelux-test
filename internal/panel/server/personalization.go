@@ -18,6 +18,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"nodelux/internal/panel/store"
 )
 
 var (
@@ -205,7 +207,7 @@ func (s *Server) savePers(patch map[string]any, reset bool) (map[string]any, str
 		deepMerge(saved, patch)
 	}
 	if err := s.store.SetSetting("personalization", saved); err != nil {
-		return nil, "保存失败"
+		return nil, saveText("保存失败")
 	}
 	cur := def
 	deepMerge(cur, saved)
@@ -384,13 +386,13 @@ func (s *Server) mediaRoutes(m *http.ServeMux, a func(string, http.HandlerFunc))
 			return
 		}
 		tmp, err := os.CreateTemp(s.mediaDir(), ".up-*")
-		if err != nil {
+		if store.NoteErr(err) != nil {
 			fail(w, 500, "SAVE_FAILED", "保存失败")
 			return
 		}
 		_, err = io.Copy(tmp, f)
 		tmp.Close()
-		if err != nil || os.Rename(tmp.Name(), dst) != nil {
+		if store.NoteErr(err) != nil || os.Rename(tmp.Name(), dst) != nil {
 			os.Remove(tmp.Name())
 			fail(w, 500, "SAVE_FAILED", "保存失败")
 			return
@@ -498,7 +500,7 @@ func (s *Server) saveMediaSettings(b map[string]any) string {
 	}
 	if changed {
 		if err := s.store.SetSetting("media.config", c); err != nil {
-			return "保存失败，请重试"
+			return saveText("保存失败")
 		}
 	}
 	return ""

@@ -1052,7 +1052,7 @@ func (s *Server) apiTargetBatch(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if err := s.saveWithDual(t, nodes); err != nil {
-			failed = append(failed, map[string]any{"name": t.Name, "host": t.Host, "error": "保存失败"})
+			failed = append(failed, map[string]any{"name": t.Name, "host": t.Host, "error": saveText("保存失败")})
 			continue
 		}
 		existing[t.IdentityKey()] = true

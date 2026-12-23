@@ -282,6 +282,64 @@ func TestDBDownCredentials(t *testing.T) {
 	}
 }
 
+// 一键收回：读不到登录列表时，那一项要说没成功。
+func TestRevokeAllReadFail(t *testing.T) {
+	s := fullServer(t)
+	m := http.NewServeMux()
+	s.accessRoutes(m, func(p string, h http.HandlerFunc) { m.HandleFunc(p, h) })
+	run := func() any {
+		list, _ := mm(do(m.ServeHTTP, "POST", "/api/admin/v1/security/revoke-all", `{"Items":["sessions"]}`)["data"])["items"].([]any)
+		if len(list) != 1 {
+			t.Fatalf("应有一项结果：%v", list)
+		}
+		return mm(list[0])["ok"]
+	}
+	if run() != true {
+		t.Fatal("平时应该成功")
+	}
+	if _, err := s.store.DB.Exec(`ALTER TABLE sessions RENAME TO sessions_x`); err != nil {
+		t.Fatal(err)
+	}
+	if run() != false {
+		t.Error("读不到登录列表，却说已收回")
+	}
+}
+
+// 硬盘满了存不进去时直接说是硬盘满了，腾出空间后马上恢复正常。PostgreSQL 的用真的小硬盘测。
+func TestDiskFullText(t *testing.T) {
+	s := fullServer(t)
+	if s.store.IsPG() {
+		t.Skip("只针对 SQLite")
+	}
+	saveNode(t, s, &store.Server{SID: "a", Status: 1})
+	m := mux4(s)
+	host := `{"targetHost":"` + strings.Repeat("a", 200) + `.example"}`
+	save := func() map[string]any {
+		return do(m.ServeHTTP, "PUT", "/api/admin/v1/servers/a/mtr/default-target", host)
+	}
+	limit := func(n int) {
+		if _, err := s.store.DB.Exec(fmt.Sprintf(`PRAGMA max_page_count=%d`, n)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var pages int
+	if err := s.store.DB.QueryRow(`PRAGMA page_count`).Scan(&pages); err != nil {
+		t.Fatal(err)
+	}
+	limit(pages)
+	for n, i := 3000, 0; n > 0; n /= 2 { // 把剩下的零碎空间也占满
+		for ; s.store.SetSetting(fmt.Sprintf("zz%06d", i), strings.Repeat("a", n)) == nil; i++ {
+		}
+	}
+	if r := save(); r["_status"] != 500 || !strings.Contains(fmt.Sprint(r["message"]), "硬盘满了") {
+		t.Errorf("硬盘满了：%v", r)
+	}
+	limit(1 << 20)
+	if r := save(); r["_status"] != 200 {
+		t.Errorf("腾出空间以后：%v", r)
+	}
+}
+
 // 同一秒里建的监控分组，改名以后先后不能变（PostgreSQL 里改过的行会挪到后面）。
 func TestRegionOrder(t *testing.T) {
 	s := fullServer(t)

@@ -156,8 +156,8 @@ func stageCopy(src, dst string, j *prepJob) error {
 	if cerr := out.Close(); err == nil {
 		err = cerr
 	}
-	if err != nil {
-		return errors.New("读取备份失败：" + err.Error())
+	if store.NoteErr(err) != nil {
+		return errors.New(saveText("读取备份失败：" + err.Error()))
 	}
 	if written > unpackMax {
 		return errors.New("解压后超过 4GB，已拒绝")
@@ -459,8 +459,8 @@ func (s *Server) restoreRoutes(a func(string, http.HandlerFunc), m *http.ServeMu
 				err = cerr
 			}
 		}
-		if err != nil {
-			writeJSON(w, 500, map[string]any{"success": false, "error": "写入失败"})
+		if store.NoteErr(err) != nil {
+			writeJSON(w, 500, map[string]any{"success": false, "error": saveText("写入失败")})
 			return
 		}
 		rsMu.Lock()

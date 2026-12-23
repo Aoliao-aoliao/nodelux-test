@@ -30,6 +30,9 @@ func okMsg(w http.ResponseWriter, msg string, data any) {
 }
 
 func fail(w http.ResponseWriter, status int, code, msg string) {
+	if status == 500 {
+		msg = saveText(msg)
+	}
 	writeJSON(w, status, map[string]any{
 		"success": false, "message": msg, "errorCode": code,
 		"timestamp": time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
@@ -50,6 +53,9 @@ func legacyOK(w http.ResponseWriter, data any) {
 }
 
 func legacyFail(w http.ResponseWriter, status int, code, msg string) {
+	if status == 500 {
+		msg = saveText(msg)
+	}
 	// data 也放一份文字：旧版登录页直接显示 data
 	writeJSON(w, status, map[string]any{"status": 0, "code": 0, "success": false, "errorCode": code, "message": msg, "data": msg})
 }

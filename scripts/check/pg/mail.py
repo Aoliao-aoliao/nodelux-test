@@ -81,9 +81,17 @@ raw = sent("587 STARTTLS + 登录")
 sent("465 SSL + 登录", port=465, secure=True)
 sent("2525 不支持加密、不用登录", port=2525, auth_user="", auth_pass="")
 sent("2527/LOGIN：服务器只支持 LOGIN 登录方式", port=2527) if "2527 inet" in open("/etc/postfix/master.cf").read() else None
-# 默认安装的 Postfix 用自己签的证书开着 STARTTLS，面板要求证书可信，所以发不出去，要说清楚是证书的原因
-refused("本机默认安装的 Postfix（127.0.0.1:25，不登录）", "证书", host="127.0.0.1", port=25, auth_user="", auth_pass="")
-refused("本机默认安装的 Postfix（localhost:25，不登录）", "证书", host="localhost", port=25, auth_user="", auth_pass="")
+# 默认安装的 Postfix 用自己签的证书开着 STARTTLS：服务器在本机或内网、不用登录、没开「安全连接」时按不加密发，别的情况照样拒绝
+LAN = re.search(r"src (\S+)", sh("ip -4 route get 192.0.2.1")).group(1); note("本机的内网地址：", LAN); FREE = dict(port=25, auth_user="", auth_pass="")
+for name, h in {"127.0.0.1": "127.0.0.1", "localhost": "localhost", "内网地址": LAN}.items():
+    m = sent(f"本机默认安装的 Postfix（{name}:25，不登录）", host=h, **FREE)
+    if m:
+        top = m.split(b"\r\n\r\n")[0].decode("utf-8", "replace"); check(f"{name}：确实没有加密（没有认那张证书）", "Received" in top and not re.search(r"TLS|with (ESMTP|UTF8SMTP)S", top), top[:700])
+sh("ip link add dmy0 type dummy; ip addr add 203.0.113.77/32 dev dmy0; ip link set dmy0 up")
+refused("公网地址上的服务器用自签证书", "证书", host="203.0.113.77", **FREE)
+refused("内网服务器用自签证书、要登录", "证书", host=LAN, port=2587)
+refused("内网服务器用自签证书、只收加密的", "证书", host=LAN, port=2587, auth_user="", auth_pass="")
+refused("内网服务器用自签证书、开了安全连接", "证书", host=LAN, port=2465, secure=True, auth_user="", auth_pass="")
 sent("拒绝不合规范 HELO 名字的服务器", port=2528, auth_user="", auth_pass="")
 
 print("== 2 收到的信内容对不对", flush=True)

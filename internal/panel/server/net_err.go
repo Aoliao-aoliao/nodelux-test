@@ -6,8 +6,19 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"syscall"
+
+	"nodelux/internal/panel/store"
 )
+
+// saveText 没存进去时给人看的话。硬盘满了要直说：只说「保存失败」，不知道该去清理空间。
+func saveText(msg string) string {
+	if d := store.DiskFull(); d != "" && !strings.Contains(msg, "硬盘") {
+		return d + "，" + msg + "。清理出空间后再试"
+	}
+	return msg
+}
 
 // zhNetErr 连别的服务（邮箱、WebDAV）失败的原因：常见的几种写成看得懂的话，别的照原样。
 func zhNetErr(err error) string {
