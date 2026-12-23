@@ -73,8 +73,9 @@ G command -v tar >/dev/null || { R=$(nat); check "系统自带没有 tar：自�
 
 echo "== 1 出错提示"
 R=$(U "curl -fsSL $SITE/install-native.sh | bash"); check "普通账号运行：写明要用 root" '[[ $R == *请用\ root\ 运行* && -z $(left) ]]' "$R"
-G 'T=$(command -v tar); mv "$T" "$T.off"; echo "$T" > /root/.t'; R=$(nat); G 'T=$(cat /root/.t); mv "$T.off" "$T"; rm -f /root/.t'
-check "没有 tar：写明需要 tar，什么都没装" '[[ $R == *需要\ tar* && -z $(left) ]]' "$R"
+# 包管理器也一起藏起来：不然软件源里有更新的 tar 时会真的装回来
+G 'for c in tar dnf yum apt-get; do T=$(command -v $c) && mv "$T" "$T.off" && echo "$T" >> /root/.t; done'; R=$(nat); G 'while read -r T; do mv "$T.off" "$T"; done < /root/.t; rm -f /root/.t'
+check "没有 tar、也自动装不上：写明需要 tar，什么都没装" '[[ $R == *需要\ tar*先自己装上* && -z $(left) ]]' "$R"
 mv "$W/rel/manifest.json" "$W/rel/m.off"; R=$(nat); mv "$W/rel/m.off" "$W/rel/manifest.json"
 check "拿不到最新版本号：写明稍后再试，什么都没装" '[[ $R == *获取最新版本号失败* && -z $(left) ]]' "$R"
 G 'mkdir -p /mnt/small && mount -t tmpfs -o size=30m tmpfs /mnt/small'; R=$(nat --install-dir=/mnt/small/nodelux)
