@@ -131,7 +131,7 @@ func TestPublicNetworkAPI(t *testing.T) {
 	_, d = one(good, "sid=a&timeRange=1h")
 	raw := list(d["rawData"])
 	eq("单个目标的原始点", fmt.Sprint(len(raw), raw[0]["avg_time"], raw[0]["success_rate"]), "10 40 1")
-	eq("单个目标的汇总", fmt.Sprint(mm(d["metrics"])["avgLatency"], mm(d["target"])["name"], mm(d["target"])["test_type"], len(mm(d["chartData"])["packetLoss"].([]any))), "40 good tcping 10")
+	eq("单个目标的汇总", fmt.Sprintf("%v %v %v %d", mm(d["metrics"])["avgLatency"], mm(d["target"])["name"], mm(d["target"])["test_type"], len(mm(d["chartData"])["packetLoss"].([]any))), "40 good tcping 10")
 	_, d = one(good, "sid=a&timeRange=30d&granularity=h")
 	eq("30 天可以看每小时", d["granularity"], "h")
 	eq("昨天中午那一小时丢了一半", list(d["rawData"])[0]["success_rate"], 0.5)
