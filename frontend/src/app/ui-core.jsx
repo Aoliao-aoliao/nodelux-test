@@ -741,6 +741,22 @@ function NodeTooltip({ title, children }) {
   }, []);
   return <span ref={o} hidden />;
 }
+// 屏幕上看得见的那一块，坐标和 getBoundingClientRect 用同一个起点；x、y 是 position: fixed 的起点比它偏了多少。
+// 平时偏差都是 0。iPhone 弹出键盘时 Safari 会把页面往上推，推掉的那一截 getBoundingClientRect 已经减过了，
+// position: fixed 却没跟着动，所以不能直接拿 visualViewport.offsetTop 当看得见的上边
+function visibleArea() {
+  const v = window.visualViewport;
+  const left = v ? v.pageLeft - scrollX : 0;
+  const top = v ? v.pageTop - scrollY : 0;
+  return {
+    left,
+    top,
+    right: left + (v?.width || document.documentElement.clientWidth || innerWidth),
+    bottom: top + (v?.height || innerHeight),
+    x: (v?.offsetLeft || 0) - left,
+    y: (v?.offsetTop || 0) - top,
+  };
+}
 function usePopoverPosition(
   t,
   e,
@@ -789,15 +805,11 @@ function usePopoverPosition(
         H = o_current;
       }
       const p = m.getBoundingClientRect();
-      const y = window_visualViewport?.offsetLeft || 0;
-      const A = window_visualViewport?.offsetTop || 0;
-      const _ =
-        y +
-        (window_visualViewport?.width ||
-          document.documentElement.clientWidth ||
-          innerWidth) -
-        edge;
-      const at = A + (window_visualViewport?.height || innerHeight) - edge;
+      const seen = visibleArea();
+      const y = seen.left;
+      const A = seen.top;
+      const _ = seen.right - edge;
+      const at = seen.bottom - edge;
       const J = Math.max(0, _ - y - edge);
       r(style, "position", "fixed");
       r(style, "right", "auto");
@@ -832,12 +844,12 @@ function usePopoverPosition(
       r(
         style,
         "left",
-        `${Math.round(Math.max(y + edge, Math.min(gt, _ - o_current.offsetWidth)))}px`,
+        `${Math.round(seen.x + Math.max(y + edge, Math.min(gt, _ - o_current.offsetWidth)))}px`,
       );
       r(
         style,
         "top",
-        `${Math.round(Math.max(A + edge, Math.min(Y ? p.top - gap - lt : p.bottom + gap, at - lt)))}px`,
+        `${Math.round(seen.y + Math.max(A + edge, Math.min(Y ? p.top - gap - lt : p.bottom + gap, at - lt)))}px`,
       );
       if (o_current.dataset.placed !== "1") {
         o_current.dataset.placed = "1";
@@ -846,38 +858,31 @@ function usePopoverPosition(
         o_current.scrollTop = scrollTop;
       }
     };
-    if (window.ResizeObserver) {
-      w = new ResizeObserver(b);
-    }
-    b();
-    // 开着的时候每一帧看一眼：点开它的按钮（输入框）或者屏幕上看得见的那一块动了，就重新算位置。
-    // 不靠 scroll、resize 事件：iPhone 弹出键盘时 Safari 会自己把页面往上推，推完不一定再发事件
-    let was = "";
-    let O = requestAnimationFrame(function k() {
-      const p = m.getBoundingClientRect();
-      const v = window_visualViewport;
-      const now = [
-        p.left,
-        p.top,
-        p.width,
-        p.height,
-        v?.offsetLeft,
-        v?.offsetTop,
-        v?.width ?? innerWidth,
-        v?.height ?? innerHeight,
-      ].join();
-      if (now !== was) {
-        was = now;
+    const k = (u) => {
+      if (!(u.target instanceof Node && o.current?.contains(u.target))) {
         b();
       }
-      O = requestAnimationFrame(k);
-    });
+    };
+    if (window.ResizeObserver) {
+      w = new ResizeObserver(b);
+      w.observe(m);
+    }
+    b();
+    const O = requestAnimationFrame(b);
+    window.addEventListener("scroll", k, true);
+    window.addEventListener("resize", b);
+    window_visualViewport?.addEventListener("scroll", b);
+    window_visualViewport?.addEventListener("resize", b);
     return () => {
       cancelAnimationFrame(O);
       w?.disconnect();
       if (H) {
         delete H.dataset.placed;
       }
+      window.removeEventListener("scroll", k, true);
+      window.removeEventListener("resize", b);
+      window_visualViewport?.removeEventListener("scroll", b);
+      window_visualViewport?.removeEventListener("resize", b);
     };
   }, [t, e, o, align, preferTop, gap, edge, matchWidth, leftBoundary]);
 }
@@ -1085,4 +1090,5 @@ export {
   readJsonScript,
   tooltip,
   usePopoverPosition,
+  visibleArea,
 };

@@ -9385,6 +9385,8 @@ function SshSection({
           <FormField label="用户名" htmlFor="srv-ssh-username">
             <Input
               id="srv-ssh-username"
+              autoCapitalize="none"
+              autoCorrect="off"
               value={values.username}
               placeholder="root"
               onChange={(Y) =>
