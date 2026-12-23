@@ -64,6 +64,11 @@ vm_inject(){ # 没有 cloud-init 的镜像：开机前把登录用的钥匙写�
     sudo umount "$m"
   done
   [[ -n $ok ]] || { sudo fdisk -l "$l"; sudo blkid "$l"*; } >&2; sudo losetup -d "$l"; [[ -n $ok ]] && echo "$r"; }
+vm_autopsy(){ # 虚拟机连不上时：关掉它，把硬盘挂上来看里面的设置和日志
+  vm_kill; sleep 2; local r=$W/dead.raw l p m=$VMROOT/dead-$$; qemu-img convert -O raw "$W/disk.qcow2" "$r"; l=$(sudo losetup -fP --show "$r"); mkdir -p "$m"; sudo modprobe -q xfs; sudo fdisk -l "$l"; sudo blkid "$l"p*
+  for p in "$l"p*; do sudo mount "$p" "$m" 2>/dev/null || { echo "挂不上 $p"; continue; }; echo "---- $p"; sudo ls "$m"
+    sudo sh -c "cd $m; ls -d root/.ssh etc/cloud usr/bin/cloud-init 2>/dev/null; cat etc/fstab etc/default/grub etc/cloud/cloud.cfg 2>/dev/null; cat loader/entries/*.conf grub2/grub.cfg 2>/dev/null | grep -E '^(options|linux|set kernelopts)|linux.*vmlinuz' | head; tail -60 var/log/cloud-init.log var/log/cloud-init-output.log 2>/dev/null; grep -v '^#' etc/ssh/sshd_config 2>/dev/null | grep .; ls etc/ssh/sshd_config.d etc/NetworkManager/system-connections etc/sysconfig/network-scripts 2>/dev/null; tail -80 var/log/messages 2>/dev/null"
+    [ ! -d "$m/var/log/journal" ] || sudo journalctl -D "$m/var/log/journal" --no-pager 2>/dev/null | tail -150 | cut -c1-220; sudo umount "$m"; done; sudo losetup -d "$l"; }
 vm_seed(){ # 给 cloud-init 的配置：root 和普通账号 tester 都能用钥匙登录
   local k; k=$(cat "$VMROOT/key.pub")
   cat > "$W/user-data" <<X

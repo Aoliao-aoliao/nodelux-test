@@ -512,7 +512,13 @@ case "$MANAGER" in
   systemd-user) say "安装完成，探针在当前用户下运行（systemctl --user status ${SVC}）" ;;
   cron) if [ "$CRON" = 1 ]; then say "安装完成，探针在后台运行，开机由 cron 拉起（日志 ${LOG}）"; else say "安装完成，探针在后台运行（日志 ${LOG}）"; fi ;;
 esac
-[ "$LISTEN" = "0" ] || say "被动模式：探针监听 $LISTEN 端口，面板会来连接。请在防火墙 / 安全组放行该端口（建议只放行面板的 IP）"
+if [ "$LISTEN" != 0 ]; then
+  say "被动模式：探针监听 $LISTEN 端口，面板会来连接。请在防火墙 / 安全组放行该端口（建议只放行面板的 IP）"
+  FW="$(LC_ALL=C ufw status 2>/dev/null || true)"; C=""   # 系统防火墙开着、还没放行这个端口的，写出放行的命令
+  if [[ $FW == "Status: active"* ]]; then grep -qE "^$LISTEN(/tcp)? +ALLOW" <<<"$FW" || C="ufw allow from 面板IP to any port $LISTEN proto tcp"
+  elif firewall-cmd --state >/dev/null 2>&1; then C="firewall-cmd --permanent --add-rich-rule='rule family=ipv4 source address=面板IP port port=$LISTEN protocol=tcp accept' && firewall-cmd --reload"; fi
+  [ -z "$C" ] || say "这台机器开着系统防火墙，把下面的「面板IP」换成面板服务器的 IP，再运行就能放行：$C"
+fi
 SUDO="sudo "; have sudo || SUDO=""   # OpenWrt、Alpine 这类系统没有 sudo
 [ "$SCOPE" = system ] && [ "$PLATFORM" != macos ] && say "管理探针：${SUDO}nlxa（查看状态、开关运行脚本、重启、升级、卸载）"
 exit 0

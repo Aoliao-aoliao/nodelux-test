@@ -47,7 +47,7 @@ trap 'vm_kill; kill "$(cat "$W/site.pid" 2>/dev/null)" 2>/dev/null' EXIT
 J=$W/jar; B=http://127.0.0.1:$PP; BG=http://$HOSTIP:$PP; SITE=http://$HOSTIP:$((18200+IDX))
 site_start "$PKG" $((18200+IDX)) "$SITE" || { bad "临时官网没起来"; cat "$W/site.log"; done_; exit 1; }
 A1=$(sed -n 's/^var Version = "\(.*\)"/\1/p' "$HERE/../../../internal/protocol/protocol.go")
-vm_wait 120 || { bad "虚拟机没有启动成功"; console 4000; done_; exit 1; }
+vm_wait 120 || { bad "虚拟机没有启动成功"; console 4000; vm_autopsy 2>&1; done_; exit 1; }
 AR=$(G uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 booted(){ # 名称 条件 失败时打印的内容：重启后才有意义的检查
   if [[ $LOCAL == 1 ]]; then skip "$1（GitHub 的机器不能重启）"; else check "$@"; fi; }
@@ -83,7 +83,11 @@ G 'echo "127.0.0.1 api.ipify.org" >> /etc/hosts' >/dev/null   # 查不到公网 
 R=$(nat --ip); G 'sed "/api.ipify.org/d" /etc/hosts > /tmp/h && cat /tmp/h > /etc/hosts' >/dev/null; check "按提示处理后重新运行：装好，给出访问地址和登录码" '[[ ( $R == *安装完成* || $R == *已升级* ) && $R == *首次登录码* && $R == *访问地址* ]]' "$R"
 [[ $R == *首次登录码* ]] || { echo "---- 面板没装好，看服务状态"; G 'systemctl status nodelux --no-pager -l | head -20; journalctl -u nodelux -n 20 --no-pager'; }
 check "服务在跑，开机自启" '[[ $(G "systemctl is-active nodelux; systemctl is-enabled nodelux" | tr "\n" " ") == "active enabled " ]]' "$(G systemctl status nodelux --no-pager)"
-wait_http "$B/health" 15 || { echo "    从外面连不上，系统防火墙：$(G 'firewall-cmd --state; firewall-cmd --list-all' | tr '\n' ' ')"; G 'firewall-cmd --add-port=5555/tcp --permanent && firewall-cmd --reload' >/dev/null; wait_http "$B/health" 10; }
+if ! wait_http "$B/health" 15; then # 系统防火墙开着（Oracle Linux、openEuler 默认就开）：提示里要有放行的命令，照着运行就能打开
+  echo "    从外面连不上，系统防火墙：$(G 'firewall-cmd --state; firewall-cmd --list-all' | tr '\n' ' ')"
+  C=$(grep -oE '(firewall-cmd|ufw) .*5555/tcp.*' <<<"$R" | head -1); G "${C:-firewall-cmd --add-port=5555/tcp --permanent && firewall-cmd --reload}" >/dev/null
+  check "系统防火墙开着：给出放行的命令，照着运行后从外面能打开" '[[ -n $C ]] && wait_http "$B/health" 10' "$C $R"
+fi
 CODE=$(grep -oE "[A-Z0-9]{4}-[A-Z0-9]{4}" <<<"$R" | head -1); [[ -n $CODE ]] || CODE=$(G "/opt/nodelux/nodelux-panel login --data /opt/nodelux/data" | grep -oE "[A-Z0-9]{4}-[A-Z0-9]{4}")
 api_login "$CODE" && api_password; check "登录码能进后台，设好密码能重新登录" '[[ -n $CSRF ]]' "$CODE"
 check "nlx status / logs / ip / restart / stop / start 都能用" '[[ $(G nlx status) == *nodelux* && $(G nlx logs 5 | wc -l) -ge 1 && $(G nlx ip) == *已允许* && $(G "nlx restart && nlx stop && nlx start && echo 好了") == *好了* ]]' "$(G 'nlx status; nlx ip; nlx restart; nlx stop; nlx start')"
@@ -142,10 +146,19 @@ if [[ $(G getenforce 2>/dev/null) == Enforcing ]]; then R=$(G 'ausearch -m avc,u
 if [[ $DOCKER == 1 ]]; then
 echo "== 9 Docker 版"
 site_stable "$V1"; dk(){ G "curl -fsSL $SITE/install.sh | bash -s -- $*"; }
-t0=$SECONDS; R=$(dk --ip); echo "    用时 $((SECONDS-t0)) 秒"
+G 'firewall-cmd --permanent --remove-port=5555/tcp && firewall-cmd --reload' >/dev/null   # 前面放行过的去掉，看 Docker 版用不用放行
+block(){ G "sed -i '/#nx\$/d' /etc/hosts; [ -z '$1' ] || echo '127.0.0.1 $1 #nx' >> /etc/hosts" >/dev/null; }   # 让这几个网站连不上
+if ! G 'command -v docker' >/dev/null; then # GitHub 的机器自带 Docker，不测这项
+  block "get.docker.com download.docker.com mirrors.aliyun.com"; R=$(dk --ip); C=$(grep -oE 'curl -fsSL [^ ]*/install-native.sh \| bash.*' <<<"$R")
+  R2=$(G "${C:-false}"); check "Docker 装不上：给出直装版的完整命令，照着运行能装好" '[[ $R == *Docker\ 安装失败* && $C == *--ip && $R2 == *安装完成* && $R2 == *访问地址* ]]' "$R ---- $R2"; G 'nlx uninstall; rm -rf /opt/nodelux' >/dev/null
+fi
+if [[ $D == @(openeuler*|anolis*|opencloud*|alinux3|amzn2023) ]]; then # Docker 官方脚本不认识的系统，连不上 Docker 官网时从镜像装
+  block "get.docker.com download.docker.com"; R=$(dk --ip); check "连不上 Docker 官网：从镜像装好" '[[ $R == *安装完成* && $R == *首次登录码* && $(G "docker compose version") == *v[2-9]* ]] && wait_http "$B/health" 20' "$R"
+  G 'nlx uninstall --purge-data --yes; systemctl stop docker docker.socket containerd; dnf remove -y -q $(rpm -qa | grep -E "^(docker-|containerd)"); rm -rf /var/lib/docker /var/lib/containerd /etc/docker /etc/yum.repos.d/docker*' >/dev/null
+fi
+block ""; t0=$SECONDS; R=$(dk --ip); echo "    用时 $((SECONDS-t0)) 秒"
 if [[ $R == *Docker*安装失败* ]]; then
-  echo "$R" | sed 's/^/    | /'; [[ ! -f $HERE/diag.sh ]] || S root@127.0.0.1 bash -s < "$HERE/diag.sh" 2>&1 | sed 's/^/    /'
-  case "$D" in arch|leap*|amzn2023) ok "Docker 官方脚本不支持这个系统：写明要自己装或用直装版" ;; *) bad "没有 Docker 时自动装好" ;; esac; echo "    $(tail -c 700 <<<"$R")"
+  case "$D" in arch|leap*) ok "Docker 官方脚本不支持这个系统：写明可以用直装版，或者自己装好 Docker" ;; *) bad "没有 Docker 时自动装好" ;; esac; echo "    $(tail -c 700 <<<"$R")"
   echo "    用系统软件源装 Docker：$(pm docker-ce docker-compose-plugin docker 2>/dev/null; G 'command -v apt-get >/dev/null && ! command -v docker >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends docker-ce docker-ce-cli containerd.io docker-compose-plugin >/dev/null 2>&1; command -v dnf >/dev/null && ! command -v docker >/dev/null && { dnf install -y -q dnf-plugins-core; dnf config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo; dnf install -y -q docker-ce docker-ce-cli containerd.io docker-compose-plugin; } >/dev/null 2>&1; command -v dnf >/dev/null && ! command -v docker >/dev/null && { dnf install -y -q docker; mkdir -p /usr/local/lib/docker/cli-plugins; curl -fsSL -o /usr/local/lib/docker/cli-plugins/docker-compose https://github.com/docker/compose/releases/latest/download/docker-compose-linux-x86_64; chmod 755 /usr/local/lib/docker/cli-plugins/docker-compose; } >/dev/null 2>&1; command -v zypper >/dev/null && for p in docker docker-compose docker-compose-switch; do zypper -n -q in $p 2>&1 | tail -1; done; command -v pacman >/dev/null && pacman -Sy --noconfirm docker docker-compose >/dev/null 2>&1; docker --version; docker compose version')"
   R=$(dk --ip)
 fi
@@ -178,7 +191,7 @@ if [[ $R == *安装完成* ]]; then
     echo "    系统自带的 Docker：$(G 'docker --version; docker compose version; apt-cache policy docker-compose-v2 docker-compose 2>/dev/null | grep -E "^docker|Candidate"; rpm -q moby-engine 2>/dev/null' | tr '\n' ' ')"
     if ! G 'command -v docker' >/dev/null; then skip "系统自带的 Docker（软件源里装不上了：$(G 'apt-get install -y -qq docker.io 2>&1 | grep -m1 404' | cut -c1-160)）"; R=""; else R=$(dk --ip); fi
     if [[ -z $R ]]; then :
-    elif [[ $D == debian11 || $D == debian12 ]]; then check "系统自带的 Docker 没有新版 Compose：写明换官方版或用直装版，照着用直装版能装好" '[[ $R == *换成官方版\ Docker* && $R == *--native* && $R != *安装完成* && $(dk --native --ip) == *安装完成* ]]' "$R"; G 'nlx uninstall; rm -rf /opt/nodelux' >/dev/null
+    elif [[ $D == debian11 || $D == debian12 ]]; then check "系统自带的 Docker 没有新版 Compose：写明换官方版或用直装版，照着用直装版能装好" '[[ $R == *换成官方版\ Docker* && $R != *安装完成* && $(G "$(grep -oE "curl -fsSL [^ ]*/install-native.sh \| bash.*" <<<"$R")") == *安装完成* ]]' "$R"; G 'nlx uninstall; rm -rf /opt/nodelux' >/dev/null
     else check "系统自带的 Docker 没有 Compose：自动补上，装好" '[[ $R == *安装完成* && $R == *首次登录码* ]] && wait_http "$B/health" 20' "$R"; echo "    补上的：$(G 'docker compose version')"; G nlx uninstall --purge-data --yes >/dev/null; fi
   fi
 fi; fi
