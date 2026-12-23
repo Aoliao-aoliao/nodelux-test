@@ -56,6 +56,7 @@ import { logout } from "./admin";
 import { toast as n_2, Dialog as D_2 } from "../app/ui-core";
 import { isPasskeySupported, getPasskeyAssertion, createPasskey, useReauthDialog } from "./AdminReauthDialog";
 import { BusinessTime } from "../app/business-time";
+import { saveBlob } from "../app/save-blob";
 import "../app/traffic-libs";
 import "../app/shared-libs";
 import "../app/runtime";
@@ -6836,12 +6837,7 @@ function downloadBackupCodes(codes) {
       type: "text/plain",
     },
   );
-  const s = URL.createObjectURL(n);
-  const aElement = document.createElement("a");
-  aElement.href = s;
-  aElement.download = `nodelux-backup-codes-${BusinessTime.dateKey(Date.now())}.txt`;
-  aElement.click();
-  URL.revokeObjectURL(s);
+  saveBlob(n, `nodelux-backup-codes-${BusinessTime.dateKey(Date.now())}.txt`);
   n_2("备用码已下载", "success");
 }
 function BackupCodesBox({ codes, title, subtitle, onHide, testId }) {

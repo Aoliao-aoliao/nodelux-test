@@ -36,7 +36,7 @@ const enter = async () => { await p.fill('input[type=password]', PASS); await p.
   console.log('== 复制');
   await step('登录页的命令', () => copy(p.locator('button[aria-label^="复制"]:visible').first(), /^nlx reset-password$/));
   await enter();
-  const nq = async (base) => { await go(base + '/network-quality'); await p.locator(MOBILE ? '[data-id]:visible' : 'tr[data-id]:visible').first().click(); const l = p.locator('button[aria-label="复制链接"]:visible').first(); await l.waitFor(); return copy(l, new RegExp('^' + base.replace(/[/.]/g, '\\$&') + '/network-quality\\?')); };
+  const nq = async (base) => { await go(base + '/network-quality'); await p.locator('tr[data-id] .nqb-node-name:visible').first().click(); const l = p.locator('button[aria-label="复制链接"]:visible').first(); await l.waitFor(); return copy(l, new RegExp('^' + base.replace(/[/.]/g, '\\$&') + '/network-quality\\?')); };
   await step('网络质量的节点链接', () => nq(BASE));
 
   if (!MOBILE) {
@@ -103,9 +103,9 @@ const enter = async () => { await p.fill('input[type=password]', PASS); await p.
   console.log('== 面板重启');
   await step('面板停掉再起来，页面自己接上', async () => {
     const q = await c.newPage(); watch(q); await go(BASE + '/'); await q.goto(`${BASE}/stats/${SID}/#status`); await until(async () => p.frames_ > 0 && q.frames_ > 0, 20000, '没有实时数据');
-    execSync('pkill -x nodelux-panel || true'); await sleep(25000); const s = [await text(p), await text(q)].map((t) => (t.match(/[^ ]{0,8}(重连|断开|离线数据|连接中|已离线|更新于)[^ ]{0,12}/) || ['没有提示'])[0]);
+    execSync('pkill -x nodelux-panel || true'); await sleep(45000); const s = [await text(p), await text(q)].map((t) => (t.match(/连接中断，数据暂停更新.{0,24}/) || ['没有提示'])[0]); must(!s.includes('没有提示'), '停了 45 秒，页面没有说连接断了：' + s);
     spawn(BIN + '/nodelux-panel', ['serve', '--listen', ':18140', '--data', D + '/data'], { detached: true, stdio: ['ignore', fs.openSync(D + '/panel.log', 'a'), fs.openSync(D + '/panel.log', 'a')] }).unref();
-    const n = [p.frames_, q.frames_], t0 = Date.now(); await until(async () => p.frames_ > n[0] + 1 && q.frames_ > n[1] + 1, 90000, () => `起来 90 秒了还没接上：首页 ${p.frames_ - n[0]} 帧，节点页 ${q.frames_ - n[1]} 帧`); errs = []; await sleep(2500); must(!/重连/.test(await text(p) + await text(q)), '接上以后还写着重连'); await q.close(); return `停着时写的是「${s.join('」「')}」，起来后 ${Math.round((Date.now() - t0) / 1000)} 秒接上`;
+    const n = [p.frames_, q.frames_], t0 = Date.now(); await until(async () => p.frames_ > n[0] + 1 && q.frames_ > n[1] + 1, 90000, () => `起来 90 秒了还没接上：首页 ${p.frames_ - n[0]} 帧，节点页 ${q.frames_ - n[1]} 帧`); errs = []; await sleep(1500); must(!/连接中断/.test(await text(p) + await text(q)), '接上以后还写着连接中断'); await q.close(); return `停着时写的是「${s.join('」「')}」，起来后 ${Math.round((Date.now() - t0) / 1000)} 秒接上`;
   });
   await b.close(); console.log(`结果：${ok + bad} 项，${bad} 项用不了`);
 })().catch((e) => { console.log('FOUND [脚本] ' + e.stack); process.exit(1); });

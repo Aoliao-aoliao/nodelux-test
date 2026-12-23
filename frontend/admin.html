@@ -11,6 +11,7 @@
     <!--/ds:icon-->
     <!-- 主控在此注入 #ds-admin-bootstrap（仅管理员，fail-closed + no-store）；首屏业务数据流式尾插在 </body> 前 -->
     <title>{{TITLE}}</title><script type="application/json" id="ds-admin-bootstrap">{{BOOTSTRAP}}</script>
+    <script src="/_nlx/next/browser-check.js"></script>
     <script src="/_nlx/next/admin-first-paint.js"></script>
     <script type="module" src="/src/admin-main.tsx"></script>
   </head>

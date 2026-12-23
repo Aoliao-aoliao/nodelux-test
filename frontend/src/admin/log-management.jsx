@@ -34,6 +34,7 @@ import { toast as n_2 } from "../app/ui-core";
 import "./admin";
 import { StateLines as CA, ErrorState as R } from "../app/State";
 import { copyText as c_1 } from "../app/clipboard";
+import { saveBlob } from "../app/save-blob";
 import { BusinessTime as B } from "../app/business-time";
 import "../app/traffic-libs";
 import "../app/shared-libs";
@@ -146,15 +147,7 @@ async function downloadFile(n, t) {
     throw new H(f?.message || `请求失败：${a.status}`, a.status, f, "GET");
   }
   const r = filenameFromDisposition(a.headers.get("Content-Disposition"), t);
-  const m = await a.blob();
-  const i = URL.createObjectURL(m);
-  const aElement = document.createElement("a");
-  aElement.href = i;
-  aElement.download = r;
-  document.body.appendChild(aElement);
-  aElement.click();
-  aElement.remove();
-  window.setTimeout(() => URL.revokeObjectURL(i), 1000);
+  saveBlob(await a.blob(), r);
 }
 const downloadLogFile = (name) =>
   downloadFile(`${LOGS_API}/files/download?name=${encodeURIComponent(name)}`, name);

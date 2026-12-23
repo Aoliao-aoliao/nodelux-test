@@ -5,6 +5,7 @@ import { Icon } from "./Icon";
 import { errorPayload } from "./TerminalPanel";
 import { apiFetch, HttpError, describeRequestError } from "./http";
 import { BusinessTime } from "./business-time";
+import { saveBlob } from "./save-blob";
 import "./runtime";
 import "./format";
 import "./traffic-libs";
@@ -251,7 +252,6 @@ function useSftp(e) {
   const b = useRef(new DirCache());
   const v = useRef(null);
   const x = useRef(null);
-  const B = useRef(new Map());
   const H = useRef(null);
   const m = (o) => d.current && !o.aborted;
   async function N(o, i) {
@@ -396,23 +396,7 @@ function useSftp(e) {
         if (!m(i)) {
           return;
         }
-        const s = URL.createObjectURL(c);
-        const aElement = document.createElement("a");
-        aElement.href = s;
-        aElement.download = o.name;
-        B.current.set(
-          s,
-          setTimeout(() => {
-            URL.revokeObjectURL(s);
-            B.current.delete(s);
-          }, 100),
-        );
-        document.body.append(aElement);
-        try {
-          aElement.click();
-        } finally {
-          aElement.remove();
-        }
+        saveBlob(c, o.name);
         h("已下载");
       },
     );
@@ -620,11 +604,6 @@ function useSftp(e) {
       v.current?.abort();
       x.current?.abort();
       v.current = x.current = null;
-      for (const [s, f] of B.current) {
-        clearTimeout(f);
-        URL.revokeObjectURL(s);
-      }
-      B.current.clear();
       b.current.clear();
     };
     const i = () => {

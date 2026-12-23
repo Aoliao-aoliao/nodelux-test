@@ -29,6 +29,7 @@ import { BusinessTime as B } from "../app/business-time";
 import { ErrorState as R_1 } from "../app/State";
 import "./admin";
 import { copyText as c_1 } from "../app/clipboard";
+import { saveBlob } from "../app/save-blob";
 import { toast as n_2 } from "../app/ui-core";
 import "../app/traffic-libs";
 import "../app/shared-libs";
@@ -687,15 +688,7 @@ async function exportAuditLogs(e) {
   }
   const i = `audit-logs-${Date.now()}.${e.format}`;
   const c = filenameFromDisposition(r.headers.get("Content-Disposition"), i);
-  const s = await r.blob();
-  const g = URL.createObjectURL(s);
-  const aElement = document.createElement("a");
-  aElement.href = g;
-  aElement.download = c;
-  document.body.appendChild(aElement);
-  aElement.click();
-  aElement.remove();
-  window.setTimeout(() => URL.revokeObjectURL(g), 1000);
+  saveBlob(await r.blob(), c);
 }
 function AuditDetailDrawer({ row, onClose }) {
   const r = row?.event_data ?? {};

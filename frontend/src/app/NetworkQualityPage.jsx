@@ -87,6 +87,7 @@ import {
 } from "./app";
 import { StateNote, staleText, ErrorState, StateView } from "./State";
 import { readFailureText } from "./http";
+import { copyText } from "./clipboard";
 import {
   useNqChartOptions,
   colorsFor,
@@ -4286,14 +4287,13 @@ function NodeDrawer(n) {
       }
     }
   };
-  const L = () => {
+  const L = async () => {
     const P = nqUrl(location.origin, n.node.id, n.model.board.range, G);
-    (navigator.clipboard
-      ? navigator.clipboard.writeText(P)
-      : Promise.reject(new Error("clipboard"))
-    )
-      .then(() => toast("链接已复制，打开即定位到这台", "success"))
-      .catch(() => toast(P, "info"));
+    if (await copyText(P)) {
+      toast("链接已复制，打开即定位到这台", "success");
+    } else {
+      toast(P, "info");
+    }
   };
   const { node, model, mode } = n;
   const model_board = model.board;

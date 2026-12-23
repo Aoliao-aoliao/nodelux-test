@@ -172,7 +172,9 @@ function startOrbit(page) {
   const refreshTimer = setInterval(() => refresh(), REFRESH_MS);
 
   const fullscreen = page.querySelector('[data-orbit-action="fullscreen"]');
-  if (fullscreen) {
+  if (fullscreen && !document.fullscreenEnabled) {
+    fullscreen.remove(); // iPhone 上网页不能全屏
+  } else if (fullscreen) {
     fullscreen.addEventListener("click", () => {
       if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
       else document.documentElement.requestFullscreen().catch(() => {});

@@ -640,6 +640,7 @@ function TargetPicker({
         aria-expanded={g}
         aria-controls={`${id}-choices`}
         disabled={disabled}
+        onMouseDown={keepFocus}
         onClick={() => f((c) => !c)}
       >
         <Icon name={g ? "collapse" : "expand"} />
@@ -652,6 +653,7 @@ function TargetPicker({
             aria-label="预设与历史目标"
             id={`${id}-choices`}
             className="md-target-menu"
+            onMouseDown={keepFocus}
             onBlur={onBlur}
             onKeyDown={k}
           >
@@ -689,6 +691,8 @@ function TargetPicker({
     </div>
   );
 }
+// Safari 里点按钮，焦点不会到按钮上，输入框先失去焦点，菜单没等点到就关了；让焦点留在输入框
+const keepFocus = (c) => c.preventDefault();
 const IperfChart = lazy(() => import("./IperfChart"));
 function MetricRow({ values }) {
   return (

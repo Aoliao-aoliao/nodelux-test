@@ -105,6 +105,7 @@ import { DateInput, TimeInput } from "./AdminDateTimeInput";
 import { nodeNumbers as n_3, trafficUsage as h_5 } from "../app/node-numbers";
 import { BusinessTime as B_1 } from "../app/business-time";
 import { copyText as c_4 } from "../app/clipboard";
+import { saveBlob } from "../app/save-blob";
 import { useReauthDialog } from "./AdminReauthDialog";
 import { createStatsSocket as c_5 } from "../app/stats-socket";
 import {
@@ -9266,16 +9267,12 @@ function SshSection({
       n_2("当前浏览器暂无本地保险箱数据", "info");
       return;
     }
-    const Se = URL.createObjectURL(
+    saveBlob(
       new Blob([Y], {
         type: "application/json",
       }),
+      `nodelux-ssh-vault-${B_1.dateKey(Date.now())}.json`,
     );
-    const aElement = document.createElement("a");
-    aElement.href = Se;
-    aElement.download = `nodelux-ssh-vault-${B_1.dateKey(Date.now())}.json`;
-    aElement.click();
-    URL.revokeObjectURL(Se);
     n_2("已导出本地保险箱备份", "success");
   };
   const Pt = (Y) => {

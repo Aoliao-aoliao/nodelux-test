@@ -32,6 +32,7 @@ import { StateView } from "./State";
 import { Icon } from "./Icon";
 import { Dialog, toast } from "./ui-core";
 import { fetchJSON, apiFetch } from "./http";
+import { copyText } from "./clipboard";
 import { isPluginDisabledError, TabSkeleton, SkelFill } from "./app";
 import { WorldMap } from "./world-map";
 import { WORLD_OUTLINE_DETAIL_URL } from "./world-outline-detail";
@@ -1189,12 +1190,8 @@ const IPProfile = memo(function ({
   };
   const Oe = async () => {
     if (!(!detailed || !h.reveal || !M)) {
-      try {
-        await navigator.clipboard.writeText(M);
-        toast("IP 已复制", "success");
-      } catch {
-        toast("复制失败，请手动复制", "error");
-      }
+      const a = await copyText(M);
+      toast(a ? "IP 已复制" : "复制失败，请手动复制", a ? "success" : "error");
     }
   };
   const X = {

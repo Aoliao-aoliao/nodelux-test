@@ -12,6 +12,8 @@ import { toast } from "./ui-core";
 import { WorldMap, RouteLabels, WORLD_OUTLINE_URL } from "./world-outline";
 import { WORLD_OUTLINE_DETAIL_URL } from "./world-outline-detail";
 import { apiFetch } from "./http";
+import { copyText } from "./clipboard";
+import { saveBlob } from "./save-blob";
 import { flagUrl } from "./flag-assets";
 import { BusinessTime } from "./business-time";
 const {
@@ -4272,12 +4274,11 @@ function RouteWorkspace({
   }, [board_focus, masked]);
   const onCopyCli = async () => {
     if (rawCliText) {
-      try {
-        await navigator.clipboard.writeText(rawCliText);
-        toast("已复制 MTR 原始报告", "success");
-      } catch {
-        toast("复制失败，请手动选中复制", "error");
-      }
+      const s = await copyText(rawCliText);
+      toast(
+        s ? "已复制 MTR 原始报告" : "复制失败，请手动选中复制",
+        s ? "success" : "error",
+      );
     }
   };
   const onExportJson = () => {
@@ -4304,12 +4305,10 @@ function RouteWorkspace({
     const I = new Blob([JSON.stringify(p, null, 2)], {
       type: "application/json;charset=utf-8",
     });
-    const B = URL.createObjectURL(I);
-    const aElement = document.createElement("a");
-    aElement.href = B;
-    aElement.download = `mtr-${board.sid}-${displayName.replace(/[^\w\u4e00-\u9fa5-]+/g, "_")}.json`;
-    aElement.click();
-    URL.revokeObjectURL(B);
+    saveBlob(
+      I,
+      `mtr-${board.sid}-${displayName.replace(/[^\w\u4e00-\u9fa5-]+/g, "_")}.json`,
+    );
   };
   const xt = useMemo(() => {
     if (board_focus) {
