@@ -20405,8 +20405,8 @@ function ServersListPage() {
             );
           }
         }
-        // 每 15 秒的自动刷新没读到：不弹窗，在列表上面写一行，别让人把旧数据当成现在的
-        if (p && Mt.current && _ === an.current) {
+        // 没读到就在列表上面写一行，别让人把旧数据当成现在的；每 15 秒的自动刷新只写这一行，不弹窗
+        if (Mt.current && _ === an.current) {
           setStaleError(error);
         }
         return null;

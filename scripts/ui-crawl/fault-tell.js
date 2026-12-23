@@ -32,9 +32,10 @@ module.exports = {
       await btn(p, /^CPU使用率/).click(); await wait(async () => /"asc"/.test(await now()), async () => '点了 CPU使用率 排序没变，本机是 ' + await now()); await has(p, /排序未保存到账号，刷新后会变回原来的排序/, '没说刷新后会变回来');
       await p.reload({ waitUntil: 'load' }); await sleep(1500); must(await now() === was, '刷新后并没有变回来，是 ' + await now());
     });
-    await step('服务器列表：每 15 秒的自动刷新失败时在列表上写明，点重试恢复后消失', async (p) => {
+    await step('服务器列表：每 15 秒的自动刷新失败时在列表上写明，重试又失败时还写着，恢复后消失', async (p) => {
       await p.goto(BASE + '/admin/servers', { waitUntil: 'load' }); await has(p, /香港机/, '列表没出来'); await sleep(1500); const U = '**/api/admin/v1/servers/overview*'; await p.route(U, (r) => r.abort());
       await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange'))); await has(p, /刷新失败，当前显示上次结果/, '刷新失败了没有说'); must(/香港机/.test(await text(p)), '列表没了');
+      const again = p.waitForEvent('requestfailed', (q) => q.url().includes('/servers/overview')); await btn(p, /^重试$/).click(); await again; await sleep(600); must(/刷新失败，当前显示上次结果/.test(await text(p)), '重试又失败后，列表上那一行没了');
       await p.unroute(U); await btn(p, /^重试$/).click(); await wait(async () => !/刷新失败，当前显示/.test(await text(p)), '恢复后还写着刷新失败');
     });
     // 站内点进控制台：数据要现读，不像直接打开时已经带在网页里
@@ -95,8 +96,8 @@ module.exports = {
     });
     await step('通知规则：监控服务、服务器没读到时写明，不写「0 个」「0 台」', async (p) => {
       await p.route((u) => ['/api/admin/monitor/targets', '/admin/notification/servers'].includes(u.pathname), e500); await p.goto(BASE + '/admin/notification', { waitUntil: 'load' }); await btn(p, /^新建规则$/).waitFor(); await has(p, /CPU 测试/, '规则列表没出来');
-      const x = await text(p); must(!/全部服务（0 个|[（ ]0 台/.test(x), '规则列表里写成了「' + (x.match(/.{0,12}(全部服务（0 个|[（ ]0 台).{0,8}/)?.[0] || '') + '」'); await btn(p, /^新建规则$/).click(); await dlg(p).locator('.notif-type-tile').filter({ hasText: /^服务状态/ }).click();
-      await inDlg(p, /HTTP 监控服务没有读取到/, '服务没读到却没有说'); await never(p, /暂无 HTTP 监控服务/, '服务没读到'); await dlg(p).getByRole('button', { name: '更换指标' }).click(); await dlg(p).locator('.notif-type-tile').filter({ hasText: /^连接数/ }).first().click(); await never(p, /全部 0 台/, '服务器没读到'); await dlg(p).getByRole('group', { name: '适用范围' }).first().getByRole('button', { name: '指定服务器' }).click(); await inDlg(p, /服务器没有读取到/, '服务器没读到却没有说');
+      const x = await text(p); must(!/全部服务（0 个|[（ ]0 台/.test(x), '规则列表里写成了「' + (x.match(/.{0,12}(全部服务（0 个|[（ ]0 台).{0,8}/)?.[0] || '') + '」'); await btn(p, /^新建规则$/).click(); await dlg(p).getByRole('button', { name: /^服务状态/ }).click();
+      await inDlg(p, /HTTP 监控服务没有读取到/, '服务没读到却没有说'); await never(p, /暂无 HTTP 监控服务/, '服务没读到'); await dlg(p).getByRole('button', { name: '更换指标' }).click(); await dlg(p).getByRole('button', { name: /^连接数/ }).click(); await never(p, /全部 0 台/, '服务器没读到'); await dlg(p).getByRole('group', { name: '适用范围' }).first().getByRole('button', { name: '指定服务器' }).click(); await inDlg(p, /服务器没有读取到/, '服务器没读到却没有说');
     });
     await step('服务器「更多操作」里的路由检测：没读到时写明，不说成「尚未配置」', async (p) => {
       const U = at('/api/admin/v1/mtr/nodes'), more = () => p.getByRole('button', { name: /^香港机 更多操作$/ }).first().click(); await p.goto(BASE + '/admin/servers', { waitUntil: 'load' }); await has(p, /香港机/, '列表没出来'); await p.route(U, e500); await more(); await inDlg(p, /路由检测没有读取到/, '没读到却没有说'); await never(p, /尚未配置路由检测/, '没读到');
