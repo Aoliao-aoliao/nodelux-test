@@ -45,9 +45,10 @@ const FAULT = [
   "home", "stat", // 前台：首页等 / 节点详情，起点写在 fault-front.js
   "/admin/security-settings,/admin/servers/add",
   "/admin/notification#inbound,/admin/stats-share-tokens,/admin/file-management",
-  "admin1", "admin2", "admin3", "admin4", "admin5", "admin6" // 后台要先点好几下才看得到的，起点写在 fault-admin.js
+  "admin1", "admin2", "admin3", "admin4", "admin5", "admin6", // 后台要先点好几下才看得到的，起点写在 fault-admin.js
+  "admin7", "admin8", "admin9", "admin10", "tell" // 要先绑定、先有数据才出现的，写在 fault-more.js；照着步骤走的几条写在 fault-tell.js
 ];
-if (M.includes('fault')) { add('fault', O ? some.map((x) => FAULT[x.match(/^g(\d+)$/)?.[1] - 1] || x) : FAULT); if (!O) add('fault', [FAULT.filter((x) => x[0] === '/').concat('/,/network-quality,/service-status', ['', '#ip-info', '#network-quality', '#mtr-monitor', '#terminal', '#manual-diagnosis/tcping'].map((x) => '/stats/@sid/' + x)).join(',')], 'read'); } // ONLY 写 g3 就是第 3 组
+if (M.includes('fault')) { add('fault', O ? some.map((x) => FAULT[x.match(/^g(\d+)$/)?.[1] - 1] || x) : FAULT); if (!O) { const all = FAULT.filter((x) => x[0] === '/').concat('/,/network-quality,/service-status', ['', '#ip-info', '#network-quality', '#mtr-monitor', '#terminal', '#manual-diagnosis/tcping'].map((x) => '/stats/@sid/' + x)).join(',').split(','); add('fault', [0, 1, 2].map((n) => all.filter((x, i) => i % 3 === n).join(',')), 'read'); } } // ONLY 写 g3 就是第 3 组
 // fix：fix/ 目录里每个文件一组，各用一个新面板；ONLY 填文件名的开头只跑那几组
 if (M.includes('fix')) for (const f of require('fs').readdirSync(__dirname + '/fix').filter((x) => x.endsWith('.js') && x !== 'lib.js').sort()) if (!O || f.startsWith(O)) out.push({ mode: 'fix', pages: f.slice(0, -3), view: '', as: '' });
 console.log(JSON.stringify(out));

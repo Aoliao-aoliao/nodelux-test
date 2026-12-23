@@ -5029,6 +5029,7 @@ let sortSaver = null;
 let canSaveAccountSort = false;
 let savedSortJson = "";
 let pendingSort = null;
+let pendingQuiet = false; // 打开页面时自动补存的：没存成不打扰，下次打开再补
 let sortSaveTimer = null;
 function flushSortSave(keepalive) {
   if (sortSaveTimer) {
@@ -5036,6 +5037,7 @@ function flushSortSave(keepalive) {
   }
   sortSaveTimer = null;
   const n = pendingSort;
+  const quiet = pendingQuiet;
   pendingSort = null;
   if (!n || !sortSaver || !canSaveAccountSort) {
     return;
@@ -5051,12 +5053,17 @@ function flushSortSave(keepalive) {
     () => {
       savedSortJson = a;
     },
-    () => s.onAccountSaveError(),
+    () => {
+      if (!quiet) {
+        s.onAccountSaveError(!!savedSortJson);
+      }
+    },
   );
 }
-function queueSortSave(e) {
+function queueSortSave(e, quiet = false) {
   if (canSaveAccountSort) {
     pendingSort = e;
+    pendingQuiet = quiet;
     if (sortSaveTimer) {
       clearTimeout(sortSaveTimer);
     }
@@ -5069,8 +5076,8 @@ function initSortState(e, n) {
     SORT_PREF,
     e.preferences?.site?.[SORT_PREF],
   );
-  const s = e.admin ? (e.preferences?.account ?? null) : null;
-  canSaveAccountSort = !!s;
+  const s = e.admin ? (e.preferences?.account ?? null) : null; // 管理员这里是空的：账号里的没读出来，不代表没存过
+  canSaveAccountSort = !!e.admin;
   const account = s?.[SORT_PREF] ?? null;
   const l = Preferences.resolve(
     SORT_PREF,
@@ -5093,11 +5100,17 @@ function initSortState(e, n) {
     },
     admin: e.admin,
   };
-  if (e.admin) {
+  // 账号里存过的才抄一份到本机。正在用的是默认排序时不抄，不然下次打开会当成自己选过的存进账号，以后改站点默认排序就不管用了
+  if (l.source === "account") {
     saveDeviceSort(l.value);
   }
-  if (l.source === "device") {
-    queueSortSave(l.value);
+  // 本机选过别的、账号里还没有：补存到账号
+  if (
+    s &&
+    l.source === "device" &&
+    JSON.stringify(l.value) !== JSON.stringify(sortState.visitorDefault)
+  ) {
+    queueSortSave(l.value, true);
   }
   if (canSaveAccountSort && typeof window !== "undefined") {
     window.addEventListener("pagehide", () => flushSortSave(true));
@@ -8885,11 +8898,14 @@ const SORT_SAVER = {
       });
     }
   },
-  onAccountSaveError() {
+  // hasOld：账号里有以前存的排序，刷新后会按那个显示
+  onAccountSaveError(hasOld) {
     if (!sortSaveWarned) {
       sortSaveWarned = true;
       toast(
-        "排序未保存到账号，换设备时不会带上；本设备仍按新排序显示",
+        hasOld
+          ? "排序未保存到账号，刷新后会变回原来的排序，请稍后再选一次"
+          : "排序未保存到账号，换设备时不会带上；本设备仍按新排序显示",
         "warning",
       );
     }

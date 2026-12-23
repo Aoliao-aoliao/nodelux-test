@@ -2477,6 +2477,7 @@ function BackupDrawer({
   webdavRuntime,
   backupJobs,
   protection,
+  protectionError,
   keepCount,
   backupTask,
   backupTaskError,
@@ -2674,9 +2675,19 @@ function BackupDrawer({
       action: "清理备份",
     });
     if (W.ok) {
-      n_2(`已删除 ${W.value.deleted.length} 份备份，释放 ${formatSize(W.value.freedBytes)}`, "success");
-      if (W.value.failed.length) {
-        n_2(`${W.value.failed.length} 份备份删除失败`, "warning");
+      const deleted = W.value.deleted.length;
+      const failed = W.value.failed.length;
+      if (deleted) {
+        n_2(`已删除 ${deleted} 份备份，释放 ${formatSize(W.value.freedBytes)}`, "success");
+      }
+      if (failed) {
+        n_2(
+          deleted ? `${failed} 份备份删除失败` : `清理失败：${failed} 份备份都没有删掉`,
+          deleted ? "warning" : "error",
+        );
+      }
+      if (!deleted && !failed) {
+        n_2("没有需要删除的备份", "info");
       }
       await onRefreshBackups();
     }
@@ -2876,7 +2887,9 @@ function BackupDrawer({
             {" 份，仅存于本机"}
           </p>
           {fe ? <Banner tone="warning">{fe}</Banner> : null}
-          {he.length === 0 ? (
+          {protectionError ? (
+            <UnreadRow text={protectionError} onRetry={onRefreshBackups} />
+          ) : he.length === 0 ? (
             <EmptyState kind="empty" title="暂无保护副本" size="compact" />
           ) : (
             <div className="st-category-list">
@@ -3277,7 +3290,27 @@ function CleanupProgress({ state }) {
     </div>
   );
 }
-function MaintenanceDrawer({ open, capabilities, status, history, onAskConfirm, onRefresh, onClose }) {
+// 没读到时照实说，不写成「暂无」
+function UnreadRow({ text, onRetry }) {
+  return (
+    <div className="flex items-center justify-between gap-2 text-xs text-theme-secondary" role="alert">
+      <span>{text}</span>
+      <Button size="sm" onClick={() => void onRetry()}>
+        重试
+      </Button>
+    </div>
+  );
+}
+function MaintenanceDrawer({
+  open,
+  capabilities,
+  status,
+  history,
+  historyError,
+  onAskConfirm,
+  onRefresh,
+  onClose,
+}) {
   const [c, m] = useState({
     status: "idle",
     text: "",
@@ -3563,11 +3596,13 @@ function MaintenanceDrawer({ open, capabilities, status, history, onAskConfirm, 
         </section>
         <Collapsible
           title="最近维护记录"
-          summaryRight={`${history.length} 条`}
-          defaultOpen={history.length > 0}
+          summaryRight={historyError ? "读取失败" : `${history.length} 条`}
+          defaultOpen={history.length > 0 || !!historyError}
           resetKey={resetKey}
         >
-          {history.length === 0 ? (
+          {historyError ? (
+            <UnreadRow text={historyError} onRetry={onRefresh} />
+          ) : history.length === 0 ? (
             <div className="text-xs text-theme-secondary">暂无维护记录</div>
           ) : (
             <div className="flex flex-col gap-1.5">
@@ -6860,6 +6895,7 @@ function SettingsPage({ route }) {
             webdavRuntime={webdavRuntime}
             backupJobs={backupJobs}
             protection={ie.data ?? null}
+            protectionError={ie.error && !ie.data ? readErrorMessage(ie.error, "保护副本") : ""}
             keepCount={keepCount}
             backupTask={backupTask}
             backupTaskError={backupTaskError}
@@ -6894,6 +6930,7 @@ function SettingsPage({ route }) {
             capabilities={capabilities}
             status={X.data ?? null}
             history={F.data ?? []}
+            historyError={F.error && !F.data ? readErrorMessage(F.error, "维护记录") : ""}
             onAskConfirm={confirm}
             onRefresh={le}
             onClose={() => {

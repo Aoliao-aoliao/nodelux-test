@@ -1077,7 +1077,7 @@ func mcpExtraToolDefs() []any {
 			"type": oneOf("mtr 路由追踪 / tcping 测端口通不通", "mtr", "tcping"), "target": str("域名或 IP"),
 			"port": map[string]any{"type": "integer", "minimum": 1, "maximum": 65535, "description": "tcping 测的端口，默认 443"}}, "sid", "type", "target")),
 		t("diagnose_result", "诊断结果", "查询网络诊断任务的结果。", ro, obj(map[string]any{"sid": str("节点 ID"), "taskId": str("network_diagnose 返回的 taskId")}, "sid", "taskId")),
-		t("unlock_check", "流媒体解锁检测", "在节点上立即跑一次流媒体解锁检测。这里只提交，结果到面板的流媒体检测页看。", out, obj(map[string]any{"sid": str("节点 ID")}, "sid")),
+		t("unlock_check", "流媒体解锁检测", "在节点上立即跑一次流媒体解锁检测。这里只提交，结果在面板的节点详情「IP 信息」里看。", out, obj(map[string]any{"sid": str("节点 ID")}, "sid")),
 
 		t("run_scheduled_task", "立即执行定时任务", "立即执行一次定时任务（节点脚本任务会在节点上运行它的脚本，内容用 list_scheduled_tasks 带 id 查看）。", ex, obj(map[string]any{"id": str("任务 ID（list_scheduled_tasks 返回的 id）")}, "id")),
 		t("set_scheduled_task", "启停定时任务", "启用或停用定时任务。", wr, obj(map[string]any{"id": str("任务 ID（list_scheduled_tasks 返回的 id）"), "enabled": sw("true 启用 / false 停用")}, "id", "enabled")),

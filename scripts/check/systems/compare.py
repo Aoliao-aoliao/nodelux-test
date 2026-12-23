@@ -106,7 +106,8 @@ use = [n for n in (want or sel).split(",") if n in net]; ei, eo = sum(net[n][0] 
 check("累计流量", bool(use) and near(T["in"], ei, ei * .05 + 3 * 2**20) and near(T["out"], eo, eo * .05 + 3 * 2**20), f"{T['in']/2**20:.1f}M/{T['out']/2**20:.1f}M / {ei/2**20:.1f}M/{eo/2**20:.1f}M")
 # 连接数、进程数
 c = stat["net"]["connections"]; t = [int(x) for x in sec["tcp"].split()]; u = int(sec["udp"])
-check("TCP 连接数", near(c["tcp_total"], t[0], max(8, t[0] * .4)) and near(c["tcp_listen"], t[2], 2), f"共 {c['tcp_total']}、已建立 {c['tcp_established']}、监听 {c['tcp_listen']} / {t}")
+# 已建立的连接几秒里就能差好几条（正在下载、刚断开），分开比：监听的和其余状态的要对得上
+check("TCP 连接数", near(c["tcp_total"] - c["tcp_established"], t[0] - t[1], max(6, t[0] * .4)) and near(c["tcp_established"], t[1], max(12, t[1] * .6)) and near(c["tcp_listen"], t[2], 2), f"共 {c['tcp_total']}、已建立 {c['tcp_established']}、监听 {c['tcp_listen']} / {t}")
 check("UDP 连接数", near(c["udp_total"], u, max(4, u * .3)), f"{c['udp_total']} / {u}")
 check("进程数", near(h.get("procs", 0), int(sec["procs"]), max(12, int(sec["procs"]) * .15)), f"{h.get('procs')} / {sec['procs'].strip()}")
 io = stat.get("diskio")

@@ -5,7 +5,7 @@
 const fs = require('fs'), { execFileSync } = require('child_process');
 const [,, BASE, PASS, FILE] = process.argv, DB = '/tmp/nlx-ui/data/nodelux.db', sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sql = (q) => execFileSync('sqlite3', ['-cmd', '.timeout 8000', DB, q], { encoding: 'utf8' }).trim();
-const NOPE = /\/logout|\/auth\/reauth|\/upgrade|\/update\/|panel-update|restart|switch|\/restore|\/api\/auth\/refresh/, LAST = /change-password|sessions?\/|password|uninstall|\/del$/;
+const NOPE = /\/logout|\/auth\/reauth|\/upgrade|\/update\/|panel-update|restart|switch|\/restore|\/api\/auth\/refresh|dev-folders$|actions\/export$/, LAST = /change-password|sessions?\/|password|uninstall|\/del$/;
 let jar = {}, csrf = '';
 const call = async (m, path, body, type) => {
   const r = await fetch(BASE + path, { method: m, redirect: 'manual', headers: { Cookie: Object.entries(jar).map(([k, v]) => k + '=' + v).join('; '), 'X-CSRF-Token': csrf, ...(body == null ? {} : { 'Content-Type': type || 'application/json' }) }, ...(body == null ? {} : { body }), signal: AbortSignal.timeout(25000) });
@@ -34,7 +34,7 @@ const said = (r) => String(r.j?.message || r.j?.msg || r.j?.error || (typeof r.j
   // 说成功的：换成只记录、不拦的触发器，在正常数据库上再发一次，看平时写哪些表
   hooks(null); sql('CREATE TABLE IF NOT EXISTS zz_log(t text, op text)'); hooks((t, op, n) => `CREATE TRIGGER "${n}" AFTER ${op} ON "${t}" BEGIN INSERT INTO zz_log VALUES('${t}','${op}'); END;`);
   const wrote = () => { const w = sql('select distinct t from zz_log').split(/\r?\n/).filter(Boolean); sql('delete from zz_log'); return w; };
-  await sleep(1000); wrote(); await sleep(20000); const noise = new Set([...wrote(), 'audit_logs', 'sessions', 'zz_log']);
+  await sleep(1000); wrote(); await sleep(20000); const noise = new Set([...wrote(), 'audit_logs', 'sessions', 'zz_log', 'nq_m', 'nq_http']); // 监控每分钟自己会写的，和请求无关
   let bad = 0; for (const x of lied) {
     wrote(); let r; try { r = await call(x.m, x.path, x.b64 ? Buffer.from(x.b64, 'base64') : x.body || null, x.type); } catch { continue; } await sleep(300);
     const w = wrote().filter((t) => !noise.has(t)), row = rows.find((y) => y.api === x.api && y.ok);

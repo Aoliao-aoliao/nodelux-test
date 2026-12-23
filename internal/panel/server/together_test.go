@@ -84,7 +84,9 @@ func TestEditsTogether(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		s.keepBillingHistory(v)
+		if _, err := s.keepBillingHistory(v); err != nil {
+			t.Error(err)
+		}
 	})
 	if got := len(s.billingHistory()); got != n {
 		t.Errorf("删了 %d 台，只留下 %d 台的历史账单", n, got)

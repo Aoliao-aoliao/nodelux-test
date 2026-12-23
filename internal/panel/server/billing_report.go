@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -247,14 +248,14 @@ func (s *Server) billingHistory() []histItem {
 	return h
 }
 
-// keepBillingHistory 删除节点前保存它的账单快照。
-func (s *Server) keepBillingHistory(v *store.Server) {
+// keepBillingHistory 删除节点前保存它的账单快照。没存上就返回错误，这时不要接着删；存好了但节点没删掉，用 undo 撤回，不然账单里会有一台「已删除」的节点其实还在。
+func (s *Server) keepBillingHistory(v *store.Server) (undo func(), err error) {
 	b := v.Billing()
 	if b == nil {
-		return
+		return func() {}, nil
 	}
 	if _, okP := bnum(b, "price"); !okP && (b["billingMode"] == nil || b["billingMode"] == "fixed") {
-		return
+		return func() {}, nil
 	}
 	mname := ""
 	if mid := v.MerchantID(); mid > 0 {
@@ -269,7 +270,26 @@ func (s *Server) keepBillingHistory(v *store.Server) {
 	if len(h) > 500 {
 		h = h[len(h)-500:]
 	}
-	_ = s.store.SetSetting("billing.history", h)
+	if err := s.store.SetSetting("billing.history", h); err != nil {
+		return func() {}, err
+	}
+	return func() {
+		defer editing("billing.history")()
+		_ = s.store.SetSetting("billing.history", slices.DeleteFunc(s.billingHistory(), func(x histItem) bool { return x.SID == it.SID && x.DeletedAt == it.DeletedAt }))
+	}, nil
+}
+
+// dropKeepingBill 删除节点，账单快照留在历史里。
+func (s *Server) dropKeepingBill(v *store.Server) error {
+	undo, err := s.keepBillingHistory(v)
+	if err != nil {
+		return fmt.Errorf("账单历史没有存上：%w", err)
+	}
+	if err := s.dropServer(v.SID); err != nil {
+		undo()
+		return err
+	}
+	return nil
 }
 
 func (s *Server) billingReportRoutes(m *http.ServeMux) {

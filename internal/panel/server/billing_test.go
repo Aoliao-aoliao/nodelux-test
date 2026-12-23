@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -278,5 +279,37 @@ func TestMonthStats(t *testing.T) {
 	month := map[string]any{"period_type": "monthly", "used": uint64(7)}
 	if s.monthStats(v, month, cn("2026-06-20 12:00"))["used"] != uint64(7) {
 		t.Error("按月的节点直接用本周期")
+	}
+}
+
+// 删节点时留账单历史：节点没删掉，历史里不能多出一台「已删除」；历史没存上，节点要留着。
+func TestDeleteKeepsBill(t *testing.T) {
+	s := fullServer(t)
+	saveNode(t, s, &store.Server{SID: "a", Status: 1, Data: json.RawMessage(`{"billing":{"price":"10","currency":"USD","cycle":"monthly"}}`)})
+	v, err := s.store.Server("a")
+	mustDo(t, err)
+	blocked := func(on string) { // 让某一种写入失败，试着删一次
+		_, err := s.store.DB.Exec(`CREATE TRIGGER no BEFORE ` + on + ` BEGIN SELECT RAISE(ABORT,'no'); END`)
+		mustDo(t, err)
+		if s.dropKeepingBill(v) == nil {
+			t.Errorf("%s 不成功时应该报失败", on)
+		}
+		_, err = s.store.DB.Exec(`DROP TRIGGER no`)
+		mustDo(t, err)
+		if _, err := s.store.Server("a"); err != nil {
+			t.Errorf("%s 不成功时节点要还在：%v", on, err)
+		}
+		if h := s.billingHistory(); len(h) != 0 {
+			t.Errorf("%s 不成功，历史里多出了 %d 台「已删除」", on, len(h))
+		}
+	}
+	blocked(`DELETE ON servers`)
+	blocked(`INSERT ON settings WHEN NEW.k='billing.history'`)
+	mustDo(t, s.dropKeepingBill(v))
+	if h := s.billingHistory(); len(h) != 1 || h[0].SID != "a" {
+		t.Errorf("删掉后应该留一条账单历史：%v", h)
+	}
+	if _, err := s.store.Server("a"); err == nil {
+		t.Error("节点应该已经删掉")
 	}
 }

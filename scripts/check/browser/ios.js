@@ -3,7 +3,7 @@
 // iOS 16 上先把样式改回「混色 color-mix 里用 currentColor」开几页做对照：以前就是它让整页崩溃。
 // 用法：UDID=<模拟器> VER=26.5 node ios.js <面板地址>；ONLY 只看几页（空格或逗号分开）；LIMIT_MIN 最多几分钟；页面后面用 | 接按钮文字，就是打开后点那个按钮
 const { execFileSync } = require('child_process'), { start, sleep, log, probe } = require('./ios-remote'), { cut } = require('./cut');
-const VER = process.env.VER || '', LIMIT = Number(process.env.LIMIT_MIN || 20) * 60000, T0 = Date.now(), ONLY = (process.env.ONLY || '').split(/[\s,]+/).filter((x) => x[0] === '/');
+const VER = process.env.VER || '', LIMIT = Number(process.env.LIMIT_MIN || 32) * 60000, T0 = Date.now(), ONLY = (process.env.ONLY || '').split(/[\s,]+/).filter((x) => x[0] === '/');
 const ADMIN = JSON.parse(execFileSync(process.execPath, [__dirname + '/../../ui-crawl/plan.js'], { env: { ...process.env, MODES: 'click', ONLY: '' }, encoding: 'utf8' })).flatMap((x) => x.pages.split(','));
 const FRONT = ['/', '/login', ...['status', 'ip-info', 'network-quality', 'mtr-monitor', 'terminal', 'manual-diagnosis/tcping', 'manual-diagnosis/iperf3'].map((x) => `/stats/@sid/#${x}`), '/network-quality', '/service-status', '/theme/orbit'];
 const POPS = ['/|菜单', '/admin/dashboard|打开导航菜单', '/admin/servers|速览', '/admin/groups|新增分组', '/admin/merchants|新增商家', '/admin/monitor#monitor-targets|新建监控', '/admin/notification#tasks|通知设置', '/admin/scheduled-tasks|新建任务', '/admin/stats-share-tokens|创建分享链接', '/admin/ssh_scripts|新增脚本'];

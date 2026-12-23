@@ -2226,6 +2226,17 @@ function dedupeTargets(e) {
 }
 const NO_NODES = [];
 const MAX_TARGETS = 20; // 一个方案最多几个检测目标，和后端一致
+// 节点、监控目标没读到时照实说，不写成「没有」
+function CatalogUnread({ what, query }) {
+  return (
+    <div className="flex items-center justify-between gap-2" role="alert">
+      <span className="mon-meta-text">{`${what}读取失败`}</span>
+      <Button size="sm" icon="retry" loading={query.loading} onClick={() => void query.reload()}>
+        重试
+      </Button>
+    </div>
+  );
+}
 function RoutePlanAssignDrawer({
   open,
   mode,
@@ -2907,7 +2918,7 @@ function RoutePlanAssignDrawer({
                   options={[
                     {
                       value: "existing",
-                      label: `加入已有方案 (${J.length})`,
+                      label: se.data ? `加入已有方案 (${J.length})` : "加入已有方案",
                     },
                     {
                       value: "new",
@@ -2947,6 +2958,8 @@ function RoutePlanAssignDrawer({
             />
             {se.loading && J.length === 0 ? (
               <CA_1 count={3} />
+            ) : se.error && !se.data ? (
+              <CatalogUnread what="路由监控方案" query={se} />
             ) : Et.length === 0 ? (
               <EmptyState
                 title={J.length === 0 ? "尚无路由监控方案" : "没有匹配的方案"}
@@ -3130,6 +3143,8 @@ function RoutePlanAssignDrawer({
                   />
                   {ot.loading && !ot_data ? (
                     <CA_1 count={2} />
+                  ) : ot_data?.targetsUnread ? (
+                    <CatalogUnread what="监控目标" query={ot} />
                   ) : Mt.length === 0 ? (
                     <span className="mon-meta-text">暂无可复用的 TCPing / Ping 监控目标</span>
                   ) : (
@@ -3515,6 +3530,8 @@ function RoutePlanAssignDrawer({
                     </div>
                     {ot.loading && !ot_data ? (
                       <CA_1 count={3} />
+                    ) : ot_data?.nodesUnread ? (
+                      <CatalogUnread what="节点列表" query={ot} />
                     ) : O.length === 0 ? (
                       <span className="mon-meta-text">没有匹配的节点</span>
                     ) : (

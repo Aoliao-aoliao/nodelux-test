@@ -82,6 +82,9 @@ func (s *Server) autoRenew(servers []*store.Server, now time.Time) {
 			continue
 		}
 		exp := expireSec(v)
+		if _, _, ok := nextExpire(b, exp, now); !ok { // 一次性付款没有下一期可顺延，宽限、失败的提醒也不用发
+			continue
+		}
 		st, _ := b["status"].(string)
 		if exp > now.Unix() {
 			if st == "observing" || st == "failed" { // 手动改过到期时间，重新开始

@@ -750,13 +750,11 @@ const revokeAll = (t) =>
   apiPost("/api/admin/v1/security/revoke-all", t, {
     fallbackError: "收回权限失败",
   });
+// 没读到时照实抛出去，不当成「没有通行密钥、没有连着的 AI 客户端」
 async function fetchPasswordContext() {
-  return apiGet("/api/admin/v1/auth/password-context").catch(() => ({
-    forceChange: false,
-    skipCurrentPassword: false,
-    passkeyAvailable: false,
-    preferPasskey: false,
-  }));
+  return apiGet("/api/admin/v1/auth/password-context", {
+    fallbackError: "读取账号的验证方式失败",
+  });
 }
 async function changePassword(t) {
   const n = await apiPost("/admin/change-password", t, {
@@ -946,14 +944,10 @@ async function fetchLoginPathHistory() {
   const [t, n] = await Promise.all([
     apiGet("/api/admin/audit/logs?eventType=login_path_changed&page=1&pageSize=10", {
       raw: true,
-    }).catch(() => ({
-      logs: [],
-    })),
+    }),
     apiGet("/api/admin/audit/logs?eventType=send_login_path&page=1&pageSize=10", {
       raw: true,
-    }).catch(() => ({
-      logs: [],
-    })),
+    }),
   ]);
   return [...(t.logs || []), ...(n.logs || [])]
     .sort((s, a) => Number(a.timestamp || 0) - Number(s.timestamp || 0))
@@ -2785,6 +2779,8 @@ function ChangePasswordForm({ initialContext = null, standalone = false, onCance
   const [i, T] = useState({});
   const [m, g] = useState(false);
   const [revokeMcp, setRevokeMcp] = useState(false);
+  const [contextError, setContextError] = useState(null);
+  const [contextTry, setContextTry] = useState(0);
   useEffect(() => {
     if (initialContext) {
       l(initialContext);
@@ -2797,6 +2793,12 @@ function ChangePasswordForm({ initialContext = null, standalone = false, onCance
       .then((ee) => {
         if (H) {
           l(ee);
+          setContextError(null);
+        }
+      })
+      .catch((error) => {
+        if (H) {
+          setContextError(error);
         }
       })
       .finally(() => {
@@ -2807,7 +2809,7 @@ function ChangePasswordForm({ initialContext = null, standalone = false, onCance
     return () => {
       H = false;
     };
-  }, [initialContext]);
+  }, [initialContext, contextTry]);
   useEffect(() => {
     if (!a) {
       return;
@@ -2914,6 +2916,24 @@ function ChangePasswordForm({ initialContext = null, standalone = false, onCance
           ? "首次登录需先设置管理员密码，保存后需重新登录"
           : "修改后所有登录会话失效，网页终端断开，需用新密码重新登录"}
       </Banner>
+      {contextError && !a ? (
+        <Banner
+          tone="warning"
+          role="alert"
+          actions={
+            <Button size="sm" icon="retry" onClick={() => setContextTry((H) => H + 1)}>
+              重试
+            </Button>
+          }
+        >
+          {`${
+            d_1(contextError, "读取账号的验证方式", {
+              read: true,
+              object: "账号的验证方式",
+            }).message || "读取账号的验证方式失败"
+          }。绑定过通行密钥或连着 AI 客户端的，先点重试，再改密码`}
+        </Banner>
+      ) : null}
       {z ? (
         <FormField label="身份验证" hint={B ? "保存时按设备提示验证指纹、面容或锁屏密码" : undefined}>
           <SegmentedControl
@@ -4653,13 +4673,16 @@ function GithubLoginDrawer({ open, onClose, requestReauth, onUpdated }) {
                 onClick={() => {
                   // 先开窗口再问地址：等请求回来才开，Safari 会当成广告弹窗拦掉
                   const I = window.open("", "_blank", "width=480,height=620");
+                  if (!I || I.closed) {
+                    n_2("浏览器拦截了弹出的窗口，请允许本站弹出窗口后再试", "warning");
+                    return;
+                  }
                   void run(
                     async () => {
                       try {
                         const S = await testGithubLogin();
-                        if (!I || I.closed) {
-                          n_2("浏览器拦截了弹出的窗口，请允许本站弹出窗口后再试", "warning");
-                          return;
+                        if (I.closed) {
+                          return; // 等的时候自己关掉了
                         }
                         I.location.href = S;
                         n_2("已打开 GitHub 授权窗口", "success");

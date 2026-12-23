@@ -133,8 +133,8 @@ var secOpen = map[string]secRule{
 	"GET /api/allnode_status":                    {why: secData, gate: true, anon: []int{200}},
 	"GET /api/groups":                            {why: secData, gate: true, anon: []int{200}},
 	"GET /api/servers/billing":                   {why: secData, gate: true, anon: []int{200}},
-	"GET /api/exchange/cny":                      {why: "汇率", gate: true, anon: []int{200, 404, 503}},
-	"GET /api/exchange/cny/table":                {why: "汇率", gate: true, anon: []int{200, 503}},
+	"GET /api/exchange/cny":                      {why: "汇率", gate: true, anon: []int{200, 404, 424}}, // 424：汇率网站连不上
+	"GET /api/exchange/cny/table":                {why: "汇率", gate: true, anon: []int{200, 424}},
 	"GET /ws/stats":                              {why: secData, gate: true, anon: []int{426}},
 	"GET /ws/stats/{sid}":                        {why: secData, gate: true, anon: []int{426}},
 	"GET /stats/{sid}/latest":                    {why: secData, gate: true, anon: []int{200}},
