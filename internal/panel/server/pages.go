@@ -52,9 +52,8 @@ func withIcon(tpl, logo string) string {
 func (s *Server) renderStatus(w http.ResponseWriter, status int, tpl, title string, boot any, pageData string) {
 	b, _ := json.Marshal(boot)
 	tpl = withIcon(tpl, fmtStr(mm(mm(boot)["site"])["iconUrl"]))
-	out := strings.Replace(tpl, "{{TITLE}}", html.EscapeString(title), 1)
-	out = strings.Replace(out, "{{BOOTSTRAP}}", string(b), 1)
-	out = strings.Replace(out, "{{PAGEDATA}}", pageData, 1)
+	// 一次换完：站点名、节点名里正好带着这几个占位符时，不会被接着替换
+	out := strings.NewReplacer("{{TITLE}}", html.EscapeString(title), "{{BOOTSTRAP}}", string(b), "{{PAGEDATA}}", pageData).Replace(tpl)
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Cache-Control", "no-store")

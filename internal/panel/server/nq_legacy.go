@@ -414,7 +414,7 @@ func (s *Server) apiLegacyTarget(w http.ResponseWriter, r *http.Request) {
 	t := s.nq.Target(r.PathValue("id"))
 	sid := q.Get("sid")
 	v, okV := s.statVisible(r, sid)
-	if t == nil || !okV || (v.Status == 2 && !admin) {
+	if t == nil || !okV || !admin && (v.Status == 2 || !s.nq.Applies(t, sid) || !guestTarget(t)) { // 访客只看得到这台自己在测的、公开的目标
 		writeJSON(w, 404, map[string]any{"success": false, "message": "目标不存在"})
 		return
 	}

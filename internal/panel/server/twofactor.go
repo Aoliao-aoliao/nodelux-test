@@ -96,7 +96,7 @@ func (s *Server) twoFactorRoutes(a func(string, http.HandlerFunc)) {
 			Token string `json:"token"`
 		}
 		_ = readJSON(r, &req)
-		key := "reauth:" + clientIP(r)
+		key := s.identityKey(r)
 		if !s.loginLimit.take(key, loginMax) {
 			fail(w, 429, "TOO_MANY_ATTEMPTS", "尝试次数过多，请 10 分钟后再试")
 			return

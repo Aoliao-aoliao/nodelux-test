@@ -2483,6 +2483,7 @@ function BackupDrawer({
   onWebDavConfigSaved,
   onRefreshBackups,
   onAskConfirm,
+  onWithReauth,
   onDownloadHistory,
   onDownloadCurrent,
   onRestoreFromBackup,
@@ -2565,11 +2566,12 @@ function BackupDrawer({
     if (pass) {
       ne["database_backups_storage.webdav.password"] = pass;
     }
-    const res = await run(() => saveSetting(ne), {
+    // 换备份地址要再验证身份；取消验证就当没点
+    const res = await run(() => onWithReauth("更换备份地址", () => saveSetting(ne)), {
       action: "保存 WebDAV 设置",
     });
-    if (res.ok) {
-      const davError = res.value?.webdavError;
+    if (res.ok && res.value.ok) {
+      const davError = res.value.value?.webdavError;
       if (!enabled) {
         n_2("已保存，但还没启用：没有检测，也不会上传", "warning");
       } else if (davError) {
@@ -5905,7 +5907,7 @@ function SettingsPage({ route }) {
   const [category, je] = useState(null);
   const [openChannelSignal, it] = useState(0);
   const { confirm, dialog } = useConfirm();
-  const { reauth, dialog: dialog_1 } = useReauthDialog();
+  const { reauth, withReauth, dialog: dialog_1 } = useReauthDialog();
   const [Rt, Je] = useState(false);
   const [preflight, ze] = useState(null);
   const [statusText, Xe] = useState("");
@@ -6856,6 +6858,7 @@ function SettingsPage({ route }) {
             }
             onRefreshBackups={onRefreshBackups}
             onAskConfirm={confirm}
+            onWithReauth={withReauth}
             onDownloadHistory={onDownloadHistory}
             onDownloadCurrent={onDownloadCurrent}
             onRestoreFromBackup={(i, x) => void Va(i, x)}

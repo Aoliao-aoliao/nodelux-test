@@ -517,9 +517,18 @@ func (s *Server) accessRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 			ok(w, map[string]any{"returnTo": safeReturn(b.ReturnTo)})
 			return
 		}
+		shared := s.spoofable(r, clientIP(r)) // 转发头里的来源地址能伪造，换着假地址猜口令的，全站合计限次
+		if shared && !s.loginLimit.take(passFwd, fwdMax) {
+			s.loginLimit.refund(ip)
+			fail(w, 429, "TOO_MANY_ATTEMPTS", "尝试次数过多，请 10 分钟后再试")
+			return
+		}
 		if subtle.ConstantTimeCompare([]byte(strings.TrimSpace(b.Passphrase)), []byte(want)) != 1 {
 			fail(w, 401, "PASSPHRASE_INVALID", "口令错误")
 			return
+		}
+		if shared {
+			s.loginLimit.refund(passFwd)
 		}
 		s.loginLimit.reset(ip)
 		s.setGuest(w, r, "p", time.Now().Unix()+int64(c.GuestTTL))

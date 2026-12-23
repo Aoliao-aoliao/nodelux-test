@@ -123,6 +123,10 @@ func (s *Server) dbSwitchRoutes(a func(string, http.HandlerFunc)) {
 			p.Port = 5432
 		}
 		if p.Password == "" { // 留空沿用已保存的密码
+			if old := cfg.PG; old.Password != "" && p.Host != "" && (!strings.EqualFold(p.Host, old.Host) || p.Port != old.Port) {
+				legacyFail(w, 400, "PASSWORD_REQUIRED", "更换 PostgreSQL 的主机或端口后，请重新填写密码") // 不然保存的密码会发到新地址去
+				return
+			}
 			p.Password = cfg.PG.Password
 		}
 		if b.TestOnly {
