@@ -102,6 +102,8 @@ case "$(uname -m)" in
 esac
 command -v curl >/dev/null 2>&1 || die "需要 curl"
 pkg() { # 自动装一个系统软件包：$1 是 Debian、Ubuntu 上的名字，$2 是 CentOS 这类系统上的；没装上不在这里报错
+  command -v apt-get >/dev/null 2>&1 || command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1 || return 0
+  info "正在从系统软件源安装 $2（软件源慢的要等几分钟）…"   # 不写的话，慢的时候看着像卡死了
   if command -v apt-get >/dev/null 2>&1; then apt-get install -y -qq "$1" || { apt-get update -qq && apt-get install -y -qq "$1"; }
   elif command -v dnf >/dev/null 2>&1; then dnf install -y -q "$2"
   elif command -v yum >/dev/null 2>&1; then yum install -y -q "$2"
