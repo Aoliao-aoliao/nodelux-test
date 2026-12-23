@@ -84,7 +84,7 @@ void main();
   }, [m, url, body]);
   const plugins = async () => { await a.goto(B + '/admin/plugins#installed'); await a.getByText('上传自制主题').waitFor(); };
   const upload = async (file) => { await plugins(); await a.setInputFiles('input[type=file][accept*=zip]', file); const box = a.getByRole('button', { name: '替换并生效' }); const done = a.getByText(/已(安装|更新)主题「/).first(); await Promise.race([done.waitFor(), box.waitFor()]).catch(() => {}); if (await box.isVisible().catch(() => false)) await box.click(); return done.waitFor().then(() => done.innerText(), async () => '没有提示成功：' + (await a.locator('body').innerText()).slice(-400)); };
-  const card = (name) => a.locator('div').filter({ has: a.getByText(name, { exact: true }) }).filter({ has: a.getByRole('button', { name: /^(启用|停用)$/ }) }).last();
+  const card = (name) => a.getByText(name, { exact: true }).first().locator('xpath=ancestor::*[.//button[normalize-space()="启用" or normalize-space()="停用"]][1]'); // 名称往外第一层带「启用」按钮的，就是这个主题的卡片
   const enable = async (name) => { await card(name).getByRole('button', { name: '启用', exact: true }).click(); await a.getByRole('dialog').last().getByRole('button', { name: '启用', exact: true }).click(); return a.getByText(/已启用「/).first().waitFor().then(() => true, () => false); };
 
   const g0 = await open(await guest(), '访客'); await g0.goto(B + '/');
@@ -126,7 +126,7 @@ const page = (name) => ({ params, url }) => { app.textContent = name; window.__l
 n.router.start({ home: page('home'), node: page('node'), 'network-quality': page('network-quality'), 'service-status': page('service-status'), notFound: page('notFound') });
 window.wait = (store, ok, ms = 15000) => new Promise((done) => { let t; const off = store.subscribe((v, cancel) => { if (ok(v)) { cancel(); clearTimeout(t); done(v); } }); t = setTimeout(() => { off(); done(store.get()); }, ms); });
 window.res = (store, ms) => wait(store, (v) => v.phase === 'ready' && (v.data !== null || v.error !== null || v.availability !== 'ok'), ms);
-n.ready(); window.__ready = true;`;
+n.ready(); window.__same = n === window.NodeluxTheme; window.__ready = true;`;
   const probe = zip('probe-theme', { 'manifest.json': manifest('probe-theme', PAGES), 'index.html': html('<script type="module" src="./app.js"></script>'), 'app.js': appjs });
   r = await upload(probe); check('上传第二个主题', /已安装主题/.test(r), r); check('直接换成第二个主题', await enable('主题 probe-theme'), '');
   const gc = await guest(), p = await open(gc, 'SDK'); const go = async (u) => { await p.goto(B + u); await p.waitForFunction(() => window.__ready, null, { timeout: 15000 }); };
@@ -134,7 +134,7 @@ n.ready(); window.__ready = true;`;
   let H, list = [], me = {}, gc2, key; // 一段出错不影响后面的
   const part = async (name, run) => { try { await run(); } catch (e) { check(`${name}：跑到一半出错`, false, e.stack || String(e)); errs.length = 0; } };
   await part('首页数据', async () => {
-  await go('/');
+  await go('/'); check('SDK 只加载了一份（初始化以后 window.NodeluxTheme 还是同一个）', await p.evaluate(() => window.__same), '');
   H = await p.evaluate(async () => {
     const n = NodeluxTheme, o = { version: n.version, contract: n.contract, capabilities: [...n.capabilities], unknown: n.hasCapability('nope') };
     o.config = n.config; o.connection = await wait(n.connection, (v) => v.state === 'live', 20000);
