@@ -235,18 +235,20 @@ systemctl restart "$SERVICE"
 
 port() { sed -n 's#^ExecStart=.*--listen [^ ]*:\([0-9]*\) .*#\1#p' "$UNIT" | head -1; }
 P="$(port)"
+prop() { systemctl show -p "$1" "$SERVICE" 2>/dev/null | sed 's/^[^=]*=//' || true; }   # 不用 --value：老 systemd（CentOS 7）没有
 # 端口是不是被别的程序占着（它也可能应答 /health）；查不到是谁在监听时不下结论
 taken() {
   local o; o="$(ss -ltnp "sport = :$P" 2>/dev/null || true)"
-  [[ $o == *pid=* && $o != *"pid=$(systemctl show -p MainPID --value "$SERVICE" 2>/dev/null || true),"* ]]
+  [[ $o == *pid=* && $o != *"pid=$(prop MainPID),"* ]]
 }
 # 升级后第一次启动会先备份数据库，库大时要多等一会儿
 healthy() {
-  local i n
+  local i t last="" n=0
   for i in $(seq 1 "$1"); do
     curl -fs -m 2 "http://127.0.0.1:$P/health" >/dev/null 2>&1 && ! taken && return 0
-    n="$(systemctl show -p NRestarts --value "$SERVICE" 2>/dev/null || true)"
-    [ "${n:-0}" -ge 4 ] 2>/dev/null && return 1   # 一直启动失败，不用等满
+    t="$(prop ExecMainStartTimestampMonotonic)"   # 进程的启动时间，变一次就是重新拉起了一次
+    if [ "$t" != "$last" ]; then last="$t"; n=$((n+1)); fi
+    [ "$n" -gt 4 ] && return 1   # 一直启动失败，不用等满
     sleep 1
   done
   return 1

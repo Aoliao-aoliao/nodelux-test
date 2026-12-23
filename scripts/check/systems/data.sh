@@ -8,6 +8,7 @@ F=$(vm_image https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg
 X=(); mkdir -p "$VMROOT/data"; for i in 1 2 3 4 5 6 7 8; do qemu-img create -q -f qcow2 "$VMROOT/data/x$i.qcow2" 2G; X+=(-drive "file=$VMROOT/data/x$i.qcow2,if=none,id=x$i,format=qcow2,cache=unsafe" -device "virtio-blk-pci,drive=x$i,serial=x$i"); done
 qemu-img create -q -f qcow2 "$VMROOT/data/big.qcow2" 5T; X+=(-drive "file=$VMROOT/data/big.qcow2,if=none,id=big,format=qcow2,cache=unsafe" -device "virtio-blk-pci,drive=big,serial=big")
 for i in 1 2 3; do X+=(-netdev "user,id=e$i,net=10.9.0.0/24,host=10.9.0.2" -device "virtio-net-pci,netdev=e$i,mac=52:54:00:09:00:0$i"); done
+VM_NET="-netdev user,id=n0,hostfwd=tcp:127.0.0.1:$((22000+IDX))-:22 -device virtio-net-pci,netdev=n0"   # 面板在宿主机上，不用转发 5555
 vm_boot data $IDX "$F" 3072 "${X[@]}" || { bad "虚拟机起不来"; done_; exit 1; }
 trap 'vm_kill; kill ${PANEL:-} ${SITE:-} 2>/dev/null' EXIT
 J=$W/jar; B=http://127.0.0.1:$PP; BG=http://10.0.2.2:$PP; V1=$(J1 "d['stable']" < "$PKG/releases/manifest.json"); mkdir -p "$W/p" "$W/data"; tar xzf "$PKG/releases/$V1/nodelux-$V1-linux-amd64.tar.gz" -C "$W/p"; mkdir -p "$W/data/agents"; cp "$W/p"/agents/* "$W/data/agents/"

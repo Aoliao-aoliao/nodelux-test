@@ -31,6 +31,11 @@ print(1 if isinstance(s,dict) and s and not s.get('offline') else 0)" 2>/dev/nul
 wait_online(){ local i; for i in $(seq 1 "${2:-40}"); do [[ $(online "$1") == 1 ]] && return 0; sleep 1; done; return 1; }
 wait_offline(){ local i; for i in $(seq 1 "${2:-60}"); do [[ $(online "$1") == 0 ]] && return 0; sleep 1; done; return 1; }
 agent_ver(){ get "$B/api/admin/servers/active-probes/status" | J1 "next((x.get('agentVersion') or '' for x in d['data']['servers'] if x['sid']=='$1'),'')" 2>/dev/null; }
+runscript(){ # sid 脚本：面板下发到节点上运行，打印这次运行的记录
+  local r t j i; r=$(post -d "$(python3 -c 'import json,sys; print(json.dumps({"type":"agent_script","name":"check","enabled":False,"cronExpr":"0 3 * * *","params":{"sid":sys.argv[1],"script":sys.argv[2],"timeoutSec":30}}))' "$1" "$2")" "$B/api/admin/scheduled-tasks")
+  t=$(J1 "(d.get('data') or {}).get('id','')" <<<"$r"); [[ -n $t ]] || { echo "$r"; return; }
+  j=$(post -X POST "$B/api/admin/scheduled-tasks/$t/run-now" | J1 "(d.get('data') or {}).get('jobId','')")
+  for i in $(seq 1 50); do r=$(get "$B/api/admin/scheduled-tasks/jobs/$j" | python3 -c "import json,sys; print(json.dumps(json.load(sys.stdin).get('data'),ensure_ascii=False))"); [[ $r == *'"status": "completed"'* || $r == *'"status": "failed"'* ]] && break; sleep 1; done; echo "$r"; }
 wait_ver(){ local i; for i in $(seq 1 "${3:-60}"); do [[ $(agent_ver "$1") == "$2" ]] && return 0; sleep 1; done; return 1; }
 wait_http(){ local i; for i in $(seq 1 "${2:-60}"); do curl -fs -m 3 "$1" >/dev/null 2>&1 && return 0; sleep 1; done; return 1; }
 

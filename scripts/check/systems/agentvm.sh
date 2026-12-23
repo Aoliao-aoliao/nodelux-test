@@ -71,6 +71,8 @@ X=$(G 'command -v nlxa || ls /usr/local/bin/nlxa'); R=$(G "$X status --json"); e
 P=$(procs); R=$(G "$X restart"); check "restart" '[[ $R == *已重启* ]] && newpid "$P" && wait_online "$SID" 40' "$R"
 R=$(G "$X auto-upgrade off && $X public-ip off && $X public-ip on"); check "开关" '[[ $R == *已关闭自动升级，* && $R == *已打开上报* ]] && wait_online "$SID" 40' "$R"
 R=$(G "$X exec on"); echo "    exec on：$R"
+if [[ $D == freebsd* ]]; then check "exec on：写明只有 Linux 支持" '[[ $R == *只有\ Linux* ]]' "$R"
+else wait_online "$SID" 40; R=$(runscript "$SID" 'echo run-$((6*7)); id -u; uname -s'); check "exec on 后能在节点上运行脚本" '[[ $R == *run-42* && $R == *Linux* && $R == *exitCode\":\ 0[,}]* ]]' "$R"; fi
 R=$(G "$X logs"); if [[ $D == openwrt* ]]; then echo "    logs：$(tail -2 <<<"$R" | tr '\n' ' ')"; R=$(G 'logread -e nodelux'); check "logread -e nodelux 有内容" '[[ $R == *已连接面板* ]]' "$R"; else check "logs 有内容" '[[ $R == *已连接面板* ]]' "$R"; fi
 R=$(G "$X mode passive 9999; sleep 2; curl -s -m 5 http://127.0.0.1:9999/nodelux/challenge; $X mode active"); check "被动、主动切换" '[[ $R == *nonce* && $R == *已切回主动模式* ]] && wait_online "$SID" 40' "$R"
 P=$(procs); G "kill -9 $P" >/dev/null; check "探针意外退出后自动拉起" 'newpid "$P" 40 && wait_online "$SID" 40' "$P → $(procs)"

@@ -41,6 +41,9 @@ AR=$(G uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 booted(){ # 名称 条件 失败时打印的内容：重启后才有意义的检查
   if [[ $LOCAL == 1 ]]; then skip "$1（GitHub 的机器不能重启）"; else check "$@"; fi; }
 G 'cloud-init status --wait >/dev/null 2>&1; true' >/dev/null
+# 普通账号 tester：有的系统 cloud-init 没建出来，自己建
+G 'id tester >/dev/null 2>&1 || useradd -m -s /bin/bash tester; H=$(getent passwd tester | cut -d: -f6); mkdir -p $H/.ssh; cp /root/.ssh/authorized_keys $H/.ssh/; chown -R tester: $H/.ssh; chmod 700 $H/.ssh; chmod 600 $H/.ssh/authorized_keys; command -v restorecon >/dev/null && restorecon -R $H/.ssh; mkdir -p /etc/sudoers.d; echo "tester ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/tester; chmod 440 /etc/sudoers.d/tester' >/dev/null
+[[ $(U 'id -un') == tester ]] || bad "测试用的普通账号没建好：$(U id)"
 
 echo "== 0 系统"
 G '. /etc/os-release; echo "$PRETTY_NAME，内核 $(uname -r)"; systemctl --version | head -1; ldd --version 2>&1 | head -1; bash --version | head -1; curl --version | head -1; echo "SELinux：$(getenforce 2>/dev/null || echo 没有)，cgroup：$(stat -fc %T /sys/fs/cgroup)，PATH=$PATH"; free -m | sed -n 1,3p; df -h / | tail -1
@@ -96,6 +99,9 @@ R=$(G 'nlxa exec on && nlxa auto-upgrade off && nlxa public-ip off && nlxa publi
 R=$(G 'nlxa mode passive 9999; sleep 2; ss -ltn 2>/dev/null | grep -c ":9999 "; nlxa mode active'); check "nlxa mode 切被动再切回主动" '[[ $R == *监听\ 9999* && $R == *$'"'\n1\n'"'* && $R == *已切回主动模式* ]] && wait_online "$SID" 30' "$R"
 R=$(U 'sudo nlxa status'); if [[ $R == *运行中* ]]; then ok "普通账号 sudo nlxa 能用"; else echo "    普通账号 sudo nlxa：$R；写全路径：$(U 'sudo /usr/local/bin/nlxa status' | head -1)"; fi
 
+R=$(runscript "$SID" 'echo run-$((6*7))'); check "没允许时，面板下发的脚本不执行" '[[ $R != *run-42* && $R == *允许* ]]' "$R"
+R=$(G nlxa exec on); wait_online "$SID" 40; R=$(runscript "$SID" 'echo run-$((6*7)); id -u; echo x > /root/.nx-check && cat /root/.nx-check && rm -f /root/.nx-check; systemctl is-active nodelux-agent'); check "nlxa exec on 后能在节点上运行脚本" '[[ $R == *run-42* && $R == *active* && $R == *exitCode\":\ 0[,}]* ]]' "$R"
+G nlxa exec off >/dev/null; wait_online "$SID" 40
 echo "== 6 升级"
 site_stable "$V2"; R=$(G nlx update); check "nlx update 升到 $V2" '[[ $R == *已升级到\ $V2* && $(curl -s "$B/health") == *$V2* ]]' "$R"
 wait_online "$SID" 60; T=200; R=$(post -X POST "$B/admin/servers/$SID/probe-upgrade"); T=90
