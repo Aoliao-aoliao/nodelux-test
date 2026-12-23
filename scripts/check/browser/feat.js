@@ -7,9 +7,9 @@ let p, ok = 0, bad = 0, errs = [];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const must = (c, m) => { if (!c) throw new Error(m); };
 const text = (q = p) => q.evaluate(() => document.body.innerText.replace(/\s+/g, ' '));
-const until = async (f, ms, m) => { const t0 = Date.now(); let v; while (Date.now() - t0 < ms) { v = await f(); if (v) return v; await sleep(300); } throw new Error(typeof m === 'function' ? await m() : m); };
+const until = async (f, ms, m) => { const t0 = Date.now(); let v; while (Date.now() - t0 < ms) { v = await f().catch(() => 0); if (v) return v; await sleep(300); } throw new Error(typeof m === 'function' ? await m() : m); };
 const go = async (u) => { for (let i = 0; ; i++) try { await p.goto(u, { waitUntil: 'load' }); return p.waitForTimeout(2500); } catch (e) { if (i || !/ABORTED|interrupted/i.test(e.message)) throw e; await sleep(1500); } }; // 上一页还在加载时，火狐会报 ABORTED
-const step = async (name, fn) => { if (ONLY && !name.includes(ONLY)) return; errs = []; try { const d = await fn(); if (errs.length) throw new Error('页面报错：' + errs.join('；')); ok++; console.log(`  对 ${name}${d ? '：' + String(d).slice(0, 240) : ''}`); } catch (e) { bad++; console.log(`FOUND [用不了] ${NAME}${MOBILE ? ' 手机' : ''} ${name} | ${e.message.split('\nCall log')[0].replace(/\s+/g, ' ').slice(0, 700)}`); await p.screenshot({ path: `${OUT}/${name.replace(/[^\p{L}\p{N}]+/gu, '_')}.png` }).catch(() => {}); } };
+const step = async (name, fn) => { if (ONLY && !name.includes(ONLY)) return; errs = []; try { const d = await fn(); if (errs.length) throw new Error('页面报错：' + errs.join('；')); ok++; console.log(`  对 ${name}${d ? '：' + String(d).slice(0, 240) : ''}`); } catch (e) { bad++; console.log(`FOUND [用不了] ${NAME}${MOBILE ? ' 手机' : ''} ${name} | ${e.message.replace(/\x1b\[\d+m/g, '').replace(/\s+/g, ' ').slice(0, 700)}`); await p.screenshot({ path: `${OUT}/${name.replace(/[^\p{L}\p{N}]+/gu, '_')}.png` }).catch(() => {}); } };
 const watch = (q) => { q.on('pageerror', (e) => errs.push(e.message.slice(0, 200))); q.frames_ = 0; q.on('websocket', (w) => w.on('framereceived', () => q.frames_++)); };
 const mid = async (l) => { await l.scrollIntoViewIfNeeded(); const b = await l.boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2, b]; };
 // 按住 a 拖到 b 上松开
@@ -42,7 +42,7 @@ const enter = async () => { await p.fill('input[type=password]', PASS); await p.
   if (!MOBILE) {
     console.log('== 拖动排序');
     for (const n of ['甲组', '乙组', '丙组']) await api('/admin/groups/add', { name: n });
-    for (const n of ['丙线路', '丁线路']) await api('/api/admin/monitor/targets', { name: n, host: '127.0.0.1', port: 18141, test_type: 'tcping', address_family: 'auto', mode: 'all', auto_assign: 'all', node_ids: [], isp: 'mobile', description: '' });
+    for (const n of ['丙线路', '丁线路']) await api('/api/admin/monitor/targets', { name: n, host: '127.0.0.1', port: n === '丙线路' ? 18140 : 18151, test_type: 'tcping', address_family: 'auto', mode: 'all', auto_assign: 'all', node_ids: [], isp: 'mobile', description: '' });
     const servers = async () => { await go(BASE + '/admin/servers'); const x = p.locator('button:visible').filter({ hasText: /^\s*调序\s*$/ }); if (await x.getAttribute('aria-pressed') !== 'true') await x.click(); await sleep(800); };
     await step('服务器：拖行首的手柄', async () => { await servers(); return reorder('tr.srv-row', 'data-server-sid', (r) => r.locator('.srv-drag-handle'), servers); });
     await step('服务器：拖这一行的名字', async () => { await servers(); return reorder('tr.srv-row', 'data-server-sid', (r) => r.locator('td').nth(1), servers); });
@@ -71,22 +71,21 @@ const enter = async () => { await p.fill('input[type=password]', PASS); await p.
       const w = p.waitForEvent('filechooser'); await p.locator('button:visible').filter({ hasText: '选择文件' }).click(); await (await w).setFiles(D + '/up.png'); await p.locator('#fm-upload-name-input').fill(`up-${NAME}.png`); await p.locator('button[type=submit]:visible').filter({ hasText: '上传素材' }).click();
       await until(async () => (await text()).includes(`up-${NAME}.png`) && !(await p.locator('#fm-upload-form').count()), 15000, '列表里没有刚传的文件'); return '传好了';
     });
-    await step('下载日志文件', async () => { await go(BASE + '/admin/log-management'); const f = p.locator('button:visible,[role=tab]:visible').filter({ hasText: /文件/ }).first(); if (await f.count()) await f.click(); await sleep(800); return download(p.locator('button[aria-label^="下载"]:visible,button:visible:has-text("下载")').first()); });
+    await step('下载日志文件', async () => { await go(BASE + '/admin/log-management'); await p.getByText('空间与文件', { exact: true }).first().click(); await sleep(1200); return download(p.locator('table button:visible,li button:visible,.lm-file button:visible').filter({ hasText: /下载/ }).or(p.locator('button[aria-label^="下载"]:visible')).first()); });
     await step('导出路由检测 JSON、复制报告', async () => {
-      await p.evaluate(() => 0); const r = await api(`/api/admin/v1/servers/${SID}/mtr/diagnose`, { host: '127.0.0.1', count: 3 }); void r;
       await go(`${BASE}/stats/${SID}/#mtr-monitor`); await p.locator('button:visible').filter({ hasText: /快速检测/ }).first().click(); await p.locator('[aria-label="检测目标"]').fill('127.0.0.1'); await p.locator('[aria-label="检测次数"]').fill('3').catch(() => {}); await p.locator('button:visible').filter({ hasText: /^\s*开始检测\s*$/ }).click();
-      const v = p.locator('button:visible').filter({ hasText: /查看快照/ }).first(); await v.waitFor({ timeout: 60000 }); await v.click(); await sleep(2500); const j = p.locator('button:visible').filter({ hasText: '导出 JSON' }).first(); if (!(await j.count())) await p.locator('summary:visible,button:visible').filter({ hasText: /原始|报告/ }).first().click().catch(() => {}); await j.waitFor();
+      const v = p.locator('button:visible').filter({ hasText: /查看快照/ }).first(); await v.waitFor({ timeout: 60000 }); await v.click(); await sleep(2500); const j = p.locator('button:visible').filter({ hasText: '导出 JSON' }).first(); await p.locator('button:visible').filter({ hasText: /^\s*原文\s*$/ }).first().click(); await j.waitFor();
       const c1 = await copy(p.locator('button:visible').filter({ hasText: '复制报告' }).first(), /127\.0\.0\.1/), d = await download(j); return `${d}；${c1}`;
     });
   }
 
   console.log('== 前进后退');
   await step('首页 → 节点 → 后退 → 前进', async () => {
-    await go(BASE + '/'); await until(() => p.frames_ > 0, 15000, '首页没有实时数据'); await p.evaluate(() => scrollTo(0, 120)); await p.locator(`a[href*="/stats/${SID}"]:visible`).first().click(); await p.waitForURL(/\/stats\//); await until(async () => /处理器/.test(await text()), 15000, '节点页没打开');
-    await p.goBack(); await until(async () => /节点情况/.test(await text()), 15000, '后退没回到首页'); let n = p.frames_; await until(() => p.frames_ > n + 1, 20000, '后退以后首页不更新了'); await p.goForward(); await until(async () => /处理器/.test(await text()), 15000, '前进没回到节点页'); n = p.frames_; await until(() => p.frames_ > n + 1, 20000, '前进以后节点页不更新了'); return '后退、前进以后都还在更新';
+    await go(BASE + '/'); await until(async () => p.frames_ > 0, 15000, '首页没有实时数据'); await p.evaluate(() => scrollTo(0, 120)); await p.locator(`a[href*="/stats/${SID}"]:visible`).first().click(); await p.waitForURL(/\/stats\//); await until(async () => /概况.*手动诊断/.test(await text()), 15000, '节点页没打开'); // 会停在上次看的标签
+    await p.goBack(); await until(async () => /节点情况/.test(await text()), 15000, '后退没回到首页'); let n = p.frames_; await until(async () => p.frames_ > n + 1, 20000, '后退以后首页不更新了'); await p.goForward(); await until(async () => /概况.*手动诊断/.test(await text()), 15000, '前进没回到节点页'); n = p.frames_; await until(async () => p.frames_ > n + 1, 20000, '前进以后节点页不更新了'); return '后退、前进以后都还在更新';
   });
   await step('首页 → 后台 → 后退', async () => {
-    await go(BASE + '/'); await p.goto(BASE + '/admin/servers'); await sleep(2500); await p.goBack(); await until(async () => /节点情况/.test(await text()), 15000, '后退没回到首页'); const n = p.frames_; await until(() => p.frames_ > n + 1, 20000, '后退以后首页不更新了');
+    await go(BASE + '/'); await p.goto(BASE + '/admin/servers'); await sleep(2500); await p.goBack(); await until(async () => /节点情况/.test(await text()), 15000, '后退没回到首页'); const n = p.frames_; await until(async () => p.frames_ > n + 1, 20000, '后退以后首页不更新了');
     await p.goForward(); await until(async () => /服务器/.test(await text()), 15000, '前进没回到后台'); must(await p.locator('tr.srv-row,[data-server-sid]').count(), '前进以后列表是空的'); return '来回都正常';
   });
 
@@ -95,7 +94,7 @@ const enter = async () => { await p.fill('input[type=password]', PASS); await p.
   await login(h, HTTP); if (await p.evaluate(() => isSecureContext)) console.log('FOUND [脚本] 这个地址算安全环境，测不出问题');
   await step('复制：登录页的命令', () => copy(p.locator('button[aria-label^="复制"]:visible').first(), /^nlx reset-password$/));
   await enter(); await step('复制：网络质量的节点链接', () => nq(HTTP));
-  if (!MOBILE && fs.existsSync(D + '/ip-sid')) await step('终端里运行一条命令', async () => { // func-env.sh 配好了 SSH 才测
+  if (!MOBILE && fs.existsSync(D + '/ip-sid')) await step('终端运行单条命令', async () => { // func-env.sh 配好了 SSH 才测
     await go(`${HTTP}/stats/${SID}/#terminal`); await sleep(3000); await p.locator('input[aria-label="单条命令"]').fill('echo nlx-$((40+2))'); await p.locator('.terminal-oneshot button[type=submit]').click();
     const r = await until(async () => { const t = await text(); return t.match(/.{0,20}(未收到执行结果|执行命令失败|is not a function).{0,60}/)?.[0] || ((await p.locator('.xterm-rows').first().innerText().catch(() => '')).includes('nlx-42') && 'ok'); }, 40000, async () => '等不到结果：' + (await text()).slice(0, 400)); must(r === 'ok', r); return '终端里看到了结果';
   });
@@ -103,10 +102,10 @@ const enter = async () => { await p.fill('input[type=password]', PASS); await p.
 
   console.log('== 面板重启');
   await step('面板停掉再起来，页面自己接上', async () => {
-    const q = await c.newPage(); watch(q); await go(BASE + '/'); await q.goto(`${BASE}/stats/${SID}/#status`); await until(() => p.frames_ > 0 && q.frames_ > 0, 20000, '没有实时数据');
+    const q = await c.newPage(); watch(q); await go(BASE + '/'); await q.goto(`${BASE}/stats/${SID}/#status`); await until(async () => p.frames_ > 0 && q.frames_ > 0, 20000, '没有实时数据');
     execSync('pkill -x nodelux-panel || true'); await sleep(25000); const s = [await text(p), await text(q)].map((t) => (t.match(/[^ ]{0,8}(重连|断开|离线数据|连接中|已离线|更新于)[^ ]{0,12}/) || ['没有提示'])[0]);
     spawn(BIN + '/nodelux-panel', ['serve', '--listen', ':18140', '--data', D + '/data'], { detached: true, stdio: ['ignore', fs.openSync(D + '/panel.log', 'a'), fs.openSync(D + '/panel.log', 'a')] }).unref();
-    const n = [p.frames_, q.frames_], t0 = Date.now(); await until(() => p.frames_ > n[0] + 1 && q.frames_ > n[1] + 1, 90000, () => `起来 90 秒了还没接上：首页 ${p.frames_ - n[0]} 帧，节点页 ${q.frames_ - n[1]} 帧`); errs = []; await sleep(2500); must(!/重连/.test(await text(p) + await text(q)), '接上以后还写着重连'); await q.close(); return `停着时写的是「${s.join('」「')}」，起来后 ${Math.round((Date.now() - t0) / 1000)} 秒接上`;
+    const n = [p.frames_, q.frames_], t0 = Date.now(); await until(async () => p.frames_ > n[0] + 1 && q.frames_ > n[1] + 1, 90000, () => `起来 90 秒了还没接上：首页 ${p.frames_ - n[0]} 帧，节点页 ${q.frames_ - n[1]} 帧`); errs = []; await sleep(2500); must(!/重连/.test(await text(p) + await text(q)), '接上以后还写着重连'); await q.close(); return `停着时写的是「${s.join('」「')}」，起来后 ${Math.round((Date.now() - t0) / 1000)} 秒接上`;
   });
   await b.close(); console.log(`结果：${ok + bad} 项，${bad} 项用不了`);
 })().catch((e) => { console.log('FOUND [脚本] ' + e.stack); process.exit(1); });

@@ -25,7 +25,7 @@ for (const w of (W === 'all' ? ALL : W).split(/\s+/)) {
   } else if (k === 'feat') {
     for (const n of b ? [b] : ['chromium', 'webkit', 'firefox']) for (const VIEW of ['', 'mobile']) task(`feat ${n} ${VIEW}`, { KIND: 'feat', BROWSER: n, VIEW, ONLY: O });
   } else if (k === 'old') {
-    for (const pw of ['1.12.3-focal', '1.16.3-focal', '1.25.2-focal', '1.32.3-focal']) task('old ' + pw, { KIND: 'old' }, { pw });
+    for (const pw of ['1.12.3-focal', '1.14.1-focal', '1.16.3-focal', '1.25.2-focal', '1.32.3-focal']) task('old ' + pw, { KIND: 'old' }, { pw });
   } else if (k === 'safari') {
     macs.push(...(b ? [b] : ['safari', 'ios', 'kit']));
   } else if (['click', 'save', 'danger', 'mobile', 'front', 'data', 'func'].includes(k)) {
