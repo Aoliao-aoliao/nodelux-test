@@ -30,7 +30,7 @@ require('./lib')(async (t) => {
   await t.step('9 关掉「自定义样式」：马上失效，换日夜、刷新都不会回来，访客也没有；还能再打开', async (open) => {
     await api('/api/admin/personalization', { personalization: { publicUserCustomCss: { enabled: true, css: 'body{outline:7px solid rgb(1, 2, 3)}' } } });
     const p = await open(), g = await open({ guest: true }), on = (q) => q.evaluate(() => getComputedStyle(document.body).outlineWidth === '7px'), saved = () => JSON.parse(t.rows("select v from settings where k='personalization'")[0]?.v || '{}').publicUserCustomCss?.enabled;
-    const sw = p.locator('button[role=switch][aria-label="自定义样式"]'), menu = async () => { await p.mouse.move(700, 700); await p.waitForTimeout(500); if (!(await sw.isVisible())) await p.locator('button[aria-label="主题与外观"]:visible').first().click(); await p.waitForTimeout(500); }, flip = async () => { await sw.click(); await p.waitForTimeout(1500); };
+    const sw = p.locator('button[role=switch][aria-label="自定义样式"]'), menu = async () => { const k = p.locator('button[aria-label="主题与外观"]:visible').first(); if (await k.getAttribute('aria-expanded') !== 'true') await k.click(); await p.waitForTimeout(500); }, flip = async () => { await sw.click(); await p.waitForTimeout(1500); };
     await p.goto(t.BASE + '/'); await t.until(p, /香港机/, 30000); t.must(await on(p), '样式一开始就没生效'); await menu(); t.must(await sw.getAttribute('aria-checked') === 'true', '开关一开始不是开着的');
     await flip(); t.must(await sw.getAttribute('aria-checked') === 'false', '点了以后开关还是开着的'); t.must(!(await on(p)), '关了以后样式还在'); t.must(saved() === false, '没存进数据库：' + saved());
     for (const m of ['dark', 'light']) { await menu(); await p.locator(`[data-mode="${m}"]:visible`).first().click(); await p.waitForTimeout(800); t.must(!(await on(p)), `切到${m === 'dark' ? '夜间' : '日间'}模式，样式又回来了`); }
@@ -47,12 +47,14 @@ require('./lib')(async (t) => {
     const use = async (id, item, w) => { if (!(await p.locator(item).first().isVisible())) { await p.locator(id).click(); await still('打开' + w); } t.must(await p.locator(item).first().isVisible(), `打开${w}后没有看到要点的那一项：` + await p.evaluate(() => ['#current-sort-text', '#current-group-text', '#current-tag-text', '#dashboard-dropdown-host', '#toolbar-inline-panel'].map((x) => x + '=' + (document.querySelector(x)?.innerText || '').replace(/\s+/g, ' ')).join('；'))); await p.locator(item).first().click(); await still('点' + w + '里的一项'); };
     try {
       await x.click(); await still('选香港'); t.must(!bad.length, '选不中地区');
-      for (const flat of [false, true]) {
-        const clear = flat ? '.dashboard-panel-clear:visible' : '#tag-filter-clear';
+      // 点图标的线条：点了以后图标换了样子，被点的那条线已经不在页面上了
+      const stroke = async (sel) => { const at = await p.locator(sel + ' svg').first().evaluate((e) => { const w = e.querySelector('path'), q = w.getPointAtLength(w.getTotalLength() * 0.3), m = w.getScreenCTM(), x = q.x * m.a + m.e, y = q.y * m.d + m.f; return { x, y, hit: document.elementFromPoint(x, y)?.tagName }; }); t.must(at.hit === 'path', `${sel} 没点到图标的线条，点到的是 ${at.hit}`); await p.mouse.click(at.x, at.y); };
+      for (let i = 0; i < 2; i++) { // 工具栏展开、收起两种样子各走一遍
+        const flat = await p.locator('#dashboard-toolbar').getAttribute('data-toolbar-mode') === 'flat', clear = flat ? '.dashboard-panel-clear:visible' : '#tag-filter-clear';
         await use('#sort-dropdown-btn', '.sort-option[data-sort="name"]', '排序'); await use('#group-dropdown-btn', `.ms-item[data-id="${gid}"]`, '分组'); await use('#tag-filter-btn', '[data-tag-filter-name="主力"]', '标签'); await use('#tag-filter-btn', clear, '清除标签');
-        if (flat) for (const w of ['打开搜索', '收起搜索']) { await p.locator('.dashboard-panel-search-toggle:visible svg').first().click(); await still(w); }
+        if (flat) for (const w of ['打开搜索', '收起搜索']) { await stroke('.dashboard-panel-search-toggle:visible'); await still(w); }
         for (const v of ['列表视图', '卡片视图']) { await p.locator(`button[aria-label="${v}"]:visible`).first().click(); await still('换成' + v); }
-        await p.keyboard.press('Escape'); await p.locator('#toolbar-expand-btn svg').click(); await still(flat ? '收起工具栏' : '展开工具栏');
+        await p.keyboard.press('Escape'); await stroke('#toolbar-expand-btn'); await still(flat ? '收起工具栏' : '展开工具栏');
       }
     } catch (e) { e.message = (bad.length ? '这些操作把选好的地区取消了：' + bad.join('、') + '。之后又：' : '') + e.message; throw e; }
     t.must(!bad.length, '这些操作把选好的地区取消了：' + bad.join('、')); await p.mouse.click(3, 700); await p.waitForTimeout(600); t.must(!(await active()), '点空白处没有取消地区');
