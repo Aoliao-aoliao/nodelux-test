@@ -1,16 +1,42 @@
-# 手动运行：各种系统上的安装和探针
+# 手动运行：各种系统上真的装一遍面板和探针（虚拟机、ARM、苹果电脑），脚本在 scripts/check/systems/
 name: check-systems
 on:
   workflow_dispatch:
     inputs:
-      what: { description: "只跑哪几项（留空全部）", required: false, default: "" }
+      what: { description: "只跑哪几项（留空全部）：vm、系统名（debian12 rocky9 …）、mac、arm、armsuite、emu、openwrt、freebsd、alpine、data", required: false, default: "" }
+      reuse: { description: "用哪次运行编好的程序（填 run id，省去编译；留空重新编）", required: false, default: "" }
 concurrency: { group: "check-systems-${{ github.ref }}-${{ inputs.what }}", cancel-in-progress: true }
+permissions: { contents: read, actions: read }
 jobs:
-  probe:
-    if: contains(inputs.what, 'probe')
-    strategy: { fail-fast: false, matrix: { os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-26-intel] } }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+  plan:
+    runs-on: ubuntu-latest
+    outputs: { vm: "${{ steps.p.outputs.vm }}", mac: "${{ steps.p.outputs.mac }}", arm: "${{ steps.p.outputs.arm }}", armsuite: "${{ steps.p.outputs.armsuite }}", emu: "${{ steps.p.outputs.emu }}", openwrt: "${{ steps.p.outputs.openwrt }}", freebsd: "${{ steps.p.outputs.freebsd }}", alpine: "${{ steps.p.outputs.alpine }}", data: "${{ steps.p.outputs.data }}" }
     steps:
       - uses: actions/checkout@v4
-      - run: bash scripts/check/systems/probe.sh
+      - id: p
+        run: python3 scripts/check/systems/plan.py "${{ inputs.what }}" | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    if: inputs.reuse == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.27", check-latest: true }
+      - run: bash scripts/check/systems/build.sh "$RUNNER_TEMP/pkg"
+      - uses: actions/upload-artifact@v4
+        with: { name: pkg, path: "${{ runner.temp }}/pkg", retention-days: 5, compression-level: 0 }
+
+  vm:
+    needs: [plan, build]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.build.result != 'failure' && needs.plan.outputs.vm != '[]' }}
+    name: vm (${{ matrix.vms }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy: { fail-fast: false, max-parallel: 6, matrix: { vms: "${{ fromJson(needs.plan.outputs.vm) }}" } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: pkg, path: "${{ runner.temp }}/pkg", run-id: "${{ inputs.reuse || github.run_id }}", github-token: "${{ github.token }}" }
+      - run: chmod +x "$RUNNER_TEMP"/pkg/site-* "$RUNNER_TEMP"/pkg/panel-*; bash scripts/check/systems/many.sh ./distro.sh "$RUNNER_TEMP/pkg" ${{ matrix.vms }}
