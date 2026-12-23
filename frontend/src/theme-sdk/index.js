@@ -429,7 +429,7 @@ function createContextStore() {
         };
       }
       m(h);
-      e = { ...h, preview: h.preview ?? e?.preview }; // 是不是在预览，打开页面时就定了，这个接口里没有
+      e = { ...h, preview: e?.preview ?? h.preview }; // 是不是在预览，打开页面时就定了；这个接口里总是写「没有」
       t();
       return store.get();
     },
