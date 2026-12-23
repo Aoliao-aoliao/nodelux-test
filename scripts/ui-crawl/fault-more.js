@@ -87,7 +87,7 @@ module.exports = {
     { u: L, path: [re(/^清空日志$/)], only: /清空/ },
     { u: T, path: [re(/^配置$/)], only: /^发送测试$/ },
     { u: T, path: [re(/^配置$/, 1)], only: /^(发送测试|保存设置)$/ },
-    { u: '/admin/dashboard', path: [re(/^疑似闲置/)], only: /忽略/ },
+    { u: '/admin/dashboard', path: [re(/^疑似闲置/), ready(/^忽略$/)], only: /^忽略$/ },
     { u: '/admin/ssh_scripts', path: [], only: /^(使用|复制|详情)/, depth: 1 },
     { u: A, path: [re(/^已发现/), re(/^删除$/)], only: /^(删除|删除节点|确认删除)$/ },
     { u: A, path: [re(/^已发现/), re(/^删除离线节点$/)], only: /^(删除|删除离线节点|确认删除)/ },
