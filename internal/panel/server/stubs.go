@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -61,8 +62,12 @@ func (s *Server) statNode(v *store.Server, admin bool) map[string]any {
 
 func (s *Server) apiStatDetail(w http.ResponseWriter, r *http.Request) {
 	sid := r.PathValue("sid")
-	v, okV := s.statVisible(r, sid)
-	if !okV {
+	v, err := s.visibleNode(r, sid)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		fail(w, 503, "DB_READ_FAILED", dbDownText)
+		return
+	}
+	if err != nil {
 		fail(w, 404, "NOT_FOUND", "节点不存在")
 		return
 	}
@@ -73,11 +78,20 @@ func (s *Server) apiStatDetail(w http.ResponseWriter, r *http.Request) {
 
 // statVisible 访客只能看公开节点；私有节点要管理员，或者拿着这台的分享链接。
 func (s *Server) statVisible(r *http.Request, sid string) (*store.Server, bool) {
+	v, err := s.visibleNode(r, sid)
+	return v, err == nil
+}
+
+// visibleNode 同上，看不到时分清原因：store.ErrNotFound 是没有这台或不公开，其余是数据库暂时读不到。
+func (s *Server) visibleNode(r *http.Request, sid string) (*store.Server, error) {
 	v, err := s.store.Server(sid)
-	if err != nil || v.Status == 0 || (v.Status == 2 && s.currentSession(r) == nil && !s.sharedNode(r, sid)) {
-		return nil, false
+	if err != nil {
+		return nil, err
 	}
-	return v, true
+	if v.Status == 0 || (v.Status == 2 && s.currentSession(r) == nil && !s.sharedNode(r, sid)) {
+		return nil, store.ErrNotFound
+	}
+	return v, nil
 }
 
 // apiStatHistory 详情页图表历史（格式与演示站一致：status + data.timestamps + 各字段数组）。

@@ -180,7 +180,10 @@ function backfillSummary(a) {
       message: String(d.message ?? "补全失败"),
     }));
   const failed = Number(n.failed ?? errors.length) || 0;
-  const summaryText = `补全完成：更新 ${updated}，跳过 ${skipped}${failed ? `，失败 ${failed}` : ""}`;
+  const summaryText =
+    updated || failed
+      ? `补全完成：更新 ${updated}，跳过 ${skipped}${failed ? `，失败 ${failed}` : ""}`
+      : "没有要补的：上面的标签都没开，或者节点已经有了、还没绑定商家";
   return {
     updated,
     skipped,
@@ -385,7 +388,7 @@ function AffTagDrawer({
           submitDisabled={!x}
           left={
             <Button icon="tags" loading={loading} disabled={!x || b.busy} onClick={onStartBackfill}>
-              {loading ? "后台补全中…" : "补全存量购买同款"}
+              {loading ? "后台补全中…" : "给已有节点补上标签"}
             </Button>
           }
         />

@@ -55,6 +55,8 @@ import { navigate, useEmerge, readInitialPageData, runTabTransition, pendingPage
 import { logout } from "./admin";
 import { toast as n_2, Dialog as D_2 } from "../app/ui-core";
 import { isPasskeySupported, getPasskeyAssertion, createPasskey, useReauthDialog } from "./AdminReauthDialog";
+import { BusinessTime } from "../app/business-time";
+import { saveBlob } from "../app/save-blob";
 import "../app/traffic-libs";
 import "../app/shared-libs";
 import "../app/runtime";
@@ -961,16 +963,11 @@ const fetchAuthSettings = () =>
   apiGet("/api/admin/security/auth-settings", {
     fallbackError: "读取登录方式失败",
   });
-const setPasswordLoginDisabled = (passwordLoginDisabled, n = false) =>
+const setPasswordLoginDisabled = (passwordLoginDisabled) =>
   apiPost(
     "/api/admin/security/auth-settings",
     {
       passwordLoginDisabled,
-      ...(n
-        ? {
-            force: true,
-          }
-        : {}),
     },
     {
       fallbackError: "更新密码登录设置失败",
@@ -1166,7 +1163,7 @@ function domainSplitView(t, n, s = "兼容单域名") {
   return {
     frontendDomain: String(n.frontendDomain || n.publicDomain || ""),
     backendDomain: String(n.backendDomain || n.adminDomain || ""),
-    sourceOrigin: String(n.sourceOrigin || n.origin || "127.0.0.1:5555"),
+    sourceOrigin: String(n.originHostPort || ""),
     enabled: a,
     mode: String(t.mode || s),
     statusText: String(t.statusText || (a ? "已启用" : "未启用")),
@@ -1386,21 +1383,15 @@ function formatDateTime(t) {
   if (!Number.isFinite(s) || s <= 0) {
     return "—";
   }
-  const a = new Date(s);
-  if (Number.isNaN(a.getTime())) {
-    return "—";
-  }
-  return `${a.getFullYear()}/${pad2(a.getMonth() + 1)}/${pad2(a.getDate())} ${pad2(a.getHours())}:${pad2(a.getMinutes())}:${pad2(a.getSeconds())}`;
+  const a = BusinessTime.parts(s);
+  return `${a.year}/${pad2(a.month0 + 1)}/${pad2(a.day)} ${pad2(a.hour)}:${pad2(a.minute)}:${pad2(a.second)}`;
 }
 function formatDate(t) {
   if (!t || !Number.isFinite(t)) {
     return "—";
   }
-  const n = new Date(t);
-  if (Number.isNaN(n.getTime())) {
-    return "—";
-  }
-  return `${pad2(n.getHours())}:${pad2(n.getMinutes())}:${pad2(n.getSeconds())}`;
+  const n = BusinessTime.parts(t);
+  return `${pad2(n.hour)}:${pad2(n.minute)}:${pad2(n.second)}`;
 }
 function scoreTone(t) {
   if (t >= 85) {
@@ -1454,7 +1445,7 @@ function passwordFormError(t, n) {
   };
 }
 function isValidLoginPath(t) {
-  return /^\/[a-zA-Z0-9\-_]{5,50}$/.test(t.trim());
+  return /^\/[a-zA-Z0-9\-_]{4,49}$/.test(t.trim());
 }
 function normalizeHttpsOrigin(t) {
   const n = String(t || "").trim();
@@ -3125,11 +3116,6 @@ function mcpFormDirty(t, n) {
   const s = toMcpForm(n);
   return MCP_SETTING_FIELDS.some((a) => normalizeField(t[a.key]) !== normalizeField(s[a.key]));
 }
-function startOfDay(t) {
-  const n = new Date(t);
-  n.setHours(0, 0, 0, 0);
-  return n.getTime();
-}
 function idleExpiryText(t, idleExpiresAt, lastIp) {
   const a = Number(idleExpiresAt);
   if (idleExpiresAt == null || !Number.isFinite(a)) {
@@ -3140,7 +3126,7 @@ function idleExpiryText(t, idleExpiresAt, lastIp) {
   const r = Number(t);
   let c = "尚未使用";
   if (t != null && Number.isFinite(r) && r > 0) {
-    const u = Math.max(0, Math.round((startOfDay(l) - startOfDay(r)) / DAY_MS));
+    const u = Math.max(0, Math.round((BusinessTime.dayStart(l) - BusinessTime.dayStart(r)) / DAY_MS));
     c = u === 0 ? "今天用过" : `最近使用 ${u} 天前`;
     const b = String(lastIp || "").trim();
     if (b) {
@@ -3154,8 +3140,7 @@ function formatShortTime(t) {
   if (!Number.isFinite(n) || n <= 0) {
     return "--";
   }
-  const s = new Date(n);
-  return `${pad2(s.getMonth() + 1)}-${pad2(s.getDate())} ${pad2(s.getHours())}:${pad2(s.getMinutes())}`;
+  return BusinessTime.dateTimeKey(n).slice(5).replace("T", " ");
 }
 const MCP_RECORD_COLUMNS = [
   {
@@ -3909,7 +3894,7 @@ function McpDrawer({ open, onClose, requestReauth, onUpdated }) {
                   <div className="sec-mcp-fold-body">
                     <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 min-w-0">
                       <Input
-                        maxLength={100}
+                        maxLength={40}
                         placeholder="Token 名称，例如：本机备用连接"
                         aria-label="MCP Token 名称"
                         value={f}
@@ -4083,16 +4068,15 @@ function useDrawerData(open, n, s, a) {
     reload,
   };
 }
-const LOGIN_PATH_REASONS = {
-  randomize: "随机化",
-  generate: "生成",
-  manual: "手动",
-  config: "配置更新",
-  config_update: "配置更新",
+const LOGIN_PATH_METHODS = {
+  enabled: "开启动态入口",
+  disabled: "恢复 /login",
+  manual: "手动设置",
+  random: "随机更换",
 };
 function loginPathReason({ event_data }) {
-  if (event_data?.reason && typeof event_data.reason === "string") {
-    return LOGIN_PATH_REASONS[event_data.reason] || event_data.reason;
+  if (LOGIN_PATH_METHODS[event_data?.method]) {
+    return LOGIN_PATH_METHODS[event_data.method];
   }
   if (Array.isArray(event_data?.channels) && event_data.channels.length > 0) {
     return `渠道：${event_data.channels.join(", ")}`;
@@ -4449,19 +4433,9 @@ function GithubLoginDrawer({ open, onClose, requestReauth, onUpdated }) {
     }
   };
   const ee = async (S) => {
-    let I = false;
     if (S && !z?.githubConfigured) {
-      if (
-        !(await confirm({
-          title: "确认禁用密码登录",
-          message: "未配置 GitHub OAuth，禁用密码登录可能导致无法再次登录后台。",
-          confirmLabel: "强制禁用",
-          tone: "danger",
-        }))
-      ) {
-        return;
-      }
-      I = true;
+      n_2("先配置好 GitHub 登录并绑定账号，才能关闭密码登录", "warning");
+      return;
     }
     const action = S ? "禁用密码登录" : "启用密码登录";
     await run(
@@ -4470,7 +4444,7 @@ function GithubLoginDrawer({ open, onClose, requestReauth, onUpdated }) {
           if (
             (
               await runWithReauthCancel(requestReauth, action, () =>
-                setPasswordLoginDisabled(S, I),
+                setPasswordLoginDisabled(S),
               )
             ).cancelled
           ) {
@@ -4557,7 +4531,7 @@ function GithubLoginDrawer({ open, onClose, requestReauth, onUpdated }) {
         }
         const I = window.open(S.value, "githubBind", "width=480,height=620");
         if (!I || I.closed) {
-          n_2("授权弹窗被拦截，允许弹窗后重试", "warning");
+          n_2("浏览器拦截了弹出的窗口，请允许本站弹出窗口后再试", "warning");
           return;
         }
         const N = (q) => {
@@ -4671,19 +4645,30 @@ function GithubLoginDrawer({ open, onClose, requestReauth, onUpdated }) {
             <div className="flex flex-wrap items-center justify-end gap-2">
               <Button
                 disabled={busy || !B?.configured}
-                onClick={() =>
+                onClick={() => {
+                  // 先开窗口再问地址：等请求回来才开，Safari 会当成广告弹窗拦掉
+                  const I = window.open("", "_blank", "width=480,height=620");
                   void run(
                     async () => {
-                      const S = await testGithubLogin();
-                      window.open(S, "_blank", "width=480,height=620");
+                      try {
+                        const S = await testGithubLogin();
+                        if (!I || I.closed) {
+                          n_2("浏览器拦截了弹出的窗口，请允许本站弹出窗口后再试", "warning");
+                          return;
+                        }
+                        I.location.href = S;
+                        n_2("已打开 GitHub 授权窗口", "success");
+                      } catch (N) {
+                        I?.close();
+                        throw N;
+                      }
                     },
                     {
                       action: "测试 GitHub 登录",
                       method: "GET",
-                      successMessage: "已打开 GitHub 授权窗口",
                     },
-                  )
-                }
+                  );
+                }}
               >
                 测试登录
               </Button>
@@ -5584,6 +5569,7 @@ function CaptchaDrawer({ open, onClose, onUpdated }) {
       a.capChallengeCount !== o.capChallengeCount ||
       a.capChallengeSize !== o.capChallengeSize ||
       a.capChallengeDifficulty !== o.capChallengeDifficulty ||
+      a.capExpiresMs !== o.capExpiresMs ||
       a.verifyTimeoutMs !== o.verifyTimeoutMs)
   );
   return (
@@ -6078,13 +6064,14 @@ function DomainSplitDrawer({ open, onClose }) {
         : {
             frontendDomain: w(data.frontendDomain),
             backendDomain: w(data.backendDomain),
-            sourceOrigin: data.sourceOrigin.trim() || "127.0.0.1:5555",
+            sourceOrigin: data.sourceOrigin.trim(), // 留空时后端按面板的端口填
           };
     const z = await run(() => domainSplitAction(action, L), {
       action: "执行域名分离操作",
     });
     if (z.ok) {
-      if (z.value.config) {
+      if (z.value.ok && z.value.config && action !== "precheck" && action !== "snippets") {
+        // 预检、生成片段和没通过时，返回的是以前保存的配置，不能盖掉刚填的
         s.current = z.value.config;
         setData(z.value.config);
       }
@@ -6240,14 +6227,11 @@ function CspDrawer({ open, onClose }) {
   const { busy, run } = useAsyncAction();
   const [b, k] = useState("");
   const p = async (f, domains, successMessage) => {
-    if (
-      (
-        await run(() => saveCspDomains(f, domains), {
-          action: "保存 CSP 白名单",
-          successMessage,
-        })
-      ).ok
-    ) {
+    const { ok } = await run(() => saveCspDomains(f, domains), {
+      action: "保存 CSP 白名单",
+      successMessage,
+    });
+    if (ok) {
       setData(
         (g) =>
           g && {
@@ -6257,6 +6241,7 @@ function CspDrawer({ open, onClose }) {
           },
       );
     }
+    return ok;
   };
   const x = async () => {
     if (!data) {
@@ -6272,8 +6257,9 @@ function CspDrawer({ open, onClose }) {
     if (data.domains.length >= 20) {
       return n_2("最多支持 20 个域名", "error");
     }
-    await p(data.enabled, [...data.domains, f], data.enabled ? "已添加并保存" : CSP_OFF_TEXT);
-    k("");
+    if (await p(data.enabled, [...data.domains, f], data.enabled ? "已添加并保存" : CSP_OFF_TEXT)) {
+      k("");
+    }
   };
   const y = data?.source === "env";
   useEffect(() => {
@@ -6847,12 +6833,7 @@ function downloadBackupCodes(codes) {
       type: "text/plain",
     },
   );
-  const s = URL.createObjectURL(n);
-  const aElement = document.createElement("a");
-  aElement.href = s;
-  aElement.download = `nodelux-backup-codes-${new Date().toISOString().split("T")[0]}.txt`;
-  aElement.click();
-  URL.revokeObjectURL(s);
+  saveBlob(n, `nodelux-backup-codes-${BusinessTime.dateKey(Date.now())}.txt`);
   n_2("备用码已下载", "success");
 }
 function BackupCodesBox({ codes, title, subtitle, onHide, testId }) {
@@ -7013,6 +6994,14 @@ function SecondFactorSection({
       if (!(!C || document.hidden)) {
         try {
           const R = await confirmChannelEnable("telegram");
+          if (C && (R.state === "denied" || R.state === "expired")) {
+            X(null);
+            n_2(
+              R.state === "denied" ? "已在 Telegram 里点了「不是我」，没有开启" : "确认已过期，请重新开启",
+              "warning",
+            );
+            return;
+          }
           if (!C || R.state !== "enabled") {
             return;
           }
@@ -7059,6 +7048,9 @@ function SecondFactorSection({
   const d = useMemo(() => {
     if (!f?.qrCodeUrl) {
       return null;
+    }
+    if (f.qrCodeUrl.startsWith("data:image/")) {
+      return f.qrCodeUrl; // 后端已经画好的图
     }
     const C = tryEncodeQr(f.qrCodeUrl);
     if (C) {
@@ -8267,11 +8259,11 @@ function SecuritySettingsPage({ route }) {
       Ne("stats-share-tokens");
       return true;
     }
+    if (p !== "main") {
+      return false; // 在别的子页：按普通链接打开，切回主页后再开对应的抽屉
+    }
     const A = v.href.indexOf("#");
     const j = A >= 0 ? v.href.slice(A) : "";
-    if (p !== "main") {
-      Ne("main");
-    }
     if (j) {
       const ae = parseDrawerHash(j);
       if (ae.drawer) {

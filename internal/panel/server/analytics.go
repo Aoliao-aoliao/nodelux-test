@@ -145,7 +145,7 @@ func (s *Server) analyticsSnapshot() map[string]any {
 				continue
 			}
 			cnt++
-			lt := s.nq.LatestFor(t.ID)[sid]
+			lt := s.nq.LatestOf(t.ID, sid)
 			if lt == nil || now.Unix()-lt.At > 15*60 {
 				continue
 			}

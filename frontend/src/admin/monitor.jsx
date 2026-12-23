@@ -3171,6 +3171,36 @@ const WEEKDAYS = [
   },
 ];
 const PREVIEW_PAGE_SIZE = 25;
+// 编辑一组 HTTP 监控：弹窗里显示的是第一个网址的设置，没改过的项，别的网址保持自己原来的。
+function keepOwnHttp(cfg, target, first) {
+  const norm = (t) => {
+    const c = parseJsonObject(t.probe_config);
+    return {
+      method: c.method || "GET",
+      bodyType: c.bodyType || "json",
+      expectedStatus: c.expectedStatus || [],
+      assertion: {
+        operator: c.assertion?.operator || "",
+        value: c.assertion?.value || "",
+      },
+      followRedirects: c.followRedirects !== false,
+      tlsSkipVerify: !!c.tlsSkipVerify,
+      timeoutSec: Number(c.timeoutSec ?? 10) || 10,
+      publicStatusEnabled: !!c.publicStatusEnabled,
+    };
+  };
+  const shown = norm(first);
+  const own = norm(target);
+  const out = {
+    ...cfg,
+  };
+  for (const k of Object.keys(shown)) {
+    if (JSON.stringify(cfg[k]) === JSON.stringify(shown[k])) {
+      out[k] = own[k];
+    }
+  }
+  return out;
+}
 function parseHostPort(a) {
   const d = a.trim();
   if (!d) {
@@ -3353,6 +3383,8 @@ function SchemeEditorDrawer({
     tagMatch: "any",
   });
   const G = useRef(false);
+  const scopeTouched = useRef(false); // 改过「适用节点」没有
+  const copyFrom = useRef(null); // 复制方案时，从哪条 HTTP 监控带请求头和请求体
   const [O, le] = useState(["globe"]);
   const [Se, g] = useState({
     preset: "interval",
@@ -3486,6 +3518,8 @@ function SchemeEditorDrawer({
     $e("");
     la.current = false;
     G.current = false;
+    scopeTouched.current = false;
+    copyFrom.current = null;
     b.current = {
       countries: [],
       excludeSids: [],
@@ -3667,6 +3701,7 @@ function SchemeEditorDrawer({
         );
         const Z = m.rawTargets?.[0];
         const Ne = Z ? parseJsonObject(Z.probe_config) : null;
+        copyFrom.current = Y ? (Z?.id ?? null) : null;
         ye(Ne?.method || "GET");
         je(Ne?.expectedStatus?.length ? "exact" : "2xx");
         Ce(Ne?.expectedStatus?.length ? Ne.expectedStatus.join(",") : "200");
@@ -4106,27 +4141,25 @@ function SchemeEditorDrawer({
     G.current = true;
     at(s);
     De();
-    if (s === "ipv6" || s === "auto") {
-      if (ke.trim()) {
-        const m = swapHostFamily(ke, s, p);
-        if (m.swapped && m.host) {
-          Me(m.host);
-        }
+    if (ke.trim()) {
+      const m = swapHostFamily(ke, s, p);
+      if (m.swapped && m.host) {
+        Me(m.host);
       }
-      if (W.length > 0) {
-        Te((m) =>
-          m.map((M) => {
-            const Y = swapHostFamily(M.host, s, p);
-            if (Y.swapped && Y.host) {
-              return {
-                ...M,
-                host: Y.host,
-              };
-            }
-            return M;
-          }),
-        );
-      }
+    }
+    if (W.length > 0) {
+      Te((m) =>
+        m.map((M) => {
+          const Y = swapHostFamily(M.host, s, p);
+          if (Y.swapped && Y.host) {
+            return {
+              ...M,
+              host: Y.host,
+            };
+          }
+          return M;
+        }),
+      );
     }
   };
   const is = () => {
@@ -4239,7 +4272,7 @@ function SchemeEditorDrawer({
     try {
       const m = ["POST", "PUT", "PATCH", "DELETE"].includes(j) && qt && !kt;
       const M = await runTargetTest({
-        target_id: editingTarget?.id || null,
+        target_id: editingTarget?.id || copyFrom.current,
         probe_config: $n(s, editingTarget),
         ...(m
           ? {
@@ -4397,7 +4430,9 @@ function SchemeEditorDrawer({
             n_2("请至少选择一个检测平台范围", "warning");
             return;
           }
-          const _ = en && en.length > 0 ? en : Tn;
+          const _ = Tn; // 计划每次整份保存；只有「马上检测」失败的，再点保存时只补这几台
+          const retry = (en || []).filter((id) => Tn.includes(id));
+          const runIds = retry.length > 0 ? retry : Tn;
           if (_.length === 0) {
             n_2("没有可配置流媒体检测的节点", "warning");
             return;
@@ -4418,7 +4453,7 @@ function SchemeEditorDrawer({
             );
             batchResultMessage(Oe, Pe);
             if (s) {
-              const Et = await batchSubmitStreamingChecks(_);
+              const Et = await batchSubmitStreamingChecks(runIds);
               batchResultMessage(Et, Pe);
             }
             const skipped = jt === "all" && streamAll.skipped ? `；${streamAll.skipped}，没有加入` : "";
@@ -4472,7 +4507,7 @@ function SchemeEditorDrawer({
           if (!editingTarget && !editingScheme && _.length === 1 && R.current !== _[0]) {
             try {
               const Et = await runTargetTest({
-                target_id: null,
+                target_id: copyFrom.current,
                 probe_config: $n(_[0], null),
                 ...(Ne
                   ? {
@@ -4548,6 +4583,7 @@ function SchemeEditorDrawer({
             editingScheme &&
             (editingScheme.kind === "target-group" || editingScheme.kind === "target-single")
           ) {
+            let notAdded = 0;
             if (
               !(
                 await runWithToast(
@@ -4588,14 +4624,15 @@ function SchemeEditorDrawer({
                         name: Mt.existing.name,
                         test_type: "http",
                         description: Mt.existing.description || "",
-                        probe_config: $n(Mt.url, Mt.existing),
-                        alert_enabled: c,
+                        probe_config: keepOwnHttp($n(Mt.url, Mt.existing), Mt.existing, _t[0]),
+                        alert_enabled:
+                          c === (_t[0].alert_enabled !== false) ? Mt.existing.alert_enabled !== false : c,
                         ...(Ne
                           ? {
                               clearBody: true,
                             }
                           : {}),
-                        ...Z,
+                        ...(scopeTouched.current ? Z : {}),
                       });
                     }
                     if (Hn.length > 0) {
@@ -4614,6 +4651,7 @@ function SchemeEditorDrawer({
                       if (Mt.summary.created === 0 && Mt.summary.failed > 0) {
                         throw new Error(Mt.failed[0]?.error || "新增 HTTP 监控目标失败");
                       }
+                      notAdded = Mt.summary.skipped + Mt.summary.failed;
                     }
                   },
                   {
@@ -4624,6 +4662,9 @@ function SchemeEditorDrawer({
               ).ok
             ) {
               return;
+            }
+            if (notAdded > 0) {
+              n_2(`新填的网址有 ${notAdded} 个已存在或添加失败，没有加入`, "warning");
             }
             q(false);
             await onSaved({
@@ -4645,6 +4686,12 @@ function SchemeEditorDrawer({
                       test_type: "http",
                       description,
                       probe_config: $n(_[0], null),
+                      copy_from: copyFrom.current,
+                      ...(Ne
+                        ? {
+                            clearBody: true,
+                          }
+                        : {}),
                       alert_enabled: c,
                       ...Z,
                     }),
@@ -4671,6 +4718,12 @@ function SchemeEditorDrawer({
                 region_id: we || undefined,
                 region_name: we ? undefined : se.trim() || "HTTP 服务",
                 test_type: "http",
+                copy_from: copyFrom.current,
+                ...(Ne
+                  ? {
+                      clearBody: true,
+                    }
+                  : {}),
                 alert_enabled: c,
                 ...Z,
                 items: _.map((Et) => ({
@@ -4739,15 +4792,16 @@ function SchemeEditorDrawer({
             }
           }
         }
+        const checked = m.filter((_) => G.current || !_.existingTargetId); // 已有的目标没改地址类型，就不用再检查
         if (We === "dual" && S === "tcping") {
-          for (const _ of m) {
+          for (const _ of checked) {
             if (!validateDualHost(_.host).ok) {
               n_2(`目标「${_.host}」不支持双栈自动配对，请改选「自动」或使用三网/公共 DNS 域名`, "warning");
               return;
             }
           }
         } else {
-          for (const _ of m) {
+          for (const _ of checked) {
             const Z = familyMismatchMessage(_.host, We);
             if (Z) {
               n_2(`${_.host}：${Z}`, "warning");
@@ -4773,6 +4827,7 @@ function SchemeEditorDrawer({
               };
         if (editingTarget) {
           const _ = m[0];
+          const hp = parseHostPort(_.host); // 主机一栏也能填「域名:端口」
           if (
             !(
               await runWithToast(
@@ -4780,8 +4835,8 @@ function SchemeEditorDrawer({
                   updateMonitorTarget(editingTarget.id, {
                     region_id: we,
                     name: se.trim() || _.label,
-                    host: _.host,
-                    port: S === "tcping" ? Number(Ie || _.port || editingTarget.port || 80) : 0,
+                    host: hp.host || _.host,
+                    port: S === "tcping" ? Number(hp.port || Ie || _.port || editingTarget.port || 80) : 0,
                     test_type: S,
                     address_family: We,
                     isp: rt,
@@ -4809,6 +4864,7 @@ function SchemeEditorDrawer({
           editingScheme &&
           (editingScheme.kind === "target-group" || editingScheme.kind === "target-single")
         ) {
+          let notAdded = 0;
           if (
             !(
               await runWithToast(
@@ -4853,10 +4909,15 @@ function SchemeEditorDrawer({
                       host: draft.host,
                       port: S === "tcping" ? Number(draft.port || Ie || existing.port || 80) : 0,
                       test_type: S,
-                      address_family: We,
                       isp: existing.isp || null,
                       description: existing.description || "",
-                      ...M,
+                      // 弹窗里显示的是第一个目标的；没改过就不提交，其他目标各自保持原样
+                      ...(G.current
+                        ? {
+                            address_family: We,
+                          }
+                        : {}),
+                      ...(scopeTouched.current ? M : {}),
                     });
                   }
                   if (Et.length > 0) {
@@ -4877,6 +4938,7 @@ function SchemeEditorDrawer({
                     if (_t.summary.created === 0 && _t.summary.failed > 0) {
                       throw new Error(_t.failed[0]?.error || "新增监控目标失败");
                     }
+                    notAdded = _t.summary.skipped + _t.summary.failed;
                   }
                 },
                 {
@@ -4887,6 +4949,9 @@ function SchemeEditorDrawer({
             ).ok
           ) {
             return;
+          }
+          if (notAdded > 0) {
+            n_2(`新加的目标有 ${notAdded} 个已存在或添加失败，没有加入`, "warning");
           }
           q(false);
           await onSaved({
@@ -5747,7 +5812,7 @@ https://api.example.com/healthz`}
                 </div>
                 <p className="mon-meta-text m-0">按节点出口自动检测 IPv4 与 IPv6，无需填写目标地址。</p>
                 {Ye ? (
-                  <Banner tone="warning">部分节点未能保存，当前仅保留未提交节点以便重试：{Ye}</Banner>
+                  <Banner tone="warning">有节点没成功，再点一次保存会重试这几台：{Ye}</Banner>
                 ) : null}
               </div>
             )}
@@ -5857,7 +5922,7 @@ https://api.example.com/healthz`}
                     </FormField>
                   ) : null}
                   {Se.preset !== "interval" ? (
-                    <FormField label="执行小时（0–23）">
+                    <FormField label="执行小时（0–23，UTC+8）">
                       <NumberInput
                         min={0}
                         max={23}
@@ -5892,6 +5957,7 @@ https://api.example.com/healthz`}
                 ariaLabel="适用节点范围"
                 value={jt}
                 onChange={(s) => {
+                  scopeTouched.current = true;
                   zt(s);
                   mn(null);
                   De();
@@ -5942,6 +6008,7 @@ https://api.example.com/healthz`}
                             size="sm"
                             variant={M ? "primary" : "default"}
                             onClick={() => {
+                              scopeTouched.current = true;
                               Yt((Y) => {
                                 if (Y.includes(m)) {
                                   return Y.filter((ge) => ge !== m);
@@ -5972,6 +6039,7 @@ https://api.example.com/healthz`}
                             size="sm"
                             variant={M ? "primary" : "default"}
                             onClick={() => {
+                              scopeTouched.current = true;
                               Gt((Y) => {
                                 if (Y.includes(tag)) {
                                   return Y.filter((ge) => ge !== tag);
@@ -6034,6 +6102,7 @@ https://api.example.com/healthz`}
                           disabled={noRoute && !M}
                           label={noRoute ? `${s.name}（Windows 不支持）` : s.name}
                           onChange={(Y) => {
+                            scopeTouched.current = true;
                             Dt((ge) => {
                               if (Y) {
                                 return [...new Set([...ge, m])];
@@ -8534,7 +8603,7 @@ function NodesTab({
     () => [
       {
         value: "",
-        label: te ? "自动匹配或新建分组" : "选择分组",
+        label: te ? "自动匹配或新建分组" : "默认分组",
       },
       ...regions.map((l) => ({
         value: l.id,
@@ -8785,10 +8854,6 @@ function NodesTab({
       return;
     }
     const v = te ? undefined : (K ?? z.reconcileSelectedWithFiltered().keptIds);
-    if (!te && !S) {
-      n_2("选择所属分组", "warning");
-      return;
-    }
     if (!te && (!v || v.length === 0)) {
       n_2("没有可添加的节点", "warning");
       return;
@@ -8798,9 +8863,9 @@ function NodesTab({
       const x = await runWithToast(
         async () => {
           let region_id = S;
-          if (!region_id) {
-            const T = te ? je.get(te) : "";
-            const f = T ? regions.find((L) => L.name === T) : regions[0];
+          if (!region_id && te) {
+            const T = je.get(te) || "";
+            const f = regions.find((L) => L.name === T);
             if (f) {
               region_id = f.id;
             } else {
@@ -10905,7 +10970,7 @@ function RoutePlansTab({
                   >{`刷新路由检测列表失败，当前显示上次结果：${readErrorMessage(fe.error, "路由检测列表")}`}</Banner>
                 ) : undefined
               }
-              searchPlaceholder="搜索节点名称、分组、标签、方案或目标"
+              searchPlaceholder="搜索节点名称、分组、标签或目标"
               searchAriaLabel="搜索路由检测节点"
               filterClassName="mon-filter-select"
               filters={[
@@ -13114,7 +13179,7 @@ function StreamingTab({ active, persistedState, onPersistState, onConfirm }) {
           </div>
           {se ? (
             <div className="flex flex-col gap-2">
-              <span className="text-xs font-medium">执行周期</span>
+              <span className="text-xs font-medium">执行周期（UTC+8）</span>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-2 items-start">
                 <Select
                   ariaLabel="周期类型"
@@ -13471,27 +13536,7 @@ function NodeView({
     () => new Map(mtrNodeOverviewItems.map(($) => [String($.sid), $])),
     [mtrNodeOverviewItems],
   );
-  const Ie = useMemo(() => {
-    return nodes;
-    const map = new Map();
-    for (const j of streamingNodes) {
-      map.set(j.id, {
-        id: j.id,
-        sid: j.id,
-        name: j.name,
-      });
-    }
-    for (const j of mtrNodeOverviewItems) {
-      if (!map.has(j.sid)) {
-        map.set(j.sid, {
-          id: j.sid,
-          sid: j.sid,
-          name: j.name || j.sid,
-        });
-      }
-    }
-    return Array.from(map.values());
-  }, [nodes, streamingNodes, mtrNodeOverviewItems]);
+  const Ie = nodes;
   const Ze = useMemo(
     () => [
       {

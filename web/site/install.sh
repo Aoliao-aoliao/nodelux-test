@@ -117,6 +117,7 @@ if [ "$MODE" = uninstall ]; then
   fi
   systemctl disable --now nodelux-update.timer >/dev/null 2>&1 || true
   grep -q "管理命令（直装版" "$DS" 2>/dev/null || rm -f "$DS"
+  [ "$(readlink "/usr/bin/$DSN" 2>/dev/null)" != "$DS" ] || [ -e "$DS" ] || rm -f "/usr/bin/$DSN"
   rm -f "$TIMER.service" "$TIMER.timer"
   systemctl daemon-reload >/dev/null 2>&1 || true
   if [ "$PURGE" = 1 ]; then
@@ -183,7 +184,7 @@ fi
 if ! docker info >/dev/null 2>&1; then
   systemctl enable --now docker >/dev/null 2>&1 || service docker start >/dev/null 2>&1 || true
   for i in $(seq 1 20); do docker info >/dev/null 2>&1 && break; sleep 1; done
-  docker info >/dev/null 2>&1 || die "Docker 没有运行，请先启动 Docker"
+  docker info >/dev/null 2>&1 || die "Docker 没有运行，请先启动 Docker。刚装好就启动不了的，重启这台机器，再运行一次安装命令"
 fi
 
 # ---------- 镜像 ----------
@@ -210,10 +211,10 @@ if ! docker image inspect "$REPO:$VER" >/dev/null 2>&1; then
   TMP="$(mktemp -d)"
   trap 'rm -rf "$TMP"' EXIT
   info "下载镜像 $VER（$ARCH）…"
-  curl -fSL --progress-bar -o "$TMP/$FILE" "$SITE/releases/$VER/$FILE" || die "下载失败"
+  curl -fSL --progress-bar -o "$TMP/$FILE" "$SITE/releases/$VER/$FILE" || die "下载失败（网络不通，或者磁盘空间不足）"
   curl -fsSL -o "$TMP/$FILE.sha256" "$SITE/releases/$VER/$FILE.sha256" || die "下载校验文件失败"
-  ( cd "$TMP" && echo "$(cut -d' ' -f1 "$FILE.sha256")  $FILE" | sha256sum -c --quiet - ) || die "文件校验不通过，可能下载不完整，请重试"
-  gunzip -c "$TMP/$FILE" | docker load >/dev/null || die "导入镜像失败"
+  ( cd "$TMP" && echo "$(cut -d' ' -f1 "$FILE.sha256")  $FILE" | sha256sum -c - >/dev/null 2>&1 ) || die "文件校验不通过，可能下载不完整，请重试"   # 不用 --quiet：Alpine 自带的 sha256sum 不认
+  gunzip -c "$TMP/$FILE" | docker load >/dev/null || die "导入镜像失败，可能是磁盘空间不足"
   rm -rf "$TMP"; trap - EXIT
   docker image inspect "$REPO:$VER" >/dev/null 2>&1 || die "镜像内容不对"
 fi
@@ -247,7 +248,7 @@ docker network inspect 1panel-network >/dev/null 2>&1 && NET=1
   echo "    ports:"
   echo "      - \"$BIND$PORT:8080\""
   echo "    volumes:"
-  echo "      - ./data:/data"
+  echo "      - ./data:/data:z"   # z：系统和 Docker 都开着 SELinux 时，不加这个容器写不了数据目录；没开时不起作用
   echo "    environment:"
   echo "      TZ: Asia/Shanghai"
   echo "    logging:"
@@ -328,6 +329,8 @@ H
 esac
 EOF
 chmod 755 "$DS.new"; mv -f "$DS.new" "$DS"   # 换名，不直接覆盖：运行 nlx update 时它自己还在执行
+# CentOS、Rocky 这类系统的 sudo 不认 /usr/local/bin：再链一份到 /usr/bin，sudo nlx 才能用
+if [ ! -e "/usr/bin/$DSN" ] && command -v sudo >/dev/null 2>&1 && ! sudo -n sh -c "command -v $DSN" >/dev/null 2>&1 </dev/null; then ln -sf "$DS" "/usr/bin/$DSN" 2>/dev/null || true; fi
 
 # 自动更新（镜像从官网下载，用 systemd 定时器每天检查一次）
 if [ "$WATCHTOWER" = 1 ]; then

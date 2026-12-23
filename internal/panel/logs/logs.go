@@ -124,12 +124,17 @@ func (s *Store) Add(e Entry) {
 	}
 }
 
+// today 归档文件名里的日期，按北京时间，和页面上写的时间一致。
+func today() string {
+	return time.Now().In(time.FixedZone("UTC+8", 8*3600)).Format("2006-01-02")
+}
+
 func (s *Store) write(src string, e Entry) {
-	today := time.Now().Format("2006-01-02")
-	if s.day != "" && s.day != today {
+	day := today()
+	if s.day != "" && s.day != day {
 		s.rotateAllLocked(s.day)
 	}
-	s.day = today
+	s.day = day
 	f := s.files[src]
 	if f == nil {
 		var err error
@@ -142,7 +147,7 @@ func (s *Store) write(src string, e Entry) {
 	b, _ := json.Marshal(e)
 	_, _ = f.Write(append(b, '\n'))
 	if st, err := f.Stat(); err == nil && st.Size() > maxFileSize {
-		s.rotateLocked(src, today)
+		s.rotateLocked(src, day)
 	}
 }
 
@@ -224,7 +229,7 @@ func (s *Store) Rotate(name string) bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.rotateLocked(m[1], time.Now().Format("2006-01-02"))
+	s.rotateLocked(m[1], today())
 	return true
 }
 

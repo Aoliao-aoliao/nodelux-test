@@ -915,6 +915,7 @@ function buildContext(e, t, dark, matches, origin) {
       },
       pageTransitions: e.theme.pageTransitions,
       customCss: e.theme.customCss,
+      customCssOff: e.theme.customCssOff === true, // 管理员关掉以后还能在外观菜单里再打开
       wallpaper: {
         enabled: wallpaper.enabled,
         url: a?.url ?? null,

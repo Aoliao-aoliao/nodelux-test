@@ -2,12 +2,12 @@
 // 用法：node notify-setup.js <面板地址> <后台密码> <假 Telegram 地址> first|off
 //   first  第一次配置：只填 Token、Chat ID、API 地址，点「发送测试」，不动启用开关，也不点「保存设置」
 //   off    把启用开关关掉再点「发送测试」
-const { chromium } = require('playwright-core');
+const { launch, context } = require('./browser');
 const [B, PASS, TG, MODE] = process.argv.slice(2);
 let bad = 0; const must = (ok, name, got) => { if (!ok) bad++; console.log(`  ${ok ? '对' : '不对'} ${name}${ok || got === undefined ? '' : '：' + got}`); };
 (async () => {
-  const b = await chromium.launch({ executablePath: process.env.CHROME || '/usr/bin/google-chrome' });
-  const p = await (await b.newContext({ viewport: { width: 1440, height: 1000 }, locale: 'zh-CN' })).newPage(); p.setDefaultTimeout(15000);
+  const b = await launch();
+  const p = await (await context(b, { viewport: { width: 1440, height: 1000 }, locale: 'zh-CN' })).newPage(); p.setDefaultTimeout(15000);
   const errs = []; p.on('pageerror', (e) => errs.push(e.message));
   await p.goto(B + '/login'); await p.fill('input[type=password]', PASS); await p.click('button[type=submit]'); await p.waitForURL((u) => !u.pathname.startsWith('/login'));
   await p.goto(B + '/admin/notification');

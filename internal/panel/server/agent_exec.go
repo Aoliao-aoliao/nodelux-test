@@ -186,7 +186,7 @@ func (s *Server) execState(v *store.Server) map[string]any {
 	if state == "off" {
 		cmd = "sudo nlxa exec on"
 	}
-	return map[string]any{"sid": v.SID, "state": state, "pendingOff": x.PendingOff && state == "on", "canUseSsh": state == "off" && hasSSH,
+	return map[string]any{"sid": v.SID, "state": state, "pendingOff": x.PendingOff && (state == "on" || state == "unknown"), "canUseSsh": state == "off" && hasSSH,
 		"hasSsh": hasSSH, "openCommand": cmd, "transport": transport}
 }
 

@@ -1,7 +1,8 @@
 // 把后台每一页的按钮、标签、开关、菜单都点一遍，记下报错；再把每个表单改一遍、保存、刷新，看有没有真的存下来。
 // 用法：node crawl.js <面板地址> <密码> <页面1,页面2…>
 // 环境变量 MODE：click 点遍 / save 改完保存再看 / danger 真的点删除、清空、重置；VIEW=mobile 用手机宽度；AS=guest 不登录（只用于前台页面）
-const { chromium } = require('playwright-core');
+// BROWSER 换浏览器（见 browser.js）；REAL=1 用真鼠标 / 手指点，顺带查按钮被盖住、菜单跑到屏幕外，换成别的浏览器时默认就是这样
+const { NAME, launch, context } = require('./browser');
 const fs = require('fs'), jscov = require('./jscov');
 const [,, BASE, PASS, PAGES] = process.argv;
 const LIMIT = Number(process.env.LIMIT_MS || 11 * 60000), T0 = Date.now();
@@ -33,8 +34,18 @@ const scan = () => {
   const title = scope.getAttribute && (document.getElementById(scope.getAttribute('aria-labelledby') || '')?.innerText || '');
   return { dialogs: ds.length, pops: pops.length, title, items: out };
 };
-// 点第 nth 个同名元素
-const clickBy = async (it) => p.evaluate(({ it, scanSrc }) => {
+// 点第 nth 个同名元素。REAL：先看它中间是不是真的露在外面，再用鼠标 / 手指去点
+const REAL = process.env.REAL ? process.env.REAL === '1' : NAME !== 'chromium';
+let lastBox = null;
+const clickBy = async (it) => {
+  const r = await p.evaluate(findAndClick, { it, real: REAL }); lastBox = null;
+  if (!r || r === true) return !!r;
+  lastBox = r.box;
+  if (r.why) { note(ctx.page, ctx.path, '点不动', `「${it.name}」${r.why}`); return !!(await p.evaluate(findAndClick, { it, real: false })); }
+  if (MOBILE) await p.touchscreen.tap(r.x, r.y); else await p.mouse.click(r.x, r.y);
+  return true;
+};
+const findAndClick = ({ it, real }) => {
   const vis = (e) => { const r = e.getBoundingClientRect(), c = getComputedStyle(e); return e.checkVisibility() && r.width > 2 && r.height > 2 && c.visibility !== 'hidden' && c.display !== 'none' && c.pointerEvents !== 'none'; };
   const ds = [...document.querySelectorAll('[role=dialog],dialog[open]')].filter(vis);
   const pops = [...document.querySelectorAll('[role=menu],[role=listbox]')].filter(vis);
@@ -44,11 +55,36 @@ const clickBy = async (it) => p.evaluate(({ it, scanSrc }) => {
   for (const e of scope.querySelectorAll('button,[role=tab],[role=switch],[role=menuitem],[role=radio],summary,a[href^="#"]')) {
     if (!vis(e) || e.disabled || e.getAttribute('aria-disabled') === 'true') continue;
     if ((e.getAttribute('role') || e.tagName.toLowerCase()) === it.role && name(e) === it.name && ++n === it.nth) {
-      e.scrollIntoView({ block: 'center' }); e.focus?.(); e.click(); return true;
+      e.scrollIntoView({ block: 'center' });
+      if (!real) { e.focus?.(); e.click(); return true; }
+      const b = e.getBoundingClientRect(), box = { l: b.left, t: b.top, r: b.right, b: b.bottom };
+      const at = [[0.5, 0.5], [0.25, 0.5], [0.75, 0.5], [0.5, 0.25], [0.5, 0.75]].map(([x, y]) => [b.left + b.width * x, b.top + b.height * y]).filter(([x, y]) => x > 0 && y > 0 && x < innerWidth && y < innerHeight);
+      const hit = at.find(([x, y]) => { const t = document.elementFromPoint(x, y); return t && (e.contains(t) || t.closest('label')?.control === e); });
+      if (hit) return { x: hit[0], y: hit[1], box };
+      const o = at.length && document.elementFromPoint(...at[0]);
+      return { box, why: o ? `被盖住：${o.tagName.toLowerCase()}.${String(o.className?.baseVal ?? o.className).split(' ').slice(0, 3).join('.')} ${(o.innerText || '').trim().slice(0, 30)}` : `在屏幕外 ${Math.round(b.left)},${Math.round(b.top)} ${Math.round(b.width)}×${Math.round(b.height)}` };
     }
   }
   return false;
-}, { it });
+};
+// 新弹出来的菜单、面板、弹窗：不能超出屏幕；菜单和下拉要挨着刚才点的按钮
+const place = async () => {
+  for (const t of await p.evaluate((btn) => {
+    const W = innerWidth, H = innerHeight, S = '[role=menu],[role=listbox],.ds-popover,[role=dialog]', out = [];
+    for (const e of document.querySelectorAll(S)) {
+      const b = e.getBoundingClientRect(), c = getComputedStyle(e);
+      if (!e.checkVisibility() || b.width < 3 || b.height < 3 || c.visibility === 'hidden' || Number(c.opacity) === 0 || e.parentElement.closest(S)) continue;
+      const n = (e.getAttribute('role') || '') + '.' + String(e.className).split(' ').slice(0, 2).join('.') + ' ' + (e.getAttribute('aria-label') || e.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 24);
+      let sc = false; for (let x = e.parentElement; x && x !== document.body; x = x.parentElement) if (/auto|scroll/.test(getComputedStyle(x).overflowY) && x.scrollHeight > x.clientHeight + 1) sc = true;
+      if (b.left < -2 || b.right > W + 2 || (!sc && (b.top < -2 || b.bottom > H + 2))) out.push(`超出屏幕：${n} 左${Math.round(b.left)} 上${Math.round(b.top)} 右${Math.round(b.right)} 下${Math.round(b.bottom)}（屏幕 ${W}×${H}）`);
+      if (btn && /menu|listbox/.test(e.getAttribute('role')) && c.position !== 'static') {
+        const dx = Math.max(0, b.left - btn.r, btn.l - b.right), dy = Math.max(0, b.top - btn.b, btn.t - b.bottom);
+        if ((dx > 40 || dy > 40) && b.width < W * 0.9) out.push(`离按钮太远：${n} 横 ${Math.round(dx)} 竖 ${Math.round(dy)}`);
+      }
+    }
+    return out.slice(0, 3);
+  }, lastBox).catch(() => [])) note(ctx.page, ctx.path, '弹层位置', t);
+};
 
 const BADTEXT = /undefined|\bNaN\b|\[object Object\]|Invalid Date|加载失败|读取失败|页面出错|出错了|未实现|Cannot read|is not a function/;
 const texts = async () => {
@@ -60,7 +96,7 @@ const texts = async () => {
     return out.slice(0, 5);
   }, BADTEXT.source).catch(() => []);
   for (const t of r) note(ctx.page, ctx.path, '界面文字', t);
-  if (!MOBILE) return;
+  if (!MOBILE && !REAL) return;
   const w = await p.evaluate(() => {
     const W = document.documentElement.clientWidth, out = [];
     if (document.scrollingElement.scrollWidth > W + 2) out.push('整页能左右滑，宽 ' + document.scrollingElement.scrollWidth + '：' + [...document.querySelectorAll('body *')].filter((e) => e.checkVisibility() && e.getBoundingClientRect().right > W + 2).slice(0, 4).map((e) => e.tagName.toLowerCase() + '.' + String(e.className?.baseVal ?? e.className).split(' ').slice(0, 3).join('.') + ' ' + Math.round(e.getBoundingClientRect().right)).join(' > '));
@@ -71,11 +107,12 @@ const texts = async () => {
     }
     return out.slice(0, 4);
   }).catch(() => []);
-  for (const t of w) note(ctx.page, ctx.path, '手机排版', t);
+  for (const t of w) note(ctx.page, ctx.path, MOBILE ? '手机排版' : '排版', t);
 };
 const settle = async (ms = 350) => { // 切换标签页有过渡动画，放完了新内容才在页面上
-  await p.waitForTimeout(ms); await p.waitForFunction(() => !document.documentElement.dataset.dsTabTransition, null, { timeout: 1500 }).catch(() => {});
+  await p.waitForTimeout(ms); await p.waitForFunction(() => !document.documentElement.dataset.dsTabTransition, null, { timeout: REAL ? 5000 : 1500 }).catch(() => {}); // 盒子里的 WebKit 画得慢，多等一会
   await p.waitForLoadState('networkidle', { timeout: 1500 }).catch(() => {});
+  if (REAL) await p.waitForFunction(() => !document.getAnimations().some((a) => a.playState === 'running' && a.effect && a.effect.getComputedTiming().endTime !== Infinity), null, { timeout: 2500 }).catch(() => {}); // 抽屉滑到位了再量位置
 };
 const EMPTY = { dialogs: 0, pops: 0, title: '', items: [] };
 const look = async () => (await p.evaluate(scan).catch(() => null)) || EMPTY;
@@ -121,7 +158,8 @@ async function explore(u, visit, clickAll) {
       let done = await clickBy(x);
       if (!done && (await goState(u, path))) done = await clickBy(x);
       if (!done) { missed++; notes.push(`没点到「${ctx.path}」`); if (process.env.DEBUG) notes.push(`点不到「${ctx.path}」${JSON.stringify(x)}；此时有：${(await look()).items.map((y) => y.role + ':' + y.name).join(' / ').slice(0, 500)}`); continue; }
-      n++; await settle(300); if (clickAll) await texts();
+      const box = lastBox; n++; await settle(300); if (clickAll) await texts();
+      if (REAL) { lastBox = box; await place(); }
       const t = await look();
       if (!p.url().startsWith(BASE) || new URL(p.url()).pathname.replace(/\/$/, '') !== new URL(BASE + u).pathname.replace(/\/$/, '')) { await goState(u, path); continue; }
       const fresh = t.dialogs > s.dialogs || t.pops > s.pops || t.items.some((y) => !here.has(idOf(y)));
@@ -246,8 +284,8 @@ async function danger(u) {
 }
 
 (async () => {
-  const b = await chromium.launch({ executablePath: process.env.CHROME || '/usr/bin/google-chrome', args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
-  const c = await b.newContext({ ...(MOBILE ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 } : { viewport: { width: 1440, height: 1000 } }), locale: 'zh-CN', timezoneId: 'Asia/Shanghai', permissions: ['clipboard-read', 'clipboard-write'] });
+  const b = await launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
+  const c = await context(b, { ...(MOBILE ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 } : { viewport: { width: 1440, height: 1000 } }), locale: 'zh-CN', timezoneId: 'Asia/Shanghai', permissions: ['clipboard-read', 'clipboard-write'] });
   p = await c.newPage(); p.setDefaultTimeout(8000); await jscov.attach(p);
   p.on('dialog', (d) => d.accept().catch(() => {}));
   p.on('pageerror', (e) => note(ctx.page, ctx.path, '脚本错误', e.message + ' ' + (e.stack || '').split('\n')[1]));
@@ -258,8 +296,8 @@ async function danger(u) {
     note(at.page, at.path, '接口 ' + r.status(), r.request().method() + ' ' + r.url().slice(BASE.length).split('?')[0] + ' ' + t + ' 提交：' + (r.request().postData() || '').slice(0, 160));
   });
   if (!GUEST) {
-  await p.goto(BASE + '/login'); await p.fill('input[type=password]', PASS); await p.click('button[type=submit]');
-  await p.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 20000 });
+  await p.goto(BASE + '/login'); await p.fill('input[type=password]', PASS); await p.click('button[type=submit]', { timeout: 60000 }); // 几个盒子同时开时，WebKit 第一页要等很久
+  await p.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 60000 });
   await p.goto(BASE + '/admin/servers'); await p.waitForTimeout(4000); // 登录后第一次进后台才弹的提示，先让它弹掉
   }
   const svc = /@svc/.test(PAGES) ? (JSON.stringify(await (await c.request.get(BASE + '/api/service-status')).json()).match(/"public_key":"([^"]+)"/) || [])[1] || 'none' : '';
@@ -270,7 +308,7 @@ async function danger(u) {
     else if (process.env.MODE !== 'save') await explore(u, null, true).catch((e) => note(u, ctx.path, '点击脚本出错', e.message));
     else { checked = 0; unsaved = 0; await explore(u, (path) => roundtrip(u, path), false).catch((e) => note(u, ctx.path, '保存脚本出错', e.message)); notes.push(`${u}：检查了 ${checked} 项设置能不能存下来，${unsaved} 项没存下来`); }
   }
-  await jscov.done(); await b.close();
+  await jscov.done(); console.log(`浏览器 ${NAME} ${b.version()}`); await b.close();
   for (const n of notes) console.log('NOTE ' + n);
   for (const f of [...found.values()].sort((a, b2) => a.kind.localeCompare(b2.kind))) console.log(`FOUND [${f.kind}] ${f.page} | ${f.path} | ${f.detail.replace(/\s+/g, ' ')}${f.n > 1 ? ' ×' + f.n : ''}`);
   console.log(`结果：发现 ${found.size} 条，用时 ${Math.round((Date.now() - T0) / 1000)} 秒`);

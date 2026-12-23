@@ -342,7 +342,17 @@ func (s *Server) accessGate(h http.Handler) http.Handler {
 				return
 			}
 		}
+		unsure := func() bool { // 数据库暂时读不到，不知道登录了没有：不能当成没权限
+			_, err := s.session(r)
+			if err != nil {
+				dbDown(w, r)
+			}
+			return err != nil
+		}
 		if s.adminOnly(p) && s.currentSession(r) == nil && (s.accessOpen(r, c) || s.shareAllows(r)) { // 分享链接也看不到仅管理员的内容
+			if unsure() {
+				return
+			}
 			if isPagePath(p) && r.Method == http.MethodGet {
 				http.Redirect(w, r, "/", http.StatusFound)
 			} else {
@@ -352,6 +362,9 @@ func (s *Server) accessGate(h http.Handler) http.Handler {
 		}
 		if s.mayView(r, c) {
 			h.ServeHTTP(w, r)
+			return
+		}
+		if unsure() {
 			return
 		}
 		s.deny(w, r, c)
@@ -413,7 +426,7 @@ func nodeTabMode(p map[string]any, id string) string {
 
 func (s *Server) deny(w http.ResponseWriter, r *http.Request, c accessConf) {
 	p := r.URL.Path
-	if c.Mode == "public" { // 只因节点详情对访客关闭
+	if s.accessOpen(r, c) { // 已经能进站（口令也输对了），只因节点详情对访客关闭
 		if isPagePath(p) && r.Method == http.MethodGet {
 			http.Redirect(w, r, "/", http.StatusFound)
 			return

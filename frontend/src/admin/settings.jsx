@@ -50,6 +50,7 @@ import { toast as n_2, Dialog as D_2 } from "../app/ui-core";
 import { StateLines as CA_3, StateView as S_2 } from "../app/State";
 import { clearOnboardingDismiss } from "./admin";
 import { useReauthDialog } from "./AdminReauthDialog";
+import { BusinessTime } from "../app/business-time";
 import "../app/traffic-libs";
 import "../app/shared-libs";
 import "../app/runtime";
@@ -440,7 +441,11 @@ async function uploadRestoreChunk(t, n, body, signal) {
   });
   const l = await r.json().catch(() => null);
   if (!r.ok || !l?.success) {
-    throw new H(l?.error || `分片上传失败：HTTP ${r.status}`, r.status, l, "POST");
+    const why =
+      r.status === 413
+        ? "反向代理不让传这么大的内容，请调大它的上传上限（Nginx 加一行 client_max_body_size 16m;）"
+        : `HTTP ${r.status}`;
+    throw new H(l?.error || `分片上传失败：${why}`, r.status, l, "POST");
   }
 }
 const abortRestoreUpload = (uploadId) =>
@@ -794,8 +799,7 @@ function formatDateTime(t) {
   if (Number.isNaN(a.getTime())) {
     return "-";
   }
-  const s = (r) => String(r).padStart(2, "0");
-  return `${s(a.getMonth() + 1)}-${s(a.getDate())} ${s(a.getHours())}:${s(a.getMinutes())}`;
+  return BusinessTime.dateTimeKey(a.getTime()).slice(5).replace("T", " ");
 }
 function formatShortDateTime(t) {
   if (t == null || t === "") {
@@ -806,8 +810,7 @@ function formatShortDateTime(t) {
   if (Number.isNaN(a.getTime())) {
     return "--";
   }
-  const s = (r) => String(r).padStart(2, "0");
-  return `${a.getFullYear()}-${s(a.getMonth() + 1)}-${s(a.getDate())} ${s(a.getHours())}:${s(a.getMinutes())}`;
+  return BusinessTime.dateTimeKey(a.getTime()).replace("T", " ");
 }
 function formatMbPair(t, n) {
   const s = Math.max(t, n) < 10485760 ? 1 : 0;
@@ -1878,6 +1881,20 @@ function DatabaseDrawer({ open, capabilities, postgresQuery, onAskConfirm, onRef
           const y = Math.min(100, Math.max(0, Number(ee.progress || 0)));
           const k = ee.message || "";
           const details = ee.details || "";
+          if (y === 0 && k === "切换尚未开始") {
+            // 切换好以后面板马上重启，没赶上看「准备重启」：重启后的面板不记得刚才的进度
+            v((pe) => (pe === "switch" ? null : pe));
+            h({
+              visible: true,
+              progress: 100,
+              message: "面板已重启，正在确认切换结果",
+              details: "",
+              done: true,
+              error: "",
+            });
+            te(w, false);
+            return true;
+          }
           if (y >= 100 || k.includes("数据库切换完成") || k.includes("准备重启")) {
             v((pe) => {
               if (pe === "switch") {
@@ -1927,6 +1944,7 @@ function DatabaseDrawer({ open, capabilities, postgresQuery, onAskConfirm, onRef
               error: k,
             });
             n_2(k, "error");
+            onRefresh();
             return true;
           }
           h({
@@ -6116,6 +6134,11 @@ function SettingsPage({ route }) {
             }
             return true;
           },
+          onErrorStop: (error) => {
+            he((re) => re.filter((O) => O.id !== i));
+            n_2(`${readErrorMessage(error, "备份进度")}；备份可能还在进行，稍后刷新备份列表查看`, "warning");
+            void onRefreshBackups();
+          },
         });
       }
     },
@@ -6589,12 +6612,7 @@ function SettingsPage({ route }) {
           }
         }
         if (Date.now() - re > 120000) {
-          const me =
-            N?.kind === "pm2"
-              ? `检查进程状态（pm2 status、pm2 logs ${N.name || "<进程名>"}）`
-              : N?.kind === "process"
-                ? "未检测到守护进程（Docker 或 PM2），需手动启动服务"
-                : `检查容器状态（docker ps、docker logs <容器名>）${N?.hostname ? `，主机名 ${N.hostname}` : ""}`;
+          const me = "在服务器上执行 nlx status 和 nlx logs 查看原因";
           se(
             `${V ? "备份已准备好，重启后换上" : "未收到结果，数据库可能已恢复"}，但服务未在 2 分钟内重新启动。${me}`,
             V ? "服务未重新启动" : "恢复结果未确认",
@@ -6766,7 +6784,7 @@ function SettingsPage({ route }) {
             backupTask={backupTask}
             backupTaskError={backupTaskError}
             keepCount={keepCount}
-            creatingBackup={busy}
+            creatingBackup={busy || backupJobs.some((j) => j.status === "running" || j.status === "queued")}
             onRetryStorage={() => void le()}
             onCreateBackup={() => void Me()}
             onOpenDbSwitch={() => {

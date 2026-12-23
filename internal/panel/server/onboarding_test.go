@@ -2,6 +2,7 @@ package server
 
 import (
 	"testing"
+	"time"
 
 	"nodelux/internal/panel/store"
 	"nodelux/internal/protocol"
@@ -32,5 +33,24 @@ func TestOnboardingBackup(t *testing.T) {
 	mustDo(t, s.saveTasks([]*schedTask{script, backup}))
 	if after := check("备份任务启用着", true); after != before-1 {
 		t.Errorf("待配置的项数：%d → %d", before, after)
+	}
+}
+
+// 系统时间跳到过将来、又改回来：下次执行排到了很久以后的要重新排，正常的不动。
+func TestReplanAfterClockJump(t *testing.T) {
+	now := time.Date(2026, 5, 1, 12, 0, 0, 0, cst)
+	next := time.Date(2026, 5, 2, 3, 0, 0, 0, cst).Unix()
+	far := &schedTask{ID: "a", Enabled: true, CronExpr: "0 3 * * *", NextRunAt: i64p(next + 10*86400)}
+	good := &schedTask{ID: "b", Enabled: true, CronExpr: "0 3 * * *", NextRunAt: i64p(next)}
+	late := &schedTask{ID: "c", Enabled: true, CronExpr: "0 3 * * *", NextRunAt: i64p(next - 86400)} // 面板停着错过的，留给 planDue 补跑
+	off := &schedTask{ID: "d", CronExpr: "0 3 * * *"}
+	if !replan([]*schedTask{far, good, late, off}, now) {
+		t.Error("有改动要存下来")
+	}
+	if *far.NextRunAt != next || *good.NextRunAt != next || *late.NextRunAt != next-86400 || off.NextRunAt != nil {
+		t.Errorf("%v %v %v %v", *far.NextRunAt, *good.NextRunAt, *late.NextRunAt, off.NextRunAt)
+	}
+	if replan([]*schedTask{far, good, late, off}, now) {
+		t.Error("没有要改的")
 	}
 }

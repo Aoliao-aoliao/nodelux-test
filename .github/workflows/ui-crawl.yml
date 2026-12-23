@@ -28,7 +28,7 @@ jobs:
         run: echo "jobs=$(node scripts/ui-crawl/plan.js)" >> "$GITHUB_OUTPUT"
   crawl:
     needs: build
-    if: needs.build.outputs.jobs != ''
+    if: needs.build.outputs.jobs != ''   # 编译没过时输出是空的，跳过
     name: crawl (${{ matrix.j.mode }} ${{ matrix.j.view }} ${{ matrix.j.as }} ${{ matrix.j.pages }})
     continue-on-error: true
     runs-on: ubuntu-latest

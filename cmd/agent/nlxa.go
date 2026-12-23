@@ -305,6 +305,7 @@ func restartService() error {
 		return nil
 	}
 	if hasSystemd() {
+		_ = exec.Command("systemctl", "reset-failed", dsaService).Run() // 短时间内重启太多次，systemd 会拒绝启动；先清零
 		if out, err := exec.Command("systemctl", "restart", dsaService).CombinedOutput(); err != nil {
 			return fmt.Errorf("%v %s", err, strings.TrimSpace(string(out)))
 		}
@@ -490,6 +491,9 @@ func dsaUninstall() int {
 	}
 	_ = os.Remove(dsaLog)
 	_ = os.Remove(dsaLink)
+	if t, _ := os.Readlink("/usr/bin/nlxa"); t == "/usr/local/bin/nodelux-agent" { // OpenWrt、CentOS 等系统上安装时多链了一份
+		_ = os.Remove("/usr/bin/nlxa")
+	}
 	dir := filepath.Dir(cfgFile)
 	if real, err := filepath.EvalSymlinks(dir); err == nil && real != dir { // Unraid：/etc/nodelux 链到 U 盘上的目录
 		_ = os.RemoveAll(real)

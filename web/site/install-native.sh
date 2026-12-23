@@ -80,6 +80,7 @@ if [ "$MODE" = uninstall ]; then
   systemctl disable --now "$SERVICE" >/dev/null 2>&1 || true
   rm -f "$UNIT" /usr/local/bin/nodelux
   grep -q "Nodelux 管理命令" /usr/local/bin/nlx 2>/dev/null && rm -f /usr/local/bin/nlx
+  [ "$(readlink /usr/bin/nlx 2>/dev/null)" != /usr/local/bin/nlx ] || [ -e /usr/local/bin/nlx ] || rm -f /usr/bin/nlx
   systemctl daemon-reload
   green "已卸载。数据还在 $DIR/data；确定不要了再执行：rm -rf $DIR"
   exit 0
@@ -134,7 +135,7 @@ trap 'if [ "$SWAP" = 1 ]; then red "中途出错，换回原来的版本"; back;
 info "下载 $VER（$ARCH）…"
 curl -fSL --progress-bar -o "$TMP/$FILE" "$SITE/releases/$VER/$FILE" || die "下载失败（网络不通，或者磁盘空间不足）"
 curl -fsSL -o "$TMP/$FILE.sha256" "$SITE/releases/$VER/$FILE.sha256" || die "下载校验文件失败"
-( cd "$TMP" && echo "$(cut -d' ' -f1 "$FILE.sha256")  $FILE" | sha256sum -c --quiet - ) || die "文件校验不通过，可能下载不完整，请重试"
+( cd "$TMP" && echo "$(cut -d' ' -f1 "$FILE.sha256")  $FILE" | sha256sum -c - >/dev/null 2>&1 ) || die "文件校验不通过，可能下载不完整，请重试"
 tar xzf "$TMP/$FILE" -C "$TMP" || die "解压失败，可能是磁盘空间不足"
 [ -x "$TMP/nodelux-panel" ] || die "安装包内容不对"
 rm -f "$TMP/$FILE"
@@ -209,6 +210,8 @@ H
 esac
 EOF
   chmod 755 "$NLX.new"; mv -f "$NLX.new" "$NLX"   # 换名，不直接覆盖：运行 nlx update 时它自己还在执行
+  # CentOS、Rocky 这类系统的 sudo 不认 /usr/local/bin：再链一份到 /usr/bin，sudo nlx 才能用
+  if [ ! -e /usr/bin/nlx ] && command -v sudo >/dev/null 2>&1 && ! sudo -n sh -c 'command -v nlx' >/dev/null 2>&1 </dev/null; then ln -sf "$NLX" /usr/bin/nlx 2>/dev/null || true; fi
 fi
 
 if [ "$MODE" = install ]; then
@@ -235,18 +238,20 @@ systemctl restart "$SERVICE"
 
 port() { sed -n 's#^ExecStart=.*--listen [^ ]*:\([0-9]*\) .*#\1#p' "$UNIT" | head -1; }
 P="$(port)"
+prop() { systemctl show -p "$1" "$SERVICE" 2>/dev/null | sed 's/^[^=]*=//' || true; }   # 不用 --value：老 systemd（CentOS 7）没有
 # 端口是不是被别的程序占着（它也可能应答 /health）；查不到是谁在监听时不下结论
 taken() {
   local o; o="$(ss -ltnp "sport = :$P" 2>/dev/null || true)"
-  [[ $o == *pid=* && $o != *"pid=$(systemctl show -p MainPID --value "$SERVICE" 2>/dev/null || true),"* ]]
+  [[ $o == *pid=* && $o != *"pid=$(prop MainPID),"* ]]
 }
 # 升级后第一次启动会先备份数据库，库大时要多等一会儿
 healthy() {
-  local i n
+  local i t last="" n=0
   for i in $(seq 1 "$1"); do
     curl -fs -m 2 "http://127.0.0.1:$P/health" >/dev/null 2>&1 && ! taken && return 0
-    n="$(systemctl show -p NRestarts --value "$SERVICE" 2>/dev/null || true)"
-    [ "${n:-0}" -ge 4 ] 2>/dev/null && return 1   # 一直启动失败，不用等满
+    t="$(prop ExecMainStartTimestampMonotonic)"   # 进程的启动时间，变一次就是重新拉起了一次
+    if [ "$t" != "$last" ]; then last="$t"; n=$((n+1)); fi
+    [ "$n" -gt 4 ] && return 1   # 一直启动失败，不用等满
     sleep 1
   done
   return 1

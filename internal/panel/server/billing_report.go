@@ -323,7 +323,7 @@ func (s *Server) billingReportRoutes(m *http.ServeMux) {
 			hasStart := st > 0
 			sum["supported"], sum["has_price"], sum["is_one_time"] = true, hasPrice, oneTime
 			sum["has_expire_time"], sum["has_start_time"] = v.ExpireTime > 0, hasStart
-			sum["missing_expire_time"], sum["missing_start_time"] = v.ExpireTime <= 0 && !oneTime, !hasStart
+			sum["missing_expire_time"], sum["missing_start_time"] = hasPrice && v.ExpireTime <= 0 && !oneTime, hasPrice && !hasStart
 			sum["include_in_spent"], sum["include_in_forecast"], sum["include_in_history"] = hasPrice, hasPrice && !oneTime, hasPrice && hasStart
 			sum["billing_mode"] = firstNonEmpty(fmtStr(b["billingMode"]), "fixed")
 			sum["cycle"], sum["period_label"] = firstNonEmpty(fmtStr(b["cycle"]), "monthly"), sum["period_type"]
@@ -339,10 +339,10 @@ func (s *Server) billingReportRoutes(m *http.ServeMux) {
 			if oneTime {
 				q["one_time_nodes"]++
 			}
-			if v.ExpireTime <= 0 && !oneTime {
+			if hasPrice && v.ExpireTime <= 0 && !oneTime { // 没填价格的不进账单，不用催着补
 				q["missing_expire_time"]++
 			}
-			if !hasStart {
+			if hasPrice && !hasStart {
 				q["missing_start_time"]++
 			}
 			gid := firstOr(v.GroupIDs, "default")

@@ -296,3 +296,142 @@ func TestSendSlotReserve(t *testing.T) {
 		t.Error("满了要等，一分钟后恢复")
 	}
 }
+
+// 名额不够时按通知产生的先后发；对方限速时全都等着，被退回来的那条仍然先发。
+func TestSendOrder(t *testing.T) {
+	const key = "t-order"
+	base := time.Now()
+	for i := range 5 { // 半秒后开始，每 0.1 秒空出一个名额
+		if !takeSendSlot(key, 5, base.Add(time.Duration(i*100-59500)*time.Millisecond)) {
+			t.Fatal("前 5 条不该排队")
+		}
+	}
+	got := make(chan int, 8)
+	send := func(i int) {
+		waitSendSlot(key, 5, false, base.Add(time.Duration(i)*time.Second))
+		got <- i
+	}
+	for _, i := range []int{4, 1, 3, 2, 0} { // 排队的先后和产生的先后不一样
+		go send(i)
+		time.Sleep(20 * time.Millisecond)
+	}
+	for want := range 5 {
+		select {
+		case i := <-got:
+			if i != want {
+				t.Errorf("第 %d 个发的是 %d", want, i)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("一直没轮到")
+		}
+	}
+
+	const slow = "t-order-429"
+	holdSend(slow, 300*time.Millisecond)
+	start := time.Now()
+	go func() { waitSendSlot(slow, 5, false, base.Add(2*time.Second)); got <- 2 }()
+	time.Sleep(20 * time.Millisecond)
+	go func() { waitSendSlot(slow, 5, false, base); got <- 0 }()
+	go func() { waitSendSlot(slow, 5, true, base); got <- 9 }()
+	if a := <-got; time.Since(start) < 700*time.Millisecond {
+		t.Errorf("对方限速期间还在发：%d（%v）", a, time.Since(start))
+	}
+	<-got
+	<-got
+	if l := sendRate.at[slow]; len(l.wait)+len(l.push) != 0 || len(l.sent) != 3 {
+		t.Errorf("都发完了，队伍应该是空的：%d %d，已发 %d", len(l.wait), len(l.push), len(l.sent))
+	}
+}
+
+// 数据库写不进去（硬盘满了）时，掉线、恢复照样通知，不会每轮重复发；靠数据库记「发过没有」的提醒不发。
+func TestAlertWhenDBUnwritable(t *testing.T) {
+	s := testServer(t)
+	wait := hookTo(t, s)
+	r := offlineRule(t, s)
+	list := []*store.Server{{SID: "a", Name: "hk", Status: 1, AgentVersion: "0.3.6"}}
+	t0 := time.Now()
+	s.nt().started = t0.Add(-time.Hour)
+	s.nt().watchNodes(list, t0.Unix())
+	store.PauseWrites(true)
+	defer store.PauseWrites(false)
+	at := func(sec int, online bool) {
+		now := t0.Add(time.Duration(sec) * time.Second)
+		live := map[string]hub.Live{}
+		if online {
+			live["a"] = hub.Live{Connected: true, UpdatedAt: now.UnixMilli()}
+		}
+		s.evalOffline(r, list, live, now)
+	}
+	at(130, false)
+	at(140, false)
+	if got := wait(1); !strings.Contains(got[0], "离线") {
+		t.Fatalf("%q", got)
+	}
+	at(200, true)
+	at(210, true)
+	if got := wait(2); !strings.Contains(got[1], "恢复在线") {
+		t.Fatalf("%q", got)
+	}
+	if id := s.emit(r, nEvent{TargetKey: "summary", Phase: "notice", Category: "summary", Title: "状态汇总"}); id != "" {
+		t.Error("状态汇总记不下发没发过，不该发")
+	}
+	wait(2)
+}
+
+// 面板所在的机器休眠了很久再醒来：探针还没连回来，不能每台都报一次离线；真没回来的，过一会儿照样报。
+func TestNoFalseOfflineAfterSleep(t *testing.T) {
+	s := testServer(t)
+	wait := hookTo(t, s)
+	r := offlineRule(t, s)
+	list := []*store.Server{{SID: "a", Name: "hk", Status: 1, AgentVersion: "0.3.6"}, {SID: "b", Name: "jp", Status: 1, AgentVersion: "0.3.6"}}
+	t0 := time.Now()
+	n := s.nt()
+	n.started = t0.Add(-time.Hour)
+	n.watchNodes(list, t0.Unix())
+	wake := t0.Add(8 * time.Hour)
+	seen := map[string]time.Time{"a": t0, "b": t0}
+	at := func(sec int) {
+		now, live := wake.Add(time.Duration(sec)*time.Second), map[string]hub.Live{}
+		for id, x := range seen {
+			live[id] = hub.Live{Connected: now.Sub(x) < 10*time.Second, UpdatedAt: x.UnixMilli()}
+		}
+		s.evalOffline(r, list, live, now)
+	}
+	n.resume(wake)
+	at(1)
+	at(80)
+	seen["a"] = wake.Add(85 * time.Second)
+	at(91)
+	if c := eventCount(t, s, "triggered"); c != 0 {
+		t.Fatalf("刚醒来不该报离线：%d", c)
+	}
+	seen["a"] = wake.Add(125 * time.Second)
+	at(130)
+	if got := wait(1); !strings.Contains(got[0], "jp 离线") {
+		t.Fatalf("一直没回来的要报：%q", got)
+	}
+}
+
+// 系统时间跳到过将来、又改回来：记下的时间都在将来，掉线照样要报，重复间隔从现在算。
+func TestAlertAfterClockJumpBack(t *testing.T) {
+	s := testServer(t)
+	wait := hookTo(t, s)
+	r := offlineRule(t, s)
+	list := []*store.Server{{SID: "a", Name: "hk", Status: 1, AgentVersion: "0.3.6"}}
+	now := time.Now()
+	future := now.Add(240 * time.Hour)
+	n := s.nt()
+	n.started = future
+	n.watchNodes(list, future.Unix())
+	n.state["x|sid:a"] = &alertState{FiredAt: future.Unix(), RecoveredAt: future.Unix(), LastSent: future.Unix()}
+	n.resume(now)
+	if st := n.state["x|sid:a"]; st.FiredAt > now.Unix() || st.RecoveredAt > now.Unix() || st.LastSent > now.Unix() {
+		t.Errorf("记下的时间不能比现在晚：%+v", st)
+	}
+	live := map[string]hub.Live{"a": {UpdatedAt: future.UnixMilli()}} // 时间不对的那会儿断开的
+	s.evalOffline(r, list, live, now.Add(100*time.Second))
+	s.evalOffline(r, list, live, now.Add(125*time.Second))
+	if got := wait(1); !strings.Contains(got[0], "hk 离线") {
+		t.Fatalf("%q", got)
+	}
+}

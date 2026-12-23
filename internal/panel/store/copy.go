@@ -101,12 +101,12 @@ type CopyProgress func(done, total int64, table string)
 // CopyAll 把 src 的全部数据复制到 dst（dst 先建好全部表，同名表原有数据清空）。返回复制的行数。
 func CopyAll(ctx context.Context, src *sql.DB, srcKind string, dst *sql.DB, dstKind string, prog CopyProgress) (int64, error) {
 	if err := InitSchema(dst); err != nil {
-		return 0, fmt.Errorf("在目标库建表失败：%w", err)
+		return 0, fmt.Errorf("在目标库建表失败：%w", friendlyPGErr(err))
 	}
 	ResetPKCache()
 	tables, err := Tables(src, srcKind)
 	if err != nil {
-		return 0, fmt.Errorf("读取源库表失败：%w", err)
+		return 0, fmt.Errorf("读取源库表失败：%w", friendlyPGErr(err))
 	}
 	dstTables, err := Tables(dst, dstKind)
 	if err != nil {
@@ -133,7 +133,7 @@ func CopyAll(ctx context.Context, src *sql.DB, srcKind string, dst *sql.DB, dstK
 		}
 		sc, err := columns(src, t)
 		if err != nil {
-			return 0, fmt.Errorf("读取表 %s 失败：%w", t, err)
+			return 0, fmt.Errorf("读取表 %s 失败：%w", t, friendlyPGErr(err))
 		}
 		dc, err := columns(dst, t)
 		if err != nil {
@@ -187,7 +187,7 @@ func CopyAll(ctx context.Context, src *sql.DB, srcKind string, dst *sql.DB, dstK
 			}
 		})
 		if err != nil {
-			return done, fmt.Errorf("复制表 %s 失败：%w", p.name, err)
+			return done, fmt.Errorf("复制表 %s 失败：%w", p.name, friendlyPGErr(err))
 		}
 		done += n
 	}
@@ -197,7 +197,7 @@ func CopyAll(ctx context.Context, src *sql.DB, srcKind string, dst *sql.DB, dstK
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return done, err
+		return done, friendlyPGErr(err)
 	}
 	if prog != nil {
 		prog(total, total, "")

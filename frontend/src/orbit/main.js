@@ -118,7 +118,7 @@ function startOrbit(page) {
     },
   });
 
-  rail.tick(new Date());
+  rail.tick(Date.now());
   refresh({ sampleTraffic: true });
   live.start();
 
@@ -157,7 +157,7 @@ function startOrbit(page) {
   }
 
   const clockTimer = setInterval(() => {
-    rail.tick(new Date());
+    rail.tick(Date.now());
     if (director && wide.matches) director.tick(Date.now());
   }, 1000);
   ["pointermove", "pointerdown", "keydown", "wheel", "touchstart"].forEach((type) => {
@@ -172,7 +172,9 @@ function startOrbit(page) {
   const refreshTimer = setInterval(() => refresh(), REFRESH_MS);
 
   const fullscreen = page.querySelector('[data-orbit-action="fullscreen"]');
-  if (fullscreen) {
+  if (fullscreen && !document.fullscreenEnabled) {
+    fullscreen.remove(); // iPhone 上网页不能全屏
+  } else if (fullscreen) {
     fullscreen.addEventListener("click", () => {
       if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
       else document.documentElement.requestFullscreen().catch(() => {});

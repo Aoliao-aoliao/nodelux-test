@@ -2,6 +2,8 @@
 package hub
 
 import (
+	"bytes"
+	"compress/zlib"
 	"sync"
 	"time"
 
@@ -26,10 +28,28 @@ func (l *Live) Online(now time.Time) bool {
 	return now.UnixMilli()-l.UpdatedAt < max(StaleAfter.Milliseconds(), int64(l.IntervalMs)*3) // 上报间隔调得很长时，等够三次
 }
 
+// Frame 一帧编码好的数据。压缩版第一次有人要时才做，之后全部页面共用：一百个人同时看，也只压缩一次。
+type Frame struct {
+	Raw  []byte
+	once sync.Once
+	z    []byte
+}
+
+func (f *Frame) Deflated() []byte {
+	f.once.Do(func() {
+		var buf bytes.Buffer
+		zw, _ := zlib.NewWriterLevel(&buf, zlib.BestSpeed)
+		_, _ = zw.Write(f.Raw)
+		_ = zw.Close()
+		f.z = buf.Bytes()
+	})
+	return f.z
+}
+
 // Subscriber 是一条浏览器长连接。
 type Subscriber struct {
 	Admin  bool
-	C      chan []byte // 已编码好的帧
+	C      chan *Frame
 	Events chan []byte // 不定时的通知（插件开关变了等），单独排队，不会被数据帧挤掉
 }
 
@@ -99,6 +119,16 @@ func (h *Hub) Update(sid string, st protocol.Stat, intervalMs int) {
 	h.mu.Unlock()
 }
 
+// Get 一台节点的实时数据；从没连上过的返回 false。
+func (h *Hub) Get(sid string) (Live, bool) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if l := h.live[sid]; l != nil {
+		return *l, true
+	}
+	return Live{}, false
+}
+
 // Snapshot 返回所有节点实时数据的拷贝。
 func (h *Hub) Snapshot() map[string]Live {
 	h.mu.RLock()
@@ -111,7 +141,7 @@ func (h *Hub) Snapshot() map[string]Live {
 }
 
 func (h *Hub) Subscribe(admin bool) *Subscriber {
-	s := &Subscriber{Admin: admin, C: make(chan []byte, 4), Events: make(chan []byte, 4)}
+	s := &Subscriber{Admin: admin, C: make(chan *Frame, 4), Events: make(chan []byte, 4)}
 	h.mu.Lock()
 	h.subs[s] = struct{}{}
 	h.mu.Unlock()
@@ -139,14 +169,15 @@ func (h *Hub) HasSubscribers() (public, admin bool) {
 
 // Broadcast 把帧发给订阅者；慢的连接直接丢帧，不阻塞。
 func (h *Hub) Broadcast(publicFrame, adminFrame []byte) {
+	pub, adm := &Frame{Raw: publicFrame}, &Frame{Raw: adminFrame}
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	for s := range h.subs {
-		f := publicFrame
+		f := pub
 		if s.Admin {
-			f = adminFrame
+			f = adm
 		}
-		if f == nil {
+		if f.Raw == nil {
 			continue
 		}
 		select {

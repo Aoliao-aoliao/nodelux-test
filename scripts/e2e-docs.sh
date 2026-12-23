@@ -85,17 +85,21 @@ check "密码少于 8 位：拒绝" '[[ $R == *至少\ 8\ 位* ]]' "$R"
 R=$(rp "1\nNew-Pass-456\nOther-Pass\n" --install-dir $D/inst)
 check "两次输入不一致：拒绝" '[[ $R == *两次输入不一致* ]]' "$R"
 R=$(rp "1\nNew-Pass-456\nNew-Pass-456\n继续\n" --install-dir $D/inst)
-check "1 重置密码：先备份数据库，再改" '[[ $R == *已备份数据库* && $R == *已重置管理员密码* && -n $(ls $D/inst/data | grep nodelux.db.rescue-) ]]' "$R"
+SQ=1; [ -f $D/inst/data/nodelux.db ] || SQ=0   # 用 PostgreSQL 跑时没有这个文件，下面几项备份的检查不适用
+[ $SQ = 0 ] || check "1 重置密码：先备份数据库，再改" '[[ $R == *已备份数据库* && $R == *已重置管理员密码* && -n $(ls $D/inst/data | grep nodelux.db.rescue-) ]]' "$R"
+[ $SQ = 1 ] || check "1 重置密码：写明 PostgreSQL 不做文件备份，再改" '[[ $R == *使用\ PostgreSQL* && $R != *已备份数据库* && $R == *已重置管理员密码* ]]' "$R"
 check "新密码能用（还在随机入口、还要 2FA），旧密码不行" '[[ $(login New-Pass-456 $ENTRY) == *requireTwoFactor\":true* && $(login Old-Pass-123 $ENTRY) != *requireTwoFactor\":true* ]]' "$(login New-Pass-456 $ENTRY)"
 # 没装 sqlite3 时主库和 -wal 一起拷；备份不了就停下，不改数据
 nosql(){ ( command(){ [ "${2:-}" = sqlite3 ] && return 1; builtin command "$@"; }; export -f command; rp "$@" ); }
 pwhash(){ python3 -c "import sqlite3,json,sys; print(json.loads(sqlite3.connect(sys.argv[1]).execute(\"select v from settings where k='admin.auth'\").fetchone()[0])['passwordHash'])" $1; }
+if [ $SQ = 1 ]; then
 rm -f $D/inst/data/*.rescue-*; H=$(pwhash $D/inst/data/nodelux.db)
 R=$(nosql "1\nNew-Pass-456\nNew-Pass-456\n继续\n" --install-dir $D/inst); BK=$(ls $D/inst/data/nodelux.db.rescue-* | grep -v -- -wal)
 check "没有 sqlite3：备份里是改之前的最新数据" '[[ -n $H && $R == *已备份数据库* && $(pwhash $BK) == $H && $(pwhash $D/inst/data/nodelux.db) != $H ]]' "$R"
 H=$(pwhash $D/inst/data/nodelux.db)
 R=$(cp(){ return 1; }; export -f cp; nosql "1\nOther-Pass-1\nOther-Pass-1\n继续\n" --install-dir $D/inst)
 check "备份失败：停下来，不改数据" '[[ $R == *数据库备份失败* && $(pwhash $D/inst/data/nodelux.db) == $H ]]' "$R"
+fi
 R=$(rp "5\n继续\n" --install-dir $D/inst)
 R2=$(rp "4\n" --install-dir $D/inst)
 check "5 关闭 2FA：动态码关、备用码和记住的浏览器清空" '[[ $R == *已关闭全部两步验证* && $R2 == *动态码\ 关闭* && $R2 == *备用码\ 0\ 个* && $R2 == *记住的浏览器\ 0\ 个* ]]' "$R2"

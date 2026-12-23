@@ -216,12 +216,12 @@ func (s *Server) auditRoutes(a func(string, http.HandlerFunc)) {
 	a("GET /api/admin/audit/export", func(w http.ResponseWriter, r *http.Request) {
 		q := qmap(r)
 		list, _, _ := s.auditQuery(q, 50000, 0)
-		name := fmt.Sprintf("audit-logs-%s", time.Now().Format("20060102-150405"))
+		name := fmt.Sprintf("audit-logs-%s", time.Now().In(cst).Format("20060102-150405"))
 		if q["format"] == "csv" {
 			var buf bytes.Buffer
 			buf.WriteString("\uFEFF")
 			cw := csv.NewWriter(&buf)
-			_ = cw.Write([]string{"时间", "事件", "IP", "User-Agent", "详情"})
+			_ = cw.Write([]string{"时间（北京时间）", "事件", "IP", "User-Agent", "详情"})
 			for _, x := range list {
 				d, _ := json.Marshal(x.EventData)
 				_ = cw.Write([]string{time.UnixMilli(x.Timestamp).In(cst).Format("2006-01-02 15:04:05"), x.EventType, csvSafe(firstNonEmpty(x.IP, fmtStr(x.EventData["ip"]))), csvSafe(x.UA), csvSafe(string(d))})

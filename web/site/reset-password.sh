@@ -89,7 +89,12 @@ backup() { # 没有 sqlite3 时主库和 -wal（最近的改动在里面）一�
   done
   return 1
 }
-if [ -f "$DB" ]; then
+# 正在用哪种数据库：部署时写死的（DB_TYPE）优先，其次看 database.json。换到 PostgreSQL 以后旧的 nodelux.db 还留在目录里，不能只看它在不在
+DBT=""
+[ "$MODE" = docker ] && DBT="$(docker compose -p nodelux --project-directory "$DIR" exec -T nodelux printenv DB_TYPE </dev/null 2>/dev/null)"
+[ -n "$DBT" ] || DBT="$(sed -n 's/^ *"type": *"\([a-z]*\)".*/\1/p' "$DIR/data/database.json" 2>/dev/null | head -1)"
+case "$DBT" in postgres*|pg) PG=1 ;; *) PG=0 ;; esac
+if [ "$PG" = 0 ] && [ -f "$DB" ]; then
   B="$DB.rescue-$(date +%Y%m%d%H%M%S)"
   { backup && [ -s "$B" ]; } || { rm -f "$B" "$B-wal"; red "数据库备份失败（看看磁盘空间够不够），没有做任何修改"; exit 1; }
   chmod 600 "$B" "$B-wal" 2>/dev/null

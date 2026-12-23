@@ -394,6 +394,21 @@ func (s *Server) planDue(tasks []*schedTask, now time.Time) (due []schedTask, ch
 	return
 }
 
+// replan 系统时间跳到过将来、又改回来了：下次执行排到了很久以后，重新排。
+func replan(tasks []*schedTask, now time.Time) (moved bool) {
+	for _, t := range tasks {
+		if t.NextRunAt == nil {
+			continue
+		}
+		if c, err := parseCron(t.CronExpr); err == nil {
+			if n := c.next(now); !n.IsZero() && *t.NextRunAt > n.Unix() {
+				t.NextRunAt, moved = i64p(n.Unix()), true
+			}
+		}
+	}
+	return
+}
+
 // closeLostRuns 面板在脚本执行中途重启过：把停在「执行中」的任务记成失败。
 func (s *Server) closeLostRuns() {
 	schedMu.Lock()
@@ -466,10 +481,12 @@ func (s *Server) RunScheduler(ctx context.Context) {
 		}
 		now := time.Now()
 		schedMu.Lock()
+		back := schedLastTik == 0 || now.Unix() < schedLastTik-300
 		schedLastTik = now.Unix()
 		tasks := s.loadTasks()
+		moved := back && replan(tasks, now)
 		due, changed := s.planDue(tasks, now)
-		if changed {
+		if changed || moved {
 			_ = s.saveTasks(tasks)
 		}
 		schedMu.Unlock()

@@ -4,6 +4,8 @@ import { toast, Dialog } from "./ui-core";
 import { Icon } from "./Icon";
 import { errorPayload } from "./TerminalPanel";
 import { apiFetch, HttpError, describeRequestError } from "./http";
+import { BusinessTime } from "./business-time";
+import { saveBlob } from "./save-blob";
 import "./runtime";
 import "./format";
 import "./traffic-libs";
@@ -41,9 +43,8 @@ function formatMtime(mtime) {
   if (!mtime) {
     return "-";
   }
-  const t = new Date(mtime);
-  const r = (u) => String(u).padStart(2, "0");
-  return `${t.getFullYear()}-${r(t.getMonth() + 1)}-${r(t.getDate())} ${r(t.getHours())}:${r(t.getMinutes())}`;
+  const t = new Date(mtime).getTime();
+  return Number.isNaN(t) ? "-" : BusinessTime.dateTimeKey(t).replace("T", " ");
 }
 function entryIcon(e) {
   if (e.isDirectory) {
@@ -197,7 +198,9 @@ async function uploadFile(sid, t, r, u, overwrite) {
   if (r.size > MAX_UPLOAD) {
     throw new Error(TOO_LARGE_TEXT);
   }
-  const l = await r.arrayBuffer();
+  const l = await r.arrayBuffer().catch(() => {
+    throw new Error("读不出这个文件（不支持上传文件夹）");
+  });
   u.throwIfAborted();
   const g = joinPath(t, r.name);
   await postAction(sid, "upload", u, {
@@ -251,7 +254,6 @@ function useSftp(e) {
   const b = useRef(new DirCache());
   const v = useRef(null);
   const x = useRef(null);
-  const B = useRef(new Map());
   const H = useRef(null);
   const m = (o) => d.current && !o.aborted;
   async function N(o, i) {
@@ -396,23 +398,7 @@ function useSftp(e) {
         if (!m(i)) {
           return;
         }
-        const s = URL.createObjectURL(c);
-        const aElement = document.createElement("a");
-        aElement.href = s;
-        aElement.download = o.name;
-        B.current.set(
-          s,
-          setTimeout(() => {
-            URL.revokeObjectURL(s);
-            B.current.delete(s);
-          }, 100),
-        );
-        document.body.append(aElement);
-        try {
-          aElement.click();
-        } finally {
-          aElement.remove();
-        }
+        saveBlob(c, o.name);
         h("已下载");
       },
     );
@@ -620,11 +606,6 @@ function useSftp(e) {
       v.current?.abort();
       x.current?.abort();
       v.current = x.current = null;
-      for (const [s, f] of B.current) {
-        clearTimeout(f);
-        URL.revokeObjectURL(s);
-      }
-      B.current.clear();
       b.current.clear();
     };
     const i = () => {

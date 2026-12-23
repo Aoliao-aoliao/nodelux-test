@@ -110,6 +110,55 @@ func TestHourlySumsSameAsFetch(t *testing.T) {
 	}
 }
 
+// 过完的小时沿用上次的结果，要和整段重新算的一样；新来的数据也要算进去
+func TestHourlySumsIncremental(t *testing.T) {
+	e, now := hourlyEngine(t, 1, 2)
+	from := now/3600*3600 - 23*3600
+	if _, err := e.HourlySums("sa", from-3600, now+1); err != nil { // 上一个小时打开过首页
+		t.Fatal(err)
+	}
+	if _, err := e.db.Exec(`UPDATE nq_m SET avg=avg+500, loss=50 WHERE ts=(SELECT MAX(ts) FROM nq_m)`); err != nil {
+		t.Fatal(err)
+	}
+	e.hourly.m["sa"].at = time.Now().Add(-time.Minute)
+	got, err := e.HourlySums("sa", from, now+1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, done, err := e.hourlySums("sa", from, now+1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done <= from || done > now {
+		t.Fatalf("汇总到哪了：%d（%d ~ %d）", done, from, now)
+	}
+	if len(got) != 2 || len(got) != len(want) {
+		t.Fatalf("目标数：%d / %d", len(got), len(want))
+	}
+	for tid, m := range want {
+		if len(got[tid]) != len(m) {
+			t.Fatalf("%s 小时数：%d / %d", tid, len(got[tid]), len(m))
+		}
+		for h, w := range m {
+			g := got[tid][h]
+			if g == nil || g.LatN != w.LatN || g.LossN != w.LossN || math.Abs(g.LatSum-w.LatSum) > 1e-6 || math.Abs(g.LossSum-w.LossSum) > 1e-6 {
+				t.Fatalf("%s %d：%+v / %+v", tid, h, g, w)
+			}
+		}
+	}
+}
+
+func TestLatestOf(t *testing.T) {
+	e, _ := hourlyEngine(t, 0, 0)
+	e.latest["t"] = map[string]*Latest{"a": {At: 5, Sent: 4, Recv: 3}}
+	if l := e.LatestOf("t", "a"); l == nil || l.At != 5 || l.Loss() != 25 {
+		t.Errorf("%+v", l)
+	}
+	if e.LatestOf("t", "b") != nil || e.LatestOf("x", "a") != nil {
+		t.Error("没有结果的应为空")
+	}
+}
+
 func BenchmarkHome15x12(b *testing.B) {
 	e, now := hourlyEngine(b, 15, 12)
 	from := now/3600*3600 - 23*3600
@@ -134,4 +183,35 @@ func BenchmarkHome15x12(b *testing.B) {
 			each(func(s string) { _, _ = e.HourlySums(s, from, now+1) })
 		}
 	})
+}
+
+// 系统时间跳到过将来、又改回来：汇总要接着走，不能等到那一天。
+func TestRollupAfterClockJump(t *testing.T) {
+	e, now := hourlyEngine(t, 1, 1) // 最近半小时只有分钟数据
+	for _, g := range []Gran{Gran5m, GranH, GranD} {
+		if err := e.SetKV("wm."+g.Name, bucketStart(now+10*86400, g.Bucket)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	last := func() (ts int64) {
+		_ = e.db.QueryRow(`SELECT MAX(ts) FROM nq_5m WHERE ts<=?`, now).Scan(&ts)
+		return
+	}
+	gen, before := e.DataGen(), last()
+	e.Rollup()
+	for _, g := range []Gran{Gran5m, GranH, GranD} {
+		if wm := e.watermark(g); wm > now || wm < bucketStart(now, g.Bucket)-g.Bucket {
+			t.Errorf("%s：汇总到 %d，现在 %d", g.Name, wm, now)
+		}
+	}
+	if after := last(); after <= before || after < now-900 {
+		t.Errorf("改回来以后应该有新的 5 分钟数据：%d → %d，现在 %d", before, after, now)
+	}
+	if e.DataGen() == gen {
+		t.Error("缓存着的历史数据要作废")
+	}
+	rows, err := e.Fetch(Gran5m, "sa", "ta", now-900, now)
+	if err != nil || len(rows) == 0 || rows[len(rows)-1].TS < now-600 {
+		t.Errorf("曲线应该到现在为止：%d 行，%v", len(rows), err)
+	}
 }
