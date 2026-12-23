@@ -162,6 +162,10 @@ func bearer(r *http.Request) string {
 
 func (s *Server) agentWS(w http.ResponseWriter, r *http.Request) {
 	v, err := s.store.ServerByKey(bearer(r))
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		fail(w, 503, "DB_READ_FAILED", dbDownText)
+		return
+	}
 	if err != nil {
 		fail(w, 401, "AGENT_KEY_INVALID", "节点密钥无效")
 		return

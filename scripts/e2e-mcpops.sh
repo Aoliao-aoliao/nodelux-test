@@ -158,7 +158,8 @@ R=$(curl -s -b $J $B/api/admin/v1/mcp/tokens/$TID/records)
 check "调用记录：最近 20 条，含命令、文件、被拦截" '[[ $(echo "$R" | J1 "len(d[\"data\"][\"records\"])") == 20 && $R == *run_command* ]]' "${R:0:300}"
 R=$(curl -s -b $J "$B/api/admin/v1/mcp/tokens/$TID/records?sid=$SA"); check "按服务器筛选" '[[ $(echo "$R" | J1 "all(x[\"sid\"]==\"$SA\" for x in d[\"data\"][\"records\"])") == True ]]' "${R:0:200}"
 check "被拦截的调用记为已拦截" '[[ $(SQ "select count(*) from mcp_records where denied=1") -ge 3 ]]' "$(SQ "select count(*) from mcp_records where denied=1")"
-check "文件读取也记录，查看类工具（status 等）不记录" '[[ $(SQ "select group_concat(distinct tool) from mcp_records") == *read_file* && $(SQ "select count(*) from mcp_records where tool in (\"status\",\"servers\",\"alert_rules\")") == 0 ]]' "$(SQ "select group_concat(distinct tool) from mcp_records")"
+Q="select count(*) from mcp_records where tool in ('status','servers','alert_rules')"
+check "文件读取也记录，查看类工具（status 等）不记录" '[[ $(SQ "select group_concat(distinct tool) from mcp_records") == *read_file* && $(SQ "$Q") == 0 ]]' "$(SQ "select group_concat(distinct tool) from mcp_records")"
 IPH=203.0.113.9; call status >/dev/null; IPH=
 R=$(curl -s -b $J $B/api/admin/v1/mcp)
 check "从新网段使用：列表标「新网段」" '[[ $(echo "$R" | J1 "d[\"data\"][\"tokens\"][0][\"newNetwork\"], d[\"data\"][\"tokens\"][0][\"lastIp\"]") == "True 203.0.113.9" ]]' "${R:0:300}"

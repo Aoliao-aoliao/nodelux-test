@@ -587,8 +587,11 @@ func (s *Server) sshCredRoutes(a func(string, http.HandlerFunc)) {
 	})
 	a("DELETE /api/admin/v1/servers/{sid}/ssh-credentials", func(w http.ResponseWriter, r *http.Request) {
 		sid := r.PathValue("sid")
-		_, _ = s.store.DB.Exec(`DELETE FROM ssh_credentials WHERE sid=?`, sid)
-		_, _ = s.store.DB.Exec(`DELETE FROM ssh_host_keys WHERE sid=?`, sid)
+		_, err1 := s.store.DB.Exec(`DELETE FROM ssh_credentials WHERE sid=?`, sid)
+		_, err2 := s.store.DB.Exec(`DELETE FROM ssh_host_keys WHERE sid=?`, sid)
+		if saveFailed(w, errors.Join(err1, err2)) {
+			return
+		}
 		dropSFTPNode(sid)
 		s.audit(r, "ssh_credentials_cleared", map[string]any{"sid": sid})
 		okMsg(w, "已清除服务器保存的 SSH 认证", nil)

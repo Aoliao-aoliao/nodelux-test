@@ -116,6 +116,10 @@ func (s *Server) requireEntry(h http.HandlerFunc) http.HandlerFunc {
 // pageEntry 处理 /{p}：命中当前登录入口时下发入口凭证并显示登录页，否则 404。
 func (s *Server) pageEntry(w http.ResponseWriter, r *http.Request) {
 	e := GetLoginEntry(s.store)
+	if s.store.ReadFailed("login_entry") { // 数据库暂时读不到，不知道这是不是登录入口：不能说页面不存在
+		dbDown(w, r)
+		return
+	}
 	if !e.Enabled || e.Path == "" || r.URL.Path != e.Path {
 		s.notFound(w, r)
 		return

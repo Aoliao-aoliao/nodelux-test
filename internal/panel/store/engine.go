@@ -6,6 +6,7 @@ package store
 // 连接用 DATABASE_URL=postgresql://用户:密码@主机:端口/库名，没有就用 database.json 里保存的。
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -15,10 +16,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const (
@@ -58,12 +62,18 @@ type DBConfig struct {
 
 var confMu sync.Mutex
 
+// readDBConf 读配置文件的内容。有些 Windows 编辑器存的文件开头带一个看不见的标记（BOM），去掉再解析。
+func readDBConf(dir string) ([]byte, error) {
+	b, err := os.ReadFile(filepath.Join(dir, dbConfName))
+	return bytes.TrimPrefix(b, []byte("\xef\xbb\xbf")), err
+}
+
 // LoadDBConfig 读配置（没有文件就是默认 SQLite）。
 func LoadDBConfig(dir string) DBConfig {
 	confMu.Lock()
 	defer confMu.Unlock()
 	var c DBConfig
-	if b, err := os.ReadFile(filepath.Join(dir, dbConfName)); err == nil {
+	if b, err := readDBConf(dir); err == nil {
 		_ = json.Unmarshal(b, &c)
 	}
 	if c.Type != KindPG {
@@ -73,6 +83,62 @@ func LoadDBConfig(dir string) DBConfig {
 		c.PG.Port = 5432
 	}
 	return c
+}
+
+var (
+	sqliteType     = regexp.MustCompile(`"type"\s*:\s*"sqlite"`)
+	containerMarks = []string{"/.dockerenv", "/run/.containerenv"} // 有其中一个就是在容器里
+)
+
+// checkDBConfig 启动前看配置文件读不读得出来：手动改错了、没有权限读时不能悄悄换回 SQLite，
+// 那样打开的是切换以前的旧数据，之后的新数据也会写错地方。面板自己写的文件都能通过。
+func checkDBConfig(dir string) error {
+	env := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	switch EnvMode() {
+	case KindSQLite:
+		return nil
+	case KindPG:
+		if env != "" {
+			if _, err := ParsePGURL(env); err != nil {
+				return fmt.Errorf("DATABASE_URL 不对：%w。密码里有 @ : / # %% 这类符号的，要写成 %%40 这样的转义", err)
+			}
+			return nil
+		}
+	}
+	b, err := readDBConf(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	why := ""
+	switch {
+	case err != nil:
+		why = "文件读不了：" + err.Error()
+	case len(bytes.TrimSpace(b)) == 0:
+		why = "文件是空的"
+	default:
+		var c DBConfig
+		var se *json.SyntaxError
+		switch e := json.Unmarshal(b, &c); {
+		case errors.As(e, &se) && sqliteType.Match(b):
+			return nil // 本来就用 SQLite，照常启动
+		case errors.As(e, &se):
+			why = fmt.Sprintf("第 %d 行附近写得不对，常见的是少了双引号或逗号、写成了中文的引号或逗号、最后一项后面多了逗号", 1+bytes.Count(b[:min(se.Offset, int64(len(b)))], []byte("\n")))
+		case c.Type != "" && c.Type != KindSQLite && c.Type != KindPG:
+			why = fmt.Sprintf("type 写的是 %q，只能写 sqlite 或 postgresql", c.Type)
+		case c.Type == "" && c.PG.Host != "":
+			why = "少了 type 这一项，要写 sqlite 或 postgresql"
+		default:
+			return nil // 个别项写法不规范（比如端口加了引号）的，和以前一样按默认值处理
+		}
+	}
+	where := filepath.Join(dir, dbConfName)
+	for _, f := range containerMarks {
+		if _, e := os.Stat(f); e == nil {
+			where = "安装目录下的 data/" + dbConfName + "（默认是 /opt/nodelux/data/" + dbConfName + "）"
+			break
+		}
+	}
+	return fmt.Errorf("数据库设置文件有问题，不知道该用哪个数据库，面板没有启动，数据没有改动。\n原因：%s\n文件：%s\n改法：用文本编辑器打开它，照 \"名字\": \"内容\" 的写法改好，再重启面板（nlx restart）。数据本来就在 SQLite 里的，把这个文件改个名再重启", why, where)
 }
 
 // SaveDBConfig 写配置（权限 600，里面有数据库密码）。
@@ -237,20 +303,25 @@ func TestPG(p PGConfig) (string, error) {
 	return v, nil
 }
 
+// friendlyPGErr 连不上、用不了的原因写成看得懂的话。先认错误码：PostgreSQL 装成中文版时报错不是英文。
 func friendlyPGErr(err error) error {
-	m := err.Error()
+	m, code := err.Error(), ""
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) {
+		code = pe.Code
+	}
 	switch {
-	case strings.Contains(m, "password authentication failed"):
+	case code == "28P01" || strings.Contains(m, "password authentication failed"):
 		return errors.New("用户名或密码不对")
-	case strings.Contains(m, "does not exist") && strings.Contains(m, "database"):
+	case code == "3D000" || strings.Contains(m, "does not exist") && strings.Contains(m, "database"):
 		return errors.New("数据库不存在，请先在 PostgreSQL 里创建")
 	case strings.Contains(m, "connection refused"):
 		return errors.New("连接被拒绝：检查主机、端口，以及 PostgreSQL 是否允许这台机器连接")
-	case strings.Contains(m, "too many connections") || strings.Contains(m, "too many clients") || strings.Contains(m, "remaining connection slots"):
+	case code == "53300" || strings.Contains(m, "too many connections") || strings.Contains(m, "too many clients") || strings.Contains(m, "remaining connection slots"):
 		return errors.New("PostgreSQL 的连接数满了：调大 max_connections 或这个账号的连接数上限，或者关掉别的占着连接的程序")
-	case strings.Contains(m, "No space left on device"):
+	case code == "53100" || strings.Contains(m, "No space left on device"):
 		return errors.New("PostgreSQL 所在的硬盘满了")
-	case strings.Contains(m, "terminating connection") || strings.Contains(m, "unexpected EOF") || strings.Contains(m, "connection reset") ||
+	case code == "57P01" || code == "57P02" || code == "57P03" || strings.Contains(m, "terminating connection") || strings.Contains(m, "unexpected EOF") || strings.Contains(m, "connection reset") ||
 		strings.Contains(m, "broken pipe") || strings.Contains(m, "connection timed out") || strings.Contains(m, "conn closed") ||
 		strings.Contains(m, "system is starting up") || strings.Contains(m, "system is shutting down"):
 		return errors.New("和 PostgreSQL 的连接断开了，它可能在重启，请稍后再试")
@@ -258,11 +329,11 @@ func friendlyPGErr(err error) error {
 		return errors.New("连接超时：检查主机地址和防火墙")
 	case strings.Contains(m, "no such host"):
 		return errors.New("主机地址解析不了")
-	case strings.Contains(m, "read-only transaction"):
+	case code == "25006" || strings.Contains(m, "read-only transaction"):
 		return errors.New("这个账号或数据库是只读的，请换一个能写入的")
-	case strings.Contains(m, "permission denied for schema"):
+	case strings.Contains(m, "permission denied for schema") || strings.Contains(m, "对模式"): // 这个错误码还管别的权限，只能看文字
 		return errors.New("用管理员账号执行 ALTER DATABASE 库名 OWNER TO 用户名 后再试")
-	case strings.Contains(m, "no pg_hba.conf entry"):
+	case strings.Contains(m, "pg_hba.conf"):
 		return errors.New("PostgreSQL 不允许这台机器连接（pg_hba.conf）")
 	}
 	return err

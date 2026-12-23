@@ -73,6 +73,7 @@ func (s *Server) mtrStubRoutes(a func(string, http.HandlerFunc)) {
 			}
 			_ = rows.Close()
 		}
+		names := s.groupNames()
 		for _, n := range s.nqNodes(true) {
 			if onlyGroup != "" && !slices.Contains(n.v.GroupIDs, onlyGroup) && !(onlyGroup == "default" && len(n.v.GroupIDs) == 0) {
 				continue
@@ -80,6 +81,15 @@ func (s *Server) mtrStubRoutes(a func(string, http.HandlerFunc)) {
 			tags := []string{}
 			for _, t := range n.v.Tags {
 				tags = append(tags, safeText(t.Name))
+			}
+			inGroups := []string{} // 一台可以同时在几个分组里，都要写出来、都搜得到
+			for _, id := range n.v.GroupIDs {
+				if x := names[id]; x != "" {
+					inGroups = append(inGroups, x)
+				}
+			}
+			if len(inGroups) == 0 {
+				inGroups = append(inGroups, n.Group)
 			}
 			scs := s.mtrSchedules(n.SID)
 			hosts := []string{}
@@ -89,7 +99,7 @@ func (s *Server) mtrStubRoutes(a func(string, http.HandlerFunc)) {
 			if host != "" && !strings.Contains(strings.Join(hosts, "\n"), host) {
 				continue
 			}
-			if find != "" && !strings.Contains(strings.ToLower(n.Name+"\n"+n.SID+"\n"+n.Group+"\n"+strings.Join(tags, "\n"))+"\n"+strings.Join(hosts, "\n"), find) {
+			if find != "" && !strings.Contains(strings.ToLower(n.Name+"\n"+n.SID+"\n"+strings.Join(inGroups, "\n")+"\n"+strings.Join(tags, "\n"))+"\n"+strings.Join(hosts, "\n"), find) {
 				continue
 			}
 			en, standalone := 0, 0
@@ -136,7 +146,7 @@ func (s *Server) mtrStubRoutes(a func(string, http.HandlerFunc)) {
 			if onlyState == "attention" && len(attn) == 0 || onlyState != "" && onlyState != "all" && onlyState != "attention" && onlyState != state {
 				continue
 			}
-			items = append(items, map[string]any{"sid": n.SID, "name": n.Name, "groupNames": []string{n.Group}, "tags": tags, "mode": "active",
+			items = append(items, map[string]any{"sid": n.SID, "name": n.Name, "groupNames": inGroups, "tags": tags, "mode": "active",
 				"policies": pols, "standaloneScheduleCount": standalone, "carriers": []any{}, "scheduleCount": len(scs), "enabledCount": en,
 				"configurationState": state, "executionSummary": map[string]any{"state": "idle", "manualBusy": false, "slotBusy": false, "observedSince": nil},
 				"nextRunAt": nil, "attentionReasons": attn,

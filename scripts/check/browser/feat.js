@@ -9,11 +9,11 @@ const must = (c, m) => { if (!c) throw new Error(m); };
 const text = (q = p) => q.evaluate(() => document.body.innerText.replace(/\s+/g, ' '));
 const until = async (f, ms, m) => { const t0 = Date.now(); let v; while (Date.now() - t0 < ms) { v = await f().catch(() => 0); if (v) return v; await sleep(300); } throw new Error(typeof m === 'function' ? await m() : m); };
 const go = async (u) => { for (let i = 0; ; i++) try { await p.goto(u, { waitUntil: 'load' }); return p.waitForTimeout(2500); } catch (e) { if (i || !/ABORTED|interrupted/i.test(e.message)) throw e; await sleep(1500); } }; // 上一页还在加载时，火狐会报 ABORTED
-const step = async (name, fn) => { if (ONLY && !name.includes(ONLY)) return; errs = []; try { const d = await fn(); if (errs.length) throw new Error('页面报错：' + errs.join('；')); ok++; console.log(`  对 ${name}${d ? '：' + String(d).slice(0, 240) : ''}`); } catch (e) { bad++; console.log(`FOUND [用不了] ${NAME}${MOBILE ? ' 手机' : ''} ${name} | ${e.message.replace(/\x1b\[\d+m/g, '').replace(/\s+/g, ' ').slice(0, 700)}`); await p.screenshot({ path: `${OUT}/${name.replace(/[^\p{L}\p{N}]+/gu, '_')}.png` }).catch(() => {}); } };
-const watch = (q) => { q.on('pageerror', (e) => /ResizeObserver loop/.test(e.message) || errs.push(e.message.slice(0, 200))); q.frames_ = 0; q.on('websocket', (w) => w.on('framereceived', () => q.frames_++)); };
+const step = async (name, fn) => { if (ONLY && !name.includes(ONLY)) return; errs = []; try { const d = await fn(); if (errs.length) throw new Error('页面报错：' + errs.join('；')); ok++; console.log(`  对 ${name}${d ? '：' + String(d).slice(0, 240) : ''}`); } catch (e) { bad++; console.log(`FOUND [用不了] ${NAME}${MOBILE ? ' 手机' : ''} ${name} | ${e.message.replace(/\x1b\[\d+m/g, '').replace(/\s+/g, ' ').slice(0, 700)}${errs.length && !e.message.startsWith('页面报错') ? '；页面报错：' + errs.join('；') : ''}`); await p.screenshot({ path: `${OUT}/${name.replace(/[^\p{L}\p{N}]+/gu, '_')}.png` }).catch(() => {}); } };
+const watch = (q) => { q.on('pageerror', (e) => /ResizeObserver loop/.test(e.message) || errs.push(e.message.slice(0, 200))); q.on('console', (m) => m.type() === 'error' && /^\[web\]/.test(m.text()) && errs.push(m.text().slice(0, 400))); q.frames_ = 0; q.on('websocket', (w) => w.on('framereceived', () => q.frames_++)); };
 const mid = async (l) => { await l.scrollIntoViewIfNeeded(); const b = await l.boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2, b]; };
-// 按住 a 拖到 b 上松开；到了以后再动几下，WebKit 停着不动时不发 dragover，会当成不能放
-const drag = async (a, b) => { const [x, y] = await mid(a), [x2, y2] = await mid(b); await p.mouse.move(x, y); await p.mouse.down(); await p.mouse.move(x + 5, y + 5, { steps: 3 }); await p.mouse.move(x2, y2, { steps: 15 }); for (const d of [1, 2, 1, 0]) { await sleep(80); await p.mouse.move(x2 + d, y2); } await sleep(250); await p.mouse.up(); await sleep(1500); };
+// 按住 a 拖到 b 上松开。最后两下在同一个点：WebKit 刚移到新的元素上只发 dragenter，再动一下才发 dragover、才算能放；真的 Safari 停着不动系统也会一直发，这里要自己补
+const drag = async (a, b) => { const [x, y] = await mid(a), [x2, y2] = await mid(b); await p.mouse.move(x, y); await p.mouse.down(); await sleep(150); await p.mouse.move(x + 5, y + 5, { steps: 3 }); await sleep(150); await p.mouse.move(x2, y2, { steps: 15 }); for (const d of [1, 2, 1, 0, 0]) { await sleep(80); await p.mouse.move(x2 + d, y2); } await sleep(250); await p.mouse.up(); await sleep(1500); };
 const order = (sel, attr) => p.evaluate(([s, a]) => [...document.querySelectorAll(s)].filter((e) => e.getClientRects().length).map((e) => e.getAttribute(a)), [sel, attr]);
 // 把第 3 行拖到第 1 行：顺序要变，刷新后还是新顺序
 const reorder = async (rows, attr, grab, reopen) => {
@@ -74,14 +74,14 @@ const enter = async () => { await p.fill('input[type=password]', PASS); await p.
     await step('下载日志文件', async () => { await go(BASE + '/admin/log-management'); await p.getByText('空间与文件', { exact: true }).first().click(); await sleep(1200); return download(p.locator('table button:visible,li button:visible,.lm-file button:visible').filter({ hasText: /下载/ }).or(p.locator('button[aria-label^="下载"]:visible')).first()); });
     await step('导出路由检测 JSON、复制报告', async () => {
       await go(`${BASE}/stats/${SID}/#mtr-monitor`); await p.locator('button:visible').filter({ hasText: /快速检测/ }).first().click(); await p.locator('[aria-label="检测目标"]').fill('127.0.0.1'); await p.locator('[aria-label="检测次数"]').fill('3').catch(() => {}); await p.locator('button:visible').filter({ hasText: /^\s*开始检测\s*$/ }).click();
-      const v = p.locator('button:visible').filter({ hasText: /查看快照/ }).first(); await v.waitFor({ timeout: 60000 }); await v.click(); await sleep(2500); const j = p.locator('button:visible').filter({ hasText: '导出 JSON' }).first(); await p.locator('button:visible').filter({ hasText: /^\s*原文\s*$/ }).first().click(); await j.waitFor();
+      const v = p.locator('button:visible').filter({ hasText: /查看快照/ }).first(), no = p.getByText('路由检测需要以 root 运行探针').first(); await v.or(no).first().waitFor({ timeout: 60000 }); if (await no.isVisible()) return '跳过：mac 上的探针不是 root，测不了路由'; await v.click(); await sleep(2500); const j = p.locator('button:visible').filter({ hasText: '导出 JSON' }).first(); await p.locator('button:visible').filter({ hasText: /^\s*原文\s*$/ }).first().click(); await j.waitFor();
       const c1 = await copy(p.locator('button:visible').filter({ hasText: '复制报告' }).first(), /127\.0\.0\.1/), d = await download(j); return `${d}；${c1}`;
     });
   }
 
   console.log('== 前进后退');
   await step('首页 → 节点 → 后退 → 前进', async () => {
-    await go(BASE + '/'); await until(async () => p.frames_ > 0, 15000, '首页没有实时数据'); await p.evaluate(() => scrollTo(0, 120)); await p.locator(`a[href*="/stats/${SID}"]:visible`).first().click(); await p.waitForURL(/\/stats\//); await until(async () => /概况.*(手动诊断|工具)/.test(await text()), 15000, '节点页没打开'); // 会停在上次看的标签
+    await go(BASE + '/'); await until(async () => p.frames_ > 0, 15000, '首页没有实时数据'); await p.evaluate(() => scrollTo(0, 120)); await p.locator(`a[href*="/stats/${SID}"]:visible`).first().click({ position: { x: 6, y: 6 } }); await p.waitForURL(/\/stats\//); await until(async () => /概况.*(手动诊断|工具)/.test(await text()), 15000, '节点页没打开'); // 会停在上次看的标签
     await p.goBack(); await until(async () => /节点情况/.test(await text()), 15000, '后退没回到首页'); let n = p.frames_; await until(async () => p.frames_ > n + 1, 20000, '后退以后首页不更新了'); await p.goForward(); await until(async () => /概况.*(手动诊断|工具)/.test(await text()), 15000, '前进没回到节点页'); n = p.frames_; await until(async () => p.frames_ > n + 1, 20000, '前进以后节点页不更新了'); return '后退、前进以后都还在更新';
   });
   await step('首页 → 后台 → 后退', async () => {
@@ -92,7 +92,8 @@ const enter = async () => { await p.fill('input[type=password]', PASS); await p.
   await step('插件自己的页面', async () => { // 装上自带的两个插件，它们的页面放在隔开的小窗口（iframe）里
     const m = JSON.parse(await p.evaluate(() => fetch('/api/admin/packages/market').then((r) => r.text()))).data.packages, out = [];
     for (const [id, re] of [['nodelux-weekly-report', /发送时间：.*北京时间/], ['nodelux-ddns', /Cloudflare|解析/]]) {
-      const x = m.find((v) => v.id === id); must(x, '插件市场里没有 ' + id); await api(`/api/admin/plugins/${id}/approve`, { grants: x.grants, pending: true }, 'PUT'); const r = await api('/api/admin/packages/install', { bundled: id }); must(/"action":/.test(r), '装不上：' + r.slice(0, 200)); await sleep(3000);
+      const x = m.find((v) => v.id === id); must(x, '插件市场里没有 ' + id); await api(`/api/admin/plugins/${id}/approve`, { grants: x.grants, pending: true }, 'PUT'); const r = await api('/api/admin/packages/install', { bundled: id }); must(/"action":/.test(r), '装不上：' + r.slice(0, 200));
+      const st = () => p.evaluate((i) => fetch('/api/admin/plugins/').then((q) => q.json()).then((j) => j.data.find((v) => v.id === i)), id); await until(async () => (await st()).state === 'enabled', 60000, async () => { const v = await st(); return `${id} 没运行起来：${v.state} ${v.message || v.error || ''}`; });
       await go(`${BASE}/admin/plugins/${id}/pages/main`); const f = p.frameLocator('iframe[data-plugin-frame]').locator('body'), read = async () => (await f.innerText({ timeout: 2000 })).replace(/\s+/g, ' ');
       const t = await until(async () => { const v = await read(); return re.test(v) && v; }, 25000, async () => `${id} 的页面内容不对：` + (await read().catch((e) => e.message)).slice(0, 300)); const h = Math.round((await p.locator('iframe[data-plugin-frame]').boundingBox()).height); must(h > 120, `${id} 的页面只有 ${h} 像素高`); out.push(`${t.slice(0, 50)}（高 ${h}）`);
     }

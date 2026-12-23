@@ -166,7 +166,7 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	saved := func(k string, err error) bool { // 没存进去就直接告诉用户
 		if err != nil {
 			s.log.Error("保存设置失败", "key", k, "err", err, "source", "system")
-			legacyFail(w, 500, "SAVE_FAILED", "保存失败："+err.Error())
+			legacyFail(w, 500, "SAVE_FAILED", "保存失败："+whyText(err))
 		}
 		return err == nil
 	}
@@ -316,7 +316,7 @@ func (s *Server) settingsCenterRoutes(a func(string, http.HandlerFunc)) {
 			return
 		}
 		if err := s.setMisc(func(m *miscSettings) { m.PerfMode = body.Mode }); err != nil {
-			legacyFail(w, 500, "SAVE_FAILED", "保存失败："+err.Error())
+			legacyFail(w, 500, "SAVE_FAILED", "保存失败："+whyText(err))
 			return
 		}
 		s.applyPerf()

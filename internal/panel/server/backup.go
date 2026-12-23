@@ -137,7 +137,7 @@ func (s *Server) createBackup(syncWebDav, auto bool, j *backupJob) (name string,
 	bkRun.Lock()
 	defer bkRun.Unlock()
 	if err := os.MkdirAll(s.backupDir(), 0o700); err != nil {
-		return "", nil, err
+		return "", nil, s.roomErr(err)
 	}
 	pre := "nodelux-"
 	if auto {
@@ -292,16 +292,16 @@ func (s *Server) pruneBackups(keep int, cleanDav, autoOnly bool) (deleted []stri
 // saveProtection 恢复前给当前库存一份保护副本，最多留 protectLimit 份。
 func (s *Server) saveProtection(kind string) (string, error) {
 	if err := os.MkdirAll(s.protectDir(), 0o700); err != nil {
-		return "", err
+		return "", s.roomErr(err)
 	}
 	name := "pre-" + kind + "-" + stamp(time.Now()) + ".db.gz"
 	tmp := filepath.Join(s.protectDir(), ".snap-"+randHex(6)+".db")
 	defer os.Remove(tmp)
 	if err := s.snapshotDB(tmp); err != nil {
-		return "", err
+		return "", s.roomErr(err)
 	}
 	if err := gzipFile(tmp, filepath.Join(s.protectDir(), name)); err != nil {
-		return "", err
+		return "", s.roomErr(err)
 	}
 	trimProtection(s.protectDir())
 	return name, nil

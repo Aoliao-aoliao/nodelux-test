@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """PostgreSQL 出状况时面板怎么表现、恢复后能不能自己好：
-重启、停掉几分钟、停着时面板重启、改密码、连接数占满、网络不通、空闲断开、表被锁、磁盘写满、切换数据库到一半数据库没了。
+重启、停掉几分钟、停着时面板重启、改密码、连接数占满、网络不通、空闲断开、表被锁、磁盘写满（lite 是 SQLite 的）、切换数据库到一半数据库没了；
+oldver 是已发布的旧版自己切换过数据库的，换成新版能不能照常启动。
 用法（root）：outage.py <PostgreSQL 版本> [只跑哪几节，逗号分开]"""
-import json, os, re, signal, sqlite3, subprocess, sys, threading, time
+import glob, http.server, json, os, re, signal, sqlite3, subprocess, sys, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)) + "/lib")
 import pgdb, websocket
 from ws import Term
@@ -25,7 +26,7 @@ SID = p.agent(W + "/agent.json", extra=("--allow-exec",))
 check("探针接上", p.online(SID), open(W + "/agent.json.log").read()[-500:] if os.path.exists(W + "/agent.json.log") else "")
 pid = lambda: sh(["pgrep", "-f", f"^[^ ]*nodelux-panel serve --listen {p.listen}"]).split()  # 只要面板自己，不要外面负责重启的脚本
 LEAK = re.compile(r"SQLSTATE|failed to connect|pgconn|dial tcp|syntax error|relation \"|sql:")
-PAGES = [("访客首页", "/", 0), ("首页数据", "/api/allnode_status", 0), ("节点详情页", f"/stats/{SID}", 0), ("登录页", "/login", 0), ("健康检查", "/health", 0),
+PAGES = [("访客首页", "/", 0), ("首页数据", "/api/allnode_status", 0), ("节点详情页", f"/stats/{SID}/", 0), ("登录页", "/login", 0), ("健康检查", "/health", 0),
          ("后台节点页", "/admin/servers", 1), ("后台节点接口", "/api/admin/v1/servers/overview", 1), ("分组接口", "/api/admin/v1/groups", 1)]
 
 
@@ -62,8 +63,14 @@ def recovered(tag, sec=60):
     check(f"{tag}：恢复后能保存东西", (r.get("data") or r).get("id"), r)
 
 
+def after(m, f=None):
+    """日志里第 m 个字节以后的内容（mark 记的是字节数，中文一个字占三个字节，不能按字数截）。"""
+    with open(f or p.log, "rb") as x:
+        x.seek(m); return x.read().decode("utf-8", "replace")
+
+
 def logs(since):
-    t = open(p.log, errors="replace").read()[since:]
+    t = after(since)
     lv = {}
     for l in t.splitlines():
         m = re.search(r'level=(\w+) msg="?([^"]{0,60})', l)
@@ -73,15 +80,35 @@ def logs(since):
 
 
 mark = lambda: os.path.getsize(p.log)
-t = None  # 一直开着的网页终端
+HOOK = []  # 面板发出来的通知
+
+
+class Hook(http.server.BaseHTTPRequestHandler):
+    def do_POST(s):
+        HOOK.append(s.rfile.read(int(s.headers.get("Content-Length") or 0)).decode("utf-8", "replace")); s.send_response(200); s.end_headers()
+
+    def log_message(s, *a):
+        pass
+
+
+def hook(q):
+    """给面板接一个本机的 Webhook，收到的内容放进 HOOK。"""
+    HOOK.clear()
+    if not hook.srv:
+        hook.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 18599), Hook); threading.Thread(target=hook.srv.serve_forever, daemon=True).start()
+    return q.post("/api/admin/v1/notification/webhook/config", {"name": "本机", "enabled": True, "url": "http://127.0.0.1:18599/hook", "method": "POST", "headers": {}, "body_template": '{"t":"{{title}}","m":"{{message}}"}', "timeout": 5000})
+
+
+hook.srv = None
+tm = None  # 一直开着的网页终端
 
 if on("restart"):
     print("== 1 数据库重启一下（升级、改配置常见）", flush=True)
     m, before = mark(), pid()
-    p.reauth(); t = Term(p, SID); check("网页终端打开着", t.said, (t.auth, t.err, t.text[-300:]))
+    p.reauth(); tm = Term(p, SID); check("网页终端打开着", tm.said, (tm.auth, tm.err, tm.text[-300:]))
     pg("restart", x="-m fast"); time.sleep(2)
     recovered("重启数据库")
-    check("数据库重启以后，开着的网页终端没断", t.run(5), (t.err, t.text[-200:]))
+    check("数据库重启以后，开着的网页终端没断", tm.run(5), (tm.err, tm.text[-200:]))
     check("面板进程没有跟着退出", pid() == before, (before, pid()))
     note("面板日志：", logs(m)[:8])
 
@@ -113,10 +140,10 @@ if on("down"):
     time.sleep(75)
     note("[停库] 探针日志：", open(W + "/agent.json.log", errors="replace").read()[-600:].replace("\n", " | "))
     pg("start"); recovered("停库 100 秒")
-    if t:
-        check("停库 100 秒以后，开着的网页终端没断", t.run(6), (t.err, t.text[-200:]))
+    if tm:
+        check("停库 100 秒以后，开着的网页终端没断", tm.run(6), (tm.err, tm.text[-200:]))
     check("面板进程没有退出过", pid() == before, (before, pid()))
-    pan = [l for l in open(p.log, errors="replace").read()[m:].splitlines() if "panic" in l]
+    pan = [l for l in after(m).splitlines() if "panic" in l]
     check("期间没有崩溃（panic）", not pan, pan[:3])
     note("面板日志：", logs(m)[:12])
     time.sleep(70)
@@ -128,7 +155,7 @@ if on("boot"):
     print("== 3 数据库停着的时候面板启动（整机重启时面板先起来）", flush=True)
     m = mark(); pg("stop", x="-m fast")
     sh(f"kill {' '.join(pid())}"); time.sleep(20)
-    note("面板日志：", logs(m)[:6])
+    txt = after(m); check("20 秒内日志就说明在等数据库、连不上的原因", "连不上 PostgreSQL" in txt and "连接被拒绝" in txt, txt[-600:])
     r = sh(["curl", "-s", "-m", "5", "-o", "/dev/null", "-w", "%{http_code}", "http://" + p.listen + "/"]); note("等数据库时首页：", r or "连不上")
     time.sleep(60); note("80 秒后面板日志：", logs(m)[:6])
     pg("start"); check("数据库起来后面板自动恢复", p.healthy(90), p.tail()); recovered("面板比数据库先启动")
@@ -140,7 +167,7 @@ if on("password"):
     bad, slow, res = look("密码不对")
     check("页面没有露出英文数据库报错", not bad, bad)
     note("面板日志：", logs(m)[:8])
-    txt = open(p.log, errors="replace").read()[m:]
+    txt = after(m)
     check("日志里能看出是数据库密码不对", "password authentication failed" in txt or "用户名或密码不对" in txt, txt[-600:])
     r = p.post("/admin/postgresql-config", {**pgdb.conf("outdb"), "password": "other-pw"}); note("后台里改成新密码：", json.dumps(r, ensure_ascii=False)[:300])
     # 停面板、改 data/database.json 里的密码再启动
@@ -148,9 +175,16 @@ if on("password"):
     sh(f"kill {' '.join(pid())}"); check("改了 database.json 里的密码、重启面板后恢复", p.healthy(60), p.tail()); recovered("改密码")
     su("ALTER ROLE nlxtest PASSWORD 'nlxtest-pw'"); j["postgresql"]["password"] = "nlxtest-pw"; json.dump(j, open(W + "/p/database.json", "w"))
     m = mark(); sh(f"kill {' '.join(pid())}"); check("换回来", p.healthy(60), p.tail())
-    su("ALTER ROLE nlxtest PASSWORD 'wrong-now'"); sh(f"kill {' '.join(pid())}"); time.sleep(75)
-    txt = open(p.log, errors="replace").read()[m:]; check("密码不对时启动：日志用中文说明原因", "用户名或密码不对" in txt, txt[-800:])
+    su("ALTER ROLE nlxtest PASSWORD 'wrong-now'"); sh(f"kill {' '.join(pid())}"); time.sleep(20)
+    txt = after(m); check("密码不对时启动：20 秒内日志用中文说明原因", "用户名或密码不对" in txt, txt[-800:]); time.sleep(55)
     su("ALTER ROLE nlxtest PASSWORD 'nlxtest-pw'"); check("密码改回来后自动起来", p.healthy(100), p.tail()); recovered("启动时密码不对")
+    # 手动改 database.json 时少写一个逗号
+    f = W + "/p/database.json"; good = open(f).read(); m = mark(); old = os.path.exists(W + "/p/nodelux.db")
+    open(f, "w").write(good.replace('"postgresql",', '"postgresql"', 1)); sh(f"kill {' '.join(pid())}"); time.sleep(15); txt = after(m); note("写错时的日志：", txt[txt.find("打开数据库失败"):][:700].replace("\n", " ⏎ "))
+    check("database.json 写错：不启动，说清楚是哪个文件、第几行、怎么改", all(x in txt for x in ("数据库设置文件有问题", f, "行附近写得不对", "改法：", "nlx restart")), txt[-900:])
+    check("database.json 写错：没有悄悄用 SQLite 打开", not p.healthy(3) and os.path.exists(W + "/p/nodelux.db") == old)
+    open(f, "w").write(good); check("改对以后自己起来", p.healthy(60), p.tail()); recovered("database.json 改对")
+    check("原来的节点还在", SID in json.dumps(p.get("/api/admin/v1/servers/overview")))
 
 if on("full"):
     print("== 5 数据库连接数占满", flush=True)
@@ -205,28 +239,92 @@ if on("disk"):
     check("硬盘不够时切换失败，说明原因，继续用 SQLite", "失败" in str(st.get("message")) and (q.get("/admin/postgresql-status").get("data") or q.get("/admin/postgresql-status")).get("currentMode") == "sqlite", (st, q.tail(500))); check("硬盘不够时原因看得懂", "硬盘满" in str(st) and not LEAK.search(str(st)), st)
     r = q.post("/admin/merchants/add", {"name": "还能写", "admin_url": "", "aff_url": ""}); check("失败后还能正常保存", (r.get("data") or r).get("id"), r)
     c = sqlite3.connect(W + "/q/nodelux.db"); c.execute("DELETE FROM audit_logs WHERE event_type='x' AND id%200<>0"); c.commit(); c.close()
-    if "online" not in sh(f"pg_lsclusters | grep small"):
-        note(sh(f"rm -f /mnt/pgsmall/zero; pg_ctlcluster {V} small start"))
+
+    def remake():
+        """腾出空间：没成功的那次写进去的还占着，删掉重建。写满后 PostgreSQL 可能正在崩溃恢复，等它好了再删。"""
+        if "online" not in sh("pg_lsclusters | grep small"):
+            sh(f"pg_ctlcluster {V} small start")
+        return "DROP DATABASE" in su("DROP DATABASE IF EXISTS smalldb", 5433) and "CREATE DATABASE" in su("CREATE DATABASE smalldb OWNER nlxtest", 5433)
+    check("（测试准备）删掉重建小硬盘上的库", wait(remake, 90, 3), sh(f"tail -5 /var/log/postgresql/postgresql-{V}-small.log"))
     r = q.post("/admin/database-switch", {"targetMode": "postgresql"}); note(json.dumps(r, ensure_ascii=False)[:200])
-    ok = wait(lambda: (lambda x: (x.get("data") or x).get("currentMode"))(q.get("/admin/postgresql-status", timeout=3)) == "postgresql", 120, 1); check("数据变小后能切过去", ok, q.tail(600))
-    sh("dd if=/dev/zero of=/mnt/pgsmall/zero bs=1M; sync"); note(sh("df -h /mnt/pgsmall | tail -1"))
+    ok = wait(lambda: (lambda x: (x.get("data") or x).get("currentMode"))(q.get("/admin/postgresql-status", timeout=3)) == "postgresql", 120, 1); check("腾出空间后能切过去", ok, (q.get("/admin/migration-progress"), q.tail(400)))
+    note("接上 Webhook：", json.dumps(hook(q), ensure_ascii=False)[:160]); sh("dd if=/dev/zero of=/mnt/pgsmall/zero bs=1M; sync"); note(sh("df -h /mnt/pgsmall | tail -1"))
     m = os.path.getsize(q.log); errs = []
+    save = lambda i: q.post("/admin/ssh_scripts/add", {"id": "", "name": "写满%d" % i, "category": "x", "tags": "", "content": os.urandom(20000).hex(), "variables": [], "examples": []}, timeout=20)
     for i in range(400):
-        r = q.post("/admin/ssh_scripts/add", {"id": "", "name": "写满%d" % i, "category": "x", "tags": "", "content": os.urandom(20000).hex(), "variables": [], "examples": []}, timeout=20)
+        r = save(i)
         if r.get("success") is not True:
             errs.append(json.dumps(r, ensure_ascii=False)[:200])
             if len(errs) > 5:
                 break
+    check("写满时保存直接说是 PostgreSQL 的硬盘满了", errs and all("PostgreSQL 所在的硬盘满了" in e for e in errs), errs[:3])
+    got = wait(lambda: save(1) and [x for x in HOOK if "存不进数据" in x], 150, 10); note("收到的通知：", (got or HOOK)[:2]); check("管理员收到通知，写明是 PostgreSQL 的硬盘", got and "PostgreSQL 所在的硬盘满了" in got[0], HOOK[:3])
+    r = q.post("/login", {"originalPassword": PW}, headers={"Cookie": ""}); note("写满时登录返回：", json.dumps(r, ensure_ascii=False)[:300])
     note("写满时保存返回：", errs[:2]); note("数据库状态：", sh("pg_lsclusters | grep small"), sh(f"tail -4 /var/log/postgresql/postgresql-{V}-small.log"))
     c, t, h = q.raw("GET", "/api/admin/v1/servers/overview", timeout=30); note("写满时后台接口：", c, t[:100])
     check("写满时没有把英文报错露给人看", not [e for e in errs if LEAK.search(e)], errs[:2])
-    note("面板日志：", [l[-300:] for l in open(q.log, errors="replace").read()[m:].splitlines()[-4:]])
+    note("面板日志：", [l[-300:] for l in after(m, q.log).splitlines()[-4:]])
     sh("rm -f /mnt/pgsmall/zero"); time.sleep(3)
     if "online" not in sh("pg_lsclusters | grep small"):
         note("数据库自己停了，启动：", sh(f"pg_ctlcluster {V} small start"))
-    ok = wait(lambda: q.raw("GET", "/api/admin/v1/servers/overview", timeout=8)[0] == 200, 60, 1); check("腾出空间后面板自己恢复", ok, q.tail(500))
+    ok = wait(lambda: q.raw("GET", "/api/admin/v1/servers/overview", timeout=8)[0] == 200, 60, 1); check("腾出空间后面板自己恢复", ok, q.tail(500)); q.token()
     r = q.post("/admin/merchants/add", {"name": "好了", "admin_url": "", "aff_url": ""}); check("腾出空间后能保存", (r.get("data") or r).get("id"), r)
     q.stop()
+
+if on("lite"):
+    print("== 8b SQLite：面板所在的硬盘写满", flush=True)
+    sh(f"umount {W}/lt; mkdir -p {W}/lt; fallocate -l 60M {W}/limg; mkfs.ext4 -q {W}/limg; mount -o loop {W}/limg {W}/lt")
+    os.makedirs(W + "/lt/tmp"); q = Panel(18503, W + "/lt/d", env={"TMPDIR": W + "/lt/tmp"}); q.log = W + "/lt.log"; check("小硬盘上面板启动", q.start(loop=True) and q.first(), q.tail()); q.reauth(); sid = q.add("写满前的节点")
+    u = q.post("/admin/db/restore/upload/init", {"filename": "a.db.gz", "size": 300000})  # 写满前就开始传的
+    sh(f"dd if=/dev/zero of={W}/lt/zero bs=64K; dd if=/dev/zero of={W}/lt/zero2 bs=1K; sync"); note(sh(f"df -h {W}/lt | tail -1")); errs = []
+    for i in range(300):  # 日志文件（WAL）里可能还有几 MB 早就占好的空间，要写够
+        r = q.post("/admin/ssh_scripts/add", {"id": "", "name": "写满%d" % i, "category": "x", "tags": "", "content": os.urandom(20000).hex(), "variables": [], "examples": []}, timeout=20)
+        if r.get("success") is not True:
+            errs.append(json.dumps(r, ensure_ascii=False)[:200])
+            if len(errs) > 4:
+                break
+    check("写满时保存直接说是面板的硬盘满了", errs and all("面板所在的硬盘满了" in e for e in errs), errs[:3] or "一直能存进去"); note("保存返回：", errs[:1])
+
+    def upload(name, size):
+        b = (f'--nlxb\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\nContent-Type: image/png\r\n\r\n').encode() + b"\x89PNG\r\n\x1a\n" + os.urandom(size) + b"\r\n--nlxb--\r\n"
+        c, t, h = q.raw("POST", "/api/admin/public-files/upload", raw=b, ctype="multipart/form-data; boundary=nlxb"); return c, t.decode("utf-8", "replace")
+    for name, size in (("small.png", 300000), ("big.png", 9 << 20)):  # 超过 8 MB 的会先写到临时目录
+        c, t = upload(name, size); check(f"写满时上传 {size >> 10} KB 的素材：说是硬盘满了", c == 500 and "面板所在的硬盘满了" in t, (c, t[:300]))
+    c, t, h = q.raw("POST", f"/admin/db/restore/upload/chunk?uploadId={u.get('uploadId', '')}&index=0", raw=os.urandom(300000), ctype="application/octet-stream")
+    t = t.decode("utf-8", "replace"); check("传备份传到一半写满：说是硬盘满了", c == 500 and "面板所在的硬盘满了" in t, (c, t[:300], u))
+    r = q.post("/admin/setting", {"site": {"name": "很长的站点名" * 5}}); note("保存站点名返回：", json.dumps(r, ensure_ascii=False)[:200])
+    r = q.post("/login", {"originalPassword": PW}, headers={"Cookie": ""}); note("登录返回：", json.dumps(r, ensure_ascii=False)[:200])
+    d, name = q.backup(); note("备份返回：", json.dumps(d, ensure_ascii=False)[:300]); check("写满时备份失败，说硬盘满了", not name and "硬盘" in json.dumps(d, ensure_ascii=False), d)
+    c, t, h = q.raw("GET", "/api/admin/v1/servers/overview"); check("写满时已登录的还能看", c == 200 and sid.encode() in t, (c, t[:200]))
+    sh(f"rm -f {W}/lt/zero {W}/lt/zero2"); time.sleep(4); q.token()
+    r = q.post("/admin/merchants/add", {"name": "好了", "admin_url": "", "aff_url": ""}); check("腾出空间后能保存", (r.get("data") or r).get("id"), r)
+    c, t = upload("ok.png", 300000); check("腾出空间后能上传素材", c == 200, (c, t[:300]))
+    d, name = q.backup(); check("腾出空间后能备份", name, d); q.stop(); sh(f"umount {W}/lt")
+
+if on("oldver"):
+    print("== 8c 已发布的旧版自己切换过数据库的，换成新版照常启动", flush=True)
+    for ver in ("0.1.0", "0.1.1", "0.1.2"):
+        d = f"{W}/old-{ver}"; os.makedirs(d); sh(f"curl -fsSL --retry 3 https://github.com/Aoliao-aoliao/nodelux/releases/download/v{ver}/nodelux-{ver}-linux-amd64.tar.gz | tar xz -C {d}", 300)
+        ox = (glob.glob(d + "/**/nodelux-panel", recursive=True) + [""])[0]
+        if not check(f"{ver}：下载已发布的旧版本", ox):
+            continue
+        db = "old" + ver.replace(".", ""); pgdb.newdb(db); q = Panel(18504, d + "/data", exe=ox); check(f"{ver}：旧版启动、登录", q.start() and q.first(), q.tail()); sid = q.add("旧版的节点")
+        mode = lambda x: (lambda v: (v.get("data") or v).get("currentMode"))(x.get("/admin/postgresql-status"))
+        for to, keep in (("postgresql", "pg"), ("sqlite", "lite")):
+            q.reauth()
+            if keep == "pg":
+                q.post("/admin/postgresql-config", pgdb.conf(db)); q.reauth()
+            r = q.post("/admin/database-switch", {"targetMode": to})
+            try:
+                q.p.wait(120)  # 切换完自己退出，等着被重新拉起
+            except subprocess.TimeoutExpired:
+                check(f"{ver}：旧版切换到 {to}", False, (r, q.tail())); q.stop()
+            sh(["cp", "-a", d + "/data", d + "/" + keep]); ok = q.start() and (q.token() or q.login()); check(f"{ver}：旧版自己切换到了 {to}", ok and mode(q) == to, (r, q.tail()))
+        q.stop()
+        for keep, want in (("pg", "postgresql"), ("lite", "sqlite")):
+            f = f"{d}/{keep}/database.json"; was = open(f).read(); note(f"{ver} 写的 database.json：", re.sub(r'"password": *"[^"]*"', '"password": "…"', re.sub(r"\s+", " ", was))[:420])
+            x = Panel(18504, f"{d}/{keep}"); ok = x.start() and x.login(); check(f"{ver} → 新版（在用 {want}）：照常启动、能登录、数据库没换、节点还在", ok and mode(x) == want and sid in json.dumps(x.get("/api/admin/v1/servers/overview")), (mode(x) if ok else "", x.tail()))
+            check(f"{ver} → 新版（在用 {want}）：没有改动 database.json", open(f).read() == was); x.stop()
 
 if on("switch"):
     print("== 9 切换数据库到一半，数据库没了", flush=True)

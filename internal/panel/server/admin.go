@@ -359,6 +359,7 @@ type serverForm struct {
 	TrafficLimit *int64         `json:"traffic_limit"`
 	TrafficReset *int           `json:"traffic_reset_day"`
 	ExpireTime   *int64         `json:"expire_time"`
+	RenewDay     int            `json:"renew_day"` // 点「顺延」改的到期时间：原来是几号
 
 	TrafficDirection *string `json:"traffic_direction"`
 	TrafficAlert     *int64  `json:"traffic_alert_percent"`
@@ -404,6 +405,7 @@ func (s *Server) applyForm(v *store.Server, f *serverForm) {
 	if f.TrafficReset != nil {
 		v.TrafficReset = min(max(*f.TrafficReset, 1), 31)
 	}
+	was := v.ExpireTime
 	if f.ExpireTime != nil && *f.ExpireTime >= 0 {
 		v.ExpireTime = *f.ExpireTime
 	}
@@ -416,6 +418,7 @@ func (s *Server) applyForm(v *store.Server, f *serverForm) {
 		}
 	}()
 	defer s.applyTraffic(v, f)
+	defer keepRenewDay(v, was, f.RenewDay)
 	if f.Data != nil {
 		// SSH 密码 / 私钥加密存到 ssh_credentials，不进 data
 		if ssh, okS := f.Data["ssh"].(map[string]any); okS {
@@ -531,7 +534,7 @@ func (s *Server) apiServerAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := f.saveRest(s, v); err != nil { // 认证没存上：节点也不留，重新提交不会多出一台
 		_ = s.dropServer(v.SID)
-		fail(w, 500, "INTERNAL", "保存失败："+err.Error())
+		fail(w, 500, "INTERNAL", "保存失败："+whyText(err))
 		return
 	}
 	defer s.pushProbes(v.SID)
@@ -704,10 +707,12 @@ func (s *Server) apiServerDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = readJSON(r, &req)
 	if req.Retain {
-		s.keepBillingHistory(v)
+		err = s.dropKeepingBill(v)
+	} else {
+		err = s.dropServer(sid)
 	}
-	if err := s.dropServer(sid); err != nil {
-		fail(w, 500, "INTERNAL", "删除失败")
+	if err != nil {
+		fail(w, 500, "INTERNAL", "删除失败，节点还在："+whyText(err))
 		return
 	}
 	s.audit(r, "server_deleted", map[string]any{"sid": sid, "server": v.Name, "retainHistory": req.Retain})

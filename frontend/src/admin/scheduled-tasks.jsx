@@ -3238,7 +3238,7 @@ function ScheduledTasksPage(t) {
         const _ = d_1(error, g ? "启用定时任务" : "停用定时任务", {
           method: "PATCH",
         });
-        if (B.current && _.kind !== "unknown") {
+        if (B.current) { // 没收到结果时也先退回原来的样子，下面再读一次面板里真正的状态
           r((ue) => ({
             ...ue,
             tasks: ue.tasks.map((xe) => {

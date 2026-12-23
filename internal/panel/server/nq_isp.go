@@ -95,26 +95,28 @@ type ispEff struct {
 	ids    []string
 }
 
+// testedBy 只留下这台节点正在测的目标。
+func (s *Server) testedBy(sid string, ids []string) []string {
+	out := []string{}
+	for _, id := range ids {
+		if t := s.nq.Target(id); t != nil && s.nq.Applies(t, sid) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 // effectiveISP 节点三网各自用哪些目标。
 func (s *Server) effectiveISP(cfg *ispCfg, sid string) map[string]ispEff {
 	node := cfg.Nodes[sid]
 	out := map[string]ispEff{}
 	for _, c := range ispCodes {
-		valid := func(ids []string) []string {
-			var r []string
-			for _, id := range ids {
-				if t := s.nq.Target(id); t != nil && s.nq.Applies(t, sid) {
-					r = append(r, id)
-				}
-			}
-			return r
-		}
-		if ids := valid(node.Overrides[c]); len(ids) > 0 {
+		if ids := s.testedBy(sid, node.Overrides[c]); len(ids) > 0 {
 			out[c] = ispEff{"override", ids}
 			continue
 		}
 		if len(cfg.Global[c]) > 0 {
-			if ids := valid(cfg.Global[c]); len(ids) > 0 {
+			if ids := s.testedBy(sid, cfg.Global[c]); len(ids) > 0 {
 				out[c] = ispEff{"global", ids}
 				continue
 			}
@@ -165,6 +167,7 @@ func (s *Server) nodeISPJSON(cfg *ispCfg, sid, name string) map[string]any {
 	}
 	hasOv := false
 	for _, c := range ispCodes {
+		ov[c] = s.testedBy(sid, ov[c]) // 锁定以后不再测这台的，实际已经不用它了，别还写着"已锁定"
 		if len(ov[c]) > 0 {
 			hasOv = true
 		}

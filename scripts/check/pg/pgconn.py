@@ -66,6 +66,15 @@ m = re.search(r"CREATE DATABASE .*template0", one("整个 PostgreSQL 都是 LATI
 if check("提示里有建库命令", m):
     note("照提示建库：", su4(m.group(0).replace("库名", "utfdb").replace("用户名", "nlxtest"))); one("照提示新建的库", pgdb.conf("utfdb", port=5434))
 sh(f"pg_dropcluster --stop {V} latin")
+# 装成中文版时，报错也是中文：原因照样要认得出来，说到怎么办
+su("ALTER SYSTEM SET lc_messages='zh_CN.UTF-8'"); su("SELECT pg_reload_conf()"); time.sleep(1); o = su("SELECT 1/0"); note("服务器报错的样子：", o)
+if check("（测试准备）服务器报错是中文", re.search("[\u4e00-\u9fff]", o), o):
+    one("中文版：密码错", {**pgdb.conf("c_utf8"), "password": "wrong"}, "refuse", "用户名或密码不对"); one("中文版：库不存在", pgdb.conf("c_none"), "refuse", "数据库不存在")
+    su("CREATE ROLE zhuser LOGIN PASSWORD 'zh-pw' CONNECTION LIMIT 0"); su("CREATE DATABASE c_zhgrant"); one("中文版：连接数满", {**pgdb.conf("c_zhgrant"), "username": "zhuser", "password": "zh-pw"}, "refuse", "连接数满了")
+    su("ALTER ROLE zhuser CONNECTION LIMIT -1")
+    if int(V) >= 15:
+        one("中文版：没有建表权限", {**pgdb.conf("c_zhgrant"), "username": "zhuser", "password": "zh-pw"}, "refuse", "OWNER")
+su("ALTER SYSTEM RESET lc_messages"); su("SELECT pg_reload_conf()"); time.sleep(1)
 su("DROP DATABASE IF EXISTS c_grant"); su("DROP ROLE IF EXISTS lowuser"); su("CREATE ROLE lowuser LOGIN PASSWORD 'low-pw'"); su("CREATE DATABASE c_grant"); su("GRANT ALL PRIVILEGES ON DATABASE c_grant TO lowuser")
 if int(V) >= 15:
     one("只 GRANT ALL ON DATABASE（15 以上不能建表，网上教程常见写法）", {**pgdb.conf("c_grant"), "username": "lowuser", "password": "low-pw"}, "refuse", "权限.*OWNER|OWNER.*|所有者")

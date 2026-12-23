@@ -296,7 +296,7 @@ func (s *Server) startStorageJob(kind string, fn func(log func(string)) (map[str
 		stMu.Lock()
 		j.FinishedAt = time.Now().Unix()
 		if err != nil {
-			j.Status, j.ErrorOutput = "failed", err.Error()
+			j.Status, j.ErrorOutput = "failed", whyText(err)
 		} else {
 			j.Status = "completed"
 		}
@@ -646,7 +646,7 @@ func (s *Server) storageRoutes(a func(string, http.HandlerFunc)) {
 		} {
 			res, err := s.store.DB.Exec(q.sql, q.arg)
 			if err != nil {
-				legacyFail(w, 500, "CLEANUP_FAILED", "清理失败："+err.Error())
+				legacyFail(w, 500, "CLEANUP_FAILED", "清理失败："+whyText(err))
 				return
 			}
 			c, _ := res.RowsAffected()

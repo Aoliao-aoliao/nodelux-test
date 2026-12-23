@@ -5,7 +5,12 @@ import os, sys
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import sqlite3 as shim
 
-args = [a for a in sys.argv[1:] if not a.startswith("-")]
+args, rest = [], iter(sys.argv[1:])
+for a in rest:
+    if a == "-cmd":  # 后面跟着的是 sqlite3 自己的命令
+        next(rest, None)
+    elif not a.startswith("-"):
+        args.append(a)
 if len(args) < 2 or not shim.pg_conf(args[0]):
     os.execv("/usr/bin/sqlite3", ["sqlite3"] + sys.argv[1:])
 c = shim.connect(args[0])

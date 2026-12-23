@@ -527,8 +527,10 @@ func ptr(p *float64) any {
 	return *p
 }
 
-// Cleanup 按保留天数删除旧数据。
+// Cleanup 按保留天数删除旧数据。数据多时要几分钟，不能占着每分钟的汇总。
 func (e *Engine) Cleanup() {
+	e.purging.Lock()
+	defer e.purging.Unlock()
 	now := time.Now().Unix()
 	for _, g := range []Gran{GranM, Gran5m, GranH, GranD} {
 		if _, err := store.Prune(e.db, g.Table, "ts", now-int64(KeepDays(g))*86400); err != nil {
@@ -544,7 +546,10 @@ func (e *Engine) Cleanup() {
 func (e *Engine) Run(stop <-chan struct{}) {
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
-	e.Cleanup()
+	go func() {
+		e.purge()
+		e.Cleanup()
+	}()
 	last := time.Now()
 	for {
 		select {
@@ -553,7 +558,7 @@ func (e *Engine) Run(stop <-chan struct{}) {
 		case <-t.C:
 			e.Rollup()
 			if time.Since(last) > 6*time.Hour {
-				e.Cleanup()
+				go e.Cleanup()
 				last = time.Now()
 			}
 		}

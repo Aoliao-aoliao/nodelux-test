@@ -75,7 +75,11 @@ func (s *Server) demoGate(h http.Handler) http.Handler {
 		return h
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		sess := s.currentSession(r)
+		sess, err := s.session(r)
+		if err != nil && !strings.HasPrefix(r.URL.Path, "/_nlx/") { // 数据库暂时读不到，不知道是不是演示访客：不能当成站长放行
+			dbDown(w, r)
+			return
+		}
 		if sess == nil || !sess.Demo {
 			h.ServeHTTP(w, r)
 			return

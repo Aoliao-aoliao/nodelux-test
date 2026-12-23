@@ -80,7 +80,7 @@ if [ "$MODE" = uninstall ]; then
   systemctl disable --now "$SERVICE" >/dev/null 2>&1 || true
   rm -f "$UNIT" /usr/local/bin/nodelux
   grep -q "Nodelux 管理命令" /usr/local/bin/nlx 2>/dev/null && rm -f /usr/local/bin/nlx
-  [ "$(readlink /usr/bin/nlx 2>/dev/null)" != /usr/local/bin/nlx ] || [ -e /usr/local/bin/nlx ] || rm -f /usr/bin/nlx
+  [ ! -L /usr/bin/nlx ] || [ -e /usr/bin/nlx ] || rm -f /usr/bin/nlx   # 链到上面那个 nlx 的：断了就删
   systemctl daemon-reload
   green "已卸载。数据还在 $DIR/data；确定不要了再执行：rm -rf $DIR"
   exit 0
@@ -109,7 +109,7 @@ fi
 
 VER="$TAG"
 case "$TAG" in stable|dev)
-  VER="$(curl -fsSL "$SITE/releases/manifest.json" | tr -d ' \n' | sed -n "s/.*\"$TAG\":\"\([^\"]*\)\".*/\1/p")"
+  VER="$(curl -fsSL "$SITE/releases/manifest.json" | tr -d ' \n' | sed -n "s/.*\"$TAG\":\"\([^\"]*\)\".*/\1/p" || true)"
   [ -n "$VER" ] || die "获取最新版本号失败，稍后再试"
 esac
 case "$VER" in *[!0-9A-Za-z.-]*) die "版本号异常：$VER" ;; esac
@@ -244,7 +244,6 @@ taken() {
   local o; o="$(ss -ltnp "sport = :$P" 2>/dev/null || true)"
   [[ $o == *pid=* && $o != *"pid=$(prop MainPID),"* ]]
 }
-# 升级后第一次启动会先备份数据库，库大时要多等一会儿
 healthy() {
   local i t last="" n=0
   for i in $(seq 1 "$1"); do
@@ -252,11 +251,17 @@ healthy() {
     t="$(prop ExecMainStartTimestampMonotonic)"   # 进程的启动时间，变一次就是重新拉起了一次
     if [ "$t" != "$last" ]; then last="$t"; n=$((n+1)); fi
     [ "$n" -gt 4 ] && return 1   # 一直启动失败，不用等满
+    [ "$i" != 30 ] || [ "$1" -le 90 ] || info "面板还没启动好，最多再等 $((($1 + 29) / 60)) 分钟，不要关掉窗口…"
     sleep 1
   done
   return 1
 }
-WAIT=30; [ "$MODE" = update ] && WAIT=300
+WAIT=30
+if [ "$MODE" = update ]; then # 升级后第一次启动会先备份数据库：库越大等得越久，不然慢机器上还没备份完就被当成启动失败、换回旧版本
+  MB="$(du -m "$DIR/data/nodelux.db" 2>/dev/null | cut -f1 || true)"
+  WAIT=$((300 + ${MB:-0} / 4))
+  [ "${MB:-0}" -lt 500 ] || info "数据库有 $MB MB，启动前要先备份一遍，可能要几分钟，不要关掉窗口…"
+fi
 if ! healthy "$WAIT"; then
   red "面板没有正常启动，最近日志："; journalctl -u "$SERVICE" -n 20 --no-pager || true
   if taken; then red "端口 $P 已被别的程序占用，换一个再试（加 --port=端口号）"; fi
@@ -283,7 +288,7 @@ else
   green "安装完成（$VER）"
 fi
 if grep -q -- "--listen :$P " "$UNIT"; then
-  IP="$(curl -fs -m 5 https://api.ipify.org 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}')"
+  IP="$(curl -fs -m 5 https://api.ipify.org 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}' || true)"   # 都查不到时（Arch、Alpine 没有 hostname -I）也要接着往下走
   info "访问地址：http://${IP:-服务器IP}:$P   （记得在防火墙 / 安全组放行 TCP $P）"
 else
   info "面板只监听本机 127.0.0.1:$P，请用 Nginx / Caddy 反向代理到这个地址并绑定域名；想直接用 IP 访问，运行 nlx ip on（或加 --ip 重新运行安装命令）。"

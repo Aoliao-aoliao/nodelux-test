@@ -442,6 +442,7 @@ func (s *Server) passkeyRegister(sessID string, resp pkResponse) (passkeyStore, 
 	if err != nil {
 		return passkeyStore{}, err
 	}
+	defer editing(settingPasskeys)()
 	p := s.passkeys()
 	id := b64u.EncodeToString(raw)
 	for _, c := range p.Creds {
@@ -478,12 +479,16 @@ func (s *Server) passkeyAssert(purpose, sessID string, resp pkResponse) (passkey
 		return passkeyCred{}, err
 	}
 	id := b64u.EncodeToString(raw)
+	defer editing(settingPasskeys)() // 下面要存回使用时间：这会儿正好有人删通行密钥的话，不能把删掉的又存回来
 	p := s.passkeys()
 	idx := -1
 	for i, c := range p.Creds {
 		if c.ID == id {
 			idx = i
 		}
+	}
+	if idx < 0 && s.store.ReadFailed(settingPasskeys) { // 说成已删除的话，人会去手机上把它删掉
+		return passkeyCred{}, errors.New(dbDownText)
 	}
 	if idx < 0 {
 		return passkeyCred{}, errors.New("这个通行密钥没有添加到本面板，或已被删除")
@@ -566,6 +571,7 @@ func (s *Server) passkeyRoutes(m *http.ServeMux, a func(string, http.HandlerFunc
 		if s.needReauth(w, r) {
 			return
 		}
+		defer editing(settingPasskeys)()
 		p := s.passkeys()
 		if len(p.Creds) >= passkeyMax {
 			fail(w, 400, "PASSKEY_LIMIT", fmt.Sprintf("最多添加 %d 个通行密钥", passkeyMax))
@@ -626,6 +632,7 @@ func (s *Server) passkeyRoutes(m *http.ServeMux, a func(string, http.HandlerFunc
 			fail(w, 400, "INVALID_NAME", "名称 1～40 个字")
 			return
 		}
+		defer editing(settingPasskeys)()
 		p := s.passkeys()
 		found := false
 		for i := range p.Creds {
@@ -637,10 +644,13 @@ func (s *Server) passkeyRoutes(m *http.ServeMux, a func(string, http.HandlerFunc
 			fail(w, 404, "NOT_FOUND", "通行密钥不存在")
 			return
 		}
-		_ = s.savePasskeys(p)
+		if saveFailed(w, s.savePasskeys(p)) {
+			return
+		}
 		okMsg(w, "已保存", map[string]any{"passkeys": passkeyView(p), "max": passkeyMax})
 	})
 	a("DELETE /api/admin/v1/auth/passkeys/{id}", func(w http.ResponseWriter, r *http.Request) {
+		defer editing(settingPasskeys)()
 		p := s.passkeys()
 		var keep []passkeyCred
 		for _, c := range p.Creds {
@@ -653,7 +663,9 @@ func (s *Server) passkeyRoutes(m *http.ServeMux, a func(string, http.HandlerFunc
 			return
 		}
 		p.Creds = keep
-		_ = s.savePasskeys(p)
+		if saveFailed(w, s.savePasskeys(p)) {
+			return
+		}
 		s.audit(r, "passkey_deleted", nil)
 		s.securityEvent("twoFactorChange", "已删除通行密钥", "后台删除了一个通行密钥（来源 IP "+clientIP(r)+"）")
 		okMsg(w, "已删除", map[string]any{"passkeys": passkeyView(p), "max": passkeyMax})

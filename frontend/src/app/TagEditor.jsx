@@ -3,7 +3,7 @@ import { flushSync } from "react-dom";
 import { createRoot as c } from "react-dom/client";
 import { tagColor } from "./node-view";
 import { Dialog, toast } from "./ui-core";
-import { fetchJSON, HttpError, describeRequestError } from "./http";
+import { fetchJSON, describeRequestError } from "./http";
 import { Icon, TAG_ICONS } from "./Icon";
 import { TagIcon } from "./app";
 import {
@@ -36,14 +36,7 @@ import "./purchase-premium";
 import "./world-map";
 const tagsApi = (s) => `/api/servers/${encodeURIComponent(s)}/tags`;
 async function requestTags(s, d, u) {
-  try {
-    return assertOk(await fetchJSON(s, d), u);
-  } catch (error) {
-    if (error instanceof HttpError && error.payload) {
-      assertOk(error.payload, error.message);
-    }
-    throw error;
-  }
+  return assertOk(await fetchJSON(s, d), u);
 }
 async function loadTags(s, d, signal) {
   const m = await requestTags(
