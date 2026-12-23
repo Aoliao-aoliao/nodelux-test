@@ -44,11 +44,14 @@ require('./lib')(async (t) => {
     const s = await tidy(e); t.must(/目标没有/.test(s), '报的是「' + s + '」'); t.must(await t.btn(e, /^改用自动$/).count(), '没有「改用自动」：' + s); await press(e, /^改用自动$/); await t.wait(async () => (await d.getByRole('radio', { name: '自动' }).getAttribute('aria-checked')) === 'true' && !(await e.count()), '点了没有换成自动');
     await press(d, /^开始检测$/); await d.locator('.mtrm-result-summary').waitFor({ timeout: 40000 }); const r = await tidy(d.locator('.mtrm-result-summary')); t.must(/IPv4/.test(r) && /3 跳/.test(r), '结果是 ' + r); return r;
   });
-  await t.step('28 固定的跳点卡片：抽屉里写「点击空白处关闭」，整页写可以按 ESC，都照写的那样关得掉', async (open) => {
-    const pin = async (root) => { await root.locator('.rk-stop-hit .rk-hit-area').last().click({ force: true }); const c = root.locator('.rk-inspector'); await t.wait(async () => /已固定/.test(await c.innerText().catch(() => '')), '点了跳点没有固定卡片'); return tidy(root.locator('.rk-inspector-foot')); };
+  // 点最后一跳把卡片固定住，返回卡片底部写的关闭办法
+  const pin = async (root) => { await root.locator('.rk-stop-hit .rk-hit-area').last().click({ force: true }); const c = root.locator('.rk-inspector'); await t.wait(async () => /已固定/.test(await c.innerText().catch(() => '')), '点了跳点没有固定卡片'); return tidy(root.locator('.rk-inspector-foot')); };
+  await t.step('28 整页：固定的跳点卡片写明可以按 ESC，按了只关卡片；缩放提示写明 Ctrl', async (open) => {
     const p = await open(); await board(p); const s = await pin(p); t.must(/按 ESC 或点击空白处关闭/.test(s), '整页写的是「' + s + '」'); await p.keyboard.press('Escape'); await p.waitForTimeout(800); t.must(!/已固定/.test(await t.text(p)), '按了 ESC 没有关掉'); t.must(await p.locator('.rk-single-bottom').isVisible(), '按 ESC 把整个页面收起来了');
     const tip = await p.locator('[data-tooltip*="滚轮缩放"]').first().getAttribute('data-tooltip'); t.must(/Ctrl/.test(tip), '缩放提示写的是「' + tip + '」');
-    await p.goto(t.BASE + '/network-quality?range=1h&tab=route'); await p.locator(`tr[data-id="${S}"] .nqb-node-name`).click(); const d = p.getByRole('dialog'); await d.waitFor(); if (!(await d.locator('.rk-single-bottom').isVisible())) await t.btn(d, /^路由/).click(); await d.locator('.rk-single-bottom').waitFor({ timeout: 40000 }); await p.waitForTimeout(1500);
+  });
+  await t.step('28 抽屉：按 ESC 会关掉整个抽屉，所以卡片上只写点击空白处关闭，照着做关得掉', async (open) => {
+    const p = await open(); await p.goto(t.BASE + '/network-quality?range=1h&tab=route'); await p.locator(`tr[data-id="${S}"] .nqb-node-name`).click(); const d = p.getByRole('dialog'); await d.waitFor(); if (!(await d.locator('.rk-single-bottom').isVisible())) await t.btn(d, /^路由/).click(); await d.locator('.rk-single-bottom').waitFor({ timeout: 40000 }); await p.waitForTimeout(1500);
     const s2 = await pin(d); t.must(!/ESC/i.test(s2) && /点击空白处关闭/.test(s2), '抽屉里写的是「' + s2 + '」，可是按 ESC 会把整个抽屉关掉'); const m = await d.locator('.rk-inspector').boundingBox(), w = await d.locator('.rk-map-svg').first().boundingBox(); await p.mouse.click(m.x > w.x + w.width / 2 ? w.x + 12 : w.x + w.width - 12, w.y + w.height / 2); await p.waitForTimeout(800); t.must(!/已固定/.test(await d.innerText()) && await d.isVisible(), '点空白处没有关掉卡片');
   });
   await t.step('28 有好几个目标时，切换目标的快捷键写明 Ctrl，按了能打开', async (open) => {
