@@ -3,16 +3,17 @@ require('./lib')(async (t) => {
   const k = require('./kit/admin')(t), P = '/admin/scheduled-tasks', p = await k.open();
   const tasks = () => k.setting('sched.tasks') || [], byName = (n) => tasks().find((x) => x.name === n), row = (n) => p.locator('tr.st-row', { hasText: n }).first();
   const card = async (label) => { const c = p.locator('section[aria-label="调度状态概览"] > *', { hasText: label }).first(); return (await c.innerText()).replace(/\s+/g, ' '); };
-  const newTask = async () => { await k.go(p, P); await row('脚本任务').waitFor(); await k.btn(p, /^\s*新建任务/).click(); const d = k.dlg(p, '定时任务'); await d.locator('#st-task-name-input').waitFor(); return d; };
   const type = (d, x) => d.locator('.st-type-card', { hasText: x });
+  const newTask = async (kind = '节点脚本') => { await k.go(p, P); await row('脚本任务').waitFor(); await k.btn(p, /^\s*新建任务/).click(); const d = k.dlg(p, '定时任务'); await d.locator('#st-task-name-input').waitFor(); if (kind && await type(d, kind).getAttribute('aria-pressed') !== 'true') await type(d, kind).click(); return d; };
   const save = async (d, m) => { await k.btn(d, '保存任务').click(); await k.toast(p, m); await d.waitFor({ state: 'hidden' }); };
   const editTask = async (n) => { await row(n).locator('button[aria-label$="更多操作"]').click(); await p.locator('[role=menuitem]:visible', { hasText: '编辑' }).first().click(); const d = k.dlg(p, '编辑定时任务'); await d.waitFor(); return d; };
 
-  await k.step('4 已有备份任务时再新建：打开的是空白新任务，原来的备份任务一点不变', async () => {
-    let d = await newTask(); await type(d, '数据库备份').click(); await d.locator('#st-task-name-input').fill('每天备份'); await d.locator('#st-cron-expr-input').fill('15 4 * * *'); await save(d, '已保存定时任务'); t.must(byName('每天备份'), '备份任务没存进数据库'); const old = JSON.stringify(byName('每天备份')); await row('每天备份').waitFor();
-    d = await newTask(); await row('每天备份').waitFor(); const title = (await d.locator('h2').first().innerText()).trim(), name = await d.locator('#st-task-name-input').inputValue(); t.must(title === '新建定时任务' && name !== '每天备份', `打开的是「${title}」，名称是「${name}」`);
-    t.must(await type(d, '节点脚本').getAttribute('aria-pressed') === 'true', `已经有备份任务了，新建还是默认「数据库备份」，名称是「${name}」；列表里有 ${(await p.locator('tr.st-row').allInnerTexts()).map((x) => x.split('\n')[0]).join('、')}`); await d.locator('#st-task-name-input').fill('第二个脚本'); await d.locator('#st-agent-script-input').fill('echo ok'); await save(d, '已保存节点脚本任务');
-    t.must(JSON.stringify(byName('每天备份')) === old, '备份任务变成了 ' + JSON.stringify(byName('每天备份'))); t.must(byName('第二个脚本') && tasks().filter((x) => x.type === 'database_backup').length === 1, '任务数不对'); await row('每天备份').waitFor();
+  await k.step('4 已有备份任务时再新建：不选类型直接填好保存，存成另一个任务，原来的备份任务一点不变', async () => {
+    let d = await newTask('数据库备份'); await d.locator('#st-task-name-input').fill('每天备份'); await d.locator('#st-cron-expr-input').fill('15 4 * * *'); await save(d, '已保存定时任务'); t.must(byName('每天备份'), '备份任务没存进数据库'); const old = JSON.stringify(byName('每天备份')); await row('每天备份').waitFor();
+    d = await newTask(''); await row('每天备份').waitFor(); const title = (await d.locator('h2').first().innerText()).trim(), name = await d.locator('#st-task-name-input').inputValue(); t.must(title === '新建定时任务' && name !== '每天备份', `打开的是「${title}」，名称是「${name}」`);
+    await d.locator('#st-task-name-input').fill('第二个任务'); const i = d.locator('#st-agent-script-input'); if (await i.count()) await i.fill('echo ok'); await save(d, /已保存(定时|节点脚本)任务/);
+    t.must(byName('每天备份'), '原来的备份任务没了，剩下：' + tasks().map((x) => `${x.name}/${x.type}/${x.cronExpr}`).join('、')); t.must(JSON.stringify(byName('每天备份')) === old, '备份任务变成了 ' + JSON.stringify(byName('每天备份')));
+    t.must(byName('第二个任务')?.type === 'agent_script' && tasks().filter((x) => x.type === 'database_backup').length === 1, '任务数不对'); await row('每天备份').waitFor(); await row('第二个任务').waitFor();
   });
 
   await k.step('40 小时、分钟、日期能删空再重新填，存下来的就是填的', async () => {

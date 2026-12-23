@@ -11,7 +11,7 @@ require('./lib')(async (t) => {
   const create = async (method) => { await k.go(p, L); await k.btn(p, '新建监控').click(); const d = k.dlg(p, '新建监控'); await d.waitFor(); if (method) await d.locator(`[data-unified-method=${method}]`).click(); return d; };
   const edit = async (row) => { await row.waitFor(); await row.locator('button', { hasText: /^编辑$/ }).click(); const d = k.dlg(p, /编辑/); await d.locator('#mon-unified-name,[data-unified-monitor-drawer]').first().waitFor(); return d; };
   const family = (d, x) => k.radio(d, '地址类型', x).click();
-  const addHost = async (d, h) => { await d.locator('#mon-unified-catalog').fill(h); await d.locator('#mon-unified-catalog').press('Enter'); await d.locator('[data-unified-target-chips]').waitFor(); await d.locator('#mon-unified-catalog').press('Escape'); };
+  const addHost = async (d, h) => { await d.locator('#mon-unified-catalog').fill(h); await d.locator('#mon-unified-catalog').press('Enter'); await d.locator('[data-unified-target-chips]').waitFor(); await d.locator('#mon-unified-catalog').press('Tab'); };
   const closed = (d) => d.waitFor({ state: 'hidden', timeout: 15000 });
 
   await k.step('2 流媒体方案里有连不上的节点：连着保存两次，其他节点的计划还在', async () => {
@@ -69,7 +69,7 @@ require('./lib')(async (t) => {
   });
 
   await k.step('21 编辑单个目标，主机填「域名:端口」：拆开存', async () => {
-    await view('平铺目标'); const id = target("name='上海电信'")[0].id, d = await edit(p.locator(`tr[data-target-id="${id}"]`).first()); await d.locator('#mon-unified-host').fill('example.com:8443'); await d.locator('#mon-unified-host').press('Escape'); await k.btn(d, '保存修改').click(); await k.toast(p, '监控目标已更新'); await closed(d);
+    await view('平铺目标'); const id = target("name='上海电信'")[0].id, d = await edit(p.locator(`tr[data-target-id="${id}"]`).first()); await d.locator('#mon-unified-host').fill('example.com:8443'); await d.locator('#mon-unified-host').press('Tab'); await k.btn(d, '保存修改').click(); await k.toast(p, '监控目标已更新'); await closed(d);
     const r = target(`id='${id}'`)[0]; t.must(r.host === 'example.com' && r.port === 8443, `存成了 ${r.host} 端口 ${r.port}`);
   });
   await k.step('22 填好三网预设后先选 IPv6 再选双栈：能保存，三条都有配对的 IPv6', async () => {
