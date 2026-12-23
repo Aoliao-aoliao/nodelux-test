@@ -101,6 +101,10 @@ module.exports = {
       const x = await text(p); must(!/全部服务（0 个|[（ ]0 台/.test(x), '规则列表里写成了「' + (x.match(/.{0,12}(全部服务（0 个|[（ ]0 台).{0,8}/)?.[0] || '') + '」'); await btn(p, /^新建规则$/).click(); await dlg(p).getByRole('button', { name: /^服务状态/ }).click();
       await inDlg(p, /HTTP 监控服务没有读取到/, '服务没读到却没有说'); await never(p, /暂无 HTTP 监控服务/, '服务没读到'); await dlg(p).getByRole('button', { name: '更换指标' }).click(); await dlg(p).getByRole('button', { name: /^连接数/ }).click(); await never(p, /全部 0 台/, '服务器没读到'); await dlg(p).getByRole('group', { name: '适用范围' }).first().getByRole('button', { name: '指定服务器' }).click(); await inDlg(p, /服务器没有读取到/, '服务器没读到却没有说');
     });
+    await step('服务器设置：静默状态没读到时写明，不说成「未静默」', async (p) => {
+      const go = () => p.goto(BASE + `/admin/servers/${sid}#advanced`, { waitUntil: 'load' }), off = () => p.getByRole('group', { name: '静默时长' }).getByRole('button', { name: '不静默' }).getAttribute('aria-pressed'); await p.route(at('/api/admin/v1/notification/nodes/settings'), e500); await go();
+      await has(p, /当前：没有读取到，刷新页面再试/, '没读到却没有说'); must(!/当前：未静默/.test(await text(p)) && (await off()) === 'false', '「不静默」是选中的样子'); await p.unrouteAll(); await p.reload({ waitUntil: 'load' }); await has(p, /当前：未静默/, '恢复后没有显示现在的状态'); must((await off()) === 'true', '恢复后「不静默」没有选中');
+    });
     await step('服务器「更多操作」里的路由检测：没读到时写明，不说成「尚未配置」', async (p) => {
       const U = at('/api/admin/v1/mtr/nodes'), more = () => p.getByRole('button', { name: /^香港机 更多操作$/ }).first().click(); await p.goto(BASE + '/admin/servers', { waitUntil: 'load' }); await has(p, /香港机/, '列表没出来'); await p.route(U, e500); await more(); await inDlg(p, /路由检测没有读取到/, '没读到却没有说'); await never(p, /尚未配置路由检测/, '没读到');
       await p.unrouteAll(); await p.keyboard.press('Escape'); await wait(async () => !(await p.getByRole('dialog').count()), '窗口没关上'); await more(); await inDlg(p, /测试路由|尚未配置路由检测/, '恢复后还是没读到'); await never(p, /没有读取到/, '恢复后');
