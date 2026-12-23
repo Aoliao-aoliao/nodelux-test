@@ -11,7 +11,7 @@ link me 59.43.0.2/30 a1 59.43.0.1/30;  link a1 59.43.0.5/30 a2 59.43.0.6/30;  li
 link me 202.97.0.2/30 b1 202.97.0.1/30; link b1 202.97.0.5/30 b2 202.97.0.6/30; link b2 202.97.0.9/30 dst 202.97.0.10/30
 r a1 default 59.43.0.6;  r a2 202.96.209.5 59.43.0.10;  r a2 59.43.0.0/30 59.43.0.5;  r dst 59.43.0.0/30 59.43.0.9
 r b1 default 202.97.0.6; r b2 202.96.209.5 202.97.0.10; r b2 202.97.0.0/30 202.97.0.5; r dst 202.97.0.0/30 202.97.0.9
-printf '202.96.209.5 sh-ct-v4.ip.zstaticcdn.com\n127.0.0.1 ip-api.com\n' | sudo tee -a /etc/hosts >/dev/null
+printf '202.96.209.5 sh-ct-v4.ip.zstaticcdn.com only-v4.example.com\n127.0.0.1 ip-api.com\n' | sudo tee -a /etc/hosts >/dev/null
 sudo python3 -c "
 import http.server, json
 G = {'59.43.0.1': ('HK', '香港', 22.3, 114.17, 'AS4809 China Telecom CN2', 'CN2'), '59.43.0.6': ('CN', '上海', 31.23, 121.47, 'AS4809 China Telecom CN2', 'CN2'),

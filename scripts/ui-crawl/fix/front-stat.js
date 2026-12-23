@@ -11,7 +11,7 @@ require('./lib')(async (t) => {
     let go, asked = 0; const gate = new Promise((r) => { go = r; }); await p.route(/service-status\/services\/.*range=90d/, async (r) => { asked++; await gate; await r.continue().catch(() => {}); });
     const wrap = p.locator('.service-status-detail-track-wrap'), dim = () => wrap.evaluate((e) => e.classList.contains('opacity-50') || Number(getComputedStyle(e).opacity) < 0.9), busy = () => p.locator('.service-status-detail-page > section').first().getAttribute('aria-busy');
     await p.locator('[data-range-tabs] [data-range="90d"]').click(); await t.wait(() => asked, '切到 90 天没有去取数据'); await t.wait(dim, '等数据时没有变淡，说明没测到点子上'); await p.locator(`[data-range-tabs] [data-range="${at}"]`).click(); await p.waitForTimeout(1500);
-    t.must(!(await dim()) && (await busy()) !== 'true', `切回来以后还是半透明（aria-busy=${await busy()}）`); go(); await p.waitForTimeout(1500); t.must(!(await dim()), '90 天的数据回来以后又变淡了'); const s = await p.locator('[data-detail-availability]').innerText(); t.must(avail == null ? s === '--' : Math.abs(parseFloat(s) - avail) < 5, `可用率写的是 ${s}，接口是 ${avail}`); await p.unroute(/service-status\/services\/.*range=90d/); return `${at} 可用率 ${s}`;
+    await t.wait(async () => !(await dim()) && (await busy()) !== 'true', async () => `切回来以后还是半透明（aria-busy=${await busy()}）`, 6000); go(); await p.waitForTimeout(2500); t.must(!(await dim()), '90 天的数据回来以后又变淡了'); const s = await p.locator('[data-detail-availability]').innerText(); t.must(avail == null ? s === '--' : Math.abs(parseFloat(s) - avail) < 5, `可用率写的是 ${s}，接口是 ${avail}`); await p.unroute(/service-status\/services\/.*range=90d/); return `${at} 可用率 ${s}`;
   });
 
   await t.step('22 图表程序下载到一半切走标签页，切回来图都画出来了', async () => {

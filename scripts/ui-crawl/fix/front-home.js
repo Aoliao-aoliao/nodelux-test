@@ -1,6 +1,6 @@
 // 首页：三网切换目标只列这台正在测的；「自定义样式」开关关了就是关了、还能再打开；先选地区再用工具栏，地区还在；流量按半年付费周期算时写「半年」。
 require('./lib')(async (t) => {
-  const a = await t.open(), S = t.SID, sidOf = (n) => t.rows(`select sid from servers where name='${n}'`)[0].sid, hk = sidOf('香港机');
+  const a = await t.open(); await a.goto('about:blank'); const S = t.SID, sidOf = (n) => t.rows(`select sid from servers where name='${n}'`)[0].sid, hk = sidOf('香港机');
   const api = async (u, b, m) => { const r = await t.api(a, u, b, m); t.must(r.success, `${u} 没成功：${JSON.stringify(r).slice(0, 300)}`); return r.data; };
   const home = async (p, view) => { await p.goto(t.BASE + '/'); await t.until(p, /香港机/, 30000); await p.locator(`button[aria-label="${view}"]:visible`).first().click(); await p.waitForTimeout(800); };
   const eq = (x, y) => [...x].sort().join('、') === [...y].sort().join('、');
@@ -12,7 +12,7 @@ require('./lib')(async (t) => {
   const popup = (p) => p.locator('.isp-picker');
   // 弹窗里列出来的全部目标（「其他目标」也展开）
   const listed = async (p) => { const k = popup(p); await k.locator('.isp-picker-list').waitFor(); await p.waitForTimeout(500); const m = k.locator('.isp-picker-other-toggle'); if (await m.count() && /其他目标/.test(await m.innerText())) await m.click(); return (await k.locator('.isp-picker-opt-name').allInnerTexts()).map((x) => x.trim()); };
-  const onCard = async (p) => { await home(p, '卡片视图'); const n = t.btn(p, /^三网$/); if (await n.count()) await n.click(); await p.waitForTimeout(800); await p.locator(`.server-card[data-sid="${S}"] button.isp-mode-trigger[data-isp="telecom"]`).first().click(); return listed(p); };
+  const onCard = async (p) => { await home(p, '卡片视图'); const n = t.btn(p, /^三网$/); if (await n.count()) await n.click(); await p.waitForTimeout(800); const k = p.locator(`.server-card[data-sid="${S}"]`).first(); await k.hover(); await k.locator('button.isp-mode-trigger[data-isp="telecom"]').click(); /* 鼠标移到卡片上才出现 */ return listed(p); };
   await t.step('5 切换目标的弹窗只列这台正在测的，选了真的换过去', async (open) => {
     await api('/api/admin/monitor/targets', only('只测香港机的线路', 18142, hk)); await api('/api/admin/monitor/targets', only('只测本机的线路', 18143, S)); const p = await open();
     const l = await onCard(p), w = testing(S); t.must(eq(l, w), `这台在测的是 ${w.join('、')}，弹窗列的是 ${l.join('、')}`);
@@ -44,7 +44,7 @@ require('./lib')(async (t) => {
     const p = await open(); await home(p, '卡片视图'); const x = p.locator('a.region-tag[data-region="HK"]').first(), want = t.rows("select sid from servers where location_code='HK'").map((r) => r.sid), bad = [];
     const shown = () => p.evaluate(() => [...document.querySelectorAll('.server-card[data-sid],.ds-list-row[data-sid]')].filter((e) => e.checkVisibility()).map((e) => e.dataset.sid)), active = () => x.evaluate((e) => e.classList.contains('active'));
     const still = async (w) => { await p.waitForTimeout(700); if (!(await active())) { bad.push(w); await x.click(); await p.waitForTimeout(500); } const s = await shown(); t.must(eq(s, want), `${w}以后显示了 ${s.length} 台，香港只有 ${want.length} 台`); };
-    const use = async (id, item, w) => { if (!(await p.locator(item).first().isVisible())) { await p.locator(id).click(); await still('打开' + w); } await p.locator(item).first().click(); await still('点' + w + '里的一项'); };
+    const use = async (id, item, w) => { if (!(await p.locator(item).first().isVisible())) { await p.locator(id).click(); await still('打开' + w); } t.must(await p.locator(item).first().isVisible(), `打开${w}后没有看到要点的那一项：` + await p.evaluate(() => ['#current-sort-text', '#current-group-text', '#current-tag-text', '#dashboard-dropdown-host', '#toolbar-inline-panel'].map((x) => x + '=' + (document.querySelector(x)?.innerText || '').replace(/\s+/g, ' ')).join('；'))); await p.locator(item).first().click(); await still('点' + w + '里的一项'); };
     try {
       await x.click(); await still('选香港'); t.must(!bad.length, '选不中地区');
       for (const flat of [false, true]) {

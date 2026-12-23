@@ -5,7 +5,8 @@
 const { launch, context } = require('../browser'), fs = require('fs'), { execFileSync } = require('child_process');
 const [,, BASE, PASS, BIN] = process.argv, D = '/tmp/nlx-ui';
 module.exports = async (main) => {
-  const b = await launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
+  // 没有显卡的机器：页面本身直接用处理器画（每秒约 50 帧），只有 3D 地球这类用软件显卡；整页都走软件显卡的话每秒只有 1 帧，按钮会点不动
+  const b = await launch({ args: ['--disable-gpu-compositing', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
   let ok = 0, bad = 0, errs = [], skip = [];
   const t = { BASE, PASS, BIN, D, b, SID: JSON.parse(fs.readFileSync(D + '/agent.json', 'utf8')).sid };
   // 开一个独立的窗口（各有各的登录）。guest 不登录；mobile 手机宽度；其余参数照传给 Playwright
