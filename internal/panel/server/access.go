@@ -666,7 +666,9 @@ func (s *Server) accessRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 		}
 		if t.RevokedAt == 0 {
 			t.RevokedAt = time.Now().Unix()
-			_, _ = s.store.DB.Exec(`UPDATE share_tokens SET revoked_at=? WHERE id=?`, t.RevokedAt, t.ID)
+			if _, err := s.store.DB.Exec(`UPDATE share_tokens SET revoked_at=? WHERE id=?`, t.RevokedAt, t.ID); saveFailed(w, err) {
+				return
+			}
 			s.audit(r, "share_link_revoked", map[string]any{"id": t.ID, "sid": t.SID})
 		}
 		okMsg(w, "已撤销", s.shareView(r, t))
@@ -710,7 +712,9 @@ func (s *Server) accessRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 		list, _ := s.store.ListSessions()
 		for _, v := range list {
 			if sessHash(v.ID) == r.PathValue("id") {
-				_ = s.store.DeleteSession(v.ID)
+				if saveFailed(w, s.store.DeleteSession(v.ID)) {
+					return
+				}
 				s.dropSessionSecrets(v.ID + "|")
 				self := cur != nil && cur.ID == v.ID
 				s.audit(r, "session_revoked", map[string]any{"ip": v.IP, "self": self})

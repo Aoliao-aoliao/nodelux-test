@@ -261,6 +261,13 @@ func TestDBDownCredentials(t *testing.T) {
 	}
 	s.accessConf()
 	s.store.DB.Close()
+	if m := s.loginView()["mode"]; m != "form" {
+		t.Errorf("设过密码，登录页却是 %v", m)
+	}
+	w := httptest.NewRecorder()
+	if h.ServeHTTP(w, httptest.NewRequest("GET", "/my-login", nil)); w.Code != 503 {
+		t.Errorf("自己设的登录入口：%d", w.Code)
+	}
 	for _, c := range []struct{ name, path, bearer, typ, body string }{
 		{"MCP 令牌", "/mcp", tok, js, ping},
 		{"MCP 浏览器授权", "/mcp", oa, js, ping},

@@ -339,7 +339,7 @@ func (s *Server) mtrSchedules(sid string) []*mtrSchedule {
 	return all[sid]
 }
 
-func (s *Server) saveMTRSchedules(sid string, list []*mtrSchedule) {
+func (s *Server) saveMTRSchedules(sid string, list []*mtrSchedule) error {
 	var all map[string][]*mtrSchedule
 	_, _ = s.store.GetSetting("mtr.schedules", &all)
 	if all == nil {
@@ -350,7 +350,7 @@ func (s *Server) saveMTRSchedules(sid string, list []*mtrSchedule) {
 	} else {
 		all[sid] = list
 	}
-	_ = s.store.SetSetting("mtr.schedules", all)
+	return s.store.SetSetting("mtr.schedules", all)
 }
 
 var hostRe = regexp.MustCompile(`^[A-Za-z0-9.-]{1,253}$`)
@@ -1055,7 +1055,9 @@ func (s *Server) mtrRoutes(a func(string, http.HandlerFunc), m *http.ServeMux) {
 		}
 		sc := &mtrSchedule{ID: randHex(6), TargetHost: b.TargetHost, AddressFamily: b.AddressFamily, IntervalType: b.IntervalType,
 			MtrCount: b.MtrCount, Enabled: b.Enabled == nil || *b.Enabled, ConfigVersion: 1, CreatedAt: time.Now().Unix()}
-		s.saveMTRSchedules(v.SID, append(list, sc))
+		if saveFailed(w, s.saveMTRSchedules(v.SID, append(list, sc))) {
+			return
+		}
 		s.audit(r, "mtr_schedule_created", map[string]any{"sid": v.SID, "host": sc.TargetHost})
 		if sc.Enabled { // 新计划马上测一次
 			if s.runSchedule(v, sc, "schedule") == nil { // 节点离线时不算测过，上线后马上补测
@@ -1117,7 +1119,9 @@ func (s *Server) mtrRoutes(a func(string, http.HandlerFunc), m *http.ServeMux) {
 				}
 			}
 			sc.ConfigVersion++
-			s.saveMTRSchedules(v.SID, list)
+			if saveFailed(w, s.saveMTRSchedules(v.SID, list)) {
+				return
+			}
 			ok(w, s.scheduleView(v.SID, sc))
 			return
 		}
@@ -1138,7 +1142,9 @@ func (s *Server) mtrRoutes(a func(string, http.HandlerFunc), m *http.ServeMux) {
 			fail(w, 404, "NOT_FOUND", "计划不存在")
 			return
 		}
-		s.saveMTRSchedules(sid, out)
+		if saveFailed(w, s.saveMTRSchedules(sid, out)) {
+			return
+		}
 		for _, x := range s.scheduleRules(r.PathValue("id")) {
 			_, _ = s.store.DB.Exec(`DELETE FROM notify_rules WHERE id=?`, x["id"])
 			s.resetRuleState(fmt.Sprint(x["id"]))
@@ -1176,7 +1182,9 @@ func (s *Server) mtrRoutes(a func(string, http.HandlerFunc), m *http.ServeMux) {
 			fail(w, 400, "INVALID_TARGET", "目标不正确")
 			return
 		}
-		_ = s.store.SetSetting("mtr.default."+r.PathValue("sid"), b.TargetHost)
+		if saveFailed(w, s.store.SetSetting("mtr.default."+r.PathValue("sid"), b.TargetHost)) {
+			return
+		}
 		okMsg(w, "已设为默认展示", nil)
 	})
 	board := func(admin bool) http.HandlerFunc {

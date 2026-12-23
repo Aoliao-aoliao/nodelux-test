@@ -286,6 +286,16 @@ func (s *Store) GetSetting(k string, out any) (bool, error) {
 	return true, json.Unmarshal([]byte(v), out)
 }
 
+// ReadFailed 这几项设置里有没有刚才没读出来的：那时读到的是空的，不代表真的没有。
+func (s *Store) ReadFailed(keys ...string) bool {
+	for _, k := range keys {
+		if s.unread.Check(k) != nil {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Store) SetSetting(k string, v any) error {
 	if err := s.unread.Check(k); err != nil {
 		return err

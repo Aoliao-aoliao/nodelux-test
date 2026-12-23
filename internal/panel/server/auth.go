@@ -368,9 +368,9 @@ func (s *Server) newTwoFactorTicket(remember, forceChange bool) (string, time.Ti
 // ---------- 接口 ----------
 
 func (s *Server) loginView() map[string]any {
-	a, _ := s.adminAuth()
+	a, err := s.adminAuth()
 	mode := "form"
-	if a == nil || a.PasswordHash == "" {
+	if err == nil && a.PasswordHash == "" { // 数据库暂时读不到时不能当成第一次登录
 		mode = "first-login"
 	}
 	resetCmd, demoEntry := "nlx reset-password", ""
@@ -392,6 +392,9 @@ func (s *Server) loginView() map[string]any {
 		"demoEntry":             demoEntry,
 	}
 }
+
+// loginDown 登录时数据库读不到：说清楚原因，不能说成登录码无效、验证已过期。
+func loginDown(w http.ResponseWriter) { legacyFail(w, 503, "AUTH_UNAVAILABLE", dbDownText) }
 
 // POST /login {originalPassword, rememberDevice}
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -428,6 +431,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if s.store.ReadFailed(settingAuthOpts, settingCaptcha) { // 不知道有没有关掉密码登录、要不要人机验证
+		loginDown(w)
+		return
+	}
 	if demoEnabled() && req.Password == demoPassword() {
 		if err := s.startSession(w, r, false, true); err != nil {
 			legacyFail(w, 500, "INTERNAL", "创建会话失败")
@@ -438,7 +445,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	a, err := s.adminAuth()
 	if err != nil {
-		legacyFail(w, 500, "INTERNAL", "读取账户失败")
+		loginDown(w)
 		return
 	}
 	if a.PasswordHash == "" {
@@ -518,8 +525,12 @@ func (s *Server) handleFirstCode(w http.ResponseWriter, r *http.Request) {
 	_ = readJSON(r, &req)
 	s.authMu.Lock() // 登录码只能用一次
 	defer s.authMu.Unlock()
-	a, _ := s.adminAuth()
-	if a != nil && a.PasswordHash != "" {
+	a, err := s.adminAuth()
+	if err != nil {
+		loginDown(w)
+		return
+	}
+	if a.PasswordHash != "" {
 		legacyFail(w, 200, "FIRST_LOGIN_CLOSED", "已设置密码，请用密码登录")
 		return
 	}
@@ -589,8 +600,12 @@ func (s *Server) handleVerify2FA(w http.ResponseWriter, r *http.Request) {
 		legacyFail(w, 200, "TWO_FACTOR_EXPIRED", "验证已过期，请重新登录")
 		return
 	}
-	a, _ := s.adminAuth()
-	if a == nil || !a.anyTwoFA() {
+	a, err := s.adminAuth()
+	if err != nil {
+		loginDown(w)
+		return
+	}
+	if !a.anyTwoFA() {
 		legacyFail(w, 200, "TWO_FACTOR_EXPIRED", "验证已过期，请重新登录")
 		return
 	}

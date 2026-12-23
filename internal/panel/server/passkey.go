@@ -485,6 +485,9 @@ func (s *Server) passkeyAssert(purpose, sessID string, resp pkResponse) (passkey
 			idx = i
 		}
 	}
+	if idx < 0 && s.store.ReadFailed(settingPasskeys) { // 说成已删除的话，人会去手机上把它删掉
+		return passkeyCred{}, errors.New(dbDownText)
+	}
 	if idx < 0 {
 		return passkeyCred{}, errors.New("这个通行密钥没有添加到本面板，或已被删除")
 	}
@@ -679,7 +682,9 @@ func (s *Server) passkeyRoutes(m *http.ServeMux, a func(string, http.HandlerFunc
 			fail(w, 404, "NOT_FOUND", "通行密钥不存在")
 			return
 		}
-		_ = s.savePasskeys(p)
+		if saveFailed(w, s.savePasskeys(p)) {
+			return
+		}
 		okMsg(w, "已保存", map[string]any{"passkeys": passkeyView(p), "max": passkeyMax})
 	})
 	a("DELETE /api/admin/v1/auth/passkeys/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -695,7 +700,9 @@ func (s *Server) passkeyRoutes(m *http.ServeMux, a func(string, http.HandlerFunc
 			return
 		}
 		p.Creds = keep
-		_ = s.savePasskeys(p)
+		if saveFailed(w, s.savePasskeys(p)) {
+			return
+		}
 		s.audit(r, "passkey_deleted", nil)
 		s.securityEvent("twoFactorChange", "已删除通行密钥", "后台删除了一个通行密钥（来源 IP "+clientIP(r)+"）")
 		okMsg(w, "已删除", map[string]any{"passkeys": passkeyView(p), "max": passkeyMax})

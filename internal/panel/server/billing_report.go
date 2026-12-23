@@ -445,11 +445,15 @@ func (s *Server) billingReportRoutes(m *http.ServeMux) {
 			fail(w, 404, "NOT_FOUND", "历史账单不存在")
 			return
 		}
-		_ = s.store.SetSetting("billing.history", out)
+		if saveFailed(w, s.store.SetSetting("billing.history", out)) {
+			return
+		}
 		legacyOK(w, "已删除")
 	})
 	a("POST /api/admin/billing-report/history/clear-deleted", func(w http.ResponseWriter, r *http.Request) {
-		_ = s.store.SetSetting("billing.history", []histItem{})
+		if saveFailed(w, s.store.SetSetting("billing.history", []histItem{})) {
+			return
+		}
 		legacyOK(w, "已清空")
 	})
 	a("POST /api/admin/servers/{sid}/renew", func(w http.ResponseWriter, r *http.Request) {

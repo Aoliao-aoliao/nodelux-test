@@ -474,9 +474,16 @@ label{display:block;font-size:14px;margin:16px 0 8px}input[type=password]{width:
 			oauthErr(w, 400, "invalid_request", "请求格式错误")
 			return
 		}
+		refuse := func(code, desc string) {
+			if s.store.ReadFailed(settingMCP, settingMCPOAuth) { // 数据库暂时读不到：说成授权失效的话，客户端会把它丢掉
+				oauthErr(w, 503, "temporarily_unavailable", dbDownText)
+				return
+			}
+			oauthErr(w, 400, code, desc)
+		}
 		c := s.mcpSettings()
 		if !c.Enabled {
-			oauthErr(w, 400, "invalid_grant", "远程 MCP 未启用")
+			refuse("invalid_grant", "远程 MCP 未启用")
 			return
 		}
 		f := r.PostForm.Get
@@ -546,7 +553,7 @@ label{display:block;font-size:14px;margin:16px 0 8px}input[type=password]{width:
 			}
 			cl, okL := s.oauthLoad().client(clientID)
 			if !okL {
-				oauthErr(w, 400, "invalid_client", "客户端不存在")
+				refuse("invalid_client", "客户端不存在")
 				return
 			}
 			issue(oauthGrant{ID: randHex(10), ClientID: cl.ID, ClientName: cl.Name, CreatedAt: now.UnixMilli()})
@@ -586,7 +593,7 @@ label{display:block;font-size:14px;margin:16px 0 8px}input[type=password]{width:
 					}
 				}
 			}
-			oauthErr(w, 400, "invalid_grant", "刷新令牌无效或已失效，请重新授权")
+			refuse("invalid_grant", "刷新令牌无效或已失效，请重新授权")
 		default:
 			oauthErr(w, 400, "unsupported_grant_type", "只支持 authorization_code 和 refresh_token")
 		}

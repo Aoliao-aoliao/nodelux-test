@@ -36,6 +36,14 @@ func fail(w http.ResponseWriter, status int, code, msg string) {
 	})
 }
 
+// saveFailed 没写进数据库就告诉页面，返回 true。硬盘满了、正在切换数据库时读得出来、写不进去，不能照样说「已删除」「已撤销」。
+func saveFailed(w http.ResponseWriter, err error) bool {
+	if err != nil {
+		fail(w, 500, "SAVE_FAILED", "保存失败")
+	}
+	return err != nil
+}
+
 // 登录相关接口沿用旧格式：{status:1,data} / {status:0,errorCode,message}。
 func legacyOK(w http.ResponseWriter, data any) {
 	writeJSON(w, 200, map[string]any{"status": 1, "code": 1, "success": true, "data": data})

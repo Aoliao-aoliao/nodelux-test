@@ -142,7 +142,9 @@ func (s *Server) adminRoutes(m *http.ServeMux) {
 	a("GET /api/admin/v1/node-enrollments/{id}", s.apiEnrollGet)
 	a("GET /api/admin/v1/node-enrollments/{id}/nodes", s.apiEnrollNodes)
 	a("DELETE /api/admin/v1/node-enrollments/{id}", func(w http.ResponseWriter, r *http.Request) {
-		_ = s.store.DeleteEnrollment(r.PathValue("id"))
+		if saveFailed(w, s.store.DeleteEnrollment(r.PathValue("id"))) {
+			return
+		}
 		okMsg(w, "已撤销", map[string]any{})
 	})
 

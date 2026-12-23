@@ -3,6 +3,8 @@ package store
 import (
 	"errors"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -35,6 +37,37 @@ func TestFriendlyPGErr(t *testing.T) {
 	} {
 		if got := friendlyPGErr(errors.New(in)).Error(); !strings.Contains(got, want) {
 			t.Errorf("%s → %s", in, got)
+		}
+	}
+}
+
+// 手动改 database.json 写错一个符号、或者读不了时不能启动：悄悄换回 SQLite 的话，看到的是切换以前的旧数据，新数据也会写错地方。
+func TestBrokenDBConfig(t *testing.T) {
+	for _, c := range []struct {
+		name, body string
+		ok         bool
+	}{
+		{"少一个引号", `{"type": "postgresql", "postgresql": {"host": "db", "password": "abc}}`, false},
+		{"多一个逗号", "{\n  \"type\": \"postgresql\",\n  \"postgresql\": {\"host\": \"db\",}\n}", false},
+		{"空文件", "", false},
+		{"本来就用 SQLite", `{"type": "sqlite", "postgresql": {"host": ""},}`, true},
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, dbConfName), []byte(c.body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s, err := Open(dir)
+		if err == nil {
+			s.DB.Close()
+		}
+		if (err == nil) != c.ok {
+			t.Errorf("%s：err=%v", c.name, err)
+		}
+		if err != nil && !strings.Contains(err.Error(), dbConfName) {
+			t.Errorf("%s：没说是哪个文件的问题：%v", c.name, err)
+		}
+		if _, e := os.Stat(filepath.Join(dir, "nodelux.db")); !c.ok && e == nil {
+			t.Errorf("%s：不该新建 SQLite 数据库", c.name)
 		}
 	}
 }
