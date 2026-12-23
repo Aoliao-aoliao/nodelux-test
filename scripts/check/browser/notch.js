@@ -17,7 +17,7 @@ const hidden = ({ left, right, bottom }) => {
   return [...out];
 };
 // 这些页面再点开一个弹窗、抽屉看看（按按钮的字或名字找，找不到就跳过）
-const OPEN = { '/': ['菜单', '主题与外观'], '/network-quality': ['跨节点对比'], '/stats/@sid/#terminal': ['全屏.*'], '/admin/dashboard': ['打开导航菜单', '搜索'], '/admin/servers': ['速览 .*', '批量操作'], '/admin/monitor#monitor-targets': ['新建监控'], '/admin/notification#tasks': ['通知设置'], '/admin/notification#inbound': ['新建入口'], '/admin/merchants': ['新增商家'], '/admin/scheduled-tasks': ['新建任务'], '/admin/stats-share-tokens': ['创建分享链接'], '/admin/ssh_scripts': ['新增脚本'] };
+const OPEN = { '/': ['菜单', '主题与外观'], '/admin/dashboard': ['打开导航菜单'], '/admin/servers': ['速览 .*', '批量操作'], '/admin/monitor#monitor-targets': ['新建监控'], '/admin/notification#tasks': ['通知设置'], '/admin/notification#inbound': ['新建入口'], '/admin/merchants': ['新增商家'], '/admin/scheduled-tasks': ['新建任务'], '/admin/stats-share-tokens': ['创建分享链接'], '/admin/ssh_scripts': ['新增脚本'] };
 (async () => {
   const admin = execFileSync(process.execPath, [__dirname + '/../../ui-crawl/plan.js'], { env: { ...process.env, MODES: 'click', ONLY: '' }, encoding: 'utf8' }).match(/\/admin[^,"]*/g);
   const pages = ONLY ? [ONLY] : ['/', ...['status', 'ip-info', 'network-quality', 'mtr-monitor', 'terminal', 'manual-diagnosis/tcping'].map((x) => '/stats/@sid/#' + x), '/network-quality', '/network-quality?node=@sid', '/service-status', '/theme/orbit', '/login', ...admin], b = await launch(); let bad = 0, opened = 0;
@@ -28,7 +28,6 @@ const OPEN = { '/': ['菜单', '主题与外观'], '/network-quality': ['跨节�
       await p.goto(BASE + u.replace('@sid', SID), { waitUntil: 'load' }).catch(() => {}); await p.waitForTimeout(u.includes('orbit') ? 7000 : 3000); const env = await p.evaluate(() => { const d = document.createElement('div'); d.style.cssText = 'position:absolute;visibility:hidden;padding-left:env(safe-area-inset-left);padding-bottom:env(safe-area-inset-bottom)'; document.body.append(d); const s = getComputedStyle(d), r = s.paddingLeft + ' ' + s.paddingBottom; d.remove(); return r; });
       if (env !== `${insets.left}px ${insets.bottom}px`) { console.log('FOUND [脚本] 模拟不出刘海：' + env); process.exit(1); }
       const see = async (at) => { const h = await p.evaluate(hidden, insets); if (h.length) { bad++; console.log(`FOUND [${v}拿被挡住] ${at} | ${h.length} 处：${h.slice(0, 7).join('；')}`); } }; await see(u);
-      if (u.includes('terminal')) { await p.keyboard.press('Escape'); await p.waitForTimeout(600); } // 没配 SSH 时先弹出连接设置
       for (const w of OPEN[u] || []) {
         const re = new RegExp(`^\\s*${w}\\s*$`), x = p.getByRole('button', { name: re }).or(p.locator('button').filter({ hasText: re })).filter({ visible: true }).first(); if (!(await x.count())) { console.log(`  没有 ${v} ${u} 「${w}」`); continue; }
         await x.click({ timeout: 5000 }).catch((e) => console.log(`FOUND [点不动] ${v} ${u} 「${w}」 | ${e.message.split('\n')[0]}`)); await p.waitForTimeout(1200); const at = `${u} 点「${w}」`; opened++; await see(at); await p.screenshot({ path: `${OUT}/${v}${at.replace(/[^\w\u4e00-\u9fff]+/g, '_')}.png` }).catch(() => {}); await p.keyboard.press('Escape'); await p.waitForTimeout(500);

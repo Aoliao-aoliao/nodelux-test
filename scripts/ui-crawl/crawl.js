@@ -296,9 +296,10 @@ async function danger(u) {
     note(at.page, at.path, '接口 ' + r.status(), r.request().method() + ' ' + r.url().slice(BASE.length).split('?')[0] + ' ' + t + ' 提交：' + (r.request().postData() || '').slice(0, 160));
   });
   if (!GUEST) {
-  await p.goto(BASE + '/login'); await p.fill('input[type=password]', PASS); await p.click('button[type=submit]');
-  await p.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 20000 });
-  await p.goto(BASE + '/admin/servers'); await p.waitForTimeout(4000); // 登录后第一次进后台才弹的提示，先让它弹掉
+  await p.goto(BASE + '/login'); await p.fill('input[type=password]', PASS); await p.click('button[type=submit]', { timeout: 60000 }); // 几个盒子同时开时，WebKit 第一页要等很久
+  await p.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 60000 });
+  await p.waitForLoadState('load'); for (let i = 0; i < 4; i++) try { await p.goto(BASE + '/admin/servers'); break; } catch (e) { if (i === 3) throw e; await p.waitForTimeout(2000); } // 上一页还在加载时，火狐会报 ABORTED
+  await p.waitForTimeout(4000); // 登录后第一次进后台才弹的提示，先让它弹掉
   }
   const svc = /@svc/.test(PAGES) ? (JSON.stringify(await (await c.request.get(BASE + '/api/service-status')).json()).match(/"public_key":"([^"]+)"/) || [])[1] || 'none' : '';
   const list = PAGES.replace(/@sid/g, () => JSON.parse(fs.readFileSync('/tmp/nlx-ui/agent.json', 'utf8')).sid).replace(/@svc/g, svc).split(',');
