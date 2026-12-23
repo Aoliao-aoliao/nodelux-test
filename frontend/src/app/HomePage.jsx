@@ -5031,6 +5031,7 @@ let savedSortJson = "";
 let pendingSort = null;
 let pendingQuiet = false; // 打开页面时自动补存的：没存成不打扰，下次打开再补
 let sortSaveTimer = null;
+let sortSaving = 0; // 发出去了、还没有结果的
 function flushSortSave(keepalive) {
   if (sortSaveTimer) {
     clearTimeout(sortSaveTimer);
@@ -5043,22 +5044,28 @@ function flushSortSave(keepalive) {
     return;
   }
   const a = JSON.stringify(n);
-  if (a === savedSortJson) {
+  // 和账号里的一样就不用存；前一个还在路上时要照发，不然账号里最后留下的是前一个
+  if (a === savedSortJson && !sortSaving) {
     return;
   }
   const s = sortSaver;
+  sortSaving += 1;
   s.saveAccount(n, {
     keepalive,
-  }).then(
-    () => {
-      savedSortJson = a;
-    },
-    () => {
-      if (!quiet) {
-        s.onAccountSaveError(!!savedSortJson);
-      }
-    },
-  );
+  })
+    .then(
+      () => {
+        savedSortJson = a;
+      },
+      () => {
+        if (!quiet) {
+          s.onAccountSaveError(!!savedSortJson);
+        }
+      },
+    )
+    .finally(() => {
+      sortSaving -= 1;
+    });
 }
 function queueSortSave(e, quiet = false) {
   if (canSaveAccountSort) {

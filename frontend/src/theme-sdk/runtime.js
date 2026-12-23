@@ -3818,6 +3818,7 @@ const readyResource = (e, t = Date.now() / 1000) => ({
   error: null,
   receivedAt: t,
 });
+// 只看面板自己写明的原因。HTTP_404 这类是没有原因的网页（面板重启时反向代理给的、防护页），过一会就好，不能当成没有权限、以后都不再读
 function featureAvailability(code) {
   if (code === "FEATURE_LOCKED" || code === "UNSUPPORTED") {
     return "unsupported";
@@ -3827,10 +3828,7 @@ function featureAvailability(code) {
     code === "NAV_ACCESS_DENIED" ||
     code === "NAV_ADMIN_ONLY" ||
     code === "NOT_FOUND" ||
-    code === "DENIED" ||
-    code === "HTTP_404" ||
-    code === "HTTP_403" ||
-    code === "HTTP_401"
+    code === "DENIED"
   ) {
     return "denied";
   }

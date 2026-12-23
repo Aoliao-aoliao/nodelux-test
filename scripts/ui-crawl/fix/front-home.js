@@ -1,4 +1,4 @@
-// 首页：三网切换目标只列这台正在测的；「自定义样式」开关关了就是关了、还能再打开；先选地区再用工具栏，地区还在；流量按半年付费周期算时写「半年」。
+// 首页：三网切换目标只列这台正在测的；「自定义样式」开关关了就是关了、还能再打开；先选地区再用工具栏，地区还在；流量按半年付费周期算时写「半年」；面板重启时反向代理回 404，恢复后接着更新。
 require('./lib')(async (t) => {
   const a = await t.open(); await a.goto('about:blank'); const S = t.SID, sidOf = (n) => t.rows(`select sid from servers where name='${n}'`)[0].sid, hk = sidOf('香港机');
   const api = async (u, b, m) => { const r = await t.api(a, u, b, m); t.must(r.success, `${u} 没成功：${JSON.stringify(r).slice(0, 300)}`); return r.data; };
@@ -65,5 +65,15 @@ require('./lib')(async (t) => {
     await api(`/admin/servers/${S}/edit`, { expire_time: 1803340799, data: { billing: { price: 60, currency: 'USD', cycle: 'semiannual' }, traffic: { cycleSource: 'billing' } } }); const p = await open();
     const k = (await (await p.context().request.get(t.BASE + '/api/allnode_status')).json()).data[S].traffic_stats; t.must(k.period_type === 'semiannual', '接口给的周期是 ' + k.period_type);
     await home(p, '卡片视图'); const c = (await p.locator(`[id="${S}_TRAFFIC_LABEL"]`).innerText()).trim(); t.must(c === '半年', '卡片上写的是「' + c + '」'); await home(p, '列表视图'); const l = (await p.locator(`.ds-list-row[data-sid="${S}"] .ds-list-traffic .ds-list-sub`).innerText()).trim(); t.must(/半年/.test(l), '列表里写的是「' + l + '」'); return k.period_label;
+  });
+  // ---------- 面板重启 ----------
+  await t.step('面板重启那一会反向代理回 404（Traefik 就是这样）：首页不停住，恢复后自己接着更新', async (open) => {
+    t.expect(/404|WebSocket/); const p = await open({ guest: true }), live = []; let down = false, refused = 0;
+    await p.routeWebSocket(/\/ws\/stats/, (ws) => { if (down) return ws.close({ code: 1011 }); ws.connectToServer(); live.push(ws); });
+    await p.route('**/api/**', (r) => { if (!down) return r.continue(); if (/allnode_status/.test(r.request().url())) refused++; return r.fulfill({ status: 404, contentType: 'text/plain', body: '404 page not found' }); });
+    await p.goto(t.BASE + '/'); await t.until(p, /香港机/, 30000); await t.wait(() => live.length > 0, '实时数据没有连上');
+    down = true; for (const ws of live) await ws.close({ code: 1011 }).catch(() => {});
+    await t.wait(() => refused > 0, '断开以后没有改用普通请求读数据', 90000); await p.waitForTimeout(1500); down = false;
+    await api(`/admin/servers/${hk}/edit`, { name: '重启后的香港机' }); await t.until(p, /重启后的香港机/, 90000);
   });
 });

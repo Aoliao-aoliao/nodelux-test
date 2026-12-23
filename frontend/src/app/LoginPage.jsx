@@ -232,7 +232,8 @@ function safeReturnTo(search, origin, o) {
       s.pathname.startsWith("/") &&
       !s.pathname.startsWith("//")
     ) {
-      return s.pathname + s.search + s.hash;
+      // # 后面的（看的是哪个标签）服务器收不到，跳来登录时由浏览器带着，回去时接上
+      return s.pathname + s.search + (s.hash || (o ? "" : location.hash));
     }
   } catch {}
   return "/";
