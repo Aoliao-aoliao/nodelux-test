@@ -491,7 +491,7 @@ func dsaUninstall() int {
 	}
 	_ = os.Remove(dsaLog)
 	_ = os.Remove(dsaLink)
-	if t, _ := os.Readlink("/usr/bin/nlxa"); t == "/usr/local/bin/nodelux-agent" { // OpenWrt 的 PATH 里没有 /usr/local/bin，安装时多链了一份
+	if t, _ := os.Readlink("/usr/bin/nlxa"); t == "/usr/local/bin/nodelux-agent" { // OpenWrt、CentOS 等系统上安装时多链了一份
 		_ = os.Remove("/usr/bin/nlxa")
 	}
 	dir := filepath.Dir(cfgFile)

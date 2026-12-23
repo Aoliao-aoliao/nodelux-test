@@ -30,6 +30,8 @@ echo "######## $D（内存 ${MEM}MB）"
 if [[ $LOCAL == 1 ]]; then local_prepare || { bad "本机没准备好"; done_; exit 1; }
 else
   vm_prepare; F=$(vm_image "$IMG") || { bad "下载系统镜像 $IMG"; done_; exit 1; }
+  [[ $D != amzn2023 ]] || VM_USERDATA="runcmd:
+  - mkdir -p /root/.ssh; echo '$(cat "$VMROOT/key.pub")' > /root/.ssh/authorized_keys; chmod 700 /root/.ssh; chmod 600 /root/.ssh/authorized_keys; sed -i '/^PermitRootLogin/d' /etc/ssh/sshd_config; echo 'PermitRootLogin prohibit-password' >> /etc/ssh/sshd_config; systemctl restart sshd"   # 这个系统默认不让 root 用钥匙登录
   vm_boot "$D" "$IDX" "$F" "$MEM" || { bad "虚拟机起不来"; done_; exit 1; }
 fi
 trap 'vm_kill; kill "$(cat "$W/site.pid" 2>/dev/null)" 2>/dev/null' EXIT
@@ -73,7 +75,7 @@ wait_http "$B/health" 15 || { echo "    从外面连不上，系统防火墙：$
 CODE=$(grep -oE "[A-Z0-9]{4}-[A-Z0-9]{4}" <<<"$R" | head -1); [[ -n $CODE ]] || CODE=$(G "/opt/nodelux/nodelux-panel login --data /opt/nodelux/data" | grep -oE "[A-Z0-9]{4}-[A-Z0-9]{4}")
 api_login "$CODE" && api_password; check "登录码能进后台，设好密码能重新登录" '[[ -n $CSRF ]]' "$CODE"
 check "nlx status / logs / ip / restart / stop / start 都能用" '[[ $(G nlx status) == *nodelux* && $(G nlx logs 5 | wc -l) -ge 1 && $(G nlx ip) == *已允许* && $(G "nlx restart && nlx stop && nlx start && echo 好了") == *好了* ]]' "$(G 'nlx status; nlx ip; nlx restart; nlx stop; nlx start')"
-R=$(U 'sudo nlx ip'); if [[ $R == *已允许* ]]; then ok "普通账号 sudo nlx 能用"; else echo "    普通账号 sudo nlx：$R；写全路径：$(U 'sudo /usr/local/bin/nlx ip')"; fi
+R=$(U 'sudo nlx ip'); check "普通账号 sudo nlx 能用" '[[ $R == *已允许* ]]' "$R"
 [[ $(G getenforce 2>/dev/null) != Enforcing ]] || echo "    SELinux 域：$(G 'ps -eZ | grep nodelux-panel' | tr -s ' ')"
 
 echo "== 3 普通账号装探针，重启后自己起来"
@@ -98,7 +100,7 @@ R=$(G nlxa status --json); check "nlxa status --json：systemd、运行中" '[[ 
 check "nlxa status / logs / help" '[[ $(G nlxa status) == *运行中* && $(G nlxa logs) == *已连接面板* && $(G nlxa help) == *uninstall* ]]' "$(G 'nlxa status; nlxa logs | tail -3')"
 R=$(G 'nlxa exec on && nlxa auto-upgrade off && nlxa public-ip off && nlxa public-ip on && nlxa exec off && nlxa restart'); check "nlxa 各开关和重启" '[[ $R == *已允许* && $R == *已关闭自动升级* && $R == *已关闭上报* && $R == *已禁止* && $R == *已重启* ]]' "$R"
 R=$(G 'nlxa mode passive 9999; sleep 2; ss -ltn 2>/dev/null | grep -c ":9999 "; nlxa mode active'); check "nlxa mode 切被动再切回主动" '[[ $R == *监听\ 9999* && $R == *$'"'\n1\n'"'* && $R == *已切回主动模式* ]] && wait_online "$SID" 30' "$R"
-R=$(U 'sudo nlxa status'); if [[ $R == *运行中* ]]; then ok "普通账号 sudo nlxa 能用"; else echo "    普通账号 sudo nlxa：$R；写全路径：$(U 'sudo /usr/local/bin/nlxa status' | head -1)"; fi
+R=$(U 'sudo nlxa status'); check "普通账号 sudo nlxa 能用" '[[ $R == *运行中* ]]' "$R"
 
 R=$(runscript "$SID" 'echo run-$((6*7))'); check "没允许时，面板下发的脚本不执行" '[[ $R != *run-42* && $R == *允许* ]]' "$R"
 R=$(G nlxa exec on); wait_online "$SID" 40; R=$(runscript "$SID" 'echo run-$((6*7)); id -u; echo x > /root/.nx-check && cat /root/.nx-check && rm -f /root/.nx-check; systemctl is-active nodelux-agent'); check "nlxa exec on 后能在节点上运行脚本" '[[ $R == *run-42* && $R == *active* && $R == *exitCode\":\ 0[,}]* ]]' "$R"
@@ -119,7 +121,7 @@ check "面板、探针重新运行安装：都成功，节点没有多出来" '[
 echo "== 8 卸载"
 R=$(G nlxa uninstall --yes); check "nlxa uninstall：进程、服务、文件都没了" '[[ $R == *已卸载* && -z $(G "pgrep -xa nodelux-agent; ls -d /etc/nodelux /usr/local/bin/nlxa /usr/local/bin/nodelux-agent* /etc/systemd/system/nodelux-agent* /etc/systemd/system/*/nodelux-agent* /var/log/nodelux-agent* /home/tester/.nodelux /home/tester/.config/systemd/user/*nodelux* 2>/dev/null; crontab -l -u tester 2>/dev/null | grep nodelux") ]]' "$R $(G 'pgrep -xa nodelux-agent; ls -d /etc/nodelux /usr/local/bin/nlxa /usr/local/bin/nodelux-agent* /etc/systemd/system/*nodelux-agent* /home/tester/.nodelux 2>/dev/null')"
 R=$(G nlx uninstall); check "nlx uninstall：服务和命令没了，数据还在" '[[ $R == *已卸载* && -z $(left) && -n $(G "ls /opt/nodelux/data/nodelux.db") && $(G "systemctl is-active nodelux") != active && -z $(G "ls /etc/systemd/system/*/nodelux* 2>/dev/null") ]]' "$R $(left)"
-G 'rm -rf /opt/nodelux'; R=$(G 'find / -xdev -iname "*nodelux*" -not -path "/proc/*" -not -path "/var/log/journal/*" -not -path "/home/runner/*" -not -path "/mnt/vm/*" 2>/dev/null; ls /usr/local/bin/nlx* 2>/dev/null'); check "机器上没有留下我们的文件" '[[ -z $R ]]' "$R"
+G 'rm -rf /opt/nodelux'; R=$(G 'find / -xdev -iname "*nodelux*" -not -path "/proc/*" -not -path "/var/log/journal/*" -not -path "/home/runner/*" -not -path "/mnt/vm/*" 2>/dev/null; ls -d /usr/local/bin/nlx* /usr/bin/nlx* 2>/dev/null'); check "机器上没有留下我们的文件" '[[ -z $R ]]' "$R"
 if [[ $(G getenforce 2>/dev/null) == Enforcing ]]; then R=$(G 'ausearch -m avc,user_avc -ts yesterday 2>/dev/null | grep -i nodelux | head -5'); check "SELinux 没有拦过我们的程序" '[[ -z $R ]]' "$R"; fi
 
 if [[ $DOCKER == 1 ]]; then
@@ -128,16 +130,21 @@ site_stable "$V1"; dk(){ G "curl -fsSL $SITE/install.sh | bash -s -- $*"; }
 t0=$SECONDS; R=$(dk --ip); echo "    用时 $((SECONDS-t0)) 秒"
 if [[ $R == *Docker*安装失败* ]]; then
   ok "装不上 Docker：写明要自己装或用直装版"; echo "    $(tail -c 700 <<<"$R")"
-  echo "    用系统软件源装 Docker：$(pm docker-ce docker-compose-plugin docker 2>/dev/null; G 'command -v dnf >/dev/null && ! command -v docker >/dev/null && { dnf install -y -q dnf-plugins-core; dnf config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo; dnf install -y -q docker-ce docker-ce-cli containerd.io docker-compose-plugin; } >/dev/null 2>&1; command -v zypper >/dev/null && zypper -n -q in docker docker-compose docker-compose-switch >/dev/null 2>&1; command -v pacman >/dev/null && pacman -Sy --noconfirm docker docker-compose >/dev/null 2>&1; docker --version; docker compose version')"
+  echo "    用系统软件源装 Docker：$(pm docker-ce docker-compose-plugin docker 2>/dev/null; G 'command -v dnf >/dev/null && ! command -v docker >/dev/null && { dnf install -y -q dnf-plugins-core; dnf config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo; dnf install -y -q docker-ce docker-ce-cli containerd.io docker-compose-plugin; } >/dev/null 2>&1; command -v zypper >/dev/null && for p in docker docker-compose docker-compose-switch; do zypper -n -q in $p 2>&1 | tail -1; done; command -v pacman >/dev/null && pacman -Sy --noconfirm docker docker-compose >/dev/null 2>&1; docker --version; docker compose version')"
   R=$(dk --ip)
+fi
+if [[ $R == *Docker\ 没有运行* ]]; then # 说清楚了原因；看看是不是要先重启机器
+  echo "    Docker 起不来：$(G 'journalctl -u docker -n 60 --no-pager | grep -iE "level=(error|fatal)|failed to start" | tail -3; uname -r; rpm -q kernel-core kernel-modules-extra 2>/dev/null' | tr '\n' ' ' | cut -c1-1500)"
+  [[ $LOCAL == 1 ]] || vm_reboot; echo "    重启机器后：$(G 'uname -r; systemctl is-active docker')"; R=$(dk --ip)
 fi
 check "Docker 版装好，给出登录码" '[[ $R == *安装完成* && $R == *首次登录码* ]]' "$R $(G 'docker ps -a; docker logs --tail 20 nodelux')"
 if [[ $R == *安装完成* ]]; then
   echo "    $(G 'docker --version; docker info 2>/dev/null | grep -iE "security|selinux|cgroup|storage" ' | tr '\n' ' ')"
+  R=$(U 'sudo nlx version'); check "Docker 版：普通账号 sudo nlx 能用" '[[ $R == "$V1" ]]' "$R"
   check "从外面能打开；nlx status 正常" 'wait_http "$B/health" 20 && [[ $(G nlx status) == *运行正常* ]]' "$(G nlx status)"
   [[ $LOCAL == 1 ]] || vm_reboot; booted "重启后容器自己起来" 'wait_http "$B/health" 90' "$(G 'systemctl is-enabled docker; docker ps -a; docker logs --tail 20 nodelux')"
   site_stable "$V2"; R=$(G nlx update); check "nlx update 升到 $V2" '[[ $R == *已升级到\ $V2* && $(curl -s "$B/health") == *$V2* ]]' "$R"
-  R=$(G nlx uninstall --purge-data --yes); check "卸载并删除数据：容器、镜像、目录、命令都没了" '[[ $R == *删除全部数据* && -z $(G "docker ps -aq; docker images -q nodelux/nodelux; ls -d /opt/nodelux /usr/local/bin/nlx /etc/systemd/system/nodelux* 2>/dev/null") ]]' "$R $(G 'docker ps -a; docker images; ls -d /opt/nodelux /usr/local/bin/nlx')"
+  R=$(G nlx uninstall --purge-data --yes); check "卸载并删除数据：容器、镜像、目录、命令都没了" '[[ $R == *删除全部数据* && -z $(G "docker ps -aq; docker images -q nodelux/nodelux; ls -d /opt/nodelux /usr/local/bin/nlx /usr/bin/nlx /etc/systemd/system/nodelux* 2>/dev/null") ]]' "$R $(G 'docker ps -a; docker images; ls -d /opt/nodelux /usr/local/bin/nlx')"
 fi; fi
 echo "######## $D 内存：$(G 'free -m | sed -n 2p; dmesg | grep -ci "out of memory"' | tr '\n' ' ')"
 done_

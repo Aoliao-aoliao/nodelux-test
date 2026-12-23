@@ -119,7 +119,7 @@ uninstall() {
     rm -f /usr/local/bin/nodelux-agent /usr/local/bin/nodelux-agent.old /usr/local/bin/nodelux-agent.new /usr/local/bin/nlxa \
       /var/log/nodelux-agent.log /etc/init.d/$SVC /usr/local/etc/rc.d/nodelux-agent.sh \
       /boot/config/plugins/nodelux-agent.plg /Library/LaunchDaemons/com.nodelux.agent.plist
-    [ "$(readlink /usr/bin/nlxa 2>/dev/null)" != /usr/local/bin/nodelux-agent ] || rm -f /usr/bin/nlxa   # OpenWrt
+    [ "$(readlink /usr/bin/nlxa 2>/dev/null)" != /usr/local/bin/nodelux-agent ] || rm -f /usr/bin/nlxa
     rm -rf /etc/nodelux /boot/config/plugins/nodelux-agent
   fi
   rm -f "$HOME/Library/LaunchAgents/com.nodelux.agent.plist"
@@ -472,7 +472,8 @@ STOPPED=0   # 新探针已经跑起来了
 
 if [ "$SCOPE" = system ] && [ "$PLATFORM" != unraid ]; then
   ln -sf "$BIN" "$BIN_DIR/nlxa"   # 节点上的管理命令：sudo nlxa
-  [ "$PLATFORM" != openwrt ] || ln -sf "$BIN" /usr/bin/nlxa   # OpenWrt 的 PATH 里没有 /usr/local/bin
+  # OpenWrt 的 PATH 里没有 /usr/local/bin，CentOS、Rocky 这类系统的 sudo 也不认它：再链一份到 /usr/bin
+  if ! have nlxa || { have sudo && ! sudo -n sh -c 'command -v nlxa' >/dev/null 2>&1 </dev/null; }; then ln -sf "$BIN" /usr/bin/nlxa 2>/dev/null || true; fi
 fi
 [ "$PLATFORM" = unraid ] && ln -sf /usr/local/bin/nodelux-agent /usr/local/bin/nlxa
 

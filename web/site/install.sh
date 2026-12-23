@@ -117,6 +117,7 @@ if [ "$MODE" = uninstall ]; then
   fi
   systemctl disable --now nodelux-update.timer >/dev/null 2>&1 || true
   grep -q "管理命令（直装版" "$DS" 2>/dev/null || rm -f "$DS"
+  [ "$(readlink "/usr/bin/$DSN" 2>/dev/null)" != "$DS" ] || [ -e "$DS" ] || rm -f "/usr/bin/$DSN"
   rm -f "$TIMER.service" "$TIMER.timer"
   systemctl daemon-reload >/dev/null 2>&1 || true
   if [ "$PURGE" = 1 ]; then
@@ -328,6 +329,8 @@ H
 esac
 EOF
 chmod 755 "$DS.new"; mv -f "$DS.new" "$DS"   # 换名，不直接覆盖：运行 nlx update 时它自己还在执行
+# CentOS、Rocky 这类系统的 sudo 不认 /usr/local/bin：再链一份到 /usr/bin，sudo nlx 才能用
+if [ ! -e "/usr/bin/$DSN" ] && command -v sudo >/dev/null 2>&1 && ! sudo -n sh -c "command -v $DSN" >/dev/null 2>&1 </dev/null; then ln -sf "$DS" "/usr/bin/$DSN" 2>/dev/null || true; fi
 
 # 自动更新（镜像从官网下载，用 systemd 定时器每天检查一次）
 if [ "$WATCHTOWER" = 1 ]; then

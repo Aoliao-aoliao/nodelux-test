@@ -43,7 +43,7 @@ check "读写只算物理盘（不含 md、dm、zd）" '[[ $(val "[k for k in d[
 
 echo "== 2 读写速度"
 G '(for i in $(seq 1 30); do dd if=/dev/zero of=/mnt/md/w bs=1M count=20 oflag=direct conv=notrunc status=none; sleep 1; done) >/dev/null 2>&1 &' >/dev/null; sleep 12
-A=$(G 'cat /proc/diskstats; date +%s.%N'); sleep 6; V=$(val "d['diskio']['delta']['write']"); C=$(G 'cat /proc/diskstats; date +%s.%N')
+A=$(G 'cat /proc/diskstats; date +%s.%N'); sleep 6; V=$(val "d['diskio']['delta']['write_bytes_per_sec']"); C=$(G 'cat /proc/diskstats; date +%s.%N')
 read -r W1 <<<"$(python3 - "$A" "$C" <<'PY'
 import sys
 def p(t): L=t.strip().split("\n"); return sum(int(l.split()[9])*512 for l in L[:-1] if l.split()[2].startswith("vd") and l.split()[2].isalpha()), float(L[-1])
@@ -68,8 +68,8 @@ G 'fallocate -l 1G /swapfile; chmod 600 /swapfile; mkswap -q /swapfile; swapon /
 import time
 x=bytearray(2600*2**20)
 for i in range(0,len(x),4096): x[i]=1
-time.sleep(45)" >/dev/null 2>&1 &' >/dev/null 2>&1 &
-sleep 30; cmp_ "内存占满、Swap（文件 + zram）用上时：数字对得上" "$MAIN,$N1,$N2,$N3"; wait $! 2>/dev/null
+time.sleep(90)" >/dev/null 2>&1 &' >/dev/null 2>&1 &
+sleep 70; cmp_ "内存占满、Swap（文件 + zram）用上时：数字对得上" "$MAIN,$N1,$N2,$N3"; wait $! 2>/dev/null
 
 echo "== 5 Docker 容器里装探针（限制 256MB 内存）"
 G 'docker rm -f w; docker run -d --name c1 -m 256m --cpus 1 --hostname c1 debian:12 sleep 3600; docker exec c1 sh -c "apt-get update -qq; apt-get install -y -qq curl ca-certificates cron procps"' >/dev/null 2>&1
@@ -79,10 +79,11 @@ sleep 12; echo "    容器里看到的内存：$(CIN "free -m | sed -n 2p; cat /
 stat_of "$SID" > "$W/stat.json"; S root@127.0.0.1 "docker exec -i c1 sh -s" < "$HERE/snap.sh" > "$W/snap.txt" 2>/dev/null; python3 "$HERE/compare.py" "$W/stat.json" "$W/snap.txt" disk=no net=eth0 > "$W/cmp.txt"; check "和容器里的系统命令对得上" 'tail -1 "$W/cmp.txt" | grep -q "失败 0"' "$(grep FAIL "$W/cmp.txt")"
 
 echo "== 6 LXC 容器里装探针（限制 512MB 内存、1 核）"
-R=$(G 'lxc-create -n l1 -t download -- -d debian -r bookworm -a amd64 2>&1 | tail -3; printf "lxc.cgroup2.memory.max = 512M\nlxc.cgroup2.memory.swap.max = 0\nlxc.cgroup2.cpuset.cpus = 0\nlxc.include = /usr/share/lxc/config/common.conf.d/00-lxcfs.conf\n" >> /var/lib/lxc/l1/config; lxc-start -n l1 && sleep 12 && lxc-attach -n l1 -- bash -c "apt-get update -qq; apt-get install -y -qq curl ca-certificates procps >/dev/null 2>&1; command -v curl"')
+R=$(G 'lxc-create -n l1 -t download -- -d debian -r bookworm -a amd64 2>&1 | tail -3; printf "lxc.cgroup2.memory.max = 512M\nlxc.cgroup2.memory.swap.max = 0\nlxc.cgroup2.cpuset.cpus = 0\n" >> /var/lib/lxc/l1/config; systemctl enable --now lxcfs; iptables -I FORWARD -i lxcbr0 -j ACCEPT; iptables -I FORWARD -o lxcbr0 -j ACCEPT; lxc-start -n l1 && sleep 12 && lxc-attach -n l1 -- bash -c "apt-get update -qq; apt-get install -y -qq curl ca-certificates procps >/dev/null 2>&1; command -v curl"')
 LIN(){ S root@127.0.0.1 "lxc-attach -n l1 -- env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin bash -c $(printf %q "$*")" 2>&1; }
 if [[ $R == */curl* ]]; then
   R=$(inst LIN); check "LXC 里装好（systemd）" '[[ $R == *安装完成* && $R == *systemctl* ]]' "$R"; SID=$(LIN 'cat /etc/nodelux/agent.json' | J1 "d['sid']"); wait_online "$SID" 40; sleep 12
+  echo "    lxcfs：$(G 'systemctl is-active lxcfs; ls /var/lib/lxcfs/proc; ls /usr/share/lxc/config/common.conf.d; grep -v "^#" /var/lib/lxc/l1/config' | tr '\n' ' ')"
   echo "    容器里看到的：$(LIN "free -m | sed -n 2,3p; nproc; uptime -p; df -h / | tail -1" | tr '\n' ' ')"; echo "    探针报的：$(val "round(d['mem']['virtual']['total']/2**20), d['mem']['swap']['total'], d['cpu']['cores_logical'], d['uptime'], d['host'].get('virtualizationSystem'), d['disk']")"
   stat_of "$SID" > "$W/stat.json"; S root@127.0.0.1 "lxc-attach -n l1 -- sh -s" < "$HERE/snap.sh" > "$W/snap.txt" 2>/dev/null; python3 "$HERE/compare.py" "$W/stat.json" "$W/snap.txt" net=eth0 > "$W/cmp.txt"; check "和 LXC 里的系统命令对得上（内存、Swap、核数、开机时长都是容器自己的）" 'tail -1 "$W/cmp.txt" | grep -q "失败 0"' "$(grep FAIL "$W/cmp.txt")"
   R=$(G 'lxc-stop -n l1 -r; sleep 10; true'); check "容器重启后自己起来" 'wait_online "$SID" 60' "$R"
