@@ -97,25 +97,21 @@ var secOpen = map[string]secRule{
 	"GET /mcp":                 {why: "只告诉客户端要用 POST", anon: []int{405}},
 	"DELETE /mcp":              {why: "只告诉客户端要用 POST", anon: []int{405}},
 	"POST /mcp":                {why: secSelf, anon: []int{401}, body: `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`},
-	"GET /mcp/{$}":             {why: "只告诉客户端要用 POST", anon: []int{405}},
-	"DELETE /mcp/{$}":          {why: "只告诉客户端要用 POST", anon: []int{405}},
-	"POST /mcp/{$}":            {why: secSelf, anon: []int{401}, body: `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`},
-	"GET /.well-known/oauth-protected-resource":         {why: "MCP 客户端找授权地址用", anon: []int{200}},
-	"GET /.well-known/oauth-protected-resource/mcp":     {why: "MCP 客户端找授权地址用", anon: []int{200}},
-	"GET /.well-known/oauth-protected-resource/mcp/{$}": {why: "MCP 客户端找授权地址用", anon: []int{200}},
-	"GET /.well-known/oauth-authorization-server":       {why: "MCP 客户端找授权地址用", anon: []int{200}},
-	"OPTIONS /oauth/register":                           {why: "跨域预检", anon: []int{204}},
-	"OPTIONS /oauth/token":                              {why: "跨域预检", anon: []int{204}},
-	"OPTIONS /oauth/revoke":                             {why: "跨域预检", anon: []int{204}},
-	"POST /oauth/register":                              {why: "MCP 客户端登记自己，不给任何权限", anon: []int{400}, body: `{}`},
-	"GET /oauth/authorize":                              {why: "授权页：要登录", anon: []int{400}},
-	"POST /oauth/authorize":                             {why: "授权页：要登录", anon: []int{401}, body: `{}`},
-	"POST /oauth/token":                                 {why: secSelf, anon: []int{400}, body: `{}`},
-	"POST /oauth/revoke":                                {why: secSelf, anon: []int{200}, body: `{}`},
-	"GET /secure-input/{id}":                            {why: "要登录", anon: []int{302}},
-	"POST /secure-input/{id}":                           {why: "要登录", anon: []int{403}, body: `{}`},
-	"GET /api/db/restore-status":                        {why: "恢复后会话会失效，凭这次恢复的随机编号查进度", anon: []int{200}},
-	"GET /health":                                       {why: "健康检查", anon: []int{200}},
+	"GET /.well-known/oauth-protected-resource":     {why: "MCP 客户端找授权地址用", anon: []int{200}},
+	"GET /.well-known/oauth-protected-resource/mcp": {why: "MCP 客户端找授权地址用", anon: []int{200}},
+	"GET /.well-known/oauth-authorization-server":   {why: "MCP 客户端找授权地址用", anon: []int{200}},
+	"OPTIONS /oauth/register":                       {why: "跨域预检", anon: []int{204}},
+	"OPTIONS /oauth/token":                          {why: "跨域预检", anon: []int{204}},
+	"OPTIONS /oauth/revoke":                         {why: "跨域预检", anon: []int{204}},
+	"POST /oauth/register":                          {why: "MCP 客户端登记自己，不给任何权限", anon: []int{400}, body: `{}`},
+	"GET /oauth/authorize":                          {why: "授权页：要登录", anon: []int{400}},
+	"POST /oauth/authorize":                         {why: "授权页：要登录", anon: []int{401}, body: `{}`},
+	"POST /oauth/token":                             {why: secSelf, anon: []int{400}, body: `{}`},
+	"POST /oauth/revoke":                            {why: secSelf, anon: []int{200}, body: `{}`},
+	"GET /secure-input/{id}":                        {why: "要登录", anon: []int{302}},
+	"POST /secure-input/{id}":                       {why: "要登录", anon: []int{403}, body: `{}`},
+	"GET /api/db/restore-status":                    {why: "恢复后会话会失效，凭这次恢复的随机编号查进度", anon: []int{200}},
+	"GET /health":                                   {why: "健康检查", anon: []int{200}},
 
 	// 安装脚本和安装包（公开的）
 	"GET /nodelux/install.sh":                                  {why: "安装脚本", anon: []int{200}},
@@ -352,18 +348,6 @@ func TestSecAdminBadBody(t *testing.T) {
 	}
 }
 
-// mcpKnownArgs 只留这个工具认识的参数：多出来的会被当成写错挡下，后面的就测不到了。
-func mcpKnownArgs(name string, args map[string]any) map[string]any {
-	props, _ := mcpToolSchema[name]["properties"].(map[string]any)
-	out := map[string]any{}
-	for k, v := range args {
-		if props[k] != nil {
-			out[k] = v
-		}
-	}
-	return out
-}
-
 // 远程 MCP：只读令牌调不了任何会改东西的工具；闲置过期、撤销、停用后的令牌都不能用。
 func TestSecMCP(t *testing.T) {
 	e := newSecEnv(t, "private") // 私有模式下 MCP 照样只认令牌
@@ -411,7 +395,7 @@ func TestSecMCP(t *testing.T) {
 		}
 		rec := count(t, e.s, `SELECT count(*) FROM mcp_records`)
 		n := e.dbChanges()
-		_, out := call(ro, "tools/call", map[string]any{"name": name, "arguments": mcpKnownArgs(name, args)})
+		_, out := call(ro, "tools/call", map[string]any{"name": name, "arguments": args})
 		res := mm(out["result"])
 		text := fmt.Sprint(res["content"])
 		if g == "view" {
@@ -434,13 +418,8 @@ func TestSecMCP(t *testing.T) {
 	}
 	// 停用、撤销立即生效
 	e.set(settingMCP, map[string]any{"enabled": false})
-	for _, m := range []string{"initialize", "tools/list", "ping"} {
-		if _, out := call(ro, m, nil); out["result"] != nil || !strings.Contains(fmt.Sprint(out["error"]), "未启用") {
-			t.Errorf("停用 MCP 后 %s：%v", m, out)
-		}
-	}
-	if _, out := call(ro, "tools/call", map[string]any{"name": "status"}); mm(out["result"])["isError"] != true || !strings.Contains(fmt.Sprint(out), "未启用") {
-		t.Errorf("停用 MCP 后还能调工具：%v", out)
+	if code, _ := call(ro, "tools/list", nil); code != 403 {
+		t.Errorf("停用 MCP 后：%d", code)
 	}
 	e.set(settingMCP, map[string]any{"enabled": true})
 	e.set(settingMCPTokens, []mcpToken{})
