@@ -1,0 +1,63 @@
+package nq
+
+import (
+	"io"
+	"log/slog"
+	"testing"
+	"time"
+
+	"nodelux/internal/panel/store"
+)
+
+// 分钟数据汇总成 5 分钟、小时、天：重跑一遍结果不变，没测通的分钟不影响平均延迟。
+func TestRollupTables(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.DB.Close()
+	e, err := New(st.DB, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.SaveRegion(&Region{ID: "r", Name: "组", CreatedAt: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.SaveTarget(&Target{ID: "t", RegionID: "r", Name: "目标", Host: "192.0.2.1", TestType: "tcping", CreatedAt: 1}, nil); err != nil {
+		t.Fatal(err)
+	}
+	end := time.Now().Unix()/86400*86400 - 28800
+	for i := int64(1); i <= 2*1440; i++ {
+		var avg any = 10.5
+		loss, recv := 0.0, 4
+		if i%10 == 0 {
+			avg, loss, recv = nil, 100, 0
+		}
+		if _, err := st.DB.Exec(`INSERT INTO nq_m(sid,tid,ts,avg,min,max,loss,lossmax,jit,sent,recv) VALUES('a','t',?,?,?,?,?,?,0,4,?)`, end-i*60, avg, avg, avg, loss, loss, recv); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		e.Rollup()
+		for tbl, want := range map[string]int{"nq_5m": 2 * 288, "nq_h": 48} {
+			var n, sent int
+			var avg, loss float64
+			if err := st.DB.QueryRow(`SELECT count(*), AVG(avg), AVG(loss), SUM(sent) FROM `+tbl).Scan(&n, &avg, &loss, &sent); err != nil {
+				t.Fatal(err)
+			}
+			if n != want || avg != 10.5 || loss < 9.99 || loss > 10.01 || sent != 4*2*1440 {
+				t.Errorf("%s：%d 行（应 %d），平均 %v，丢包 %v，发包 %d", tbl, n, want, avg, loss, sent)
+			}
+		}
+		if _, err := st.DB.Exec(`DELETE FROM nq_kv WHERE k LIKE 'wm.%'`); err != nil { // 忘掉汇总进度，重来一遍
+			t.Fatal(err)
+		}
+	}
+	if err := e.DeleteRegion("r"); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := st.DB.QueryRow(`SELECT count(*) FROM nq_targets WHERE region_id IS NULL`).Scan(&n); err != nil || n != 1 {
+		t.Errorf("删分组后目标应变成未分组：%d %v", n, err)
+	}
+}

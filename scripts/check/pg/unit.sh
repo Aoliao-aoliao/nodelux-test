@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 单元测试里的数据库换成 PostgreSQL 再跑：unit.sh "<what>"，认其中的 unit@版本[:测试名正则]；what 为空就跑 14、16、18。
+# 单元测试里的数据库换成 PostgreSQL 再跑：unit.sh "<what>"，认其中的 unit@版本[:测试名正则]（版本写 sqlite 就是平常的跑法）；what 为空就跑 14、16、18。
 set -u
 cd "$(dirname "$0")/../../.."
 T=${RUNNER_TEMP:-/tmp}; bad=0
@@ -8,6 +8,11 @@ python3 scripts/check/pg/lib/overlay.py . "$T/ov" || exit 1
 for w in $W; do
   [[ $w == unit@* ]] || continue
   V=${w#unit@}; RUN=""; [[ $V == *:* ]] && { RUN=${V#*:}; V=${V%%:*}; }
+  if [ "$V" = sqlite ]; then # 对照：同样的测试用 SQLite 跑
+    O="out-sqlite-unit"; mkdir -p "$O"; rm -f /etc/nodelux-pgtest
+    go test -count=1 ${RUN:+-run "$RUN"} ./internal/panel/... > "$O/unit.log" 2>&1 && echo "== SQLite：全部通过" || { bad=1; echo "== SQLite：有失败"; }
+    grep -vE '^(=== |--- PASS|PASS)|no test files' "$O/unit.log"; continue
+  fi
   bash scripts/check/pg/setup-pg.sh "$V" || { bad=1; continue; }
   echo 'postgresql://nlxtest:nlxtest-pw@127.0.0.1:5432/postgres' > /etc/nodelux-pgtest
   rm -rf /var/tmp/nlx-trace; mkdir -m 777 /var/tmp/nlx-trace

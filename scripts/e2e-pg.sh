@@ -170,6 +170,9 @@ R=$(post -d '{"targetMode":"postgresql"}' $B/admin/database-switch)
 check "Nodelux 用过的库可以再切换过去" '[[ $R == *数据库切换已开始* ]]' "$R"
 switchwait postgresql; RC=$?; csrf
 check "再次切到 PostgreSQL：换成现在的数据，别的程序的表还在" '[[ $RC == 0 && $(pq "SELECT COUNT(*) FROM ssh_scripts") == 4 && $(pq "SELECT id FROM other_app") == 7 ]]' "$(cat $D/progress.last) $(pq 'SELECT COUNT(*) FROM ssh_scripts')"
+ln -sfn $P $D/nodelux-panel
+R=$(printf '3\n继续\n' | setsid bash "$(dirname "$0")/../web/site/reset-password.sh" --install-dir $D 2>&1)
+check "救援脚本：正在用 PostgreSQL 时不把留下的旧 nodelux.db 说成已备份" '[[ -f $D/data/nodelux.db && $R == *使用\ PostgreSQL* && $R != *已备份数据库* && $R == *完成* && -z $(ls $D/data | grep rescue-) ]]' "$R"
 post -d '{"targetMode":"sqlite"}' $B/admin/database-switch >/dev/null; switchwait sqlite; csrf
 
 echo "== 6 环境变量固定引擎"

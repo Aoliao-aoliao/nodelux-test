@@ -19,6 +19,7 @@ env:
   GOTOOLCHAIN: local
 jobs:
   build:
+    if: ${{ !startsWith(inputs.what, 'unit@') }}   # 只跑单元测试时不用编译；和别的项一起跑时把 unit@ 写在后面
     runs-on: ubuntu-latest
     outputs:
       suites: ${{ steps.p.outputs.suites }}
