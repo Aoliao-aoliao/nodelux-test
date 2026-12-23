@@ -309,7 +309,7 @@ func TestRespCacheErrors(t *testing.T) {
 		t.Errorf("数据库断开时：%d %d，排队的人不用挨个去试，算了 %d 次", a, b, n)
 	}
 	down = false
-	time.Sleep(respErrTTL + 100*time.Millisecond)
+	time.Sleep(2100 * time.Millisecond)
 	if a, b := get(t.Context()), get(t.Context()); a != 200 || b != 200 || n != 2 {
 		t.Errorf("恢复后：%d %d，算了 %d 次", a, b, n)
 	}
