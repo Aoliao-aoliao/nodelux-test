@@ -53,10 +53,10 @@ J=$W/jar; B=http://127.0.0.1:$PP; BG=http://$HOSTIP:$PP; SITE=http://$HOSTIP:$((
 site_start "$PKG" $((18200+IDX)) "$SITE" || { bad "临时官网没起来"; cat "$W/site.log"; done_; exit 1; }
 A1=$(sed -n 's/^var Version = "\(.*\)"/\1/p' "$HERE/../../../internal/protocol/protocol.go")
 vm_wait 120 || { bad "虚拟机没有启动成功"; console 4000; vm_autopsy 2>&1; done_; exit 1; }
+for i in $(seq 1 10); do [[ $(G 'cloud-init status --wait >/dev/null 2>&1; echo 好了') == *好了 ]] && break; sleep 3; done   # 开机的最后一步可能重启 sshd，等它做完再开始
 AR=$(G uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 booted(){ # 名称 条件 失败时打印的内容：重启后才有意义的检查
   if [[ $LOCAL == 1 ]]; then skip "$1（GitHub 的机器不能重启）"; else check "$@"; fi; }
-G 'cloud-init status --wait >/dev/null 2>&1; true' >/dev/null
 # 普通账号 tester：有的系统 cloud-init 没建出来，自己建
 G 'id tester >/dev/null 2>&1 || useradd -m -s /bin/bash tester; H=$(getent passwd tester | cut -d: -f6); mkdir -p $H/.ssh; cp /root/.ssh/authorized_keys $H/.ssh/; chown -R tester: $H/.ssh; chmod 700 $H/.ssh; chmod 600 $H/.ssh/authorized_keys; command -v restorecon >/dev/null && restorecon -R $H/.ssh; mkdir -p /etc/sudoers.d; echo "tester ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/tester; chmod 440 /etc/sudoers.d/tester' >/dev/null
 [[ $(U 'id -un') == tester ]] || bad "测试用的普通账号没建好：$(U id)"
@@ -88,7 +88,7 @@ G 'echo "127.0.0.1 api.ipify.org" >> /etc/hosts' >/dev/null   # 查不到公网 
 R=$(nat --ip); G 'sed "/api.ipify.org/d" /etc/hosts > /tmp/h && cat /tmp/h > /etc/hosts' >/dev/null; check "按提示处理后重新运行：装好，给出访问地址和登录码" '[[ ( $R == *安装完成* || $R == *已升级* ) && $R == *首次登录码* && $R == *访问地址* ]]' "$R"
 [[ $R == *首次登录码* ]] || { echo "---- 面板没装好，看服务状态"; G 'systemctl status nodelux --no-pager -l | head -20; journalctl -u nodelux -n 20 --no-pager'; }
 check "服务在跑，开机自启" '[[ $(G "systemctl is-active nodelux; systemctl is-enabled nodelux" | tr "\n" " ") == "active enabled " ]]' "$(G systemctl status nodelux --no-pager)"
-if ! wait_http "$B/health" 15; then # 系统防火墙开着（Oracle Linux、openEuler 默认就开）：提示里要有放行的命令，照着运行就能打开
+if ! wait_http "$B/health" 15; then # 系统防火墙开着（Oracle Linux 默认就开）：提示里要有放行的命令，照着运行就能打开
   echo "    从外面连不上，系统防火墙：$(G 'firewall-cmd --state; firewall-cmd --list-all' | tr '\n' ' ')"
   C=$(grep -oE '(firewall-cmd|ufw) .*5555/tcp.*' <<<"$R" | head -1); G "${C:-firewall-cmd --add-port=5555/tcp --permanent && firewall-cmd --reload}" >/dev/null
   check "系统防火墙开着：给出放行的命令，照着运行后从外面能打开" '[[ -n $C ]] && wait_http "$B/health" 10' "$C $R"

@@ -107,7 +107,7 @@ pkg() { # 自动装一个系统软件包：$1 是 Debian、Ubuntu 上的名字�
   elif command -v yum >/dev/null 2>&1; then yum install -y -q "$2"
   fi </dev/null >/dev/null 2>&1 || true   # </dev/null：脚本是从管道读进来的，不能让包管理器把后面的内容吃掉
 }
-command -v tar  >/dev/null 2>&1 || pkg tar tar   # 龙蜥 23、Amazon Linux 这类精简系统默认没有
+command -v tar  >/dev/null 2>&1 || pkg tar tar   # openEuler、龙蜥 23、Amazon Linux 的官方镜像里都没有
 command -v tar  >/dev/null 2>&1 || die "需要 tar，自动安装没成功。先自己装上（比如 dnf install -y tar），再运行一次"
 command -v sha256sum >/dev/null 2>&1 || die "需要 sha256sum（coreutils）"
 # 第三方插件的运行环境（Node.js）要用 libatomic，精简系统默认没有；装不上不影响面板本身
