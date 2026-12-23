@@ -5,7 +5,9 @@ on:
     inputs:
       only: { description: "只跑哪一页，例如 /admin/servers（留空全部）", required: false, default: "" }
       modes: { description: "click 点遍 save 保存检查 danger 真的删除 mobile 手机宽度 front 前台 data 核对数字", required: false, default: "click save danger mobile front data func" }
-concurrency: { group: "ui-crawl-${{ inputs.only }}-${{ inputs.modes }}", cancel-in-progress: true }
+      cover: { description: "填 1：存下哪些代码跑到过", required: false, default: "" }
+env: { COVER: "${{ inputs.cover }}" }
+concurrency: { group: "ui-crawl-${{ github.ref }}-${{ inputs.only }}-${{ inputs.modes }}", cancel-in-progress: true }
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -18,6 +20,7 @@ jobs:
       - uses: actions/setup-go@v5
         with: { go-version: "1.27", check-latest: true }
       - run: |
+          if [ -n "$COVER" ]; then for d in panel agent; do cp scripts/check/cover/flush.go.txt cmd/$d/zz_cover.go; done; export GOFLAGS="-buildvcs=false -cover -covermode=atomic"; fi
           mkdir -p out && CGO_ENABLED=0 go build -trimpath -o out/nodelux-panel ./cmd/panel & CGO_ENABLED=0 go build -trimpath -o nodelux-agent-linux-amd64 ./cmd/agent & wait
           mv nodelux-agent-linux-amd64 out/ && ls -la out
       - uses: actions/upload-artifact@v4
@@ -35,6 +38,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: ui-bin, path: bin }
       - run: |
+          if [ -n "$COVER" ]; then sudo mkdir -p /var/covdata && sudo chmod 1777 /var/covdata; export GOCOVERDIR=/var/covdata; echo "GOCOVERDIR=/var/covdata" >> "$GITHUB_ENV"; fi
           chmod +x bin/*; npm i -s --no-save playwright-core@1.49 >/dev/null
           AGENT_SUDO=sudo bash scripts/ui-crawl/seed.sh "$PWD/bin" # 路由检测要 root
       - name: 点一遍
@@ -46,3 +50,10 @@ jobs:
           else timeout 1900 node scripts/ui-crawl/crawl.js http://127.0.0.1:18140 Test-Pass-123 "$PAGES" || echo "FOUND [脚本] 退出码 $?"; fi
           echo "== 前端发了、后端没读的字段"; grep -E "字段没有被读取|空值被当成没填" /tmp/nlx-ui/panel.log | sed -E 's/^time=[^ ]+ //; s/^/FIELD /' | sort | uniq -c || true
           echo "== 面板日志里的错误"; grep -E "panic|level=ERROR" /tmp/nlx-ui/panel.log | sort | uniq -c | head -20 || true; grep -A30 -m1 -E "^panic" /tmp/nlx-ui/panel.log | sed "s/^/STACK /" || true
+      - if: always() && env.COVER != ''
+        run: |
+          sleep 3; sudo rm -rf /var/covdata/tmp*; sudo chmod -R a+rX /var/covdata; mkdir -p cov
+          go tool covdata merge -pcombine -i=/var/covdata -o=cov
+      - uses: actions/upload-artifact@v4
+        if: always() && env.COVER != ''
+        with: { name: "cov-ui-${{ strategy.job-index }}", path: cov, retention-days: 3 }
