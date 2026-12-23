@@ -596,7 +596,9 @@ func readPkResponse(r *http.Request) (pkResponse, bool, error) {
 }
 
 func (s *Server) passkeyRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)) {
-	list := func(w http.ResponseWriter) { ok(w, map[string]any{"passkeys": passkeyView(s.passkeys()), "max": passkeyMax}) }
+	list := func(w http.ResponseWriter) {
+		ok(w, map[string]any{"passkeys": passkeyView(s.passkeys()), "max": passkeyMax})
+	}
 	a("GET /api/admin/v1/auth/passkeys", func(w http.ResponseWriter, r *http.Request) { list(w) })
 	a("POST /api/admin/v1/auth/passkeys/actions/start", func(w http.ResponseWriter, r *http.Request) {
 		if err := passkeyUsable(r); err != nil {

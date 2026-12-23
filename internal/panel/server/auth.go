@@ -2,13 +2,13 @@ package server
 
 import (
 	"crypto/subtle"
-	"slices"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -27,19 +27,19 @@ const (
 
 // AdminAuth 是唯一管理员的凭据（与演示站一样：只有密码，没有用户名）。
 type AdminAuth struct {
-	PasswordHash string   `json:"passwordHash"`
-	ForceChange  bool     `json:"forceChange"`
-	TOTPSecret   string   `json:"totpSecret,omitempty"`
-	TOTPEnabled  bool     `json:"totpEnabled"`
-	TOTPPending  string   `json:"totpPending,omitempty"` // 开启流程中尚未确认的密钥
-	BackupCodes  []string `json:"backupCodes,omitempty"` // 哈希后的备用码
-	LastTOTPStep int64    `json:"lastTotpStep,omitempty"` // 上次用过的动态码时间片，防止同一个码被重放
+	PasswordHash string        `json:"passwordHash"`
+	ForceChange  bool          `json:"forceChange"`
+	TOTPSecret   string        `json:"totpSecret,omitempty"`
+	TOTPEnabled  bool          `json:"totpEnabled"`
+	TOTPPending  string        `json:"totpPending,omitempty"`  // 开启流程中尚未确认的密钥
+	BackupCodes  []string      `json:"backupCodes,omitempty"`  // 哈希后的备用码
+	LastTOTPStep int64         `json:"lastTotpStep,omitempty"` // 上次用过的动态码时间片，防止同一个码被重放
 	TGEnabled    bool          `json:"tgEnabled,omitempty"`    // Telegram 验证码
 	MailEnabled  bool          `json:"mailEnabled,omitempty"`  // 邮件验证码
 	LoginPolicy  string        `json:"loginPolicy,omitempty"`  // every | new_device
 	Preferred    string        `json:"preferred,omitempty"`    // 首选验证方式
 	Trusted      []*trustedDev `json:"trusted,omitempty"`      // 记住的浏览器
-	UpdatedAt    int64    `json:"updatedAt"`
+	UpdatedAt    int64         `json:"updatedAt"`
 }
 
 type firstCode struct {
@@ -136,7 +136,7 @@ func ResetAdmin(st *store.Store) error {
 	_ = st.DeleteSetting(settingAuthOpts) // 恢复密码登录
 	_ = st.DeleteSetting(settingPasskeys) // 通行密钥也一起清掉
 	_, _ = rescueSplitOff(st)             // 关闭前后台分离，防止域名配错进不了后台
-	_ = RescueHTTPSOff(st) // 关闭强制 HTTPS，证书坏了也能用 http 地址进来
+	_ = RescueHTTPSOff(st)                // 关闭强制 HTTPS，证书坏了也能用 http 地址进来
 	return st.DeleteAllSessions()
 }
 
@@ -334,13 +334,13 @@ type pending2FA struct {
 	forceChange bool
 	expires     time.Time
 	tries       int
-	codeHash    string    // 发到 Telegram / 邮件的验证码
+	codeHash    string // 发到 Telegram / 邮件的验证码
 	codeExp     time.Time
 	sentAt      time.Time
-	ip, ua      string     // 发起登录的 IP 和浏览器（Telegram 确认消息里显示）
-	tgNonce     string     // Telegram 一键确认按钮编号
-	tgState     string     // "" / approved / denied
-	tgMsgs      []tgMsgRef // 已发出的确认消息
+	ip, ua      string            // 发起登录的 IP 和浏览器（Telegram 确认消息里显示）
+	tgNonce     string            // Telegram 一键确认按钮编号
+	tgState     string            // "" / approved / denied
+	tgMsgs      []tgMsgRef        // 已发出的确认消息
 	sendState   map[string]string // 渠道 → sent / send_failed；没有就是还在发
 }
 
@@ -372,18 +372,18 @@ func (s *Server) loginView() map[string]any {
 		resetCmd, demoEntry = "", "/demo"
 	}
 	return map[string]any{
-		"mode":                 mode,
-		"captcha":              s.loginCaptcha(),
-		"passkeyHosts":         s.passkeyHosts(),
+		"mode":                  mode,
+		"captcha":               s.loginCaptcha(),
+		"passkeyHosts":          s.passkeyHosts(),
 		"passwordLoginDisabled": s.passwordLoginOff(),
-		"preferPasskey":        s.hasPasskeys(),
-		"showGitHubButton":     s.githubLoginReady(),
-		"showSendButton":       false,
-		"forgotPassword":       false,
-		"firstLoginGuide":      false,
-		"firstLoginCommand":    "nlx login",
-		"resetPasswordCommand": resetCmd,
-		"demoEntry":            demoEntry,
+		"preferPasskey":         s.hasPasskeys(),
+		"showGitHubButton":      s.githubLoginReady(),
+		"showSendButton":        false,
+		"forgotPassword":        false,
+		"firstLoginGuide":       false,
+		"firstLoginCommand":     "nlx login",
+		"resetPasswordCommand":  resetCmd,
+		"demoEntry":             demoEntry,
 	}
 }
 

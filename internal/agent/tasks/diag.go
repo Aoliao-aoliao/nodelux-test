@@ -3,12 +3,12 @@ package tasks
 // 手动诊断：TCPing（连续建 TCP 连接测延迟）和 iperf3（调用节点上的 iperf3 测带宽）。
 
 import (
-	"math"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"os/exec"
 	"strconv"

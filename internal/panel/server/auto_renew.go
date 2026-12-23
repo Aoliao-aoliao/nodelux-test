@@ -63,7 +63,7 @@ func (s *Server) autoRenew(servers []*store.Server, now time.Time) {
 	live := s.hub.Snapshot()
 	for _, v := range servers {
 		b := v.Billing()
-		if v.Status == 0 || b == nil || b["autoRenew"] != true || v.ExpireTime <= 0 {
+		if b == nil || b["autoRenew"] != true || v.ExpireTime <= 0 { // 停用的只是不监控，照样续；看不到它在不在线，按离线走宽限期
 			continue
 		}
 		exp := expireSec(v)
@@ -99,6 +99,9 @@ func (s *Server) autoRenew(servers []*store.Server, now time.Time) {
 			reason, why := "offline_at_expiry", "到期时节点离线"
 			if st == "observing" {
 				reason, why = "offline_in_grace", "宽限期内一直离线"
+			}
+			if v.Status == 0 {
+				why = "节点已停用，看不到它在不在线"
 			}
 			s.setRenewState(v.SID, "failed", 0, reason, exp)
 			s.renewalNotice("failed", v, "warning", v.Name+"：自动续期失败", why+"，到期时间没有顺延。续过费的话，请在编辑页改到期时间")
@@ -186,6 +189,10 @@ func (s *Server) graceNotice(v *store.Server, exp, deadline int64, now time.Time
 	marks := map[string]int64{}
 	_, _ = s.store.GetSetting("notify.grace_marks", &marks)
 	changed := false
+	state, then := "已到期且离线", "恢复在线会自动顺延一期"
+	if v.Status == 0 {
+		state, then = "已到期，节点停用中", "启用后恢复在线会自动顺延一期"
+	}
 	for _, r := range rules {
 		k := fmt.Sprintf("%v|%s|%d", r["id"], v.SID, exp)
 		every := int64(max(fnum(mm(r["condition_json"])["graceIntervalHours"], 24), 1) * 3600)
@@ -194,8 +201,8 @@ func (s *Server) graceNotice(v *store.Server, exp, deadline int64, now time.Time
 		}
 		marks[k], changed = now.Unix(), true
 		s.emit(r, nEvent{TargetKey: "sid:" + v.SID, SID: v.SID, Phase: "notice", Severity: "warning", Category: "billing", Node: v.Name, Type: "renewalGrace", Slot: "grace", Status: "续费提醒",
-			Vars: map[string]string{"expire": time.Unix(deadline, 0).In(tzCN).Format("2006-01-02 15:04")},
-			Title: v.Name + "：已到期且离线，宽限期中", Body: "恢复在线会自动顺延一期；宽限期到 " + time.Unix(deadline, 0).In(tzCN).Format("2006-01-02 15:04") + " 结束"})
+			Vars:  map[string]string{"expire": time.Unix(deadline, 0).In(tzCN).Format("2006-01-02 15:04")},
+			Title: v.Name + "：" + state + "，宽限期中", Body: then + "；宽限期到 " + time.Unix(deadline, 0).In(tzCN).Format("2006-01-02 15:04") + " 结束"})
 	}
 	if changed {
 		for k, t := range marks {

@@ -62,8 +62,15 @@ var (
 	upWait   = map[string]chan protocol.UpgradeResult{}
 	upLast   = map[string]time.Time{} // 自动升级：同一节点 30 分钟内只试一次
 	upQueued = map[string]bool{}      // 正在排队或正在自动升级的节点
+	upAuto   = map[string]autoUp{}    // 最近一次自动升级的结果；面板重启后节点连上会再试，不用存
 	upSlot   = make(chan struct{}, 2) // 自动升级同时最多 2 台：面板更新后节点会一起连上来，一起下载会把带宽占满，全部超时
 )
+
+type autoUp struct {
+	at       time.Time
+	from, to string
+	err      string // 空 = 成功
+}
 
 // agentBin 面板自带的探针文件和 SHA256。
 func (s *Server) agentBin(goos, arch string) (string, string, error) {
@@ -218,10 +225,56 @@ func (s *Server) autoUpgrade(sid, ver string, capable bool) {
 		}
 		tried = true
 		s.log.Info("开始自动升级", "sid", sid, "from", v.AgentVersion, "to", protocol.Version, "source", "system")
-		if _, err := s.pushUpgrade(v, 6*time.Minute); err != nil { // 探针下载最多花 5 分钟
+		_, err = s.pushUpgrade(v, 6*time.Minute) // 探针下载最多花 5 分钟
+		if err != nil {
 			s.log.Warn("自动升级没有成功", "sid", sid, "err", err, "source", "system")
 		}
+		noteAutoUp(sid, v.AgentVersion, err)
 	}()
+}
+
+func noteAutoUp(sid, from string, err error) {
+	x := autoUp{at: time.Now(), from: from, to: protocol.Version}
+	if errors.Is(err, context.DeadlineExceeded) {
+		x.err = "6 分钟内没有收到结果"
+	} else if err != nil {
+		x.err = err.Error()
+	}
+	upMu.Lock()
+	upAuto[sid] = x
+	upMu.Unlock()
+}
+
+// autoUpNote 开了自动升级的节点现在是什么情况：还是旧版本的说明为什么，升过的写上次结果。bad 表示要用户处理或留意。
+func (s *Server) autoUpNote(v *store.Server) (note string, bad bool) {
+	if v.AgentVersion == "" || !s.nodeAutoUpgrade(v.SID) {
+		return "", false
+	}
+	upMu.Lock()
+	x, tried := upAuto[v.SID]
+	queued := upQueued[v.SID]
+	upMu.Unlock()
+	online, at := s.agent(v.SID) != nil, x.at.In(tzCN).Format("01-02 15:04")
+	switch {
+	case cmpVer(v.AgentVersion, protocol.Version) >= 0:
+		if tried && x.err == "" {
+			return "上次自动升级：" + at + " 从 v" + x.from + " 升到 v" + x.to, false
+		}
+		return "", false
+	case winNeedsReinstall(v):
+		return winReinstallMsg, true
+	case !canOnlineUpgrade(v):
+		return "探针 v" + v.AgentVersion + " 不支持在线升级，要到节点上重新运行一次安装命令，以后才能自动升级", true
+	case queued:
+		return "正在自动升级到 v" + protocol.Version + "，同时最多升 2 台，其余排队", false
+	case tried && x.err != "":
+		return "上次自动升级没成功（" + at + "）：" + x.err + map[bool]string{true: "。一小时内会再试，也可以手动升级", false: "。节点现在离线，连上后再试"}[online], true
+	case !online:
+		return "节点离线，连上后自动升级到 v" + protocol.Version, true
+	case tried:
+		return "新版本已经装好（" + at + "），等 Agent 重启后生效；节点上有脚本在跑时，会等它跑完", false
+	}
+	return "现在是 v" + v.AgentVersion + "，一小时内自动升级到 v" + protocol.Version, false
 }
 
 // waitVersion 等节点用新版本重新连上。

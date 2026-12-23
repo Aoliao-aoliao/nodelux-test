@@ -1,8 +1,8 @@
 package server
 
 import (
-	"encoding/json"
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"math"
 	"slices"

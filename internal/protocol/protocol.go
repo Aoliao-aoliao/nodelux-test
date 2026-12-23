@@ -61,22 +61,22 @@ type Envelope struct {
 
 // Hello 是探针连上后的首包。
 type Hello struct {
-	Version         string `json:"version"`
-	Hostname        string `json:"hostname"`
-	MachineID       string `json:"machineId"` // 本机唯一 ID，重装时据此找回原节点
-	OS              string `json:"os"`
-	Arch            string `json:"arch"`
-	Platform        string `json:"platform"`
-	PlatformVersion string `json:"platformVersion"`
-	Kernel          string `json:"kernel"`
-	Virtualization  string `json:"virtualization"`
-	CPUModel        string `json:"cpuModel"`
-	CPUCores        int    `json:"cpuCores"`
-	IPv4            string `json:"ipv4"`
-	IPv6            string `json:"ipv6"`
-	PublicIPOff     bool   `json:"publicIpOff,omitempty"` // nlxa public-ip off：面板也不要用来源地址当公网地址
-	Panel           string   `json:"panel,omitempty"`    // 探针当前使用的面板地址
-	Features        []string `json:"features,omitempty"` // 探针支持的能力，如 "upgrade"
+	Version         string   `json:"version"`
+	Hostname        string   `json:"hostname"`
+	MachineID       string   `json:"machineId"` // 本机唯一 ID，重装时据此找回原节点
+	OS              string   `json:"os"`
+	Arch            string   `json:"arch"`
+	Platform        string   `json:"platform"`
+	PlatformVersion string   `json:"platformVersion"`
+	Kernel          string   `json:"kernel"`
+	Virtualization  string   `json:"virtualization"`
+	CPUModel        string   `json:"cpuModel"`
+	CPUCores        int      `json:"cpuCores"`
+	IPv4            string   `json:"ipv4"`
+	IPv6            string   `json:"ipv6"`
+	PublicIPOff     bool     `json:"publicIpOff,omitempty"` // nlxa public-ip off：面板也不要用来源地址当公网地址
+	Panel           string   `json:"panel,omitempty"`       // 探针当前使用的面板地址
+	Features        []string `json:"features,omitempty"`    // 探针支持的能力，如 "upgrade"
 	AllowExec       *bool    `json:"allowExec,omitempty"`   // 运行脚本开关的当前状态（支持 FeatureExec 时才有）
 	AutoUpgrade     *bool    `json:"autoUpgrade,omitempty"` // 在节点上用 nlxa 设过自动升级时带上，面板随之更新
 	Execs           []string `json:"execs,omitempty"`       // 正在跑、或跑完但结果还没送到的脚本编号
@@ -225,17 +225,17 @@ type DiskItem struct {
 }
 
 type DiskDisplay struct {
-	Device    string  `json:"device"`
-	Mount     string  `json:"mount"`
-	FSType    string  `json:"fstype"`
-	Total     uint64  `json:"total"`
-	Used      uint64  `json:"used"`
-	Free      uint64  `json:"free"`
-	Available uint64  `json:"available"`
-	Percent   float64 `json:"percent"`
-	Inodes    any     `json:"inodes"`
-	Idx       int     `json:"_idx"`
-	IsAlert   bool    `json:"isAlert"`
+	Device    string    `json:"device"`
+	Mount     string    `json:"mount"`
+	FSType    string    `json:"fstype"`
+	Total     uint64    `json:"total"`
+	Used      uint64    `json:"used"`
+	Free      uint64    `json:"free"`
+	Available uint64    `json:"available"`
+	Percent   float64   `json:"percent"`
+	Inodes    any       `json:"inodes"`
+	Idx       int       `json:"_idx"`
+	IsAlert   bool      `json:"isAlert"`
 	Raw       *DiskItem `json:"raw,omitempty"`
 }
 
@@ -336,12 +336,12 @@ type TopProcesses struct {
 }
 
 type Diagnostics struct {
-	LoadStatus         *LoadStatus   `json:"load_status,omitempty"`
-	TemperatureSensors *TempSensors  `json:"temperature_sensors,omitempty"`
-	TCPRetrans         *TCPRetrans   `json:"tcp_retrans,omitempty"`
-	TopProcesses       *TopProcesses `json:"top_processes,omitempty"`
-	FanSensors         *SensorState  `json:"fan_sensors,omitempty"`
-	GPU                *SensorState  `json:"gpu,omitempty"`
+	LoadStatus         *LoadStatus          `json:"load_status,omitempty"`
+	TemperatureSensors *TempSensors         `json:"temperature_sensors,omitempty"`
+	TCPRetrans         *TCPRetrans          `json:"tcp_retrans,omitempty"`
+	TopProcesses       *TopProcesses        `json:"top_processes,omitempty"`
+	FanSensors         *SensorState         `json:"fan_sensors,omitempty"`
+	GPU                *SensorState         `json:"gpu,omitempty"`
 	Pressure           map[string]*Pressure `json:"pressure,omitempty"`
 }
 

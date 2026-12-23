@@ -88,6 +88,7 @@ import { useAdminBootstrap, emitPageTitle } from "./admin";
 import {
   windowsInstallCommand,
   linuxInstallCommand,
+  installScriptFrom,
   windowsUninstallCommand,
   linuxUninstallCommand,
   EnrollWorkbench,
@@ -486,6 +487,7 @@ async function bulkEditServers(t, a) {
     failedCount,
     results,
     message: apiMessage(n, ""),
+    offlineSwitch: Number(s.reportSwitch?.offline) || 0,
   };
 }
 async function bulkUpdateNotifySettings(t, a) {
@@ -814,6 +816,7 @@ async function fetchProbeStrategy(t) {
     reportServer: String(a.reportServer || ""),
     reportInterval: Math.max(1, Number(a.reportInterval) || 2),
     autoUpgradeEnabled: a.autoUpgradeEnabled === true,
+    enrollReportServer: String(a.enrollReportServer || ""),
   };
 }
 async function saveProbeStrategy(t) {
@@ -915,6 +918,14 @@ const reportServerPreflight = async (sid, nextReportServer) =>
       fallbackError: "上报地址切换预检失败",
     },
   )) ?? {};
+const cancelReportSwitch = (sid) =>
+  apiPost(
+    `/api/admin/servers/${enc(sid)}/report-server-rollout/cancel`,
+    {},
+    {
+      fallbackError: "取消切换失败",
+    },
+  );
 const reportServerCommit = async (sid, nextReportServer) =>
   (await apiPost(
     `/api/admin/servers/${enc(sid)}/report-server-rollout/commit`,
@@ -1726,6 +1737,20 @@ function nextCycleTs(cycle, a = 30, n = Math.floor(Date.now() / 1000)) {
   const f = s === "custom" && Number(a) > 0 ? Math.trunc(Number(a)) : 30;
   return n + Math.max(1, f) * 86400;
 }
+// 新加的节点填了价格没填到期时间：保存时会自动填成一个周期后。返回要填的日期，不用填返回空
+function autoExpireDate(b) {
+  if (
+    b.expireDate.trim() ||
+    isMeteredBilling(b.billingMode) ||
+    !(Number(b.price) > 0) ||
+    b.cycle === "one_time"
+  ) {
+    return "";
+  }
+  return dateKeyOf(
+    nextCycleTs(b.cycle, Math.trunc(Number(b.periodDays) || 30)),
+  );
+}
 function renewExpireDate(expireDate, a, n = "monthly", s = 30, o = Date.now()) {
   const f = parseDate(expireDate) ?? B_1.parts(o);
   if (a === "cycle") {
@@ -1902,6 +1927,7 @@ function emptyFilters() {
     regionCode: "",
     agentVersion: "",
     targetVersion: "",
+    switching: false,
   };
 }
 const FILTER_PARAMS = [
@@ -1926,6 +1952,7 @@ const FILTER_PARAMS = [
   "agent_version",
   "versionStatus",
   "targetVersion",
+  "switching",
 ];
 const SORT_KEYS = new Set([
   "order",
@@ -2043,6 +2070,7 @@ function parseListQuery(search) {
       : "single";
   filters.tags = uniqueTrimmed(a.getAll("tag"));
   filters.untagged = a.get("untagged") === "1";
+  filters.switching = a.get("switching") === "1";
   filters.tagMode = a.get("tagMode") === "and" ? "and" : "or";
   filters.regionCode = String(a.get("region") || "")
     .trim()
@@ -2120,6 +2148,9 @@ function buildListQuery(search, a, n = {}) {
     s.set("versionStatus", "outdated");
     s.set("targetVersion", a.targetVersion);
   }
+  if (a.switching) {
+    s.set("switching", "1");
+  }
   const o = s.toString();
   if (o) {
     return `?${o}`;
@@ -2139,8 +2170,24 @@ const hasActiveFilters = (t) =>
     t.untagged ||
     t.regionCode ||
     t.agentVersion ||
-    t.targetVersion
+    t.targetVersion ||
+    t.switching
   );
+// 上报地址改过、节点还没切到新地址：切换中 / 离线待切 / 没切成
+const REPORT_SWITCH_LABELS = {
+  switching: "切换中",
+  offline: "待切换",
+  failed: "没切成",
+};
+function reportSwitchNote(t) {
+  if (t.status === "failed") {
+    return `${t.reason || "连不上新地址"}（${t.target}）${t.current ? `，还连着 ${t.current}` : ""}`;
+  }
+  if (t.status === "offline") {
+    return `离线，连上后自动切到 ${t.target}`;
+  }
+  return t.reason || `正在切到 ${t.target}`;
+}
 function filterServers(t, a, n) {
   const s = a.query.trim().toLowerCase();
   return t.filter((o) => {
@@ -2149,6 +2196,7 @@ function filterServers(t, a, n) {
       (a.online === "offline" && o.isOnline) ||
       (a.disabledOnly && o.status !== 0) ||
       (a.enabledOnly && o.status === 0) ||
+      (a.switching && !o.reportSwitch) ||
       (a.mode === "active" && !o.apiMode) ||
       (a.mode === "passive" && o.apiMode)
     ) {
@@ -2306,6 +2354,14 @@ function filterChips(t, a) {
       dimension: "targetVersion",
       value: t.targetVersion,
       label: `版本筛选：低于 v${t.targetVersion}`,
+    });
+  }
+  if (t.switching) {
+    n.push({
+      id: "switching",
+      dimension: "switching",
+      value: "1",
+      label: "上报地址：还没切到新地址",
     });
   }
   return n;
@@ -3759,11 +3815,18 @@ function formatCountdown(t) {
   }
   return `${s} 分钟`;
 }
-function autoRenewStatus(t, a) {
+function autoRenewStatus(t, a, missing = "") {
   if (!a) {
     return {
       tone: "neutral",
       label: "状态：未启用",
+      countdown: "",
+    };
+  }
+  if (missing) {
+    return {
+      tone: "warning",
+      label: `缺少${missing}，不会自动续`,
       countdown: "",
     };
   }
@@ -4612,6 +4675,7 @@ function BillingFields({
     Math.max(1, Math.trunc(Number(values.trafficResetDay) || 1)),
   );
   const Se = Ge > 0 || values.billingMode === "overage" || H;
+  const fillDate = M ? "" : autoExpireDate(values);
   const Ee = useMemo(
     () => expireStatus(values.expireDate),
     [values.expireDate],
@@ -4677,7 +4741,9 @@ function BillingFields({
     let expireText =
       values.cycle === "one_time" && !values.expireDate
         ? "长期有效（买断）"
-        : "长期有效";
+        : fillDate
+          ? `${fillDate} 到期（保存时自动填）`
+          : "长期有效";
     if (Ee.days !== null) {
       expireText =
         Ee.days < 0
@@ -4701,6 +4767,7 @@ function BillingFields({
     ut,
     _n,
     Ee.days,
+    fillDate,
     vt,
     Xe,
     Ge,
@@ -4762,8 +4829,21 @@ function BillingFields({
       autoRenewStatus(
         autoRenewRuntime ?? U?.billing,
         values.autoRenew && values.cycle !== "one_time",
+        !values.expireDate.trim() && !fillDate
+          ? "到期时间"
+          : values.cycle === "custom" && !(Number(values.periodDays) >= 1)
+            ? "周期天数"
+            : "",
       ),
-    [autoRenewRuntime, U?.billing, values.autoRenew, values.cycle],
+    [
+      autoRenewRuntime,
+      U?.billing,
+      fillDate,
+      values.autoRenew,
+      values.cycle,
+      values.expireDate,
+      values.periodDays,
+    ],
   );
   const Da = useMemo(() => {
     if (isMeteredBilling(values.billingMode)) {
@@ -5328,7 +5408,9 @@ function BillingFields({
                           aria-hidden="true"
                         />
                       ) : null}
-                      <span>{Ee.label}</span>
+                      <span>
+                        {fillDate ? `留空会自动填为 ${fillDate}` : Ee.label}
+                      </span>
                     </span>
                   }
                 >
@@ -5336,7 +5418,9 @@ function BillingFields({
                     <DateInput
                       id="srv-billing-expire-date"
                       ariaLabel="到期时间"
-                      placeholder="长期有效"
+                      placeholder={
+                        fillDate ? `自动填为 ${fillDate}` : "长期有效"
+                      }
                       value={values.expireDate}
                       timeZoneOffsetMinutes={480}
                       onChange={(m) =>
@@ -6092,7 +6176,7 @@ function BillingFields({
                       options={[
                         {
                           value: "fixed",
-                          label: "停机 / 限速",
+                          label: "商家停机 / 限速",
                         },
                         {
                           value: "overage",
@@ -6132,7 +6216,11 @@ function BillingFields({
                           </span>
                         ) : null}
                       </>
-                    ) : null}
+                    ) : (
+                      <span className="srv-muted-note">
+                        商家会这么处理，面板不会操作
+                      </span>
+                    )}
                   </div>
                 ) : (
                   <span className="srv-muted-note">
@@ -6171,6 +6259,19 @@ function BillingFields({
                       {trafficAlertPercent}%
                     </Button>
                   ))}
+                  {!(Number(values.trafficAlertPercent) >= 1) ? (
+                    <span className="srv-muted-note">留空或填 0 按 80% 算</span>
+                  ) : null}
+                  {Ge <= 0 ? (
+                    <span className="flex items-center gap-1.5 srv-muted-note">
+                      <span
+                        className="srv-dot"
+                        data-tone="warning"
+                        aria-hidden="true"
+                      />
+                      需先填写流量上限，没填不会提醒
+                    </span>
+                  ) : null}
                 </div>
               </div>
             ) : (
@@ -7191,19 +7292,28 @@ const splitWords = (t) =>
   );
 function reportServerSource(t) {
   const a = String(t?.source || "").trim();
-  const n = String(t?.configured || "").trim();
-  const s = String(t?.selected || "").trim();
+  const n = String(t?.configured || "").trim(); // 手动填的
+  const s = String(t?.selected || "").trim(); // 节点实际在统计的
   const o = !!t?.configuredUnresolved;
-  if (a === "manual" && n) {
+  const miss = String(t?.missing || "")
+    .split(",")
+    .join("、");
+  if (n && a === "manual") {
     return {
-      text: `手动: ${n.split(",").join(" + ")}`,
+      text: `手动: ${s.split(",").join(" + ")}${miss ? `（没找到 ${miss}）` : ""}`,
       tone: o ? "error" : "normal",
     };
   }
-  if (a === "auto-fallback") {
+  if (n && a === "auto-fallback") {
     return {
-      text: s ? `自动: ${s}` : "全网卡兜底",
-      tone: o ? "error" : "normal",
+      text: `没找到 ${miss || n}，先按${s ? `自动: ${s}` : "全部网卡"}统计`,
+      tone: "error",
+    };
+  }
+  if (n) {
+    return {
+      text: `已设为 ${n}，节点下次上报后生效`,
+      tone: "normal",
     };
   }
   if (a === "auto" && s) {
@@ -7223,13 +7333,21 @@ function reportServerSource(t) {
     tone: "normal",
   };
 }
-function TrafficDeviceField({ id, sid = "", isEdit, value, onChange }) {
+function TrafficDeviceField({
+  id,
+  sid = "",
+  isEdit,
+  value,
+  saved = "",
+  onChange,
+}) {
   const [f, c] = useState(false);
   const [b, h] = useState(false);
   const [N, S] = useState(false);
   const [M, B] = useState(false);
   const [R, D] = useState(null);
-  const [ne, U] = useState(false);
+  const ne =
+    isEdit && splitWords(value).join(",") !== splitWords(saved).join(",");
   const [j, Z] = useState(false);
   const z = useRef(null);
   const A = useRef(null);
@@ -7286,6 +7404,16 @@ function TrafficDeviceField({ id, sid = "", isEdit, value, onChange }) {
       Ae(false);
     }
   }, [isEdit, sid, Ae]);
+  // 保存后等节点按新设置上报一次，再看它实际统计的是哪块网卡
+  const savedRef = useRef(saved);
+  useEffect(() => {
+    if (savedRef.current === saved) {
+      return;
+    }
+    savedRef.current = saved;
+    const I = window.setTimeout(() => void Ae(true), 5000);
+    return () => window.clearTimeout(I);
+  }, [saved, Ae]);
   const we = useMemo(() => new Set(splitWords(value)), [value]);
   const _e = useMemo(
     () => reportServerSource(R?.deviceSelection),
@@ -7306,7 +7434,6 @@ function TrafficDeviceField({ id, sid = "", isEdit, value, onChange }) {
     } else {
       ee.push(name);
     }
-    U(true);
     onChange(ee.join(", "));
   };
   const se = isEdit
@@ -7392,10 +7519,7 @@ function TrafficDeviceField({ id, sid = "", isEdit, value, onChange }) {
           autoComplete="off"
           value={value}
           placeholder={placeholder}
-          onChange={(I) => {
-            U(true);
-            onChange(I.target.value);
-          }}
+          onChange={(I) => onChange(I.target.value)}
         />
         {isEdit ? (
           <Button
@@ -8542,7 +8666,15 @@ function waitingOnlineText(desiredMode, a = {}) {
   const s = String(a.apiPort || "").trim();
   return `Agent 已安装，但面板 ${n} 秒内未能连接节点。检查防火墙是否放行 API 端口${s ? ` ${s}` : ""}`;
 }
+const DISABLED_INSTALL_NOTE =
+  "Agent 已安装，但节点是停用状态，面板不接它的连接：先启用这台节点";
 async function waitForOnline(t, a) {
+  if (a.disabled) {
+    return {
+      state: "disabled",
+      message: DISABLED_INSTALL_NOTE,
+    };
+  }
   const timeoutMs =
     Number.isFinite(a.timeoutMs) && Number(a.timeoutMs) > 0
       ? Number(a.timeoutMs)
@@ -10063,6 +10195,8 @@ const MAX_LISTED_ITEMS = 4;
 const INSTALL_ONLINE_TIMEOUT_MS = 60000;
 const INSTALL_POLL_MS = 3000;
 const ROLLOUT_TIMEOUT_MS = 90000;
+const OFFLINE_SWITCH_NOTE =
+  "上报地址已保存，节点现在离线：连上后自动切换；旧地址已经不能用的，要到节点上重新运行安装命令";
 const ROLLOUT_POLL_MS = 3000;
 const LEAVE_SNOOZE_KEY = "nodelux_server_form_leave_snooze_until_v1";
 const LEAVE_SNOOZE_MS = 720 * 60 * 60 * 1000;
@@ -10099,9 +10233,9 @@ function agentExecDesc(t) {
       return "面板可以在这台机器上运行定时任务的节点脚本";
     case "off":
       if (t.hasSsh) {
-        return "面板不能在这台机器上运行脚本。点「经 SSH 打开」即可重新允许";
+        return "面板不能在这台机器上运行脚本。要打开，点「经 SSH 打开」，或到节点上运行下面的命令";
       }
-      return "面板不能在这台机器上运行脚本。点「经 SSH 打开」可重新允许（运行脚本前还需保存 SSH 认证）";
+      return "面板不能在这台机器上运行脚本。要打开，到节点上运行下面的命令；存了 SSH 认证的，也可以在这里点「经 SSH 打开」";
     case "legacy":
       return "旧版 Agent 不受这个开关管，升级 Agent 后才能在本机关闭或远程关闭";
     case "unsupported":
@@ -10143,6 +10277,14 @@ const PROTOCOL_OPTIONS = [
     label: "自动",
   },
 ];
+// 切到被动模式要在节点上做的事：只有 Linux 上用 root 装的才有 nlxa 命令
+const passiveHowTo = (port, hasNlxa) =>
+  hasNlxa === false
+    ? "复制安装命令，到那台机器重新运行一次"
+    : `登录这台服务器运行 sudo nlxa mode passive ${port}（用普通账号装的没有这条命令，复制安装命令重新运行一次）`;
+const ROTATE_KEY_NOTE =
+  "保存后节点马上离线，要重新运行安装命令才能恢复，重启 Agent 没有用";
+const DISABLED_NOTE = "监控、告警和前台展示会停，续费提醒和自动续期照常";
 const VISIBILITY_OPTIONS = [
   {
     value: "1",
@@ -10152,14 +10294,14 @@ const VISIBILITY_OPTIONS = [
   },
   {
     value: "2",
-    label: "仅管理员",
-    description: "仅后台可见",
+    label: "私有",
+    description: "正常监控，仅后台可见",
     tone: "warning",
   },
   {
     value: "0",
-    label: "隐藏",
-    description: "暂不展示并暂停监控",
+    label: "停用",
+    description: DISABLED_NOTE,
     tone: "danger",
   },
 ];
@@ -10172,7 +10314,8 @@ const API_MODE_OPTIONS = [
   {
     value: "passive",
     label: "被动模式",
-    description: "面板直连 Agent 9999 端口取数 · 适合公网或同内网",
+    description:
+      "面板连接节点 API 端口（默认 9999）获取监控数据并下发任务，需放行该端口；数据不加密，跨公网建议用主动模式",
   },
 ];
 function trimSlash(t) {
@@ -11770,11 +11913,11 @@ function ServerFormPage({ mode, sid = "" }) {
       const C = d || P || "当前地址";
       if (i.reportServerWaitingForNode?.nextReportServer) {
         const re = i.reportServerWaitingForNode.nextReportServer;
-        Pr(re, C, "上报地址已保存，节点当前离线，请先执行恢复命令完成地址切换");
+        Pr(re, C, OFFLINE_SWITCH_NOTE);
         return {
           blocked: true,
           kind: "offline",
-          message: "上报地址已保存，节点当前离线，请先执行恢复命令完成地址切换",
+          message: OFFLINE_SWITCH_NOTE,
         };
       }
       if (i.pendingNotice) {
@@ -11883,7 +12026,7 @@ function ServerFormPage({ mode, sid = "" }) {
       i.savedDesiredMode === "active" &&
       l.apiMode &&
       !!i.nextReportServer &&
-      i.nextReportServer !== i.savedReportServer &&
+      Ha.current.has("reportServer") && // 动过地址框就问后端要不要切：填的和原来一样，节点也可能还连着旧地址
       (i.isOnlineConnected || !i.agentConfigLoaded || Ye === true)
     ) {
       try {
@@ -11899,8 +12042,6 @@ function ServerFormPage({ mode, sid = "" }) {
             currentReportServer:
               (typeof u.currentReportServer === "string" &&
                 u.currentReportServer.trim()) ||
-              i.savedReportServer ||
-              P ||
               "当前地址",
             nextReportServer: i.nextReportServer,
           };
@@ -11916,7 +12057,7 @@ function ServerFormPage({ mode, sid = "" }) {
       savedReportServer: i.savedReportServer,
       nextReportServer: i.nextReportServer,
     };
-  }, [P, l.apiMode, Ye, Ar, sid]);
+  }, [l.apiMode, Ye, Ar, sid]);
   const Va = useCallback(() => {
     const i = l.reportServer.trim();
     return {
@@ -12109,6 +12250,7 @@ function ServerFormPage({ mode, sid = "" }) {
   );
   const lr = useCallback(
     async (i) => {
+      const addressTouched = Ha.current.has("reportServer");
       const d = await Ta();
       if (d.needsConfirm) {
         Ce({
@@ -12130,20 +12272,25 @@ function ServerFormPage({ mode, sid = "" }) {
       Sa(l, sid);
       const w = rr(u, d.savedReportServer, d.nextReportServer, true);
       if (w) {
-        n_2(
-          w.kind === "offline"
-            ? "上报地址已保存，节点当前离线，请复制恢复命令在节点上执行"
-            : w.message,
-          "warning",
-        );
+        n_2(w.message, "warning");
         return;
+      }
+      if (addressTouched) {
+        // 不用切换也要更新「节点现在用的上报地址」那一行
+        fetchAgentConfig(sid)
+          .then((L) => {
+            if (et.current) {
+              sn(L);
+            }
+          })
+          .catch(() => {});
       }
       n_2(
         u.warnings.length > 0 ? `${u.message}；${u.warnings[0]}` : u.message,
         u.warnings.length > 0 ? "warning" : "success",
       );
     },
-    [Ta, l, rr, Ot, sid, Sa],
+    [Ta, l, rr, Ot, sid, Sa, sn],
   );
   const ja = useCallback(async () => {
     if (wn) {
@@ -12387,12 +12534,7 @@ function ServerFormPage({ mode, sid = "" }) {
         const w = Ar();
         const C = rr(u, w.savedReportServer, w.nextReportServer, true);
         if (C) {
-          n_2(
-            C.kind === "offline"
-              ? "上报地址已保存，节点当前离线，请复制恢复命令在节点上执行"
-              : C.message,
-            "warning",
-          );
+          n_2(C.message, "warning");
           return;
         }
         n_2(u.message || "已保存", "success");
@@ -12469,13 +12611,10 @@ function ServerFormPage({ mode, sid = "" }) {
         Pr(
           tt,
           currentReportServer,
-          "上报地址切换任务已保存，但节点当前已离线，请先执行恢复命令完成切换",
+          OFFLINE_SWITCH_NOTE,
           "节点在确认期间已离线，点击下方按钮生成并复制恢复命令",
         );
-        n_2(
-          "上报地址切换任务已保存，节点当前已离线，请复制恢复命令在节点上执行",
-          "warning",
-        );
+        n_2(OFFLINE_SWITCH_NOTE, "warning");
         return;
       }
       Pn(
@@ -12492,6 +12631,66 @@ function ServerFormPage({ mode, sid = "" }) {
       }
       if (isPasswordRequiredError(error)) {
         onFocusPasswordRequired();
+      }
+    } finally {
+      Dt(false);
+    }
+  };
+  // 上次没切成、或节点现在用的和设置的不一样时，再切一次
+  const switchNow = async (target) => {
+    if (wn || !target) {
+      return;
+    }
+    Dt(true);
+    try {
+      const i = await reportServerCommit(sid, target);
+      const previous = i.runtimeStatus?.reportServer?.connected || "当前地址";
+      sn(i);
+      if (i.waitingForNode === true) {
+        Pr(target, previous, OFFLINE_SWITCH_NOTE);
+      } else {
+        Pn(
+          target,
+          previous,
+          "已向在线节点下发上报地址切换指令，正在等待节点验证新地址并回报结果…",
+        );
+      }
+      Ga({
+        mode: "edit",
+        sid,
+      });
+    } catch (error) {
+      const i = d_2(error, "切换上报地址", {
+        method: "POST",
+      });
+      if (i.message) {
+        n_2(i.message, "error");
+      }
+    } finally {
+      Dt(false);
+    }
+  };
+  const cancelSwitch = async (failed) => {
+    if (wn) {
+      return;
+    }
+    Dt(true);
+    try {
+      sn(await cancelReportSwitch(sid));
+      _t(null);
+      Tt(null);
+      Oe(null);
+      n_2(failed ? "已清除，继续用原来的地址" : "已取消切换", "success");
+      Ga({
+        mode: "edit",
+        sid,
+      });
+    } catch (error) {
+      const i = d_2(error, "取消切换", {
+        method: "POST",
+      });
+      if (i.message) {
+        n_2(i.message, "error");
       }
     } finally {
       Dt(false);
@@ -12951,11 +13150,13 @@ function ServerFormPage({ mode, sid = "" }) {
             n_2("Agent 已安装，节点已上线", "success");
             return;
           }
-          if (Date.now() - C >= INSTALL_ONLINE_TIMEOUT_MS) {
+          if (l.status === 0 || Date.now() - C >= INSTALL_ONLINE_TIMEOUT_MS) {
             const Bt =
-              desiredMode === "active"
-                ? `等待节点主动上报超时，请检查节点能否访问上报地址 ${reportServer || "面板地址"}`
-                : `等待面板直连超时，请检查节点防火墙是否放行 ${apiPort} 端口`;
+              l.status === 0
+                ? DISABLED_INSTALL_NOTE
+                : desiredMode === "active"
+                  ? `等待节点主动上报超时，请检查节点能否访问上报地址 ${reportServer || "面板地址"}`
+                  : `等待面板直连超时，请检查节点防火墙是否放行 ${apiPort} 端口`;
             ht((Xt) => {
               if (Xt && Xt.sid === sid) {
                 return {
@@ -13113,7 +13314,7 @@ function ServerFormPage({ mode, sid = "" }) {
         apiKeyRotated: true,
       });
       vn(true);
-      n_2("已生成新通信密钥，保存并重装或重启 Agent 后生效", "warning");
+      n_2(`已生成新通信密钥。${ROTATE_KEY_NOTE}`, "warning");
     }
   };
   const Us = async () => {
@@ -13203,7 +13404,7 @@ function ServerFormPage({ mode, sid = "" }) {
       };
     }
   };
-  const Tr = async () => {
+  const Tr = async (action = "") => {
     let i = sr();
     if (isEdit && sid) {
       try {
@@ -13252,6 +13453,9 @@ function ServerFormPage({ mode, sid = "" }) {
       }
     }
     if (i) {
+      if (i.kind === "offline" && action.startsWith("reinstall")) {
+        return false; // 离线时重装就是切到新地址的办法，不用拦
+      }
       if (i.kind === "offline") {
         Tt({
           nextReportServer: i.target,
@@ -13327,6 +13531,7 @@ function ServerFormPage({ mode, sid = "" }) {
         desiredMode: w,
         reportAddress,
         apiPort,
+        disabled: K?.status === 0,
         isAborted: () => Rt.current !== d || !et.current,
       }).then((tt) => {
         if (!(tt.state === "abandoned" || Rt.current !== d || !et.current)) {
@@ -13414,7 +13619,7 @@ ${tt.message}`
       Wn.current = true;
       Aa(i);
       try {
-        if (i !== "detect" && (await Tr())) {
+        if (i !== "detect" && (await Tr(i))) {
           return;
         }
         if (i === "upgrade") {
@@ -13841,7 +14046,7 @@ ${tt.message}`
         !(await confirm({
           title: "远程关闭运行脚本？",
           message:
-            "关闭后，面板不能再在这台机器上运行定时任务的节点脚本，已有的节点脚本任务到点不再执行。要再打开，在这里点「经 SSH 打开」即可。",
+            "关闭后，面板不能再在这台机器上运行定时任务的节点脚本，已有的节点脚本任务到点不再执行。要再打开，得在节点上运行 sudo nlxa exec on，或存了 SSH 认证后在这里点「经 SSH 打开」。",
           confirmLabel: "关闭",
           cancelLabel: "取消",
           tone: "danger",
@@ -13990,11 +14195,14 @@ ${tt.message}`
       });
     }
     const u = expireStatus(l.billing.expireDate);
+    const fill = isEdit ? "" : autoExpireDate(l.billing);
     i.push({
       key: "expire",
       text:
         u.days === null
-          ? "长期有效"
+          ? fill
+            ? `${fill} 到期（自动填）`
+            : "长期有效"
           : u.days > 0
             ? `${l.billing.expireDate} 到期（${u.days} 天后）`
             : u.days === 0
@@ -14030,6 +14238,9 @@ ${tt.message}`
     const C = (w && u.effectiveMode) || null;
     const re = l.apiMode ? "active" : "passive";
     const L = !!(w && u.status === "applied" && C === re);
+    const port = Number(l.apiPort) || 9999;
+    const nodePort = Number(u.observed?.apiPort) || 0; // 节点实际在监听的
+    const why = l.recordOnlyMode ? "" : Je?.passiveError || "";
     let pillText = `${re === "active" ? "主动模式" : "被动模式"}${ver !== "未检测" ? ` · ${ver}` : ""}`;
     let pillTone = w ? "info" : "warning";
     if (L) {
@@ -14037,7 +14248,10 @@ ${tt.message}`
       pillText = `运行中 · ${pillText}`;
     } else if (C && C !== re) {
       pillTone = "warning";
-      pillText = `待保存切换：${C === "active" ? "主动" : "被动"} → ${re === "active" ? "主动" : "被动"}`;
+      pillText = `${d === re ? "等节点切换" : "待保存切换"}：${C === "active" ? "主动" : "被动"} → ${re === "active" ? "主动" : "被动"}`;
+    } else if (C === "passive" && nodePort && nodePort !== port) {
+      pillTone = "warning";
+      pillText = `等节点改端口：${nodePort} → ${port}`;
     }
     const tt = {
       conflict: "节点配置记录冲突，核对并保存通信模式、端口和密钥",
@@ -14047,21 +14261,28 @@ ${tt.message}`
         "Agent 已确认配置版本，但此版本无法证明进程已生效，升级 Agent 后再核验",
       pending: "目标配置已保存，等待 Agent 应用并确认实际运行状态",
       applied:
-        C === "passive" && u.observed?.apiPort
-          ? `已确认 API 监听端口 ${u.observed.apiPort}`
-          : "已确认主动上报器运行",
+        C === "passive"
+          ? `节点正按被动模式运行，监听 ${nodePort} 端口`
+          : "节点正按主动模式运行",
     };
     return {
       desiredLabel: d === "active" ? "主动" : "被动",
-      effectiveLabel: C ? (C === "active" ? "主动" : "被动") : "未核验",
+      effectiveLabel: C
+        ? C === "active"
+          ? "主动"
+          : "被动"
+        : Je
+          ? "离线，连上后显示"
+          : "—",
       ver,
       pillText,
       pillTone,
-      hint:
-        re === "passive" && !L
-          ? `为了安全，面板不能远程让探针开端口：保存后请登录这台服务器运行 sudo nlxa mode passive ${Number(l.apiPort) || 9999}`
+      hint: !Je
+        ? "还没读到节点的运行状态"
+        : re === "passive" && !L
+          ? `${C === "passive" ? `节点还在用 ${nodePort} 端口。` : ""}为了安全，面板不能远程让探针开端口：${d !== "passive" ? "保存后请" : C ? "请" : "没在节点上切换过的，请"}${passiveHowTo(port, Je.hasNlxa)}`
           : !w && u.status !== "conflict"
-            ? "目标配置已保存，当前未收到 Agent 的运行回执"
+            ? "节点离线，连上后才知道实际运行的模式"
             : tt[String(u.status || "pending")] || tt.pending,
       hintTone:
         u.status === "error" || u.status === "conflict"
@@ -14069,8 +14290,34 @@ ${tt.message}`
           : L
             ? "success"
             : "warning",
+      why: re === "passive" ? why : "",
     };
-  }, [Je, H, l.apiMode, isEdit]);
+  }, [Je, H, l.apiMode, l.apiPort, l.recordOnlyMode, isEdit]);
+  // 等节点切换模式、换地址或重新连上时，隔几秒看一次结果（只更新运行状态，不动正在填的内容）
+  const waitingNode =
+    isEdit &&
+    j === "connection" &&
+    !l.recordOnlyMode &&
+    !!Je &&
+    (Je.application?.status !== "applied" ||
+      Je.runtimeStatus?.reportServer?.rollout?.status === "pending");
+  useEffect(() => {
+    if (!waitingNode) {
+      return;
+    }
+    let live = true;
+    const i = window.setInterval(() => {
+      if (!document.hidden) {
+        fetchAgentConfig(sid)
+          .then((d) => live && Yt(d))
+          .catch(() => {});
+      }
+    }, 5000);
+    return () => {
+      live = false;
+      window.clearInterval(i);
+    };
+  }, [waitingNode, sid]);
   const rs = useMemo(() => {
     if (!isEdit) {
       return "";
@@ -14738,7 +14985,11 @@ ${tt.message}`
                       <FormField
                         label="仅记录模式"
                         layout="inline"
-                        hint="开启后不要求 SSH 凭据与 Agent 接入，仅记录资产和账单"
+                        hint={
+                          isEdit && H?.server?.runtime?.agentVersion
+                            ? "这台已经装了 Agent，打开后不会停止监控和掉线通知。只想留账单的，到「高级与通知」把静默设为「一直」（续费提醒照常发）"
+                            : "开启后不要求 SSH 凭据与 Agent 接入，仅记录资产和账单"
+                        }
                       >
                         <Switch
                           checked={l.recordOnlyMode}
@@ -14824,61 +15075,99 @@ ${tt.message}`
                             Agent 版本：<strong>{Kn.ver}</strong>
                           </span>
                         </div>
+                        {Kn.why ? (
+                          <p
+                            className="srv-runtime-hint"
+                            data-tone="danger"
+                            data-passive-error
+                          >
+                            面板连不上这台节点：{Kn.why}
+                          </p>
+                        ) : null}
                         <p className="srv-runtime-hint" data-tone={Kn.hintTone}>
                           {Kn.hint}
                         </p>
                         {(() => {
                           const i = Je?.runtimeStatus?.reportServer;
                           const d = i?.rollout;
-                          const u = !!(
-                            d?.targetReportServer && d.status === "failed"
-                          );
-                          const w = String(i?.configured || "").trim();
-                          const C = String(i?.current || "").trim();
-                          const re =
-                            Je?.desiredMode ||
-                            (l.apiMode ? "active" : "passive");
-                          const L = d?.targetReportServer
-                            ? u
-                              ? "上报地址未切换"
-                              : "上报地址切换中：待确认"
-                            : w || C
-                              ? `上报地址：${w ? "已固定" : "运行中"}`
-                              : re === "active"
-                                ? "上报地址：未固定"
-                                : "上报：关";
-                          const me = d?.targetReportServer
-                            ? "warning"
-                            : w || C
-                              ? "success"
-                              : re === "active"
-                                ? "warning"
-                                : undefined;
-                          const Te =
+                          const online =
                             Je?.runtimeStatus?.controlPlane?.connected === true;
+                          const connected = trimSlash(i?.connected); // 节点真正连着的，不是设置里填的
+                          const wanted = trimSlash(i?.wanted);
+                          const target = d?.targetReportServer || "";
+                          const failed = !!target && d.status === "failed";
+                          const text = target
+                            ? failed
+                              ? `没切到 ${target}：${d.reason || "连不上新地址"}`
+                              : online
+                                ? d.reason || `正在切到 ${target}，等节点确认`
+                                : `节点离线，连上后自动切到 ${target}；旧地址已经不能用的，要到节点上重新运行安装命令`
+                            : connected && wanted && connected !== wanted
+                              ? `和设置的上报地址 ${wanted} 不一样，节点还没切过去`
+                              : "";
                           return (
-                            <div
-                              className="flex flex-wrap items-center gap-3 text-xs"
-                              data-agent-runtime-sublines
-                            >
-                              <span
-                                className="srv-runtime-hint"
-                                data-tone={me}
-                                data-tooltip={
-                                  u && d?.reason
-                                    ? `${d.reason}，已保留原地址`
-                                    : undefined
-                                }
+                            <>
+                              <div
+                                className="flex flex-wrap items-center gap-3 text-xs"
+                                data-agent-runtime-sublines
                               >
-                                {L}
-                              </span>
-                              <span
-                                className="srv-runtime-hint"
-                                data-tone={Te ? "success" : "warning"}
-                              >
-                                {Te ? "轮询：已连通" : "轮询：未连通"}
-                              </span>
-                            </div>
+                                {connected ||
+                                H?.server?.runtime?.agentVersion ? (
+                                  <span className="srv-runtime-hint">
+                                    节点现在用的上报地址：
+                                    <span className="srv-mono-text">
+                                      {connected || "还不清楚，节点连上后显示"}
+                                    </span>
+                                  </span>
+                                ) : null}
+                                <span
+                                  className="srv-runtime-hint"
+                                  data-tone={online ? "success" : "warning"}
+                                >
+                                  {online ? "轮询：已连通" : "轮询：未连通"}
+                                </span>
+                              </div>
+                              {text ? (
+                                <div
+                                  className="flex flex-wrap items-center gap-3 text-xs"
+                                  data-report-switch-state
+                                >
+                                  <span
+                                    className="srv-runtime-hint"
+                                    data-tone={failed ? "danger" : "warning"}
+                                  >
+                                    {text}
+                                  </span>
+                                  {target && !failed ? null : (
+                                    <button
+                                      type="button"
+                                      className="srv-text-link"
+                                      disabled={wn || Jt}
+                                      data-tooltip={
+                                        Jt
+                                          ? "先保存或撤销没保存的改动"
+                                          : undefined
+                                      }
+                                      onClick={() =>
+                                        void switchNow(target || wanted)
+                                      }
+                                    >
+                                      {failed ? "再试一次" : "切换过去"}
+                                    </button>
+                                  )}
+                                  {target ? (
+                                    <button
+                                      type="button"
+                                      className="srv-text-link"
+                                      disabled={wn}
+                                      onClick={() => void cancelSwitch(failed)}
+                                    >
+                                      {failed ? "不再提示" : "取消切换"}
+                                    </button>
+                                  ) : null}
+                                </div>
+                              ) : null}
+                            </>
                           );
                         })()}
                       </div>
@@ -14925,8 +15214,7 @@ ${tt.message}`
                         <p className="srv-muted-note">
                           <strong className="srv-field-label">被动模式</strong>
                           ：面板连接节点 API 端口（默认
-                          9999）获取监控数据，需放行该端口且面板能访问节点；Agent
-                          默认也会访问上报地址领取升级、定时作业等任务，适合公网或同内网节点。
+                          9999）获取监控数据并下发任务，需放行该端口；数据不加密，跨公网建议用主动模式。
                         </p>
                         <p className="srv-muted-note">
                           新增节点的默认模式：一条命令接入为主动模式（可在接入设置中修改），手动
@@ -14974,7 +15262,7 @@ ${tt.message}`
                           htmlFor="srv-api-key"
                           hint={
                             l.apiKeyRotated
-                              ? "保存并重装或重启 Agent 后生效"
+                              ? ROTATE_KEY_NOTE
                               : l.apiKey === apiKey
                                 ? "已脱敏保存；点击轮换可生成新密钥"
                                 : undefined
@@ -15077,6 +15365,7 @@ ${tt.message}`
                         sid={sid}
                         isEdit={isEdit}
                         value={l.billing.device}
+                        saved={K?.billing.device}
                         onChange={(device) =>
                           Ve((d) => ({
                             ...d,
@@ -15199,9 +15488,28 @@ ${tt.message}`
                             label="自动升级 Agent"
                             layout="inline"
                             hint={
-                              isEdit && Je?.autoUpgradeByNode
-                                ? "这台节点在本机用 nlxa 设过，以节点为准：到节点上运行 sudo nlxa auto-upgrade on 或 off 修改"
-                                : "开启后接受面板自动下发的升级任务，关闭则只执行手动升级"
+                              <>
+                                {isEdit && Je?.autoUpgradeByNode
+                                  ? "这台节点在本机用 nlxa 设过，以节点为准：到节点上运行 sudo nlxa auto-upgrade on 或 off 修改"
+                                  : "开启后接受面板自动下发的升级任务，关闭则只执行手动升级"}
+                                {l.autoUpgradeEnabled &&
+                                Je?.autoUpgradeNote?.text ? (
+                                  <span
+                                    className="srv-runtime-hint"
+                                    data-tone={
+                                      Je.autoUpgradeNote.bad
+                                        ? "warning"
+                                        : undefined
+                                    }
+                                    style={{
+                                      display: "block",
+                                    }}
+                                    data-auto-upgrade-note
+                                  >
+                                    {Je.autoUpgradeNote.text}
+                                  </span>
+                                ) : null}
+                              </>
                             }
                           >
                             <Switch
@@ -15243,6 +15551,15 @@ ${tt.message}`
                             公网 IP 变更时，自动更新「基本信息」里的 SSH
                             主机地址
                           </p>
+                          {l.autoUpdateHostOnReport &&
+                          l.ssh.host.trim() &&
+                          !/^\d+(\.\d+){3}$/.test(l.ssh.host.trim()) ? (
+                            <p className="srv-runtime-hint" data-tone="warning">
+                              主机填的是
+                              {l.ssh.host.includes(":") ? " IPv6" : "域名"}
+                              ，不会改写
+                            </p>
+                          ) : null}
                         </div>
                         <div className="shrink-0">
                           <Switch
@@ -15289,22 +15606,11 @@ ${tt.message}`
                           通知管理 › 系统提醒
                         </button>
                       </p>
-                      {l.apiMode ? null : isEdit ? (
-                        H?.server?.runtime?.linkPull ? (
-                          <p className="srv-muted-note">
-                            被动模式按长连接收到的地址更新；未填自定义 API
-                            地址时先确认新地址连通 Agent 端口再改
-                          </p>
-                        ) : (
-                          <p className="srv-runtime-hint" data-tone="warning">
-                            Agent 未保持长连接，被动模式下这两项暂不生效，请先升级
-                            Agent
-                          </p>
-                        )
-                      ) : (
-                        <p className="srv-muted-note">
-                          被动模式下按 Agent 长连接收到的地址更新，新装 Agent
-                          默认保持长连接
+                      {l.apiMode ? null : (
+                        <p className="srv-runtime-hint" data-tone="warning">
+                          IP
+                          会变的机器请用主动模式：被动模式下地址一变，面板就连不上节点，也收不到新地址。要用被动模式，请在「被动自定义
+                          API 地址」填一个不会失效的地址
                         </p>
                       )}
                     </div>
@@ -15715,7 +16021,7 @@ ${tt.message}`
                 {isEdit ? (
                   <Card
                     title="允许面板运行脚本"
-                    subtitle="定时任务的节点脚本只在这台机器允许时执行。打开只能在这台机器上完成，面板只能远程关闭"
+                    subtitle="定时任务的节点脚本只在这台机器允许时执行。面板能关；要打开，得在节点上运行命令，或存了 SSH 认证后点「经 SSH 打开」"
                     icon="key"
                   >
                     {O ? (
@@ -16028,7 +16334,7 @@ ${tt.message}`
       ) : null}
       {dt ? (
         <D_2
-          title="上报地址已保存（节点离线需执行恢复命令）"
+          title="上报地址已保存，节点现在离线"
           onClose={() => {
             Tt(null);
             Jn();
@@ -16053,7 +16359,7 @@ ${tt.message}`
             <p className="srv-muted-note">
               目标上报地址已保存为{" "}
               <span className="srv-mono-text">{dt.nextReportServer}</span>
-              。因节点当前离线无法远程下发，请在节点上执行恢复命令以切换到新地址。
+              。节点连上后会自动切换；旧地址已经不能用的，要到节点上运行下面的命令重新安装，历史数据不受影响。
             </p>
             <div className="flex flex-wrap items-center gap-2">
               <Button
@@ -16601,10 +16907,18 @@ function ActiveProbesTab({ onMutated, onRowsLoaded }) {
             }),
           {
             action: "保存全局策略",
-            successMessage: "已保存全局主动模式策略",
           },
         );
         if (ae.ok) {
+          const pe =
+            trimSlash(U.data?.reportServer) !==
+            trimSlash(ae.value?.reportServer);
+          n_2(
+            pe
+              ? "已保存。默认上报地址只对新装的节点生效，已有的节点请到服务器列表点「批量操作」，用「批量改组 / 配置」切换"
+              : "已保存全局主动模式策略",
+            pe ? "warning" : "success",
+          );
           U.setData(ae.value);
           A(ae.value);
         }
@@ -16624,7 +16938,7 @@ function ActiveProbesTab({ onMutated, onRowsLoaded }) {
       !(await confirm({
         title: `切换「${E.name}」为被动模式？`,
         message:
-          "面板不能远程让节点开端口：保存后还要登录这台服务器运行 sudo nlxa mode passive <端口>，并在防火墙放行这个端口（建议只放行面板的 IP）。没运行之前，节点仍按主动模式上报。",
+          "面板不能远程让节点开端口：保存后还要登录这台服务器运行 sudo nlxa mode passive <端口>（Windows、macOS 和用普通账号装的没有这条命令，复制安装命令重新运行一次），并在防火墙放行这个端口（建议只放行面板的 IP）。没运行之前，节点仍按主动模式上报。",
         confirmLabel: "切换为被动模式",
       }))
     )) {
@@ -16641,7 +16955,9 @@ function ActiveProbesTab({ onMutated, onRowsLoaded }) {
         );
         if (ae.ok) {
           n_2(
-            `已保存。请到「${E.name}」上运行 sudo nlxa mode passive ${Number(ae.value?.port) || 9999}，运行后才会切换`,
+            ae.value?.hasNlxa === false
+              ? `已保存。请复制安装命令，到「${E.name}」上重新运行一次，运行后才会切换`
+              : `已保存。请到「${E.name}」上运行 sudo nlxa mode passive ${Number(ae.value?.port) || 9999}，运行后才会切换`,
             "warning",
           );
           onMutated?.();
@@ -16855,7 +17171,7 @@ function ActiveProbesTab({ onMutated, onRowsLoaded }) {
     <div className="flex flex-col gap-4">
       <Card
         title="全局上报与轮询策略"
-        subtitle="主动模式固定开启上报与轮询；节点显式配置优先，全局作为兜底"
+        subtitle="主动模式固定开启上报与轮询；没单独设置的节点跟着用这里的上报间隔和自动升级，默认上报地址只对新装的节点生效"
         icon="adjust"
         actions={
           se === "ready" && z && !U.loading ? (
@@ -16952,7 +17268,15 @@ function ActiveProbesTab({ onMutated, onRowsLoaded }) {
           />
         ) : j ? (
           <div className="admin-form-grid">
-            <FormField label="默认上报地址" htmlFor="ap-report-server">
+            <FormField
+              label="默认上报地址"
+              htmlFor="ap-report-server"
+              hint={
+                z.enrollReportServer
+                  ? `「接入设置」里填了 ${z.enrollReportServer}，安装命令用的是那个地址，这里填的不生效`
+                  : "只对新装的节点生效；已有的节点请到服务器列表点「批量操作」，用「批量改组 / 配置」切换"
+              }
+            >
               <Input
                 id="ap-report-server"
                 value={z.reportServer}
@@ -17010,7 +17334,12 @@ function ActiveProbesTab({ onMutated, onRowsLoaded }) {
           >
             <span>上报间隔：{z.reportInterval}s</span>
             <span>自动升级：{z.autoUpgradeEnabled ? "开" : "关"}</span>
-            <span>上报地址：{z.reportServer || "当前站点"}</span>
+            <span>
+              默认上报地址：
+              {z.enrollReportServer
+                ? `${z.enrollReportServer}（接入设置里填的）`
+                : z.reportServer || "当前站点"}
+            </span>
           </div>
         )}
       </Card>
@@ -18029,6 +18358,7 @@ function BulkEditDrawer({ open, targets, groups, onClose, onSaved }) {
             total: Pe.total,
             successCount: Pe.successCount,
             failedCount: Pe.failedCount,
+            offlineSwitch: Pe.offlineSwitch,
             failures,
             message:
               Pe.message ||
@@ -18125,7 +18455,10 @@ function BulkEditDrawer({ open, targets, groups, onClose, onSaved }) {
         if (H.notify) {
           Pe.push(H.notify.message);
         }
-        n_2(Pe.join("；") || `已批量更新 ${de.length} 个节点`, "success");
+        n_2(
+          Pe.join("；") || `已批量更新 ${de.length} 个节点`,
+          H.config?.offlineSwitch > 0 ? "warning" : "success",
+        );
       }
       if (ke && !(ye || l || Ve)) {
         onSaved({
@@ -18596,7 +18929,11 @@ function BulkEditDrawer({ open, targets, groups, onClose, onSaved }) {
             <details className="srv-panel">
               <summary className="srv-details-summary">上报设置覆盖</summary>
               <div className="admin-form-grid mt-3">
-                <FormField label="上报地址" htmlFor="bulk-report-server">
+                <FormField
+                  label="上报地址"
+                  htmlFor="bulk-report-server"
+                  hint="在线的节点会先试连新地址，连得上才切换，连不上就留在原来的地址；离线的等连上后再切"
+                >
                   <Input
                     id="bulk-report-server"
                     value={c.agentReportServer}
@@ -18930,8 +19267,9 @@ function ServerManageDrawer({
         onRefresh();
         waitForOnline(sid, {
           desiredMode: gt,
-          reportAddress: defaultReportServer,
+          reportAddress: server.reportServer || defaultReportServer,
           apiPort: 9999,
+          disabled: server.status === 0,
           isAborted: () => ee.current !== ve || !de.current,
         }).then((Pt) => {
           if (!(Pt.state === "abandoned" || ee.current !== ve || !de.current)) {
@@ -19108,7 +19446,10 @@ ${Pt.message}`
       );
     });
   const mt = async (O) => {
-    const ve = uninstallCommand(O, installScriptUrl);
+    const ve = uninstallCommand(
+      O,
+      installScriptFrom(server.reportServer, installScriptUrl),
+    );
     if (await copyText(ve)) {
       n_2("已复制卸载命令", "success");
     } else {
@@ -19123,7 +19464,7 @@ ${Pt.message}`
       await confirm({
         title: "重置通信密钥？",
         message:
-          "重置后旧通信密钥将失效，需重新安装或更新节点上的 Agent 配置才能恢复通信。",
+          "重置后旧通信密钥马上失效，节点会离线，要到节点上重新运行安装命令（或经 SSH 重装）才能恢复。",
         confirmLabel: "重置密钥",
         tone: "danger",
       })
@@ -19145,7 +19486,8 @@ ${Pt.message}`
               },
               {
                 action: "重置通信密钥",
-                successMessage: "已重置通信密钥，重装或更新 Agent 配置后生效",
+                successMessage:
+                  "已重置通信密钥。节点马上离线，要重新运行安装命令才能恢复",
               },
             )
           ).ok
@@ -19414,6 +19756,7 @@ ${Pt.message}`
               }))}
               onChange={(O) => void pt(Number(O))}
             />
+            <span className="srv-muted-note">停用后{DISABLED_NOTE}</span>
             {groups.length > 12 ? (
               <Input
                 size="sm"
@@ -20345,6 +20688,12 @@ function ServersListPage() {
     let upgradeable = 0;
     let _ = 0;
     let activeMode = 0;
+    const switching = {
+      total: 0,
+      switching: 0,
+      offline: 0,
+      failed: 0,
+    };
     for (const G of $e) {
       if (G.isOnline) {
         online += 1;
@@ -20360,6 +20709,10 @@ function ServersListPage() {
       if (isOutdated(G.agentVersion, D)) {
         upgradeable += 1;
       }
+      if (G.reportSwitch) {
+        switching.total += 1;
+        switching[G.reportSwitch.status] += 1;
+      }
     }
     return {
       total: $e.length,
@@ -20368,6 +20721,7 @@ function ServersListPage() {
       upgradeable,
       disabled: _,
       activeMode,
+      switching,
     };
   }, [$e, D]);
   const kn = useMemo(() => {
@@ -20910,6 +21264,11 @@ function ServersListPage() {
           return {
             ...x,
             targetVersion: "",
+          };
+        case "switching":
+          return {
+            ...x,
+            switching: false,
           };
         default:
           return x;
@@ -21561,6 +21920,25 @@ function ServersListPage() {
                 </span>
               ) : null}
             </div>
+            {r.reportSwitch ? (
+              <div
+                className="srv-muted-note flex flex-wrap items-center gap-1.5"
+                style={{
+                  maxWidth: "420px",
+                  overflowWrap: "anywhere",
+                }}
+                data-report-switch={r.reportSwitch.status}
+              >
+                <Badge
+                  tone={
+                    r.reportSwitch.status === "failed" ? "danger" : "warning"
+                  }
+                >
+                  {`上报地址${REPORT_SWITCH_LABELS[r.reportSwitch.status] || ""}`}
+                </Badge>
+                <span>{reportSwitchNote(r.reportSwitch)}</span>
+              </div>
+            ) : null}
           </div>
         </td>
         {Ie === "resource" ? (
@@ -22195,6 +22573,35 @@ function ServersListPage() {
             {`有 ${fn.upgradeable} 台节点的 Agent 可以升级到 ${displayVersion(D)}，升级不影响历史数据`}
           </Banner>
         ) : null}
+        {o === "list" && !S && fn.switching.total > 0 ? (
+          <Banner
+            tone="warning"
+            actions={
+              $.switching ? null : (
+                <Button
+                  size="sm"
+                  onClick={() => F((r) => ({ ...r, switching: true }))}
+                >
+                  查看
+                </Button>
+              )
+            }
+          >
+            {`有 ${fn.switching.total} 台节点还没切到新地址（${[
+              fn.switching.switching
+                ? `${fn.switching.switching} 台切换中`
+                : "",
+              fn.switching.offline ? `${fn.switching.offline} 台离线` : "",
+              fn.switching.failed ? `${fn.switching.failed} 台没切成` : "",
+            ]
+              .filter(Boolean)
+              .join("，")}），全部切完前不要停用旧地址。${
+              fn.switching.offline
+                ? "离线的连上后自动切换；旧地址已经不能用的，要到节点上重新运行安装命令"
+                : ""
+            }`}
+          </Banner>
+        ) : null}
         {o === "active-probes" ? (
           <ActiveProbesTab onMutated={() => void mn(true)} onRowsLoaded={J} />
         ) : (
@@ -22291,7 +22698,8 @@ function ServersListPage() {
                         !$.online &&
                         !$.disabledOnly &&
                         !$.enabledOnly &&
-                        !$.version
+                        !$.version &&
+                        !$.switching
                       }
                       onClick={() =>
                         F((r) => ({
@@ -22300,6 +22708,7 @@ function ServersListPage() {
                           disabledOnly: false,
                           enabledOnly: false,
                           version: "",
+                          switching: false,
                         }))
                       }
                     >
@@ -23518,7 +23927,7 @@ function ServersListPage() {
                     options={[
                       {
                         value: "2",
-                        label: "仅管理员（私有）— 仅后台可见，不向访客暴露",
+                        label: "私有 — 仅后台可见，不向访客暴露",
                       },
                       {
                         value: "1",
@@ -23532,9 +23941,8 @@ function ServersListPage() {
               <>
                 <p className="srv-dialog-warn">
                   {"确认停用以下 "}
-                  <strong>{Nt.targets.length}</strong>{" "}
-                  个节点？停用后将暂停这些节点的监控采集、状态告警与前台展示（不会卸载节点上的
-                  Agent）。
+                  <strong>{Nt.targets.length}</strong> 个节点？停用后
+                  {DISABLED_NOTE}（不会卸载节点上的 Agent）。
                   {Nt.skippedCount > 0
                     ? ` 另有 ${Nt.skippedCount} 个已停用节点无需重复处理。`
                     : ""}

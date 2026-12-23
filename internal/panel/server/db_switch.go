@@ -7,8 +7,8 @@ package server
 //   GET  /admin/migration-progress  切换进度
 
 import (
-	"database/sql"
 	"context"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"os"
@@ -84,7 +84,7 @@ func (s *Server) pgStatus() map[string]any {
 	}
 	st := swGet()
 	guide := map[string]any{"currentMode": cur, "suggestedTargetMode": target, "envControlled": store.EnvMode() != "",
-		"available": store.EnvMode() == "" && (cur == store.KindPG || configured),
+		"available":   store.EnvMode() == "" && (cur == store.KindPG || configured),
 		"switchState": map[string]any{"isSwitching": st.Running, "progress": st.Progress, "message": st.Message, "details": st.Details}}
 	if cfg.LastSwitch != nil {
 		guide["lastSwitchRecord"] = cfg.LastSwitch

@@ -589,7 +589,7 @@ func (s *Server) evalStat(r map[string]any, v *store.Server, l *hub.Live, key st
 		}
 		s.emit(r, nEvent{TargetKey: key, SID: v.SID, Phase: phase, Severity: sev, Category: "alert", Title: title, Body: body,
 			Node: v.Name, Mount: mount, Type: "statsAlert", Status: lbl, ForceChannels: force,
-			Vars: map[string]string{"metric": lbl, "value": fmtNum(val) + metricUnit[metric], "threshold": fmtNum(st.Level) + metricUnit[metric], "duration": lasted},
+			Vars:    map[string]string{"metric": lbl, "value": fmtNum(val) + metricUnit[metric], "threshold": fmtNum(st.Level) + metricUnit[metric], "duration": lasted},
 			Payload: map[string]any{"type": "stats-threshold", "metric": metric, "sid": v.SID, "serverName": v.Name, "thresholds": ths, "threshold": st.Level, "value": math.Round(val*10) / 10, "unit": strings.TrimSpace(metricUnit[metric])}})
 	}
 }
@@ -915,7 +915,7 @@ func (s *Server) evalMonitor(rules []map[string]any, r map[string]any, servers [
 			title := map[string]string{"triggered": v.Name + " → " + t.Name + "：探测异常", "recovered": v.Name + " → " + t.Name + "：探测恢复",
 				"repeated": v.Name + " → " + t.Name + "：探测仍异常", "escalated": v.Name + " → " + t.Name + "：探测异常"}[phase]
 			s.emit(r, nEvent{TargetKey: key, SID: v.SID, Phase: phase, Severity: "warning", Category: "alert", Node: v.Name, Title: title, Body: desc, Type: "monitorAlert", Status: "探测告警",
-				Vars: map[string]string{"target": t.Name, "latency": latency, "loss": fmtNum(math.Round(loss)) + "%"},
+				Vars:    map[string]string{"target": t.Name, "latency": latency, "loss": fmtNum(math.Round(loss)) + "%"},
 				Payload: map[string]any{"type": "monitor", "kind": "tcping", "sid": v.SID, "targetId": tid, "latency": avg, "loss": loss}})
 		}
 	}
@@ -1012,7 +1012,7 @@ func (s *Server) runRenewal(r map[string]any, now time.Time) {
 	_, _ = s.store.GetSetting("notify.renewal_marks", &marks)
 	changed := false
 	for _, v := range servers {
-		if v.Status == 0 || v.ExpireTime <= 0 || !inScope(scope, v) || takenOver(rules, r, v) {
+		if v.ExpireTime <= 0 || !inScope(scope, v) || takenOver(rules, r, v) { // 停用的只是不监控，照样提醒
 			continue
 		}
 		exp := v.ExpireTime
@@ -1122,17 +1122,17 @@ func (s *Server) nodeOnboard(event string, v *store.Server, title, body string) 
 // ---------- 事件与投递 ----------
 
 type nEvent struct {
-	ID, RuleID, TargetKey, SID          string
-	Phase, Severity, Category           string
-	Title, Body, Node, Mount            string
-	Type, Status                        string
-	Payload                             map[string]any
-	At                                  int64
-	Test                                bool
-	ForceChannels                       []string
-	ForceChatIDs                        []string
-	Slot                                string            // 自定义内容用的阶段，空 = 同 Phase
-	Vars                                map[string]string // 自定义内容可用的变量
+	ID, RuleID, TargetKey, SID string
+	Phase, Severity, Category  string
+	Title, Body, Node, Mount   string
+	Type, Status               string
+	Payload                    map[string]any
+	At                         int64
+	Test                       bool
+	ForceChannels              []string
+	ForceChatIDs               []string
+	Slot                       string            // 自定义内容用的阶段，空 = 同 Phase
+	Vars                       map[string]string // 自定义内容可用的变量
 }
 
 func (s *Server) site2() (string, string) {

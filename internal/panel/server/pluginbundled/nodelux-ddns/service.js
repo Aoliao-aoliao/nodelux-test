@@ -27,6 +27,15 @@ function createDdnsService({ bindings, credentials, makeClient, engine, getNode,
     return node;
   }
 
+  // 备用节点为什么顶不上，顶得上返回 null。离线的看上次报的地址，不算问题
+  function standbyIssue(sid, type) {
+    const n = sid ? getNode(sid) : null;
+    if (!n) return null;
+    if (n.disabled) return `备用节点 ${n.name} 已停用，主节点掉线时切不过去`;
+    const ip = n.publicIp || {};
+    return (type === "AAAA" ? ip.ipv6 : ip.ipv4) ? null : `备用节点 ${n.name} 没有公网 ${type === "AAAA" ? "IPv6" : "IPv4"} 地址，主节点掉线时切不过去`;
+  }
+
   function view(b) {
     const v = engine.view(b);
     const node = getNode(b.sid);
@@ -35,6 +44,7 @@ function createDdnsService({ bindings, credentials, makeClient, engine, getNode,
     return {
       id: b.id, recordName: b.recordName, recordType: b.recordType, zoneId: b.zoneId, zoneName: b.zoneName || null,
       sid: b.sid, nodeName: node ? node.name : b.sid, standbySid: b.standbySid || null, standbyName: standby ? standby.name : b.standbySid || null,
+      standbyWarning: standbyIssue(b.standbySid, b.recordType),
       activeNode: v.active === "standby" ? "standby" : "primary", activeSid, activeName: (getNode(activeSid) || {}).name || activeSid,
       status: v.status, reason: b.attention ? b.attention.reason : b.failures > 0 ? b.lastError || null : null,
       confirmed: b.confirmed || null, nodeAddress: v.desired || null, failures: b.failures || 0, nextRetryAt: b.nextRetryAt || null,
@@ -54,7 +64,8 @@ function createDdnsService({ bindings, credentials, makeClient, engine, getNode,
   function nodes() {
     return listNodes().map((n) => ({
       sid: n.sid, name: n.name, online: !!n.online,
-      ipv4: addressOf(n, "A"), ipv6: addressOf(n, "AAAA")
+      ipv4: addressOf(n, "A"), ipv6: addressOf(n, "AAAA"),
+      standbyWarning: { A: standbyIssue(n.sid, "A"), AAAA: standbyIssue(n.sid, "AAAA") }
     })).sort((a, b) => a.name.localeCompare(b.name, "zh"));
   }
 
@@ -153,6 +164,7 @@ function createDdnsService({ bindings, credentials, makeClient, engine, getNode,
     const rec = same[0] || null;
     return {
       recordName, recordType, zoneId, zoneName, sid: node.sid, nodeName: node.name, standbySid: standby ? standby.sid : null, standbyName: standby ? standby.name : null,
+      standbyWarning: standby ? standbyIssue(standby.sid, recordType) : null,
       exists: !!rec, recordId: rec ? rec.id : null, current: rec ? rec.content : null, proxied: rec ? rec.proxied : false, address,
       willWrite: address && (!rec || rec.content !== address) ? address : null
     };
@@ -168,7 +180,8 @@ function createDdnsService({ bindings, credentials, makeClient, engine, getNode,
     }
     if (!p.exists && !p.address) throw new DdnsError("DDNS_NO_ADDRESS", `节点 ${p.nodeName} 还没有可用的公网 ${p.recordType === "A" ? "IPv4" : "IPv6"} 地址，暂时不能新建记录`);
     const text = (p.exists ? `绑定已有记录 ${p.recordName}（${p.recordType}，现值 ${p.current}）` : `新建记录 ${p.recordName}（${p.recordType}，不代理，TTL 自动）`) +
-      `，跟随节点 ${p.nodeName}` + (p.standbyName ? `，备用 ${p.standbyName}` : "") + (p.willWrite ? `；将写入 ${p.willWrite}` : p.address ? "；内容已一致" : "；节点暂时没有可用地址，等节点上报后写入");
+      `，跟随节点 ${p.nodeName}` + (p.standbyName ? `，备用 ${p.standbyName}` : "") + (p.willWrite ? `；将写入 ${p.willWrite}` : p.address ? "；内容已一致" : "；节点暂时没有可用地址，等节点上报后写入") +
+      (p.standbyWarning ? `。注意：${p.standbyWarning}` : "");
     if (dryRun) return { ok: true, dryRun: true, plan: p, preview: text };
     let recordId = p.recordId;
     let confirmed = p.current;
@@ -186,7 +199,7 @@ function createDdnsService({ bindings, credentials, makeClient, engine, getNode,
       sid: p.sid, standbySid: p.standbySid, confirmed, lastCheckedAt: Date.now()
     }));
     engine.kick();
-    return { ok: true, created: !p.exists, binding: view(b), message: p.exists ? "已绑定" : "已新建并绑定" };
+    return { ok: true, created: !p.exists, binding: view(b), message: (p.exists ? "已绑定" : "已新建并绑定") + (p.standbyWarning ? `。注意：${p.standbyWarning}` : "") };
   }
 
   async function modify(input, dryRun) {
@@ -200,13 +213,15 @@ function createDdnsService({ bindings, credentials, makeClient, engine, getNode,
       if (standbySid === sid) throw new DdnsError("DDNS_INVALID", "备用节点不能和主节点相同");
       await requireNode(standbySid, "备用节点");
     }
-    const text = `${b.recordName}（${b.recordType}）改为跟随 ${node.name}` + (standbySid ? `，备用 ${(getNode(standbySid) || {}).name || standbySid}` : "，不设备用");
+    const issue = standbyIssue(standbySid, b.recordType);
+    const warn = issue ? `。注意：${issue}` : "";
+    const text = `${b.recordName}（${b.recordType}）改为跟随 ${node.name}` + (standbySid ? `，备用 ${(getNode(standbySid) || {}).name || standbySid}` : "，不设备用") + warn;
     if (dryRun) return { ok: true, dryRun: true, preview: text };
     const after = await engine.serial(() => bindings.update(b.id, (x) => {
       x.sid = sid; x.standbySid = standbySid; x.active = "primary"; x.downSince = null; x.upSince = null;
     }));
     engine.kick();
-    return { ok: true, binding: view(after), message: "已修改节点" };
+    return { ok: true, binding: view(after), message: "已修改节点" + warn };
   }
 
   async function remove(id, dryRun) {

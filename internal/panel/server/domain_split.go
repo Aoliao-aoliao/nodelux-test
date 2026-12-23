@@ -34,7 +34,7 @@ type splitCached struct {
 
 var (
 	splitCache atomic.Pointer[splitCached] // 缓存 3 秒：命令行 reset-admin 改了设置，运行中的面板很快就能看到
-	domainRe     = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+(:[0-9]{1,5})?$`)
+	domainRe   = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+(:[0-9]{1,5})?$`)
 	originRe   = regexp.MustCompile(`^[a-z0-9.\-\[\]:]+:[0-9]{1,5}$`)
 )
 
@@ -225,8 +225,8 @@ func (s *Server) splitSnippets(c domainSplit) map[string]any {
 	caddy := c.PublicDomain + " {\n    @admin path " + caddyAdmin + "\n    respond @admin 404\n    reverse_proxy " + o + "\n}\n\n" +
 		c.AdminDomain + " {\n    reverse_proxy " + o + "\n}\n"
 	return map[string]any{
-		"panelFrontendNginx": "# 宝塔 / 1Panel：粘贴到前台站点（" + c.PublicDomain + "）的配置文件 server 块里\n" + block + proxy,
-		"panelBackendNginx":  "# 宝塔 / 1Panel：粘贴到后台站点（" + c.AdminDomain + "）的配置文件 server 块里\n" + proxy,
+		"panelFrontendNginx":  "# 宝塔 / 1Panel：粘贴到前台站点（" + c.PublicDomain + "）的配置文件 server 块里\n" + block + proxy,
+		"panelBackendNginx":   "# 宝塔 / 1Panel：粘贴到后台站点（" + c.AdminDomain + "）的配置文件 server 块里\n" + proxy,
 		"nativeFrontendNginx": wrap(c.PublicDomain, block+proxy),
 		"nativeBackendNginx":  wrap(c.AdminDomain, proxy),
 		"caddyfile":           caddy,

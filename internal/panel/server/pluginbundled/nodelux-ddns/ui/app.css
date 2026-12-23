@@ -2,6 +2,7 @@
 .ddns-name { font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px; }
 .ddns-table td { vertical-align: top; }
 .ddns-actions { white-space: nowrap; }
+.ddns-warn { color: var(--warning-color); }
 
 /* 窄屏：表格改成一行一卡，单元格前面带列名 */
 @media (max-width: 720px) {

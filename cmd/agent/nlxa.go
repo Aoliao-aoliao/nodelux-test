@@ -185,7 +185,7 @@ func dsaHelp(w io.Writer) {
   sudo nlxa auto-upgrade on|off   打开或关闭自动升级（面板上的设置随之更新）
   sudo nlxa public-ip on|off      打开或关闭上报本机公网 IP
   sudo nlxa mode active             切回主动模式（探针连面板，不开端口）
-  sudo nlxa mode passive <端口>     切到被动模式（探针监听端口等面板来连；面板不能远程打开）
+  sudo nlxa mode passive <端口>     切到被动模式（探针监听端口等面板来连；先在后台把这台的通信模式改成被动）
   sudo nlxa restart         重启 Agent
   sudo nlxa upgrade         升级到面板上的最新版本
   sudo nlxa logs [-f]       看最近 200 行日志，-f 持续输出
@@ -581,10 +581,15 @@ func dsaMode(rest []string) int {
 	if m.Mode == "passive" {
 		msg = fmt.Sprintf("已切到被动模式，监听 %d 端口（请在防火墙只放行面板的 IP）", m.Port)
 	}
+	code := 0
 	if err := restartService(); err != nil {
-		fmt.Println(msg + "，但 Agent 没能自动重启：" + err.Error())
-		return 1
+		msg, code = msg+"，但 Agent 没能自动重启："+err.Error(), 1
+	} else {
+		msg += "，Agent 已重启"
 	}
-	fmt.Println(msg + "，Agent 已重启")
-	return 0
+	fmt.Println(msg)
+	if m.Mode == "passive" {
+		fmt.Printf("后台的通信模式也要改成被动、端口填 %d，面板才会来连；没改的话这台会一直离线\n", m.Port)
+	}
+	return code
 }

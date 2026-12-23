@@ -1,16 +1,16 @@
 package server
 
 import (
-	"slices"
-	"maps"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
 	"nodelux/internal/agentinstall"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -91,20 +91,22 @@ func cleanLog(log, secret string) string {
 	return log
 }
 
-// reportURL 探针连接面板用的地址：节点单独设置 > 接入设置 > 当前访问地址。
+// reportURL 安装、重装这台节点时让它连的地址：节点单独设置 > 全局 > 现在连着的 > 打开后台的地址。
+// 只用来给命令和填表单；节点真正连着哪个地址看 panelOf。
 func (s *Server) reportURL(r *http.Request, v *store.Server) string {
-	if u, _ := nodeAgentConf(v)["reportServer"].(string); u != "" && validHTTPURL(u) {
-		return strings.TrimRight(u, "/")
-	}
-	if u := s.globalReport(); u != "" {
+	if u := s.wantPanel(v); u != "" {
 		return u
 	}
-	// 没设过上报地址：以节点现在连着的地址为准。换了新域名打开后台时，两者不一样，拿打开后台的地址会以为"没变"，不通知节点切换
-	if a := s.agent(v.SID); a != nil && a.origin != "" && !loopbackURL(a.origin) {
-		return a.origin
+	if a := s.agent(v.SID); a != nil {
+		if u := a.panelURL(); u != "" && !loopbackURL(u) {
+			return u
+		}
 	}
 	return origin(r)
 }
+
+// installScriptPath 安装脚本的位置。命令里要拼在上报地址后面：节点能连的是那个地址，打开后台的地址（比如内网 IP）它不一定访问得到。
+const installScriptPath = "/nodelux/install-nodelux-agent.sh"
 
 func loopbackURL(u string) bool {
 	p, err := url.Parse(u)
@@ -199,7 +201,7 @@ func (s *Server) sshInstallRoutes(a func(string, http.HandlerFunc)) {
 		au, okA := s.authFor(r, v, b.Override)
 		defer au.wipe()
 		if !okA {
-			writeJSON(w, 200, sshFailed("SSH_CONFIG_MISSING", "该节点没有 SSH 认证；也可以在节点上执行：curl -fsSL "+origin(r)+"/nodelux/install.sh | bash -s -- uninstall", "", false))
+			writeJSON(w, 200, sshFailed("SSH_CONFIG_MISSING", "该节点没有 SSH 认证；也可以在节点上执行：curl -fsSL "+s.reportURL(r, v)+installScriptPath+" | bash -s -- uninstall", "", false))
 			return
 		}
 		cred := au
@@ -331,7 +333,8 @@ func (s *Server) strategyRoutes(a func(string, http.HandlerFunc)) {
 			rs = origin(r)
 		}
 		return map[string]any{"reportServer": rs, "reportInterval": st.ReportInterval, "taskPollInterval": st.TaskPollInterval,
-			"taskPollMaxBatch": st.TaskPollMaxBatch, "autoUpgradeEnabled": st.AutoUpgradeEnabled}
+			"taskPollMaxBatch": st.TaskPollMaxBatch, "autoUpgradeEnabled": st.AutoUpgradeEnabled,
+			"enrollReportServer": s.discoveryConfig().ReportServerURL} // 接入设置里填了的话，这里的上报地址用不上
 	}
 	a("GET /api/admin/servers/active-probes/strategy", func(w http.ResponseWriter, r *http.Request) { okMsg(w, "ok", view(r)) })
 	a("POST /api/admin/servers/active-probes/strategy", func(w http.ResponseWriter, r *http.Request) {
@@ -422,7 +425,7 @@ func (s *Server) strategyRoutes(a func(string, http.HandlerFunc)) {
 		if online {
 			add("control_plane", "探针连接", true, map[bool]string{true: "探针在线", false: "探针在线，切换后会自动改配置并重启"}[passive])
 		} else {
-			add("control_plane", "探针连接", true, "探针当前不在线：设置先保存，等探针下次连上时自动切换")
+			add("control_plane", "探针连接", true, map[bool]string{true: "探针当前不在线：设置先保存，要到那台机器上切换后才会连上", false: "探针当前不在线：设置先保存，等探针下次连上时自动切换"}[passive])
 		}
 		sup := s.agentSupportsPassive(v)
 		if online || v.AgentVersion != "" {
@@ -436,12 +439,20 @@ func (s *Server) strategyRoutes(a func(string, http.HandlerFunc)) {
 			port = b.Port
 		}
 		if passive {
-			add("local_switch", "在节点上切换", true, fmt.Sprintf("为了安全，面板不能远程让探针开端口。保存后请登录这台服务器运行：sudo nlxa mode passive %d", port))
+			how := fmt.Sprintf("保存后请登录这台服务器运行：sudo nlxa mode passive %d（用普通账号装的没有这条命令，复制安装命令重新运行一次）", port)
+			if !hasNlxa(v) {
+				how = "保存后复制安装命令，到那台机器重新运行一次"
+			}
+			add("local_switch", "在节点上切换", true, "为了安全，面板不能远程让探针开端口。"+how)
 			add("address", "连接地址", host != "", map[bool]string{true: "面板将连接 " + net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port)),
 				false: "节点没有 IP 地址，请先填写节点 IP 或 Agent API 地址"}[host != ""])
 			add("firewall", "端口放行", true, fmt.Sprintf("请在节点防火墙放行 %d 端口（建议只放行面板的 IP）", port))
 		} else {
-			add("report", "上报地址", true, "探针将主动连接 "+s.reportURL(r, v))
+			u := s.panelOf(v) // 切成主动后连的是节点本机配置里的地址
+			if u == "" {
+				u = s.reportURL(r, v)
+			}
+			add("report", "上报地址", true, "探针将主动连接 "+u)
 		}
 		if len(errs) > 0 {
 			writeJSON(w, 200, map[string]any{"success": false, "message": errs[0], "data": map[string]any{"ok": false, "checks": checks, "errors": errs}})

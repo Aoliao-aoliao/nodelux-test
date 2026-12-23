@@ -15,7 +15,7 @@ import (
 
 type evRow struct {
 	ID, RuleID, TargetKey, Phase, Severity, Category, Title, Body, Node, Mount, Payload string
-	At                                                                                 int64
+	At                                                                                  int64
 }
 
 type dlRow struct {
@@ -311,7 +311,9 @@ func (s *Server) notifyRecordRoutes(a func(string, http.HandlerFunc)) {
 		for k, v := range daily {
 			a4 = append(a4, map[string]any{"day": k[0], "channel": k[1], "status": k[2], "count": v})
 		}
-		sort.Slice(a4, func(i, j int) bool { return a4[i].(map[string]any)["day"].(string) < a4[j].(map[string]any)["day"].(string) })
+		sort.Slice(a4, func(i, j int) bool {
+			return a4[i].(map[string]any)["day"].(string) < a4[j].(map[string]any)["day"].(string)
+		})
 		okMsg(w, "获取投递统计成功", map[string]any{"totalsByStatus": a1, "totalsByChannelStatus": a2, "topReasons": a3, "dailyByChannelStatus": a4,
 			"unsentEvents": s.unsentEvents(args[0].(int64)), "channelReady": s.anyReady(notifyChannels)})
 	})

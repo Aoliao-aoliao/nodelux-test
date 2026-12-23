@@ -4,7 +4,7 @@
   "id": "nodelux-ddns",
   "name": "域名解析（DDNS）",
   "description": "节点公网 IP 变更时自动同步 Cloudflare A/AAAA 解析记录",
-  "version": "2.0.5",
+  "version": "2.0.6",
   "protocol": 2,
   "main": "index.js",
   "group": "网络与检测",
@@ -39,7 +39,7 @@
         "name": "ddns_bindings_list",
         "title": "读取 DDNS 绑定",
         "category": "read",
-        "description": "读取 DDNS：Cloudflare Token 是否已设置（只给末 4 位与能否使用）、各状态数量，以及每条绑定的记录名、类型、主节点与备用节点、当前生效的是哪个（activeNode）、状态（ok 正常 / standby 已切到备用节点 / syncing 同步中 / waiting 等待节点上报 / failing 写入失败重试中 / attention 已暂停需处理 / paused 手动暂停）、已确认内容与节点地址",
+        "description": "读取 DDNS：Cloudflare Token 是否已设置（只给末 4 位与能否使用）、各状态数量，以及每条绑定的记录名、类型、主节点与备用节点、当前生效的是哪个（activeNode）、状态（ok 正常 / standby 已切到备用节点 / syncing 同步中 / waiting 等待节点上报 / failing 写入失败重试中 / attention 已暂停需处理 / paused 手动暂停）、已确认内容与节点地址；备用节点顶不上时 standbyWarning 写明原因",
         "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
       },
       {

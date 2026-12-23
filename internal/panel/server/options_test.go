@@ -239,8 +239,9 @@ func TestAutoRenew(t *testing.T) {
 	defer func() { bootAt = old }()
 	s := testServer(t)
 	now := time.Now()
+	status := 1
 	add := func(sid string, exp time.Time, b map[string]any) {
-		v := &store.Server{SID: sid, Name: sid, Status: 1, APIKey: sid, ExpireTime: exp.Unix()}
+		v := &store.Server{SID: sid, Name: sid, Status: status, APIKey: sid, ExpireTime: exp.Unix()}
 		b["autoRenew"] = true
 		v.SetData("billing", b)
 		if err := s.store.SaveServer(v); err != nil {
@@ -251,6 +252,9 @@ func TestAutoRenew(t *testing.T) {
 	add("宽限期满", now.Add(-73*time.Hour), map[string]any{"cycle": "monthly", "graceDays": 3.0})
 	add("视为未续费", now.Add(-73*time.Hour), map[string]any{"cycle": "monthly", "graceDays": 3.0, "offlineAsNoRenew": true})
 	add("没到期", now.Add(time.Hour), map[string]any{"cycle": "monthly"})
+	status = 0 // 停用只停监控和告警，续期照常
+	add("停用，在宽限期", now.Add(-time.Hour), map[string]any{"cycle": "monthly"})
+	add("停用，宽限期满", now.Add(-73*time.Hour), map[string]any{"cycle": "monthly", "graceDays": 3.0})
 	run := func() {
 		list, err := s.store.Servers()
 		if err != nil {
@@ -263,12 +267,30 @@ func TestAutoRenew(t *testing.T) {
 	for sid, want := range map[string]struct {
 		status  string
 		renewed bool
-	}{"在宽限期": {"observing", false}, "宽限期满": {"confirmed", true}, "视为未续费": {"failed", false}, "没到期": {"", true}} {
+	}{"在宽限期": {"observing", false}, "宽限期满": {"confirmed", true}, "视为未续费": {"failed", false}, "没到期": {"", true},
+		"停用，在宽限期": {"observing", false}, "停用，宽限期满": {"confirmed", true}} {
 		v, _ := s.store.Server(sid)
 		st, _ := v.Billing()["status"].(string)
 		if st != want.status || (v.ExpireTime > now.Unix()) != want.renewed {
 			t.Errorf("%s：状态 %q 到期 %v", sid, st, time.Unix(v.ExpireTime, 0))
 		}
+	}
+}
+
+// 停用的节点快到期照样提醒，同一次到期只提醒一遍。
+func TestRenewalReminderDisabled(t *testing.T) {
+	s := testServer(t)
+	wait := hookTo(t, s)
+	saveNode(t, s, &store.Server{SID: "a", Status: 0, ExpireTime: cn("2026-05-13 23:59").Unix()})
+	r := newRule("续费", "server-renewal", "", map[string]any{"mode": "all"}, map[string]any{}, map[string]any{"reminderDays": []any{3.0}}, map[string]any{}, defActions(), true)
+	if err := s.saveRule(r); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		s.runRenewal(r, cn("2026-05-10 12:00"))
+	}
+	if got := wait(1); len(got) != 1 || !strings.Contains(got[0], "3 天后到期") {
+		t.Errorf("应该提醒一次：%q", got)
 	}
 }
 

@@ -53,6 +53,7 @@ echo "== 3 面板连探针"
 startagent
 check "探针在 18133 端口监听" 'sleep 1; listening 18133' "$(tail -3 $D/agent.log)"
 check "面板主动连上探针（被动模式在线）" 'waitm "passive True"' "$(mode) $(tail -3 $D/panel.log)"
+R=$(cfg); check "编辑页显示实际运行的模式和端口" '[[ $(echo "$R" | J1 "d[\"data\"][\"application\"][\"status\"], d[\"data\"][\"application\"][\"effectiveMode\"], d[\"data\"][\"application\"][\"observed\"][\"apiPort\"]") == "applied passive 18133" ]]' "${R:0:600}"
 sleep 3
 check "收到监控数据" '[[ $(curl -s $B/api/allnode_status | J1 "d[\"data\"][\"$SID\"][\"stat\"][\"cpu\"] is not None" 2>/dev/null) == True ]]' "$(curl -s $B/api/allnode_status | head -c 300)"
 
@@ -94,12 +95,13 @@ check "节点列表显示主动" '[[ $(curl -s -b $J $B/api/admin/v1/servers/$SI
 echo "== 7 主动 → 被动（换端口）：面板不能远程开端口，要在节点上用 nlxa 切"
 R=$(post -X PUT -d '{"desiredMode":"passive","port":18134}' $B/api/admin/servers/$SID/agent-config)
 sleep 6
+R=$(cfg); check "编辑页看得出节点还没切过来" '[[ $(echo "$R" | J1 "d[\"data\"][\"application\"][\"status\"], d[\"data\"][\"application\"][\"effectiveMode\"]") == "pending active" ]]' "${R:0:600}"
 check "面板没有远程切被动（探针仍主动、没开端口）" '[[ $(J1 "d.get(\"listen\",0)" < $D/agent.json) == 0 ]] && ! listening 18134' "$(cat $D/agent.json)"
 R=$(post -d '{"targetMode":"passive","port":18134}' $B/api/admin/servers/$SID/mode-switch/preflight)
 check "预检给出本机切换命令" '[[ $R == *"nlxa mode passive 18134"* ]]' "$R"
 ln -sf $D/bin/nodelux-agent $D/bin/nlxa
 R=$(NODELUX_AGENT_CONFIG=$D/agent.json $D/bin/nlxa mode passive 70000 2>&1); check "nlxa 端口超范围被拒" '[[ $R == *1～65535* ]]' "$R"
-NODELUX_AGENT_CONFIG=$D/agent.json $D/bin/nlxa mode passive 18134 >/dev/null 2>&1
+R=$(NODELUX_AGENT_CONFIG=$D/agent.json $D/bin/nlxa mode passive 18134 2>&1); check "nlxa 提醒后台也要改成被动" '[[ $R == *后台的通信模式也要改成被动* ]]' "$R"
 check "nlxa 在本机写入被动端口" '[[ $(J1 "d[\"listen\"]" < $D/agent.json) == 18134 ]]' "$(cat $D/agent.json)"
 pkill -f "$D/bin/nodelux-agent run"; sleep 1; startagent
 check "探针改为被动，面板连上新端口" 'waitm "passive True"' "$(mode) $(tail -5 $D/agent.log)"

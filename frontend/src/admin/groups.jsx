@@ -95,6 +95,31 @@ async function renameGroup(t, i) {
     name: i.trim(),
   });
 }
+// 删分组前看看哪些通知规则、路由监控方案按它选服务器：删掉后这些就不管原来的服务器了
+async function groupUsageNote(t) {
+  try {
+    const i = await apiGet(`/api/admin/v1/groups/${encodeURIComponent(t)}/usage`, {
+      timeoutMs: 5000,
+    });
+    const names = (label, list) => {
+      const o = Array.isArray(list) ? list : [];
+      return o.length > 0
+        ? [
+            `${label}${o
+              .slice(0, 5)
+              .map((D) => `「${D}」`)
+              .join("")}${o.length > 5 ? `等 ${o.length} 个` : ""}`,
+          ]
+        : [];
+    };
+    const o = [...names("通知规则", i?.rules), ...names("路由监控方案", i?.routePolicies)];
+    return o.length > 0
+      ? `。正在按此分组选服务器的有：${o.join("，")}。删除后它们不再管这些服务器，请先改好它们的范围`
+      : "";
+  } catch {
+    return "。没查到有没有通知规则或路由监控方案在用它，删除前请先确认";
+  }
+}
 async function deleteGroup(t) {
   await apiPost(`/admin/groups/${encodeURIComponent(t)}/del`);
 }
@@ -294,9 +319,10 @@ function GroupsPage(t) {
   );
   const ae = useCallback(
     async (e) => {
+      const usage = await groupUsageNote(e.id);
       await confirm({
         title: `删除「${e.name}」？`,
-        message: "会移除此分组；仅属于该分组的服务器将回到默认分组，其他服务器保留其余分组",
+        message: `会移除此分组；仅属于该分组的服务器将回到默认分组，其他服务器保留其余分组${usage}`,
         confirmLabel: "确认删除",
         tone: "danger",
         run: async () => {

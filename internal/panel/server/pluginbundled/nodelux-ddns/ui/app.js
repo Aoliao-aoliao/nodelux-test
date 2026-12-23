@@ -78,6 +78,20 @@
     return s;
   }
 
+  // 选了顶不上的备用节点（没有同类型公网地址、已停用）时，在下拉框下面写明
+  function standbyHint(standby, type) {
+    var box = el("span", { class: "ds-help ddns-warn" });
+    var show = function () {
+      var n = state.nodes.filter(function (x) { return x.sid === standby.value; })[0];
+      var text = (n && n.standbyWarning && n.standbyWarning[type()]) || "";
+      box.textContent = text;
+      box.hidden = !text;
+    };
+    standby.addEventListener("change", show);
+    show();
+    return { box: box, show: show };
+  }
+
   // ---------- Token ----------
   function tokenDialog() {
     var inp = el("input", { class: "ds-input ds-mono", type: "password", placeholder: "粘贴 Cloudflare API Token", autocomplete: "off" });
@@ -122,6 +136,8 @@
     var zoneBox = el("div", { hidden: true }, field("zone ID（32 位十六进制）", zone, "Cloudflare 域名「概述」页右侧的「区域 ID」"));
     var zoneToggle = el("button", { class: "ds-btn ds-btn--ghost ds-btn--sm", type: "button", onclick: function () { zoneBox.hidden = !zoneBox.hidden; } }, "手动填写 zone ID（Token 没有区域读取权限时）");
     var pv = el("div", { class: "ds-help" }, "填好后点「预览」核对。");
+    var hint = standbyHint(standby, function () { return type.value; });
+    type.addEventListener("change", hint.show);
     var input = function () { return { sid: sid.value, standbySid: standby.value || null, recordName: name.value.trim(), recordType: type.value, zoneId: zone.value.trim() || undefined, create: create.checked }; };
     var last = null;
     var preview = function () {
@@ -133,7 +149,8 @@
           el("span", { class: "ds-muted" }, "域名"), el("span", { class: "ds-mono" }, p.zoneName || p.zoneId),
           el("span", { class: "ds-muted" }, "Cloudflare 现值"), el("span", { class: "ds-mono" }, p.exists ? p.current + (p.proxied ? "（已代理）" : "") : "没有这条记录"),
           el("span", { class: "ds-muted" }, "节点地址"), el("span", { class: "ds-mono" }, p.address || "暂时没有可用地址"),
-          el("span", { class: "ds-muted" }, "绑定后"), el("span", null, !p.exists ? (create.checked ? "新建记录并写入 " + (p.address || "-") : "需要勾选「新建这条记录」") : p.willWrite ? "改写为 " + p.willWrite : "内容已一致")));
+          el("span", { class: "ds-muted" }, "绑定后"), el("span", null, !p.exists ? (create.checked ? "新建记录并写入 " + (p.address || "-") : "需要勾选「新建这条记录」") : p.willWrite ? "改写为 " + p.willWrite : "内容已一致"),
+          p.standbyWarning ? [el("span", { class: "ds-muted" }, "备用节点"), el("span", { class: "ddns-warn" }, p.standbyWarning)] : null));
         return p;
       }, function (e) { last = null; pv.replaceChildren(el("div", { class: "ds-alert ds-alert--error" }, e.message)); throw e; });
     };
@@ -141,7 +158,7 @@
     modal("新增绑定", "记录内容跟随节点的公网地址自动更新；只改内容，不改代理、TTL 和备注",
       el("div", { class: "ds-stack" },
         field("节点", sid, "记录跟随的主节点，只写入合法公网地址"),
-        field("备用节点（可选）", standby, "主节点不可用满 3 分钟切到备用，恢复稳定 10 分钟切回"),
+        field("备用节点（可选）", [standby, hint.box], "主节点不可用满 3 分钟切到备用，恢复稳定 10 分钟切回；A 记录要求备用有公网 IPv4，AAAA 要求有 IPv6"),
         field("记录名", name, "完整域名，自动匹配所属域名"),
         field("记录类型", type),
         el("label", { class: "ds-row" }, create, el("span", null, "新建这条记录（Cloudflare 没有时；不代理、TTL 自动）")),
@@ -149,7 +166,7 @@
         el("div", { class: "ds-label" }, "绑定预览"), pv),
       [{ text: "取消", cls: "ds-btn--ghost" }, { text: "预览", run: function () { return preview().then(function () { return false; }, function () { return false; }); } },
         { text: "绑定", cls: "ds-btn--primary", run: function () {
-          return call("POST", "/bindings", input()).then(function (r) { NodeluxPlugin.toast(r.message, "success"); load(); });
+          return call("POST", "/bindings", input()).then(function (r) { NodeluxPlugin.toast(r.message, r.binding.standbyWarning ? "warning" : "success"); load(); });
         } }]);
   }
 
@@ -159,11 +176,13 @@
     var standby = nodeSelect(b.standbySid || "", true);
     var swap = el("button", { class: "ds-btn ds-btn--ghost ds-btn--sm", type: "button", disabled: b.standbySid ? null : true, onclick: function () {
       var a = sid.value; sid.value = standby.value; standby.value = a;
+      hint.show();
     } }, "主备对调");
+    var hint = standbyHint(standby, function () { return b.recordType; });
     modal("修改节点", b.recordName + "（" + b.recordType + "）",
-      el("div", { class: "ds-stack" }, field("节点", sid), field("备用节点（可选）", standby), swap),
+      el("div", { class: "ds-stack" }, field("节点", sid), field("备用节点（可选）", [standby, hint.box]), swap),
       [{ text: "取消", cls: "ds-btn--ghost" }, { text: "保存", cls: "ds-btn--primary", run: function () {
-        return call("PUT", "/bindings/" + b.id, { sid: sid.value, standbySid: standby.value || null }).then(function (r) { NodeluxPlugin.toast(r.message, "success"); load(); });
+        return call("PUT", "/bindings/" + b.id, { sid: sid.value, standbySid: standby.value || null }).then(function (r) { NodeluxPlugin.toast(r.message, r.binding.standbyWarning ? "warning" : "success"); load(); });
       } }]);
   }
   function resumeDialog(b) {
@@ -210,7 +229,8 @@
       el("td", { "data-label": "记录" }, el("div", { class: "ds-stack-tight" }, el("span", { class: "ddns-name ds-mono", title: b.recordName }, b.recordName), el("span", { class: "ds-badge" }, b.recordType))),
       el("td", { "data-label": "节点" }, el("div", { class: "ds-stack-tight" },
         el("span", null, b.nodeName, b.activeNode === "primary" && b.standbySid ? el("span", { class: "ds-muted ds-small" }, "（生效）") : null),
-        b.standbySid ? el("span", { class: "ds-muted ds-small" }, "备用：" + b.standbyName + (b.activeNode === "standby" ? "（生效）" : "")) : null)),
+        b.standbySid ? el("span", { class: "ds-muted ds-small" }, "备用：" + b.standbyName + (b.activeNode === "standby" ? "（生效）" : "")) : null,
+        b.standbyWarning ? el("span", { class: "ds-help ddns-warn" }, b.standbyWarning) : null)),
       el("td", { "data-label": "已确认内容 / 节点地址" }, el("div", { class: "ds-stack-tight" },
         el("span", { class: "ds-mono" }, b.confirmed || "-"),
         b.nodeAddress && b.nodeAddress !== b.confirmed ? el("span", { class: "ds-mono ds-muted ds-small" }, "→ " + b.nodeAddress) : null,

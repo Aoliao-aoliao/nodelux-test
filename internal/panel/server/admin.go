@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"net"
@@ -89,7 +90,7 @@ func (s *Server) adminRoutes(m *http.ServeMux) {
 				fail(w, 404, "NOT_FOUND", "服务器不存在")
 				return
 			}
-			prev, prevOwn := s.reportURL(r, v), ownReport(v)
+			prevOwn := ownReport(v)
 			dm, _ := b["desiredMode"].(string)
 			if dm != "" && dm != "active" && dm != "passive" {
 				fail(w, 400, "INVALID_MODE", "通信模式无效")
@@ -103,7 +104,7 @@ func (s *Server) adminRoutes(m *http.ServeMux) {
 				}
 				port = int(p)
 			}
-			urlChanged, msg := s.applyAgentConf(v, b)
+			_, msg := s.applyAgentConf(v, b)
 			if msg != "" {
 				fail(w, 400, "INVALID_VALUE", msg)
 				return
@@ -127,8 +128,8 @@ func (s *Server) adminRoutes(m *http.ServeMux) {
 				s.audit(r, "agent_mode_change", map[string]any{"sid": v.SID, "mode": dm, "port": port})
 				go s.syncMode(v.SID)
 			}
-			if urlChanged {
-				s.startRollout(v, s.reportURL(r, v), prev, prevOwn)
+			if _, has := b["reportServer"].(string); has {
+				s.startRollout(v, prevOwn)
 			}
 			s.pushAgentConfig(v.SID)
 			okMsg(w, "已保存", s.agentConfView(r, v))
@@ -171,7 +172,7 @@ func (s *Server) addContext(r *http.Request) map[string]any {
 	o, def, st := origin(r), s.reportURL(r, &store.Server{}), s.agentStrategy()
 	return map[string]any{
 		"trafficTimeZone": "Etc/GMT-8", "groups": s.groupList(true), "merchants": s.merchantRows(),
-		"pageDefaultReportServer": def, "installScriptUrl": o + "/nodelux/install-nodelux-agent.sh",
+		"pageDefaultReportServer": def, "installScriptUrl": def + installScriptPath,
 		"defaultReportInterval": st.ReportInterval, "defaultAutoUpgrade": st.AutoUpgradeEnabled, // 新节点没改这两项就跟随全局
 		"installContext": map[string]any{
 			"setting": map[string]any{
@@ -197,6 +198,7 @@ func (s *Server) adminServerList() []map[string]any {
 	snap := s.hub.Snapshot()
 	now := time.Now()
 	mm := s.merchantMap()
+	rolls, global := s.rollouts(), s.globalReport()
 	out := make([]map[string]any, 0, len(servers))
 	for _, v := range servers {
 		mid, mname, murl := merchantFields(v, mm)
@@ -219,6 +221,10 @@ func (s *Server) adminServerList() []map[string]any {
 			ver = v.AgentVersion
 		}
 		t := sshTarget(v)
+		report := ownReport(v)
+		if report == "" {
+			report = global
+		}
 		out = append(out, map[string]any{
 			"sid": v.SID, "name": v.Name, "host": v.Host, "ipv6": v.IPv6, "countryCode": v.LocationCode, "countryName": countryZh[v.LocationCode],
 			"platformInfo": strings.TrimSpace(hi.Platform + " " + hi.PlatformVersion), "port": t.Port, "username": t.Username,
@@ -227,7 +233,7 @@ func (s *Server) adminServerList() []map[string]any {
 			"group_id": v.GroupIDs[0], "group_ids": v.GroupIDs, "group_names": names,
 			"merchant_id": mid, "merchant_name": mname, "merchant_admin_url": murl,
 			"apiMode": !isPassive(v), "agentMode": modeName(v), "agentVersion": ver, "installProfile": map[string]any{"platform": v.Platform},
-			"sshAuthState": s.credState(v.SID),
+			"sshAuthState": s.credState(v.SID), "reportServer": report, "reportSwitch": s.rolloutRow(v, rolls[v.SID]),
 		})
 	}
 	return out
@@ -366,7 +372,6 @@ type serverForm struct {
 	sshErr           error
 	confErr, hostErr string
 	pickErr          string         // 选的分组、商家已经不在了
-	urlChanged       bool           // 改过上报地址
 	agentConf        map[string]any // 表单里的探针参数
 	saveCred         func() error   // 写入校验过的 SSH 认证；其他项都通过后再调用
 }
@@ -464,7 +469,7 @@ func (s *Server) applyForm(v *store.Server, f *serverForm) {
 		v.Data = mustJSON(f.Data)
 		if okA {
 			f.agentConf = ac
-			f.urlChanged, f.confErr = s.applyAgentConf(v, ac)
+			_, f.confErr = s.applyAgentConf(v, ac)
 		}
 		if msg := s.takeAPIKey(v); msg != "" {
 			f.confErr = msg
@@ -566,7 +571,7 @@ func (s *Server) apiServerEdit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.Data = mergeFormData(v, f.Data)
-	wasPassive, wasOn, oldKey, prevURL, prevOwn := isPassive(v), v.Status != 0, v.APIKey, s.reportURL(r, v), ownReport(v)
+	wasPassive, wasOn, oldKey, prevOwn := isPassive(v), v.Status != 0, v.APIKey, ownReport(v)
 	s.applyForm(v, &f)
 	if f.sshErr != nil {
 		failSSH(w, f.sshErr)
@@ -576,8 +581,8 @@ func (s *Server) apiServerEdit(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "INVALID_VALUE", f.confErr)
 		return
 	}
-	online, newURL := s.agent(v.SID) != nil, s.reportURL(r, v)
-	if f.urlChanged && newURL != prevURL && online && !hasFeature(v, protocol.FeaturePanelSwitch) {
+	_, urlSet := f.agentConf["reportServer"].(string) // 动过上报地址框才会带上；填的和原来一样也要核对节点有没有真的连着它
+	if urlSet && s.needSwitch(v, s.wantPanel(v)) && s.agent(v.SID) != nil && !hasFeature(v, protocol.FeaturePanelSwitch) {
 		fail(w, 409, "AGENT_TOO_OLD", agentTooOldMsg)
 		return
 	}
@@ -606,11 +611,11 @@ func (s *Server) apiServerEdit(w http.ResponseWriter, r *http.Request) {
 	go s.syncMode(v.SID)       // 改了通信模式 / 端口：通知探针
 	s.pluginNodeUpdated(v.SID) // 名称、地址、到期时间等可能变了
 	res := map[string]any{"success": true, "status": 1, "code": 1, "message": "已保存", "msg": "已保存", "data": map[string]any{"sid": v.SID}}
-	if f.urlChanged {
-		if need, sent := s.startRollout(v, newURL, prevURL, prevOwn); sent {
+	if urlSet {
+		if need, sent := s.startRollout(v, prevOwn); sent {
 			res["pendingNotice"] = "已下发上报地址切换，等待节点确认"
 		} else if need {
-			res["reportServerWaitingForNode"] = map[string]any{"nextReportServer": newURL}
+			res["reportServerWaitingForNode"] = map[string]any{"nextReportServer": s.wantPanel(v)}
 		}
 	}
 	if restErr != nil {
@@ -799,13 +804,31 @@ func (s *Server) apiEnrollNodes(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			continue
 		}
-		state := "pending"
-		if l, okL := snap[sid]; okL && l.Online(now) {
-			state = "online"
-		}
-		nodes = append(nodes, map[string]any{"sid": sid, "name": v.Name, "state": state})
+		l, okL := snap[sid]
+		state, hint := s.joinState(v, okL && l.Online(now))
+		nodes = append(nodes, map[string]any{"sid": sid, "name": v.Name, "state": state, "hint": hint})
 	}
 	ok(w, map[string]any{"nodes": nodes, "grant": map[string]any{"id": e.ID, "usable": s.enrollUsable(e)}})
+}
+
+// joinState 用安装命令接入的节点到了哪一步：online 在线，pending 等审核，disabled 停用着（面板不接它的连接），
+// registered 注册了还没连上（hint 是排查方向）。
+func (s *Server) joinState(v *store.Server, online bool) (state, hint string) {
+	switch {
+	case online:
+		return "online", ""
+	case discoveryState(v) == "pending":
+		return "pending", ""
+	case v.Status == 0:
+		return "disabled", ""
+	case isPassive(v):
+		return "registered", cmp.Or(s.passiveWhy(v), "被动模式要面板去连节点，检查端口有没有放行")
+	}
+	hint = "面板用了反向代理的，检查有没有转发 WebSocket（Upgrade 和 Connection 两个请求头）"
+	if hasNlxa(v) {
+		hint += "；没用的，到节点上运行 sudo nlxa logs 看原因"
+	}
+	return "registered", hint
 }
 
 // applyTraffic 流量方向、提醒比例、手动校准（data 原样保存之后再写，避免被覆盖）。

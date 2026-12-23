@@ -504,7 +504,6 @@ func (s *Server) inboundView(r *http.Request, e *inboundEP, detail bool) map[str
 	return v
 }
 
-
 // ---------- 后台接口 ----------
 
 func (s *Server) inboundRoutes(a func(string, http.HandlerFunc), base string) {
@@ -1032,4 +1031,3 @@ func (s *Server) inboundCheck(now time.Time) {
 		}
 	}
 }
-

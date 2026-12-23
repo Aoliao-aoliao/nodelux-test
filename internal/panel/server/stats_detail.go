@@ -1,8 +1,8 @@
 package server
 
 import (
-	"slices"
 	"net/http"
+	"slices"
 	"time"
 
 	"nodelux/internal/panel/hub"

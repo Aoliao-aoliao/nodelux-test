@@ -1,9 +1,9 @@
 package server
 
 import (
-	"slices"
 	"math"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"

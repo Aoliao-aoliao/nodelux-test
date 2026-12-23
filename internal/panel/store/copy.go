@@ -294,8 +294,8 @@ func fixSequences(db *sql.Tx, own map[string]bool) error {
 	}
 	rows.Close()
 	for _, x := range list {
-		if _, err := db.Exec(`SELECT setval(pg_get_serial_sequence(?, ?), COALESCE((SELECT MAX(` + quoteIdent(x.c) + `) FROM ` +
-			quoteIdent(x.t) + `), 0) + 1, false)`, x.t, x.c); err != nil {
+		if _, err := db.Exec(`SELECT setval(pg_get_serial_sequence(?, ?), COALESCE((SELECT MAX(`+quoteIdent(x.c)+`) FROM `+
+			quoteIdent(x.t)+`), 0) + 1, false)`, x.t, x.c); err != nil {
 			return fmt.Errorf("重置 %s 序列失败：%w", x.t, err)
 		}
 	}

@@ -60,6 +60,15 @@ func (s *Server) groupMerchantRoutes(m *http.ServeMux) {
 			legacyOK(w, "分组已删除")
 		}
 	})
+	a("GET /api/admin/v1/groups/{id}/usage", func(w http.ResponseWriter, r *http.Request) {
+		rules, policies, err := s.groupUsage(r.PathValue("id"))
+		if err != nil {
+			s.log.Error("查分组用在哪里失败", "err", err)
+			fail(w, 500, "INTERNAL", "读取失败")
+			return
+		}
+		legacyOK(w, map[string]any{"rules": rules, "routePolicies": policies})
+	})
 	a("POST /admin/groups/order", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Groups []string `json:"groups"`
@@ -180,6 +189,27 @@ func (s *Server) groupRows() []map[string]any {
 		out = append(out, map[string]any{"id": g.ID, "name": g.Name, "top": g.Top, "is_default": boolInt(g.IsDefault), "server_count": cnt[g.ID]})
 	}
 	return out
+}
+
+// groupUsage 按这个分组选服务器的通知规则和路由监控方案：分组删掉后，它们就对不上这些服务器了。
+func (s *Server) groupUsage(id string) (rules, policies []string, err error) {
+	rules, policies = []string{}, []string{}
+	for _, r := range s.rulesCached() {
+		if sc := mm(r["scope_json"]); sc["mode"] == "groups" && slices.Contains(strs(sc["groupIds"]), id) {
+			name, _ := r["name"].(string)
+			rules = append(rules, name)
+		}
+	}
+	var ps []*mtrPolicy
+	if _, err = s.store.GetSetting("mtr.policies", &ps); err != nil {
+		return nil, nil, err
+	}
+	for _, p := range ps {
+		if p.Scope.Mode == "dynamic" && slices.Contains(p.Scope.GroupIDs, id) {
+			policies = append(policies, p.Name)
+		}
+	}
+	return rules, policies, nil
 }
 
 // onGroupsChanged 分组变化后，网页端下一帧推送就会带上新名字；探针侧不涉及。

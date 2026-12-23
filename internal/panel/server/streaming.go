@@ -1,16 +1,16 @@
 package server
 
 import (
-	"slices"
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
-	"nodelux/internal/protocol"
 	"nodelux/internal/panel/store"
+	"nodelux/internal/protocol"
 )
 
 // 流媒体与 AI 服务解锁检测：配置（检测分组 + Cron）、黑名单、手动/定时检测、报告。

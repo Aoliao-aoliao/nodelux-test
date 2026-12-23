@@ -228,7 +228,7 @@ func (s *Server) passiveDial(ctx context.Context, v *store.Server, host string, 
 	}
 	resp, err := passiveHTTP.Do(req)
 	if err != nil {
-		return fmt.Errorf("连接 %s 失败", net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port)))
+		return fmt.Errorf("连接 %s 失败，检查端口有没有放行、节点上是不是已经切到被动模式", net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port)))
 	}
 	var ch struct {
 		Nonce string `json:"nonce"`
@@ -333,6 +333,40 @@ func passiveLastErr(sid string) string {
 	pErrMu.Lock()
 	defer pErrMu.Unlock()
 	return pErrs[sid]
+}
+
+// hasNlxa 节点上有没有 nlxa 命令：只有 Linux 会装。用普通账号装的也没有，面板看不出来，提示里另外写。
+func hasNlxa(v *store.Server) bool {
+	o := nodeOS(v)
+	return o == "" || o == "linux"
+}
+
+// passiveWhy 被动节点为什么连不上；主动模式、停用的、已经连着的返回空。
+func (s *Server) passiveWhy(v *store.Server) string {
+	passive, _, host := apiInfo(v)
+	switch {
+	case !passive || v.Status == 0 || s.agent(v.SID) != nil:
+		return ""
+	case host == "":
+		return "节点没有 IP 地址，面板不知道去哪里连：请填主机地址或被动自定义 API 地址"
+	}
+	return passiveLastErr(v.SID)
+}
+
+// appView 节点实际在用的通信模式和端口，连着的时候才知道。applied = 和设置一样，pending = 还没按设置切过来。
+func (s *Server) appView(v *store.Server) map[string]any {
+	want, port, _ := apiInfo(v)
+	effMu.Lock()
+	e := effModes[v.SID]
+	effMu.Unlock()
+	st, mode := "pending", e.mode
+	switch {
+	case mode == "switching": // 探针还没按新模式重连：显示原来的模式
+		mode = e.prev
+	case mode == "active" && !want, mode == "passive" && want && e.port == port:
+		st = "applied"
+	}
+	return map[string]any{"status": st, "effectiveMode": nilIfEmpty(mode), "observed": map[string]any{"apiPort": e.port}}
 }
 
 // modeView 后台显示用

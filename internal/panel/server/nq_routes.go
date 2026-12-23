@@ -17,8 +17,8 @@ import (
 	"syscall"
 	"time"
 
-	"nodelux/web"
 	"nodelux/internal/panel/store"
+	"nodelux/web"
 )
 
 var (

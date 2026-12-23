@@ -199,6 +199,19 @@ func (w *capWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// scriptDir 脚本在哪个目录里跑：默认 /root；进不去（用普通账号装的）就用当前账号的主目录，再不行用 /。
+func scriptDir(root string) string {
+	for _, d := range []string{root, os.Getenv("HOME")} {
+		if d == "" {
+			continue
+		}
+		if _, err := os.Stat(d + "/."); err == nil { // 带上 /. 才看得出能不能进去，只看目录本身在不在不够
+			return d
+		}
+	}
+	return "/"
+}
+
 func runExec(ctx context.Context, q protocol.ExecReq) protocol.ExecResult {
 	res := protocol.ExecResult{ID: q.ID, ExitCode: -1}
 	if runtime.GOOS != "linux" {
@@ -245,10 +258,7 @@ func runExec(ctx context.Context, q protocol.ExecReq) protocol.ExecResult {
 	out := &capWriter{max: mx}
 	cmd.Stdout, cmd.Stderr = out, out
 	cmd.Stdin = stringsReader(protocol.ScriptInput(q.Script))
-	cmd.Dir = "/root"
-	if _, err := os.Stat(cmd.Dir); err != nil {
-		cmd.Dir = "/"
-	}
+	cmd.Dir = scriptDir("/root")
 	if os.Getenv("HOME") == "" { // systemd 拉起的服务没有 HOME，脚本里的 $HOME 会变成空的
 		cmd.Env = append(os.Environ(), "HOME="+cmd.Dir)
 	}

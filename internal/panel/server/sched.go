@@ -205,7 +205,7 @@ func (s *Server) autoBackupOn() bool {
 	return slices.ContainsFunc(s.loadTasks(), func(t *schedTask) bool { return t.Type == "database_backup" && t.Enabled })
 }
 
-func i64p(v int64) *int64 { return &v }
+func i64p(v int64) *int64   { return &v }
 func strp(v string) *string { return &v }
 
 func (t *schedTask) plan(now time.Time) {

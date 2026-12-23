@@ -177,8 +177,8 @@ func (s *Server) apiDashboardCost(w http.ResponseWriter, r *http.Request) {
 	}
 	okMsg(w, "", map[string]any{
 		"currency": currency, "monthlyDueCents": monthly, "next30dExpiringCents": next30, "annualizedCents": annual,
-		"nodes":   nodes,
-		"quality": map[string]any{"overall": overall, "missingPrice": missingPrice, "missingExpire": missingExpire, "multiCurrency": len(cs) > 1},
+		"nodes":           nodes,
+		"quality":         map[string]any{"overall": overall, "missingPrice": missingPrice, "missingExpire": missingExpire, "multiCurrency": len(cs) > 1},
 		"renewalCalendar": map[string]any{"timezone": "Etc/GMT-8", "horizon_days": 360, "today": now.In(loc).Format("2006-01-02"), "months": monthsOut},
 		"currencyBuckets": cb,
 	})

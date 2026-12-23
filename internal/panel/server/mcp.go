@@ -30,17 +30,17 @@ const (
 )
 
 type mcpSettings struct {
-	Enabled                       bool `json:"enabled"`
-	ReadRatePerMinute             int  `json:"readRatePerMinute"`
-	TerminalConcurrency           int  `json:"terminalConcurrency"`
-	TerminalCredentialConcurrency int  `json:"terminalCredentialConcurrency"`
-	TerminalQueue                 int  `json:"terminalQueue"`
-	TerminalCredentialQueue       int  `json:"terminalCredentialQueue"`
-	OutputReadBytes               int  `json:"outputReadBytes"`
-	OutputReadBytesPerMinute      int  `json:"outputReadBytesPerMinute"`
-	TerminalDefaultTimeoutMs      int  `json:"terminalDefaultTimeoutMs"`
-	ArtifactTtlHours              int  `json:"artifactTtlHours"`
-	IdleExpiryDays                int  `json:"idleExpiryDays"`
+	Enabled                       bool            `json:"enabled"`
+	ReadRatePerMinute             int             `json:"readRatePerMinute"`
+	TerminalConcurrency           int             `json:"terminalConcurrency"`
+	TerminalCredentialConcurrency int             `json:"terminalCredentialConcurrency"`
+	TerminalQueue                 int             `json:"terminalQueue"`
+	TerminalCredentialQueue       int             `json:"terminalCredentialQueue"`
+	OutputReadBytes               int             `json:"outputReadBytes"`
+	OutputReadBytesPerMinute      int             `json:"outputReadBytesPerMinute"`
+	TerminalDefaultTimeoutMs      int             `json:"terminalDefaultTimeoutMs"`
+	ArtifactTtlHours              int             `json:"artifactTtlHours"`
+	IdleExpiryDays                int             `json:"idleExpiryDays"`
 	ToolGroups                    map[string]bool `json:"toolGroups,omitempty"` // 全局默认工具权限（没写的按默认）
 }
 
@@ -64,13 +64,13 @@ func (c *mcpSettings) clamp() {
 }
 
 type mcpToken struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Hash       string `json:"hash"`
-	Last4      string `json:"last4"`
-	CreatedAt  int64  `json:"createdAt"`
-	LastUsedAt int64  `json:"lastUsedAt"`
-	LastIP     string `json:"lastIp"`
+	ID         string          `json:"id"`
+	Name       string          `json:"name"`
+	Hash       string          `json:"hash"`
+	Last4      string          `json:"last4"`
+	CreatedAt  int64           `json:"createdAt"`
+	LastUsedAt int64           `json:"lastUsedAt"`
+	LastIP     string          `json:"lastIp"`
 	ToolGroups map[string]bool `json:"toolGroups,omitempty"` // 自定义权限；没有 = 用默认
 }
 
@@ -131,7 +131,7 @@ func (s *Server) mcpView(r *http.Request) map[string]any {
 			"artifactTtlHours": c.ArtifactTtlHours, "idleExpiryDays": c.IdleExpiryDays,
 			"toolGroups": s.mcpDefaultGroups(c), "credentialToolGroups": map[string]any{}},
 		"toolGroups": s.mcpGroupRows(c),
-		"endpoint": ep,
+		"endpoint":   ep,
 		"bootstrap": map[string]any{"userPrompt": "请把 " + ep + " 作为 Streamable HTTP 类型的 MCP 服务器接入当前客户端，" +
 			"按提示在浏览器登录面板后台并点「允许」（客户端不能拉起浏览器时，改用请求头 Authorization: Bearer <我给你的 MCP Token>）。" +
 			"接好后调用 status 工具，真实返回面板数据后再告诉我接入完成。"},

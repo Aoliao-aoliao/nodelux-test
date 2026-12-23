@@ -177,7 +177,7 @@ func (s *Server) previewRule(rule map[string]any, sid string, now time.Time) map
 	rules, scope, ready := s.rulesCached(), mm(rule["scope_json"]), s.reachable(rule)
 	rows := []previewRow{}
 	for _, v := range servers {
-		if v.Status == 0 || sid != "" && v.SID != sid || !inScope(scope, v) {
+		if v.Status == 0 && rule["type"] != "server-renewal" || sid != "" && v.SID != sid || !inScope(scope, v) { // 停用的照样提醒续费
 			continue
 		}
 		row := previewRow{Server: v.Name}

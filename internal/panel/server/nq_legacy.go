@@ -16,9 +16,9 @@ import (
 var legacyRetention = map[string]int{"m": nq.GranM.Keep, "5m": nq.Gran5m.Keep, "h": nq.GranH.Keep, "d": nq.GranD.Keep, "month": 365}
 
 var legacyGran = map[string]struct {
-	def        string
-	list, det  []string
-	minuteOK   bool
+	def       string
+	list, det []string
+	minuteOK  bool
 }{
 	"1h":  {"m", []string{"default", "m", "5m"}, []string{"default", "m", "5m"}, true},
 	"6h":  {"5m", []string{"default", "m", "5m"}, []string{"default", "m", "5m"}, true},
@@ -50,15 +50,15 @@ func legacyMeta(rng, want string, detail bool) (nq.Gran, map[string]any) {
 }
 
 type legacySeries struct {
-	times              []string
-	lat, minL, maxL    []any
-	loss               []any
-	metrics            map[string]any
-	lossSummary        map[string]any
-	sampling           map[string]any
-	samples            int
-	hasData            bool
-	avg, avail         float64
+	times           []string
+	lat, minL, maxL []any
+	loss            []any
+	metrics         map[string]any
+	lossSummary     map[string]any
+	sampling        map[string]any
+	samples         int
+	hasData         bool
+	avg, avail      float64
 }
 
 // legacyBuild 把一段时间的行聚合成曲线（按 maxPoints 合并成更粗的桶）。

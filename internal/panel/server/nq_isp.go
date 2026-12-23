@@ -222,5 +222,5 @@ func (s *Server) apiISPDisplay(w http.ResponseWriter, r *http.Request) {
 	}
 	ok(w, map[string]any{"global": cfg.Global, "routePolicy": cfg.RoutePolicy, "targets": s.ispTargetList(),
 		"summary": map[string]any{"totalNodes": len(nodes), "overriddenNodeCount": overridden, "routeOverriddenNodeCount": routeOv, "fallbackNodeCount": fallback},
-		"nodes": nodes})
+		"nodes":   nodes})
 }

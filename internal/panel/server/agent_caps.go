@@ -15,7 +15,13 @@ func (s *Server) detectCaps(ctx context.Context, v *store.Server) map[string]any
 	out := map[string]any{"online": false, "agentVersion": nullStr(v.AgentVersion), "capabilities": []any{}}
 	l, found := s.hub.Snapshot()[v.SID]
 	if !found || !l.Online(time.Now()) {
-		off := map[string]any{"available": false, "reason": "探针不在线"}
+		why := "探针不在线"
+		if v.Status == 0 {
+			why = "节点已停用，先启用"
+		} else if e := s.passiveWhy(v); e != "" {
+			why += "：" + e
+		}
+		off := map[string]any{"available": false, "reason": why}
 		out["stat"], out["ping"], out["tcping"] = off, off, off
 		return out
 	}

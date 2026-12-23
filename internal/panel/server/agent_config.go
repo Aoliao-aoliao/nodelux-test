@@ -131,12 +131,55 @@ func (s *Server) takeAPIKey(v *store.Server) string {
 
 // ---------- 切换上报地址 ----------
 
+// panelURL 探针连面板用的地址：以它自己报的为准；旧探针不报，用连接时的网址。
+// 反向代理没把域名传过来时，看到的是面板本机的地址，算不知道。
+func (a *agentConn) panelURL() string {
+	if u, _ := a.panel.Load().(string); u != "" {
+		return u
+	}
+	if a.origin != "" && !loopbackURL(a.origin) {
+		return a.origin
+	}
+	return ""
+}
+
+// panelOf 节点真正连着的面板地址（被动模式是它下载升级包用的）：在线看这条连接，离线看上次连上时记下的；不知道返回空。
+func (s *Server) panelOf(v *store.Server) string {
+	if a := s.agent(v.SID); a != nil {
+		if u := a.panelURL(); u != "" {
+			return u
+		}
+	}
+	var hi struct {
+		Panel string `json:"panel"`
+	}
+	_ = json.Unmarshal(v.HostInfo, &hi)
+	return hi.Panel
+}
+
+// wantPanel 设置里要它连的地址：单台填的 > 全局；都没设返回空。
+func (s *Server) wantPanel(v *store.Server) string {
+	if u := ownReport(v); u != "" && validHTTPURL(u) {
+		return strings.TrimRight(u, "/")
+	}
+	return s.globalReport()
+}
+
+// needSwitch 节点要不要切到 target：和它真正连着的地址不一样，或者不知道它连着哪。从没连上过的不用切，装探针时直接用新地址。
+func (s *Server) needSwitch(v *store.Server, target string) bool {
+	if target == "" || v.AgentVersion == "" && s.agent(v.SID) == nil {
+		return false
+	}
+	return s.panelOf(v) != target
+}
+
 type rollout struct {
 	Target   string `json:"target"`
-	Previous string `json:"previous"`
-	Status   string `json:"status"` // pending / failed
+	Previous string `json:"previous"` // 切换前连着的地址，空 = 不知道
+	Status   string `json:"status"`   // pending / failed
 	Reason   string `json:"reason,omitempty"`
 	At       int64  `json:"at"`
+	Sent     bool   `json:"sent,omitempty"` // 下发过了
 	// 单台设置里切换后 / 切换前填的地址，空 = 跟随全局；失败时按 PrevOwn 恢复，不把全局地址写死
 	Own     *string `json:"own,omitempty"`
 	PrevOwn *string `json:"prevOwn,omitempty"`
@@ -146,19 +189,26 @@ const settingRollout = "agents.report_rollout"
 
 var rolloutMu sync.Mutex
 
-func (s *Server) rolloutOf(sid string) *rollout {
+func (s *Server) rollouts() map[string]*rollout {
 	rolloutMu.Lock()
 	defer rolloutMu.Unlock()
 	m := map[string]*rollout{}
-	_, _ = s.store.GetSetting(settingRollout, &m)
-	return m[sid]
+	if _, err := s.store.GetSetting(settingRollout, &m); err != nil {
+		s.log.Warn("读取上报地址切换记录失败", "err", err)
+	}
+	return m
 }
+
+func (s *Server) rolloutOf(sid string) *rollout { return s.rollouts()[sid] }
 
 func (s *Server) setRollout(sid string, x *rollout) {
 	rolloutMu.Lock()
 	defer rolloutMu.Unlock()
 	m := map[string]*rollout{}
-	_, _ = s.store.GetSetting(settingRollout, &m)
+	if _, err := s.store.GetSetting(settingRollout, &m); err != nil { // 读不出来就不写，免得把别的节点的记录冲掉
+		s.log.Warn("读取上报地址切换记录失败", "sid", sid, "err", err)
+		return
+	}
 	if x == nil {
 		if _, ok := m[sid]; !ok {
 			return
@@ -167,38 +217,51 @@ func (s *Server) setRollout(sid string, x *rollout) {
 	} else {
 		m[sid] = x
 	}
-	_ = s.store.SetSetting(settingRollout, m)
+	if err := s.store.SetSetting(settingRollout, m); err != nil {
+		s.log.Warn("保存上报地址切换记录失败", "sid", sid, "err", err)
+	}
 }
 
 const agentTooOldMsg = "这台节点的 Agent 版本太旧，请先升级 Agent 再改上报地址"
 
-// startRollout 单台上报地址改过之后调用（v 是改好的节点，previous / prevOwn 是改之前的）：实际地址变了就记下切换任务，节点在线马上下发。
-// 返回：是否需要切换、是否已下发。
-func (s *Server) startRollout(v *store.Server, target, previous, prevOwn string) (need, sent bool) {
-	own := ownReport(v)
-	x := s.rolloutOf(v.SID)
-	if target == previous { // 比如清空后跟随的全局也是这个地址
-		if x != nil {
-			x.Own = &own
-			s.setRollout(v.SID, x)
-		}
+// startRollout 填了上报地址、保存之后调用（v 是改好的节点，prevOwn 是改之前单台填的）：
+// 要切换就记下任务，在线马上下发，离线等它连上；已经在用这个地址的不动。返回：是否需要切换、是否已下发。
+func (s *Server) startRollout(v *store.Server, prevOwn string) (need, sent bool) {
+	target, own, x := s.wantPanel(v), ownReport(v), s.rolloutOf(v.SID)
+	pending := x != nil && x.Status == "pending"
+	need = s.needSwitch(v, target)
+	if pending && x.Sent && target != "" && x.Target != target { // 探针可能正在切到上一次填的地址：现在连着的虽然对，也要再说一次
+		need = true
+	}
+	if !need {
+		s.setRollout(v.SID, nil)
 		return false, false
 	}
-	if x != nil && x.Status == "pending" { // 上一次还没切成：探针仍在更早的地址上
-		previous = x.Previous
-		if x.PrevOwn != nil {
-			prevOwn = *x.PrevOwn
-		}
+	if pending && x.PrevOwn != nil { // 上一次还没切成：失败了恢复成更早的设置
+		prevOwn = *x.PrevOwn
 	}
-	s.setRollout(v.SID, &rollout{Target: target, Previous: previous, Status: "pending", At: time.Now().Unix(), Own: &own, PrevOwn: &prevOwn})
-	if ac := s.agent(v.SID); ac != nil {
-		sent = ac.Send("panel", protocol.PanelSwitch{URL: target}) == nil
+	x = &rollout{Target: target, Previous: s.panelOf(v), Status: "pending", At: time.Now().Unix(), Own: &own, PrevOwn: &prevOwn}
+	if sent = s.sendSwitch(v.SID, x); !x.Sent { // 离线：先记下
+		s.setRollout(v.SID, x)
 	}
 	return true, sent
 }
 
+// sendSwitch 节点在线就下发切换，返回有没有发出去。先记下再发：连不上的结果可能马上就回来，后记会把它盖掉。
+func (s *Server) sendSwitch(sid string, x *rollout) bool {
+	ac := s.agent(sid)
+	if ac == nil {
+		return false
+	}
+	if !x.Sent {
+		x.Sent = true
+		s.setRollout(sid, x)
+	}
+	return ac.Send("panel", protocol.PanelSwitch{URL: x.Target}) == nil
+}
+
 // rolloutHello 探针连上时：已经在新地址就算完成，还在旧地址就再下发一次。
-func (s *Server) rolloutHello(sid string, h protocol.Hello, ac *agentConn) {
+func (s *Server) rolloutHello(sid string, h protocol.Hello) {
 	x := s.rolloutOf(sid)
 	if x == nil || h.Panel == "" {
 		return
@@ -208,20 +271,58 @@ func (s *Server) rolloutHello(sid string, h protocol.Hello, ac *agentConn) {
 		s.restoreReport(sid, x.Own, x.Target)
 		s.log.Info("节点已切换上报地址", "sid", sid)
 	} else if x.Status == "pending" {
-		_ = ac.Send("panel", protocol.PanelSwitch{URL: x.Target})
+		s.sendSwitch(sid, x)
 	}
 }
 
 func (s *Server) rolloutResult(sid string, raw json.RawMessage) {
 	var res protocol.PanelSwitchResult
+	if json.Unmarshal(raw, &res) != nil {
+		return
+	}
 	x := s.rolloutOf(sid)
-	if json.Unmarshal(raw, &res) != nil || res.OK || x == nil || x.Status != "pending" || res.URL != x.Target {
+	if res.OK { // 新地址连得上，已经写进探针的配置，马上用它重连。换到另一个面板的不会再回来，所以现在就算完成
+		s.savePanel(sid, res.URL)
+		if x != nil && x.Status == "pending" && x.Target == res.URL {
+			s.setRollout(sid, nil)
+			s.log.Info("节点已切换上报地址", "sid", sid)
+		}
+		return
+	}
+	if x == nil || x.Status != "pending" {
+		return
+	}
+	if res.URL != x.Target { // 是上一次填的地址没切成：探针忙着试它时会忽略后来改的，隔一会儿再发一次
+		time.AfterFunc(time.Second, func() {
+			if y := s.rolloutOf(sid); y != nil && y.Status == "pending" {
+				s.sendSwitch(sid, y)
+			}
+		})
 		return
 	}
 	x.Status, x.Reason = "failed", cutUTF8(res.Error, 200)
 	s.setRollout(sid, x)
 	s.restoreReport(sid, x.PrevOwn, x.Previous)
 	s.log.Warn("节点切换上报地址失败，保留原地址", "sid", sid, "err", x.Reason)
+}
+
+// savePanel 探针说已经改用 u：记下来，断开后也知道它用的是哪个地址。
+func (s *Server) savePanel(sid, u string) {
+	if a := s.agent(sid); a != nil {
+		a.panel.Store(u)
+	}
+	v, err := s.store.Server(sid)
+	if err != nil {
+		return
+	}
+	hi := map[string]json.RawMessage{}
+	if json.Unmarshal(v.HostInfo, &hi) != nil || hi == nil {
+		hi = map[string]json.RawMessage{}
+	}
+	hi["panel"] = mustJSON(u)
+	if err := s.store.SetAgentInfo(sid, v.AgentVersion, mustJSON(hi), "", ""); err != nil {
+		s.log.Warn("保存节点用的上报地址失败", "sid", sid, "err", err)
+	}
 }
 
 // restoreReport 切换有结果后写回单台设置；own 为 nil 是旧版本留下的记录，按实际地址写。
@@ -238,18 +339,40 @@ func (s *Server) restoreReport(sid string, own *string, u string) {
 	}
 }
 
+// rolloutRow 服务器列表里「还没切到新地址」的节点：switching 切换中，offline 离线待切，failed 没切成；没有要切的返回 nil。
+func (s *Server) rolloutRow(v *store.Server, x *rollout) map[string]any {
+	online := s.agent(v.SID) != nil
+	if x == nil || v.AgentVersion == "" && !online {
+		return nil
+	}
+	st, why := x.Status, x.Reason
+	if st == "pending" {
+		if st = "switching"; !online {
+			st = "offline"
+		} else if !hasFeature(v, protocol.FeaturePanelSwitch) {
+			why = "Agent 版本太旧，升级后自动切换"
+		}
+	}
+	return map[string]any{"status": st, "target": x.Target, "current": s.panelOf(v), "reason": why}
+}
+
 // agentConfView 编辑页的探针参数与运行状态。
 func (s *Server) agentConfView(r *http.Request, v *store.Server) map[string]any {
 	cur := s.reportURL(r, v)
 	desired, effective, port := s.modeView(v)
-	rs := map[string]any{"configured": ownReport(v), "current": cur} // configured 为空 = 跟随全局
+	// configured 单台填的，空 = 跟随全局；wanted 设置里要它连的，空 = 都没设；connected 真正连着的，空 = 不知道
+	rs := map[string]any{"configured": ownReport(v), "current": cur, "wanted": s.wantPanel(v), "connected": s.panelOf(v)}
 	if x := s.rolloutOf(v.SID); x != nil {
-		rs["current"] = x.Previous
-		rs["rollout"] = map[string]any{"status": x.Status, "targetReportServer": x.Target, "previousReportServer": x.Previous, "reason": x.Reason}
+		if x.Status == "pending" {
+			rs["current"] = x.Previous
+		}
+		rs["rollout"] = map[string]any{"status": x.Status, "targetReportServer": x.Target, "previousReportServer": x.Previous, "reason": s.rolloutRow(v, x)["reason"]}
 	}
-	return map[string]any{"reportInterval": s.reportSec(v), "autoUpgradeEnabled": s.nodeAutoUpgrade(v.SID), "autoUpgradeByNode": autoUpLocked(v),
+	upNote, upBad := s.autoUpNote(v)
+	return map[string]any{"reportInterval": s.reportSec(v), "autoUpgradeEnabled": s.nodeAutoUpgrade(v.SID), "autoUpgradeByNode": autoUpLocked(v), "autoUpgradeNote": map[string]any{"text": upNote, "bad": upBad},
 		"desiredMode": desired, "effectiveMode": effective, "reportEnabled": desired == "active", "taskPollEnabled": desired == "active",
-		"reportServer": cur, "defaultReportServer": s.reportURL(r, &store.Server{}), "port": port, "passiveError": nilIfEmpty(passiveLastErr(v.SID)),
+		"reportServer": cur, "defaultReportServer": s.reportURL(r, &store.Server{}), "port": port,
+		"application": s.appView(v), "passiveError": nilIfEmpty(s.passiveWhy(v)), "hasNlxa": hasNlxa(v),
 		"runtimeStatus": map[string]any{"reportServer": rs, "controlPlane": map[string]any{"connected": s.agent(v.SID) != nil}}}
 }
 
@@ -277,8 +400,8 @@ func (s *Server) agentConfRoutes(a func(string, http.HandlerFunc)) {
 	}
 	a("POST /api/admin/servers/{sid}/report-server-rollout/preflight", func(w http.ResponseWriter, r *http.Request) {
 		if v, u := load(w, r); v != nil {
-			cur, online := s.reportURL(r, v), s.agent(v.SID) != nil
-			ok(w, map[string]any{"changed": u != cur, "currentReportServer": cur, "waitingForNode": !online,
+			online := s.agent(v.SID) != nil
+			ok(w, map[string]any{"changed": s.needSwitch(v, u), "currentReportServer": s.panelOf(v), "waitingForNode": !online,
 				"runtime": map[string]any{"controlPlane": map[string]any{"connected": online}}})
 		}
 	})
@@ -287,7 +410,7 @@ func (s *Server) agentConfRoutes(a func(string, http.HandlerFunc)) {
 		if v == nil {
 			return
 		}
-		prev, prevOwn := s.reportURL(r, v), ownReport(v)
+		prevOwn := ownReport(v)
 		if _, msg := s.applyAgentConf(v, map[string]any{"reportServer": u}); msg != "" {
 			fail(w, 400, "INVALID_URL", msg)
 			return
@@ -296,11 +419,28 @@ func (s *Server) agentConfRoutes(a func(string, http.HandlerFunc)) {
 			fail(w, 500, "INTERNAL", "保存失败")
 			return
 		}
-		need, sent := s.startRollout(v, s.reportURL(r, v), prev, prevOwn)
+		need, sent := s.startRollout(v, prevOwn)
 		s.audit(r, "agent_report_server_change", map[string]any{"sid": v.SID})
 		out := s.agentConfView(r, v)
 		out["delivered"], out["waitingForNode"] = sent || !need, need && !sent
 		ok(w, out)
+	})
+	// 不切了：还没切成的恢复原来的设置，没切成的（早就恢复过了）只是不再提示
+	a("POST /api/admin/servers/{sid}/report-server-rollout/cancel", func(w http.ResponseWriter, r *http.Request) {
+		sid := r.PathValue("sid")
+		if x := s.rolloutOf(sid); x != nil {
+			s.setRollout(sid, nil)
+			if x.Status == "pending" {
+				s.restoreReport(sid, x.PrevOwn, x.Previous)
+			}
+			s.audit(r, "agent_report_server_change", map[string]any{"sid": sid, "cancel": true})
+		}
+		v, err := s.store.Server(sid)
+		if err != nil {
+			fail(w, 404, "NOT_FOUND", "服务器不存在")
+			return
+		}
+		okMsg(w, "已取消切换", s.agentConfView(r, v))
 	})
 	a("POST /admin/servers/{sid}/rotate-api-key", func(w http.ResponseWriter, r *http.Request) {
 		if _, err := s.store.Server(r.PathValue("sid")); err != nil {

@@ -1,8 +1,8 @@
 package server
 
 import (
-	"slices"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -40,7 +40,7 @@ func (s *Server) discoveryConfigView(r *http.Request) map[string]any {
 	return map[string]any{"defaultCommunicationMode": c.DefaultCommunicationMode, "defaultAgentPort": c.DefaultAgentPort,
 		"enrollmentValidityMinutes": c.EnrollmentValidity, "reportServerUrl": c.ReportServerURL, "defaultGroup": c.DefaultGroup,
 		"requireApproval": c.RequireApproval, "currentEnrollmentGrantId": c.CurrentEnrollmentGrantID,
-		"installScriptUrl": origin(r) + "/nodelux/install-nodelux-agent.sh", "agent_download_mode": "panel", "defaultReportServer": def}
+		"installScriptUrl": s.reportURL(r, &store.Server{}) + installScriptPath, "agent_download_mode": "panel", "defaultReportServer": def}
 }
 
 // markDiscovered 注册时调用：记下发现信息；需要审批则先停用。
@@ -120,9 +120,9 @@ func (s *Server) discoveryItem(v *store.Server, now time.Time) map[string]any {
 	return map[string]any{"_id": v.SID, "id": v.SID, "sid": v.SID, "name": v.Name, "hostname": str("hostname"), "ip": ip,
 		"system": system, "version": ver, "api_port": port, "communicationMode": map[bool]string{true: "passive", false: "active"}[passive],
 		"group_id": gid, "group_name": s.groupNames()[gid], "status": v.Status, "clearable": clearableOffline(v, online, now),
-		"data": map[string]any{"discoveryTime": str("discoveryTime"), "system": system, "version": ver, "ssh": map[string]any{"host": ip}},
-		"stat":             map[string]any{"offline": !online, "unknown": !has && v.LastOnline == 0},
-		"last_check_time":  lc, "last_online_time": lc}
+		"data":            map[string]any{"discoveryTime": str("discoveryTime"), "system": system, "version": ver, "ssh": map[string]any{"host": ip}},
+		"stat":            map[string]any{"offline": !online, "unknown": !has && v.LastOnline == 0},
+		"last_check_time": lc, "last_online_time": lc}
 }
 
 func (s *Server) discoveryList(state string) []map[string]any {

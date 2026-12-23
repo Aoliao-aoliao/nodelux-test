@@ -6,6 +6,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -137,6 +138,8 @@ func (s *Server) apiBulkEdit(w http.ResponseWriter, r *http.Request) {
 	okN := 0
 	portKept := 0 // 存了 SSH 密码、端口没改的
 	_, hasPort := num(p["sshPort"])
+	_, urlSet := p["agentReportServer"].(string)
+	urlN := map[string]int{} // 上报地址：各种结果的台数，见 switchNote
 	for _, sid := range uniqIDs(body.SIDs, 1000) {
 		res := map[string]any{"sid": sid, "success": false}
 		v, err := s.store.Server(sid)
@@ -156,19 +159,22 @@ func (s *Server) apiBulkEdit(w http.ResponseWriter, r *http.Request) {
 			results = append(results, res)
 			continue
 		}
-		prevURL, prevOwn := s.reportURL(r, v), ownReport(v)
+		prevOwn := ownReport(v)
 		ac := map[string]any{}
 		for from, to := range map[string]string{"agentReportServer": "reportServer", "agentReportInterval": "reportInterval", "agentAutoUpgradeEnabled": "autoUpgradeEnabled"} {
 			if x, has := p[from]; has {
 				ac[to] = x
 			}
 		}
-		urlChanged, msg := s.applyAgentConf(v, ac)
-		if msg == "" && urlChanged && s.reportURL(r, v) != prevURL && s.agent(sid) != nil && !hasFeature(v, protocol.FeaturePanelSwitch) {
-			msg = agentTooOldMsg
-		}
+		_, msg := s.applyAgentConf(v, ac)
 		if msg != "" {
 			res["message"], res["errorCode"] = msg, "INVALID"
+			results = append(results, res)
+			continue
+		}
+		if urlSet && s.needSwitch(v, s.wantPanel(v)) && s.agent(sid) != nil && !hasFeature(v, protocol.FeaturePanelSwitch) {
+			res["message"], res["errorCode"] = agentTooOldMsg, "AGENT_TOO_OLD"
+			urlN["old"]++
 			results = append(results, res)
 			continue
 		}
@@ -182,8 +188,18 @@ func (s *Server) apiBulkEdit(w http.ResponseWriter, r *http.Request) {
 			results = append(results, res)
 			continue
 		}
-		if urlChanged {
-			s.startRollout(v, s.reportURL(r, v), prevURL, prevOwn)
+		if urlSet {
+			st := "already"
+			switch need, sent := s.startRollout(v, prevOwn); {
+			case sent:
+				st = "switching"
+			case need:
+				st = "offline"
+			case v.AgentVersion == "" && s.agent(sid) == nil:
+				st = "new"
+			}
+			urlN[st]++
+			res["reportSwitch"] = st
 		}
 		if len(ac) > 0 {
 			s.pushAgentConfig(sid)
@@ -198,12 +214,41 @@ func (s *Server) apiBulkEdit(w http.ResponseWriter, r *http.Request) {
 	if okN > 0 {
 		s.audit(r, "servers_bulk_updated", map[string]any{"count": okN})
 	}
+	failN := len(results) - okN
 	out := map[string]any{"success": true, "status": 1, "data": map[string]any{
-		"total": len(results), "successCount": okN, "failedCount": len(results) - okN, "results": results}}
+		"total": len(results), "successCount": okN, "failedCount": failN, "results": results, "reportSwitch": urlN}}
+	var notes []string
 	if portKept > 0 {
-		out["message"] = "已更新 " + strconv.Itoa(okN) + " 个节点；其中 " + strconv.Itoa(portKept) + " 个存了 SSH 密码，端口没改，请到编辑页修改"
+		notes = append(notes, "其中 "+strconv.Itoa(portKept)+" 个存了 SSH 密码，端口没改，请到编辑页修改")
+	}
+	if t := switchNote(urlN); t != "" {
+		notes = append(notes, "上报地址："+t)
+	}
+	if len(notes) > 0 {
+		head := "已更新 " + strconv.Itoa(okN) + " 个节点"
+		if failN > 0 {
+			head += "，" + strconv.Itoa(failN) + " 个失败"
+		}
+		out["message"] = head + "；" + strings.Join(notes, "；")
 	}
 	writeJSON(w, 200, out)
+}
+
+// switchNote 批量改上报地址后，各台节点切得怎么样。
+func switchNote(n map[string]int) string {
+	var out []string
+	for _, x := range [][2]string{
+		{"switching", "台切换中"},
+		{"offline", "台离线，连上后自动切换（旧地址已经不能用的，要到节点上重新运行安装命令）"},
+		{"old", "台 Agent 版本太旧没有改，请先升级"},
+		{"already", "台已经在用"},
+		{"new", "台还没装 Agent，安装时直接用新地址"},
+	} {
+		if c := n[x[0]]; c > 0 {
+			out = append(out, strconv.Itoa(c)+" "+x[1])
+		}
+	}
+	return strings.Join(out, "；")
 }
 
 func num(v any) (float64, bool) {
@@ -315,6 +360,11 @@ func (s *Server) netInterfaces(v *store.Server) map[string]any {
 				counted[strings.TrimSpace(n)] = true
 			}
 			sel = map[string]any{"source": st.Net.DeviceSelection.Source, "selected": st.Net.DeviceSelection.Selected}
+			if want := parseDevices(v.DataString("device")); len(want) > 0 && len(names) > 0 { // 手动填的，以及节点上没有的
+				miss := slices.DeleteFunc(slices.Clone(want), func(n string) bool { return slices.Contains(names, n) })
+				sel = map[string]any{"source": st.Net.DeviceSelection.Source, "selected": st.Net.DeviceSelection.Selected,
+					"configured": strings.Join(want, ","), "missing": strings.Join(miss, ","), "configuredUnresolved": len(miss) > 0}
+			}
 		}
 		for _, n := range names {
 			d := st.Net.Devices[n]

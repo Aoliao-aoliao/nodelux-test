@@ -10,7 +10,7 @@ type HTTPProbe struct {
 	Method          string            `json:"method"`
 	Headers         map[string]string `json:"headers,omitempty"`
 	Body            string            `json:"body,omitempty"`
-	BodyType        string            `json:"bodyType,omitempty"` // json / text
+	BodyType        string            `json:"bodyType,omitempty"`       // json / text
 	ExpectedStatus  []int             `json:"expectedStatus,omitempty"` // 空 = 任意 2xx
 	AssertOperator  string            `json:"assertOperator,omitempty"` // contains / not_contains
 	AssertValue     string            `json:"assertValue,omitempty"`

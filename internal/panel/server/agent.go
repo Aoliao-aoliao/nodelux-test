@@ -128,6 +128,7 @@ type agentConn struct {
 	intervalMs atomic.Int64 // 已下发的上报间隔
 	ip         string       // 对端地址
 	origin     string       // 探针连面板用的网址（主动模式）
+	panel      atomic.Value // 探针自己报的面板地址（string），见 panelURL
 	hostname   atomic.Value // 探针报上来的主机名（string）
 }
 
@@ -239,13 +240,15 @@ func (s *Server) agentSession(ctx context.Context, c *websocket.Conn, v *store.S
 			var h protocol.Hello
 			if json.Unmarshal(env.D, &h) == nil {
 				ac.hostname.Store(h.Hostname)
+				ac.panel.Store(strings.TrimRight(h.Panel, "/"))
 				oldNoV6 = !verGE(h.Version, "0.3.7") && h.IPv6 == ""
 				hi, _ := json.Marshal(map[string]any{"platform": h.Platform, "platformVersion": h.PlatformVersion, "hostname": h.Hostname,
 					"os": h.OS, "arch": h.Arch, "features": h.Features, "kernel": h.Kernel, "virtualization": h.Virtualization, "cpuModel": h.CPUModel, "cpuCores": h.CPUCores,
-					"autoUpgrade": h.AutoUpgrade}) // 节点上用 nlxa 设过才有，见 autoUpLocked
+					"autoUpgrade": h.AutoUpgrade,  // 节点上用 nlxa 设过才有，见 autoUpLocked
+					"panel":       ac.panelURL()}) // 离线后也知道它连着哪个地址，见 panelOf
 				_ = s.store.SetAgentInfo(sid, h.Version, hi, h.IPv4, h.IPv6)
 				s.recordHelloIP(sid, h, ip)
-				s.rolloutHello(sid, h, ac)
+				s.rolloutHello(sid, h)
 				s.setAgentFeatures(sid, h.Features)
 				s.agentExecHello(sid, h, ac)
 				s.agentExecSync(sid, h, ac)

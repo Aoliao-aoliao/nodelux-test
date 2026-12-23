@@ -605,7 +605,7 @@ label.ck{display:flex;gap:8px;align-items:center;margin-top:12px;font-size:14px;
 		pass := ""
 		if e.Kind == "private_key" {
 			val, pass = strings.TrimSpace(strings.ReplaceAll(val, "\r\n", "\n"))+"\n", r.FormValue("passphrase") // 浏览器提交的换行是 \r\n，OpenSSH 不认
-			if err := checkKey(val, pass); err != nil { // 现在就检查，免得 AI 连接时才发现用不了
+			if err := checkKey(val, pass); err != nil {                                                          // 现在就检查，免得 AI 连接时才发现用不了
 				secureMu.Unlock()
 				page(w, 400, `<h1>私钥用不了</h1><p>`+html.EscapeString(err.Error())+`</p><p><a href="">重新填写</a></p>`)
 				return
@@ -926,7 +926,7 @@ var mcpToolGroup = map[string]string{
 	"run_command": "terminal", "command_output": "terminal", "cancel_command": "terminal", "secure_input": "terminal", "secure_input_status": "terminal",
 	"list_files": "files", "read_file": "files", "write_file": "files",
 	"update_server": "nodes", "approve_discovery": "nodes", "reject_discovery": "nodes", "upgrade_agents": "nodes", "create_group": "nodes",
-	"delete_server": "node_delete",
+	"delete_server":  "node_delete",
 	"set_alert_rule": "monitor", "test_alert_rule": "monitor", "network_diagnose": "monitor", "diagnose_result": "monitor", "unlock_check": "monitor",
 	"run_scheduled_task": "schedule", "set_scheduled_task": "schedule",
 	"renew_server": "billing", "set_plugin": "billing",
@@ -957,7 +957,7 @@ func mcpExtraToolDefs() []any {
 	sids := map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "maxItems": 20, "description": "多台节点 ID（并行执行）"}
 	return []any{
 		t("load_ranking", "负载排行", "按 CPU / 内存 / 硬盘 / 网速给在线节点排序。", ro, obj(map[string]any{
-			"by": map[string]any{"type": "string", "enum": []string{"cpu", "memory", "disk", "netIn", "netOut"}, "description": "默认 cpu"},
+			"by":    map[string]any{"type": "string", "enum": []string{"cpu", "memory", "disk", "netIn", "netOut"}, "description": "默认 cpu"},
 			"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 100}})),
 		t("disk_forecast", "硬盘写满预测", "按最近 7 天硬盘使用趋势估算各挂载点多少天写满。", ro, obj(map[string]any{})),
 		t("idle_servers", "疑似闲置节点", "近 30 天 CPU 和流量都很低的节点，附月费和到期提醒。", ro, obj(map[string]any{})),
@@ -990,7 +990,7 @@ func mcpExtraToolDefs() []any {
 
 		t("update_server", "修改节点", "修改节点名称、可见性、分组、到期时间、流量上限。只传要改的字段。", wr, obj(map[string]any{"sid": str("节点 ID"), "name": str("新名称"),
 			"visibility": map[string]any{"type": "string", "enum": []string{"public", "private", "disabled"}}, "groupIds": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-			"expireAt": map[string]any{"type": "integer", "description": "到期时间，Unix 秒；0 = 不设到期"},
+			"expireAt":          map[string]any{"type": "integer", "description": "到期时间，Unix 秒；0 = 不设到期"},
 			"trafficLimitBytes": map[string]any{"type": "integer", "minimum": 0, "description": "每月流量上限（字节），0 = 不限"}}, "sid")),
 		t("approve_discovery", "批准自动发现", "批准自动发现里等待审核的节点。", wr, obj(map[string]any{"sid": str("节点 ID")}, "sid")),
 		t("reject_discovery", "拒绝自动发现", "拒绝自动发现里等待审核的节点。", wr, obj(map[string]any{"sid": str("节点 ID")}, "sid")),
@@ -1546,4 +1546,3 @@ func (s *Server) mcpCallOp(ctx context.Context, mc *mcpCaller, name string, a ma
 	}
 	return nil, errUnknownTool
 }
-

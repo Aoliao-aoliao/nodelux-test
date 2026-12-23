@@ -103,11 +103,16 @@ function shellQuote(n) {
 function powershellQuote(n) {
   return `'${String(n ?? "").replace(/'/g, "''")}'`;
 }
+// 安装脚本从服务器要连的面板地址下载：打开后台用的地址（比如内网 IP）服务器不一定访问得到
+function installScriptFrom(panelUrl, installScriptUrl) {
+  const i = normalizeHttpUrl(panelUrl);
+  return i ? `${i}/nodelux/install-nodelux-agent.sh` : installScriptUrl;
+}
 function linuxInstallCommand(n) {
   const i = String(n.registrationKey || "").trim();
   const a = normalizeMode(n.mode);
   const l = normalizePort(n.port);
-  const s = normalizeInstallScriptUrl(n.installScriptUrl);
+  const s = normalizeInstallScriptUrl(installScriptFrom(n.panelUrl, n.installScriptUrl));
   const b = trimTrailingSlash(n.panelUrl);
   const C = n.allowExec === true ? "env NODELUX_ALLOW_EXEC=1 bash" : "bash";
   const S = `curl -fsSL ${s} | ${C} -s -- ${shellQuote(i)} ${shellQuote(b)}`;
@@ -135,7 +140,7 @@ function panelDownloadInstallCommand(n) {
 function windowsInstallCommand(n) {
   const i = normalizeMode(n.mode) === "active" ? "active-report" : "passive";
   const a = normalizePort(n.port);
-  const l = windowsScriptUrl(n.installScriptUrl);
+  const l = windowsScriptUrl(installScriptFrom(n.panelUrl, n.installScriptUrl));
   const s = [
     "Install-NodeluxAgent",
     `-RegistrationKey ${powershellQuote(String(n.registrationKey || "").trim())}`,
@@ -425,6 +430,10 @@ function EnrollWorkbench({
   const hr = useRef(null);
   const G = useRef(null);
   const Ze = useRef(0);
+  const regAt = useRef({
+    sid: "",
+    at: 0,
+  });
   const Z = useRef("");
   const gr = useRef(0);
   const Me = useRef(null);
@@ -588,16 +597,24 @@ function EnrollWorkbench({
         onNodeConnected?.(node);
         return;
       }
-      const N = _.find((U) => U.state === "pending");
+      const N = _.find((U) => U.state === "pending") || _[0];
       if (N) {
+        if (regAt.current.sid !== N.sid) {
+          regAt.current = {
+            sid: N.sid,
+            at: Date.now(),
+          };
+        }
         ue({
-          view: "pending",
+          view: N.state === "pending" || N.state === "disabled" ? N.state : "registered",
           node: {
             sid: N.sid,
             name: N.name,
           },
           count: 1,
           pollFailed: false,
+          // 正常装完几秒就连上，过一会儿还没连上才说怎么查
+          hint: Date.now() - regAt.current.at > 15000 ? N.hint || "" : "",
         });
         if (!p && !(typeof document !== "undefined" && document.hidden)) {
           G.current = window.setTimeout(() => void pe(), PENDING_POLL_MS);
@@ -662,7 +679,11 @@ function EnrollWorkbench({
     const e = () => {
       if (document.hidden) {
         ee();
-      } else if (Z.current && (en.current === "waiting" || en.current === "pending") && G.current === null) {
+      } else if (
+        Z.current &&
+        ["waiting", "pending", "registered", "disabled"].includes(en.current) &&
+        G.current === null
+      ) {
         G.current = window.setTimeout(() => void pe(), 0);
       }
     };
@@ -1028,27 +1049,26 @@ function EnrollWorkbench({
     },
     [X, ge, K, me, installScriptUrl, R],
   );
+  const uninstallScriptUrl = installScriptFrom(me, installScriptUrl);
   const Cr = useMemo(() => {
     if (L === "uninstall") {
       if (R === "windows") {
-        return windowsUninstallCommand(installScriptUrl);
+        return windowsUninstallCommand(uninstallScriptUrl);
       }
-      return linuxUninstallCommand(installScriptUrl);
+      return linuxUninstallCommand(uninstallScriptUrl);
     }
     if (!fe || !h) {
       return "复制时按当前设置生成安装授权";
     }
     return Ln(h);
-  }, [Ln, L, h, fe, installScriptUrl, R]);
+  }, [Ln, L, h, fe, uninstallScriptUrl, R]);
   const Sr = async () => {
     if (!ae) {
       Q("copy");
       try {
         if (L === "uninstall") {
           const p =
-            R === "windows"
-              ? windowsUninstallCommand(installScriptUrl)
-              : linuxUninstallCommand(installScriptUrl);
+            R === "windows" ? windowsUninstallCommand(uninstallScriptUrl) : linuxUninstallCommand(uninstallScriptUrl);
           const k = await c_2(p, En.current);
           n(k ? "卸载命令已复制" : "复制失败，请从命令框手动复制", k ? "success" : "error");
           if (k) {
@@ -1589,7 +1609,7 @@ function EnrollWorkbench({
               id={O.allowExec}
               checked={ge}
               label="允许面板在这台机器上运行脚本"
-              description="打开后，面板可以在这台机器上运行定时脚本和命令；以后也能在服务器编辑页开关"
+              description="打开后，面板可以在这台机器上运行定时脚本和命令；以后能在服务器编辑页关掉，要再打开得在节点上运行命令，或存好 SSH 认证后由面板打开"
               onChange={Vr}
             />
             {showSpecialNetwork && variant !== "drawer" ? (
@@ -1607,7 +1627,7 @@ function EnrollWorkbench({
               tone={
                 f.view === "connected"
                   ? "success"
-                  : f.view === "pending" || f.view === "waiting"
+                  : f.view === "pending" || f.view === "waiting" || (f.view === "registered" && !f.hint)
                     ? "accent"
                     : f.view === "idle"
                       ? "neutral"
@@ -1621,11 +1641,15 @@ function EnrollWorkbench({
                   ? "等待服务器连接…"
                   : f.view === "pending"
                     ? `已发现新设备：${f.node?.name || "待审核节点"}`
-                    : f.view === "invalid"
-                      ? "安装授权已失效"
-                      : f.view === "timeout"
-                        ? "已停止检测"
-                        : "准备就绪"}
+                    : f.view === "registered"
+                      ? `已注册，等待连接：${f.node?.name || "新节点"}`
+                      : f.view === "disabled"
+                        ? `节点已停用：${f.node?.name || "这台服务器"}`
+                        : f.view === "invalid"
+                          ? "安装授权已失效"
+                          : f.view === "timeout"
+                            ? "已停止检测"
+                            : "准备就绪"}
             </Badge>
             <div className="admin-enroll-join-actions">
               {f.view === "connected" && f.node?.sid ? (
@@ -1657,13 +1681,19 @@ function EnrollWorkbench({
                   : "通常在执行后 1 分钟内连上"
                 : f.view === "pending"
                   ? `批准后加入「${jr || groups.find((e) => e.id === le)?.name || "默认分组"}」并开始监控`
-                  : f.view === "invalid"
-                    ? "安装授权已过期或已撤销，重新生成即可继续使用。"
-                    : f.view === "timeout"
-                      ? "30 分钟内未检测到节点连接；再次复制可恢复检测。"
-                      : R === "windows"
-                        ? "复制命令后在 PowerShell 中执行，连接成功前显示等待状态。"
-                        : "复制命令后在服务器上以 root 执行，连接成功前显示等待状态。"}
+                  : f.view === "registered"
+                    ? f.hint
+                      ? `还没连上面板。${f.hint}`
+                      : "探针已经装好，正在连接面板，通常几秒内连上"
+                    : f.view === "disabled"
+                      ? "这台服务器之前就在列表里，现在是停用状态：到服务器列表里启用后就会连上"
+                      : f.view === "invalid"
+                        ? "安装授权已过期或已撤销，重新生成即可继续使用。"
+                        : f.view === "timeout"
+                          ? "30 分钟内未检测到节点连接；再次复制可恢复检测。"
+                          : R === "windows"
+                            ? "复制命令后在 PowerShell 中执行，连接成功前显示等待状态。"
+                            : "复制命令后在服务器上以 root 执行，连接成功前显示等待状态。"}
           </p>
         </div>
       ) : null}
@@ -1721,7 +1751,8 @@ function EnrollWorkbench({
                   {
                     value: "passive",
                     label: "被动模式",
-                    description: "面板直连 Agent 端口取数，需放行端口，适合公网或同内网",
+                    description:
+                      "面板连接节点 API 端口（默认 9999）获取监控数据并下发任务，需放行该端口；数据不加密，跨公网建议用主动模式",
                   },
                 ]}
                 onChange={(defaultCommunicationMode) =>
@@ -1783,7 +1814,11 @@ function EnrollWorkbench({
                 />
               </FormField>
             ) : null}
-            <FormField label="上报地址" htmlFor={O.reportUrlInput} hint="留空时沿用全局上报地址或站点地址">
+            <FormField
+              label="上报地址"
+              htmlFor={O.reportUrlInput}
+              hint="服务器连面板用的地址，安装脚本也从这里下载。留空时用「主动模式节点」里的默认上报地址，那里也没填就用打开后台的地址。只对新装的节点生效，已接入的要到服务器列表批量修改"
+            >
               <Input
                 id={O.reportUrlInput}
                 type="url"
@@ -2018,6 +2053,7 @@ function EnrollWorkbench({
   );
 }
 export {
+  installScriptFrom,
   EnrollWorkbench,
   normalizeInstallScriptUrl,
   publicPanelUrl,

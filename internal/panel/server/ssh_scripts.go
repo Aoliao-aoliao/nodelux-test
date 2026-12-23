@@ -75,7 +75,7 @@ var builtinScripts = []sshScript{
 	{Name: "监听端口", Category: "network", Description: "列出正在监听的 TCP/UDP 端口和进程", Tags: "网络",
 		Content: "#!/bin/bash\nss -tulpn 2>/dev/null || netstat -tulpn\n"},
 	{Name: "清理旧日志", Category: "system", Description: "清理 N 天前的 systemd 日志", Tags: "日志, 清理",
-		Content: "#!/bin/bash\njournalctl --vacuum-time=${DAYS:-7}d\n",
+		Content:   "#!/bin/bash\njournalctl --vacuum-time=${DAYS:-7}d\n",
 		Variables: json.RawMessage(`[{"name":"DAYS","description":"保留天数","default":"7"}]`)},
 	{Name: "最近登录失败", Category: "security", Description: "最近 20 条 SSH 登录失败记录", Tags: "安全, SSH",
 		Content: "#!/bin/bash\n(journalctl -u ssh -u sshd --since '-7 days' 2>/dev/null || cat /var/log/auth.log 2>/dev/null) | grep -iE 'failed|invalid' | tail -n 20\n"},

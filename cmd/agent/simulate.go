@@ -170,9 +170,9 @@ func (s *sim) stat(intervalMs int) protocol.Stat {
 	}
 	return protocol.Stat{
 		Diagnostics: diag,
-		DiskIO: &protocol.DiskIO{Delta: protocol.DiskIODelta{Read: rd, Write: wr, IOPS: iops, AwaitMs: diag.LoadStatus.IO.Value}},
-		CPU:  protocol.CPU{Multi: math.Round(s.cpu*1000) / 1000, Single: single, Model: s.n.CPUModel, Cores: s.n.Cores},
-		Load: [3]float64{l1, l5, l15},
+		DiskIO:      &protocol.DiskIO{Delta: protocol.DiskIODelta{Read: rd, Write: wr, IOPS: iops, AwaitMs: diag.LoadStatus.IO.Value}},
+		CPU:         protocol.CPU{Multi: math.Round(s.cpu*1000) / 1000, Single: single, Model: s.n.CPUModel, Cores: s.n.Cores},
+		Load:        [3]float64{l1, l5, l15},
 		Mem: protocol.Mem{
 			Virtual: protocol.MemInfo{Used: memUsed, Total: memTotal, UsedPercent: pct(memUsed, memTotal), Available: memTotal - memUsed},
 			Swap:    protocol.MemInfo{Used: swapUsed, Total: swapTotal, UsedPercent: pct(swapUsed, swapTotal), Available: swapTotal - swapUsed},

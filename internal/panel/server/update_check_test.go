@@ -47,10 +47,10 @@ func TestCheckUpdate(t *testing.T) {
 		w := httptest.NewRecorder()
 		s.apiCheckUpdate(w, httptest.NewRequest("GET", "/", nil))
 		var out struct {
-			Success                   bool
-			CurrentVersion            string
-			LatestStable, LatestDev   *string
-			Channels                  map[string]struct{ Version string }
+			Success                 bool
+			CurrentVersion          string
+			LatestStable, LatestDev *string
+			Channels                map[string]struct{ Version string }
 		}
 		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
 			t.Fatal(err)

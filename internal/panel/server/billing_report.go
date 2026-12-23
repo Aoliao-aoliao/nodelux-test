@@ -406,7 +406,7 @@ func (s *Server) billingReportRoutes(m *http.ServeMux) {
 			}
 			merchants = append(merchants, map[string]any{"id": id, "key": key, "name": name, "admin_url": nilIfEmpty(adminURL), "node_count": g.nodes,
 				"current_period": g.cur.view(), "renewal_30d": g.r30.view(), "renewal_360d": g.r360.view(), "events": g.events,
-				"aff_clicks": map[string]any{"total": s.merchantClicks(id), "last_clicked_at": nil},
+				"aff_clicks":      map[string]any{"total": s.merchantClicks(id), "last_clicked_at": nil},
 				"network_quality": quality(sidsOf[id], true)})
 		}
 		for id, mi := range mmap {

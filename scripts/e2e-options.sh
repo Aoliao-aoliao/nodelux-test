@@ -55,10 +55,12 @@ SW=$B/api/admin/servers/$SA/report-server-rollout
 R=$(post -d '{"reportServer":"ftp://x"}' $SW/preflight); check "地址格式不对被拒" '[[ $R == *INVALID_URL* ]]' "$R"
 R=$(post -d '{"reportServer":"http://127.0.0.1:1"}' $SW/commit); check "下发连不上的地址" '[[ $R == *'"'"'"delivered":true'"'"'* ]]' "$R"
 sleep 12; check "连不上时探针保留原地址" 'grep -q "127.0.0.1:18130" $D/agent.json' "$(grep panel $D/agent.json)"
+R=$(get $B/api/admin/v1/servers/overview); check "服务器列表里写明没切成和原因" '[[ $R == *'"'"'"status":"failed"'"'"'* && $R == *连不上新地址* ]]' "$(echo "$R" | grep -o '"reportSwitch":.*' | head -c 300)"
 R=$(post -d '{"reportServer":"http://localhost:18130"}' $SW/commit); check "下发能连上的新地址" '[[ $R == *'"'"'"delivered":true'"'"'* ]]' "$R"
 for i in $(seq 1 25); do grep -q "localhost:18130" $D/agent.json && break; sleep 1; done
 check "探针切到新地址" 'grep -q "localhost:18130" $D/agent.json' "$(grep panel $D/agent.json; tail -3 $D/agent.log)"
 sleep 6; R=$(tail -40 $D/panel.log); check "在新地址重新连上" '[[ $R == *节点已切换上报地址* ]]' "$R"
+R=$(get $B/api/admin/v1/servers/overview); check "切完后列表里的提示消失" '[[ $R == *'"'"'"reportSwitch":null'"'"'* && $R != *连不上新地址* ]]' "$(echo "$R" | grep -o '"reportSwitch":.*' | head -c 300)"
 
 echo "== 4 通知内容、渠道与系统提醒"
 R=$(get $N/alert-rules/message-catalog); check "自定义内容目录" '[[ $R == *stats-cpu* && $R == *service-status* && $R == *mtr-route-change* && $R == *builtin:node-status* ]]' "$R"

@@ -22,8 +22,8 @@ check "官网和文档顶栏都有 GitHub 入口" '[[ $(curl -s $DS/quick-start 
 check "探针安全说明写明被动模式不加密" '[[ $(curl -s $DS/agent-allow-exec) == *被动模式的数据不加密* ]]' ""
 check "不存在的页面 404" '[[ $(code $DS/no-such-page) == 404 ]]' ""
 check "顶栏有 Logo，点标题回文档首页" '[[ $(curl -s $DS/quick-start) == *'"'"'<img class="VPImage logo" src="/favicon.svg"'"'"'* && $(curl -s $DS/quick-start) == *'"'"'\"logo\":\"/favicon.svg\"'"'"'* && $(code $DS/favicon.svg) == 200 ]]' ""
-check "脚本、样式、图片、搜索索引都在" '[[ $(code $DS/assets/chunks/theme.BmokNdm7n15.js) == 200 && $(code "$DS/assets/chunks/@localSearchIndexroot.pUuxYCjMn15.js") == 200 && $(code $DS/assets/style.De6JlFw4n15.css) == 200 && $(code $DS/access-control-modes-v3.webp) == 200 ]]' ""
-check "带哈希的文件长期缓存，页面不缓存" '[[ $(curl -sI $DS/assets/app.CV8UmmOAn15.js) == *immutable* && $(curl -sI $DS/quick-start) == *no-cache* ]]' ""
+check "脚本、样式、图片、搜索索引都在" '[[ $(code $DS/assets/chunks/theme.BmokNdm7n16.js) == 200 && $(code "$DS/assets/chunks/@localSearchIndexroot.pUuxYCjMn16.js") == 200 && $(code $DS/assets/style.De6JlFw4n16.css) == 200 && $(code $DS/access-control-modes-v3.webp) == 200 ]]' ""
+check "带哈希的文件长期缓存，页面不缓存" '[[ $(curl -sI $DS/assets/app.CV8UmmOAn16.js) == *immutable* && $(curl -sI $DS/quick-start) == *no-cache* ]]' ""
 check "全部免费：授权、托管展示页两页已删，首页和安装指南不提许可证" '[[ $(curl -s -o /dev/null -w "%{http_code}" $DS/license-management) == 404 && $(curl -s -o /dev/null -w "%{http_code}" $DS/showcase) == 404 && $(curl -s $DS/) == *节点数不限* && $(curl -s $DS/quick-start) != *已有许可证* && $(curl -s $DS/quick-start) != *license-management* && $(code $DS/theme-sdk-publish) == 200 && $(curl -s $DS/theme-sdk-publish) != *投稿* && $(curl -s $DS/theme-sdk-publish) == *主题打包与安装* ]]' "$(curl -s -o /dev/null -w "%{http_code}" $DS/license-management)"
 LEFT=""
 for f in $(curl -s $DS/ | grep -oE "href=\"/[a-z0-9-]+\"" | cut -d'"' -f2 | sort -u) /changelog-2026-03 /changelog-2026-10 /1panel /synology; do
@@ -31,7 +31,7 @@ for f in $(curl -s $DS/ | grep -oE "href=\"/[a-z0-9-]+\"" | cut -d'"' -f2 | sort
   [ "$n" -gt 0 ] && LEFT="$LEFT $f"
 done
 check "所有页面里的默认下载地址都换掉了" '[[ -z $LEFT ]]' "$LEFT"
-N=0; for f in $(curl -s $DS/ | grep -oE "/assets/[A-Za-z0-9_.@-]+\.js" | sort -u) "/assets/chunks/@localSearchIndexroot.pUuxYCjMn15.js" /assets/quick-start.md._QaK-JGVn15.js /assets/troubleshooting.md.Boy3Qbgxn15.js; do
+N=0; for f in $(curl -s $DS/ | grep -oE "/assets/[A-Za-z0-9_.@-]+\.js" | sort -u) "/assets/chunks/@localSearchIndexroot.pUuxYCjMn16.js" /assets/quick-start.md._QaK-JGVn16.js /assets/troubleshooting.md.Boy3Qbgxn16.js; do
   N=$((N + $(curl -s "$DS$f" | grep -cE "//nodelux\.sh")))
 done
 check "页面脚本和搜索索引里也换掉了" '[[ $N == 0 ]]' "$N"

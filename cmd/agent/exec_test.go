@@ -79,6 +79,31 @@ func TestExecScript(t *testing.T) {
 	}
 }
 
+// 进不去 /root（用普通账号装的）就在当前账号的主目录里跑，不能每次都失败。
+func TestScriptDir(t *testing.T) {
+	root, home := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	if d := scriptDir(root); d != root {
+		t.Errorf("能进去就用它：%s", d)
+	}
+	if d := scriptDir(root + "/none"); d != home {
+		t.Errorf("不存在的要换成主目录：%s", d)
+	}
+	if os.Getuid() != 0 { // root 不受目录权限限制，测不出来
+		if err := os.Chmod(root, 0); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(root, 0o700)
+		if d := scriptDir(root); d != home {
+			t.Errorf("进不去的要换成主目录：%s", d)
+		}
+	}
+	t.Setenv("HOME", home+"/none")
+	if d := scriptDir(root + "/none"); d != "/" {
+		t.Errorf("都没有就用 /：%s", d)
+	}
+}
+
 // 断线时跑完的脚本，重连后要补送结果；面板确认收到后不再送。
 func TestExecResultResent(t *testing.T) {
 	execDone = nil // 清掉别的测试留下的结果

@@ -1,11 +1,16 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 
 	"nodelux/internal/panel/store"
 	"nodelux/internal/protocol"
@@ -299,8 +304,8 @@ func TestDropServerLeftovers(t *testing.T) {
 func TestReportRollout(t *testing.T) {
 	s := testServer(t)
 	s.agents = map[string]*agentConn{}
-	saveNode(t, s, &store.Server{SID: "a", Status: 1, TrafficReset: 1})
 	const def, bad = "https://panel.example.com", "https://bad.example.com"
+	saveNode(t, s, &store.Server{SID: "a", Status: 1, TrafficReset: 1, AgentVersion: "0.5.0", HostInfo: json.RawMessage(`{"panel":"` + def + `"}`)})
 	v := getNode(t, s, "a")
 	if changed, msg := s.applyAgentConf(v, map[string]any{"reportServer": bad + "/"}); !changed || msg != "" || ownReport(v) != bad {
 		t.Fatalf("没改成：%v %s %s", changed, msg, ownReport(v))
@@ -308,7 +313,7 @@ func TestReportRollout(t *testing.T) {
 	if err := s.store.SaveServer(v); err != nil {
 		t.Fatal(err)
 	}
-	if need, sent := s.startRollout(v, bad, def, ""); !need || sent {
+	if need, sent := s.startRollout(v, ""); !need || sent {
 		t.Errorf("离线节点应记下切换、等上线再发：%v %v", need, sent)
 	}
 	s.rolloutResult("a", mustJSON(protocol.PanelSwitchResult{URL: bad, Error: "连不上"}))
@@ -316,11 +321,14 @@ func TestReportRollout(t *testing.T) {
 		t.Errorf("失败后应恢复成跟随全局：%+v %q", x, ownReport(getNode(t, s, "a")))
 	}
 	v = getNode(t, s, "a")
-	if need, _ := s.startRollout(v, def, def, bad); need {
-		t.Error("实际地址没变，不用切换")
+	if need, _ := s.startRollout(v, bad); need || s.rolloutOf("a") != nil {
+		t.Error("清空了又没有全局地址，没什么可切的，没切成的提示也该去掉")
 	}
 	if err := s.store.SetSetting("agents.strategy", agentStrategy{ReportServer: def, ReportInterval: 5}); err != nil {
 		t.Fatal(err)
+	}
+	if need, _ := s.startRollout(v, ""); need {
+		t.Error("节点已经连着这个地址，不用切换")
 	}
 	if changed, _ := s.applyAgentConf(v, map[string]any{"reportServer": def, "reportInterval": 5.0}); changed || len(nodeAgentConf(v)) != 0 {
 		t.Errorf("和全局一样应继续跟随全局：%v", nodeAgentConf(v))
@@ -336,6 +344,308 @@ func TestReportRollout(t *testing.T) {
 	v.HostInfo = json.RawMessage(`{"autoUpgrade":null}`)
 	if _, msg := s.applyAgentConf(v, map[string]any{"autoUpgradeEnabled": true}); msg != "" {
 		t.Errorf("没在节点上设过应能改：%q", msg)
+	}
+}
+
+// fakeAgent 给节点接一条真的探针连接，panel 是探针报的面板地址；面板发给探针的消息从返回的通道里读。
+func fakeAgent(t *testing.T, s *Server, sid, panel string) <-chan protocol.Envelope {
+	t.Helper()
+	conns := make(chan *websocket.Conn, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if c, err := websocket.Accept(w, r, nil); err == nil {
+			conns <- c
+		}
+	}))
+	t.Cleanup(srv.Close)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan protocol.Envelope, 32)
+	go func() {
+		for {
+			_, b, err := c.Read(ctx)
+			if err != nil {
+				return
+			}
+			var e protocol.Envelope
+			if json.Unmarshal(b, &e) == nil {
+				got <- e
+			}
+		}
+	}()
+	ac := &agentConn{c: <-conns}
+	ac.panel.Store(panel)
+	s.setAgent(sid, ac)
+	return got
+}
+
+// nextSwitch 探针收到的下一条「换上报地址」；等不到返回空。
+func nextSwitch(got <-chan protocol.Envelope, wait time.Duration) string {
+	end := time.After(wait)
+	for {
+		select {
+		case e := <-got:
+			if e.T == "panel" {
+				var q protocol.PanelSwitch
+				_ = json.Unmarshal(e.D, &q)
+				return q.URL
+			}
+		case <-end:
+			return ""
+		}
+	}
+}
+
+const switchable = `"features":["panel_switch"]`
+
+// 批量改上报地址：看节点真正连着哪个地址，不看全局填的是什么；离线的等它连上，版本太旧的说明没改。
+func TestBulkReportServer(t *testing.T) {
+	s := testServer(t)
+	s.agents = map[string]*agentConn{}
+	const old, now = "http://203.0.113.9:5555", "https://panel.example.com"
+	if err := s.store.SetSetting("autodiscovery.config", map[string]any{"reportServerUrl": now}); err != nil { // 先填好全局地址，再批量改成同一个
+		t.Fatal(err)
+	}
+	add := func(sid, ver, info string) {
+		saveNode(t, s, &store.Server{SID: sid, Status: 1, TrafficReset: 1, AgentVersion: ver, HostInfo: json.RawMessage(info)})
+	}
+	add("on", "0.5.0", `{`+switchable+`}`)
+	add("same", "0.5.0", `{`+switchable+`}`)
+	add("off", "0.5.0", `{`+switchable+`,"panel":"`+old+`"}`)
+	add("unknown", "0.5.0", `{`+switchable+`}`) // 离线，也没记过它连着哪个地址
+	add("aged", "0.3.0", `{}`)
+	add("new", "", `{}`) // 还没装探针
+	on, same, aged := fakeAgent(t, s, "on", old), fakeAgent(t, s, "same", now), fakeAgent(t, s, "aged", "")
+	s.agent("aged").origin = old // 旧探针不报地址，按连接时的网址算
+
+	r := do(s.apiBulkEdit, "POST", "/", `{"sids":["on","same","off","unknown","aged","new"],"patch":{"agentReportServer":"`+now+`/"}}`)
+	d := mm(r["data"])
+	n := mm(d["reportSwitch"])
+	if d["successCount"] != 5.0 || d["failedCount"] != 1.0 || n["switching"] != 1.0 || n["offline"] != 2.0 || n["already"] != 1.0 || n["old"] != 1.0 || n["new"] != 1.0 {
+		t.Errorf("各种情况的台数不对：%v", d)
+	}
+	msg, _ := r["message"].(string)
+	for _, w := range []string{"1 台切换中", "2 台离线", "重新运行安装命令", "1 台 Agent 版本太旧", "1 台已经在用", "1 台还没装 Agent", "1 个失败"} {
+		if !strings.Contains(msg, w) {
+			t.Errorf("提示里没写「%s」：%s", w, msg)
+		}
+	}
+	if u := nextSwitch(on, 5*time.Second); u != now {
+		t.Errorf("连着旧地址的节点应该收到切换：%q", u)
+	}
+	if u := nextSwitch(same, 200*time.Millisecond); u != "" || s.rolloutOf("same") != nil {
+		t.Errorf("已经在用这个地址的不该动：%q", u)
+	}
+	if u := nextSwitch(aged, 200*time.Millisecond); u != "" || s.rolloutOf("aged") != nil {
+		t.Errorf("版本太旧的不该下发：%q", u)
+	}
+	row := func(sid string) map[string]any { return s.rolloutRow(getNode(t, s, sid), s.rolloutOf(sid)) }
+	if x := row("on"); x["status"] != "switching" || x["target"] != now || x["current"] != old {
+		t.Errorf("列表里应显示切换中：%v", x)
+	}
+	if x := row("off"); x["status"] != "offline" || x["current"] != old || row("unknown")["status"] != "offline" || row("new") != nil {
+		t.Errorf("列表里应显示离线待切：%v", x)
+	}
+
+	s.rolloutResult("on", mustJSON(protocol.PanelSwitchResult{URL: now, Error: "连不上新地址"}))
+	if x := row("on"); x["status"] != "failed" || x["reason"] != "连不上新地址" {
+		t.Errorf("没切成的要留着原因：%v", x)
+	}
+	s.rolloutHello("on", protocol.Hello{Panel: now + "/"})
+	if row("on") != nil {
+		t.Errorf("已经连到新地址，不该再提示：%v", row("on"))
+	}
+	off := fakeAgent(t, s, "off", old)
+	s.rolloutHello("off", protocol.Hello{Panel: old})
+	if u := nextSwitch(off, 5*time.Second); u != now || row("off")["status"] != "switching" {
+		t.Errorf("离线的节点连上后应自动切换：%q %v", u, row("off"))
+	}
+	s.rolloutResult("off", mustJSON(protocol.PanelSwitchResult{URL: now, OK: true})) // 换到另一个面板的，说完这句就不会再回来
+	s.setAgent("off", nil)
+	if v := getNode(t, s, "off"); row("off") != nil || s.panelOf(v) != now || !hasFeature(v, protocol.FeaturePanelSwitch) {
+		t.Errorf("探针说切好了就算完成，断开后也知道它用新地址：%v %q", row("off"), s.panelOf(v))
+	}
+}
+
+// 单台编辑：没动上报地址框时只存别的设置；动过就核对节点真正连着的地址，填的和全局一样也算。
+func TestEditReportServer(t *testing.T) {
+	s := fullServer(t)
+	s.agents = map[string]*agentConn{}
+	const old, now, typo = "http://203.0.113.9:5555", "https://panel.example.com", "https://pane1.example.com"
+	if err := s.store.SetSetting("agents.strategy", agentStrategy{ReportServer: now, ReportInterval: 2}); err != nil {
+		t.Fatal(err)
+	}
+	saveNode(t, s, &store.Server{SID: "a", Status: 1, TrafficReset: 1, AgentVersion: "0.5.0", HostInfo: json.RawMessage(`{` + switchable + `,"panel":"` + old + `"}`)})
+	got := fakeAgent(t, s, "a", old)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /admin/servers/{sid}/edit", s.apiServerEdit)
+	s.agentConfRoutes(func(p string, h http.HandlerFunc) { mux.HandleFunc(p, h) })
+	edit := func(data string) map[string]any {
+		return do(mux.ServeHTTP, "POST", "/admin/servers/a/edit", `{"data":{`+data+`}}`)
+	}
+	addr := func(u string) string { return `"agentConfig":{"reportServer":"` + u + `"}` }
+
+	if r := edit(`"billing":{"price":3},"agentConfig":{"reportInterval":5}`); r["success"] != true || r["pendingNotice"] != nil || nextSwitch(got, 200*time.Millisecond) != "" || s.rolloutOf("a") != nil {
+		t.Errorf("没动上报地址不该触发切换：%v", r)
+	}
+	if r := edit(addr(now)); r["pendingNotice"] == nil || nextSwitch(got, 5*time.Second) != now || ownReport(getNode(t, s, "a")) != "" {
+		t.Errorf("填的和全局一样、节点还连着旧地址，应该下发切换：%v", r)
+	}
+	s.agent("a").panel.Store(now)
+	s.rolloutHello("a", protocol.Hello{Panel: now})
+	if r := edit(addr(now)); r["success"] != true || r["pendingNotice"] != nil || nextSwitch(got, 200*time.Millisecond) != "" || s.rolloutOf("a") != nil {
+		t.Errorf("已经在用的不该再下发：%v", r)
+	}
+
+	// 填错后马上改回来：探针可能正忙着试错的那个，要让它再确认一次
+	edit(addr(typo))
+	if u := nextSwitch(got, 5*time.Second); u != typo {
+		t.Fatalf("应下发刚填的地址：%q", u)
+	}
+	if r := edit(addr(now)); r["pendingNotice"] == nil || nextSwitch(got, 5*time.Second) != now {
+		t.Errorf("改回来也要下发：%v", r)
+	}
+	s.rolloutResult("a", mustJSON(protocol.PanelSwitchResult{URL: typo, Error: "连不上新地址"}))
+	if x := s.rolloutOf("a"); x == nil || x.Status != "pending" || nextSwitch(got, 5*time.Second) != now {
+		t.Errorf("上一个地址没连上，不能算到现在这个头上，还要再下发一次：%+v", x)
+	}
+
+	// 离线：记下来等它连上；取消后恢复原来的设置
+	s.setAgent("a", nil)
+	s.setRollout("a", nil)
+	r := edit(addr("https://b.example.com"))
+	if mm(r["reportServerWaitingForNode"])["nextReportServer"] != "https://b.example.com" || s.rolloutOf("a") == nil {
+		t.Errorf("离线的节点应提示等它连上：%v", r)
+	}
+	v := mm(do(mux.ServeHTTP, "POST", "/api/admin/servers/a/report-server-rollout/cancel", `{}`)["data"])
+	rs := mm(mm(v["runtimeStatus"])["reportServer"])
+	if s.rolloutOf("a") != nil || ownReport(getNode(t, s, "a")) != "" || rs["connected"] != old || rs["wanted"] != now {
+		t.Errorf("取消后应恢复成原来的设置，并显示节点真正连着的地址：%v", rs)
+	}
+}
+
+// 编辑页的「节点实际运行」按连接本身判断；被动节点连不上时说明原因，连上了、没在用被动、停用了就不说。
+func TestRunningMode(t *testing.T) {
+	s := testServer(t)
+	s.agents = map[string]*agentConn{}
+	const sid = "run-mode"
+	v := &store.Server{SID: sid, Status: 1, TrafficReset: 1, Host: "203.0.113.5"}
+	setAPIMode(v, false, 9999)
+	saveNode(t, s, v)
+	see := func(name, status string, mode any, port int, why string) {
+		t.Helper()
+		x := s.appView(v)
+		if x["status"] != status || x["effectiveMode"] != mode || mm(x["observed"])["apiPort"] != port || s.passiveWhy(v) != why {
+			t.Errorf("%s：%v，原因 %q", name, x, s.passiveWhy(v))
+		}
+	}
+	s.passiveErr(sid, "连接失败")
+	defer s.passiveErr(sid, "")
+	see("被动，没连上", "pending", nil, 0, "连接失败")
+	if c := s.detectCaps(t.Context(), v); mm(c["stat"])["reason"] != "探针不在线：连接失败" {
+		t.Errorf("能力检测也要写原因：%v", c["stat"])
+	}
+	ac := &agentConn{}
+	s.setAgent(sid, ac)
+	s.setEffMode(sid, "passive", 9999)
+	defer s.clearEffMode(sid, ac)
+	see("被动，连上了", "applied", "passive", 9999, "")
+	setAPIMode(v, false, 8888)
+	see("后台改了端口，节点还在旧端口", "pending", "passive", 9999, "")
+	setAPIMode(v, true, 0)
+	see("后台改成主动，节点还没切", "pending", "passive", 9999, "")
+	s.setEffMode(sid, "active", 0)
+	see("主动，连上了", "applied", "active", 0, "")
+	setAPIMode(v, false, 9999)
+	see("后台改成被动，节点还没切", "pending", "active", 0, "")
+	s.setAgent(sid, nil)
+	s.clearEffMode(sid, ac)
+	v.Host = ""
+	if s.passiveWhy(v) == "" {
+		t.Error("没有地址可连，要说明")
+	}
+	if v.Status = 0; s.passiveWhy(v) != "" || mm(s.detectCaps(t.Context(), v)["stat"])["reason"] != "节点已停用，先启用" {
+		t.Error("停用的节点，原因就是停用")
+	}
+}
+
+// 接入页：真在等审核才显示待批准；注册了没连上的说怎么查。
+func TestJoinState(t *testing.T) {
+	s := testServer(t)
+	s.agents = map[string]*agentConn{}
+	node := func(sid string, status int, discovery string, active bool) *store.Server {
+		v := &store.Server{SID: sid, Status: status, Host: "203.0.113.5"}
+		v.SetData("discovery", map[string]any{"state": discovery})
+		setAPIMode(v, active, 9999)
+		return v
+	}
+	s.passiveErr("join-passive", "连接失败")
+	defer s.passiveErr("join-passive", "")
+	for _, c := range []struct {
+		name        string
+		v           *store.Server
+		online      bool
+		state, hint string
+	}{
+		{"在线", node("join-a", 1, "approved", true), true, "online", ""},
+		{"等审核", node("join-b", 0, "pending", true), false, "pending", ""},
+		{"以前停用过的机器重装", node("join-c", 0, "approved", true), false, "disabled", ""},
+		{"注册了没连上", node("join-d", 1, "approved", true), false, "registered", "WebSocket"},
+		{"被动，面板连不过去", node("join-passive", 1, "approved", false), false, "registered", "连接失败"},
+		{"被动，还没试过", node("join-e", 1, "approved", false), false, "registered", "端口"},
+	} {
+		if st, hint := s.joinState(c.v, c.online); st != c.state || !strings.Contains(hint, c.hint) || (c.hint == "") != (hint == "") {
+			t.Errorf("%s：%s %q", c.name, st, hint)
+		}
+	}
+}
+
+// 手动选的网卡：编辑页要看得出是手动、有没有找到；没填的照旧只有自动选的。
+func TestInterfaceSelection(t *testing.T) {
+	s := testServer(t)
+	see := func(device, source, selected string) map[string]any {
+		v := &store.Server{SID: "a", Status: 1}
+		v.SetData("device", device)
+		s.hub.Update("a", protocol.Stat{Net: protocol.Net{Devices: map[string]protocol.NetDevice{"eth0": {}, "eth1": {}},
+			DeviceSelection: &protocol.DeviceSelection{Source: source, Selected: selected}}}, 2000)
+		return mm(s.netInterfaces(v)["deviceSelection"])
+	}
+	if x := see("", "auto", "eth0"); x["selected"] != "eth0" || x["configured"] != nil {
+		t.Errorf("没填的：%v", x)
+	}
+	if x := see("eth0, eth1", "manual", "eth0,eth1"); x["configured"] != "eth0,eth1" || x["missing"] != "" || x["configuredUnresolved"] != false {
+		t.Errorf("都找到了：%v", x)
+	}
+	if x := see("ens1", "auto-fallback", "eth0"); x["configured"] != "ens1" || x["missing"] != "ens1" || x["configuredUnresolved"] != true || x["selected"] != "eth0" {
+		t.Errorf("一个都没找到：%v", x)
+	}
+	if x := see("eth0 ens1", "manual", "eth0"); x["missing"] != "ens1" || x["configuredUnresolved"] != true {
+		t.Errorf("只找到一部分：%v", x)
+	}
+}
+
+// 删分组前要列出按它选服务器的通知规则和路由监控方案；范围是「全部」的不算。
+func TestGroupUsage(t *testing.T) {
+	s := testServer(t)
+	none := map[string]any{}
+	for name, mode := range map[string]string{"香港组 CPU": "groups", "全部服务器": "all"} {
+		scope := map[string]any{"mode": mode, "groupIds": []any{"g-hk", "g-sg"}}
+		if err := s.saveRule(newRule(name, "stats", "", scope, none, none, none, defActions(), true)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.saveMTRPolicies([]*mtrPolicy{{ID: "1", Name: "三网", Scope: polScope{Mode: "dynamic", GroupIDs: []string{"g-hk"}}},
+		{ID: "2", Name: "全部节点", Scope: polScope{Mode: "all", GroupIDs: []string{"g-hk"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{"g-hk": "[香港组 CPU] [三网]", "g-sg": "[香港组 CPU] []", "g-jp": "[] []"} {
+		rules, policies, err := s.groupUsage(id)
+		if got := fmt.Sprint(rules, policies); err != nil || got != want {
+			t.Errorf("%s：%s，应该是 %s（%v）", id, got, want, err)
+		}
 	}
 }
 

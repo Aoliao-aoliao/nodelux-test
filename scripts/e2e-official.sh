@@ -153,12 +153,14 @@ R=$(dd POST /bindings/preview "{\"sid\":\"$S1\",\"recordName\":\"www.example.com
 R=$(dd POST /bindings/preview "{\"sid\":\"$S1\",\"recordName\":\"home.other.org\",\"recordType\":\"A\"}"); check "不属于 Token 能管的域名" '[[ $R == *DDNS_ZONE_NOT_FOUND* ]]' "$R"
 R=$(dd POST /bindings/preview "{\"sid\":\"$S1\",\"recordName\":\"home.example.com\",\"recordType\":\"A\",\"standbySid\":\"$S2\"}")
 check "绑定预览：已有记录的现值和将写入的地址" '[[ $(echo "$R" | J1 "d[\"data\"][\"exists\"], d[\"data\"][\"current\"], d[\"data\"][\"willWrite\"], d[\"data\"][\"zoneName\"]") == "True 198.51.100.1 203.0.113.10 example.com" ]]' "$R"
+check "预览里写明备用节点没有公网 IPv4、切不过去" '[[ $(echo "$R" | J1 "d[\"data\"][\"standbyWarning\"]") == *备用机-东京*没有公网\ IPv4* ]]' "$R"
 R=$(curl -s -b $J -X POST -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF" -d "{\"sid\":\"$S1\",\"recordName\":\"home.example.com\",\"recordType\":\"A\"}" "$B/api/plugins/nodelux-ddns/bindings?dryRun=1")
 check "dryRun 只预览不绑定" '[[ $R == *将写入\ 203.0.113.10* && $(dd GET /overview | J1 "d[\"data\"][\"total\"]") == 0 ]]' "$R"
 R=$(dd POST /bindings "{\"sid\":\"$S1\",\"standbySid\":\"$S2\",\"recordName\":\"home.example.com\",\"recordType\":\"A\"}"); BID=$(echo "$R" | J1 'd["data"]["binding"]["id"]')
 for i in $(seq 1 20); do [[ $(cfs | J1 'd["records"]["r1"]["content"]') == 203.0.113.10 ]] && break; sleep 0.5; done
 check "绑定已有记录 → 自动写入节点地址（只改内容，代理不动）" '[[ $(cfs | J1 "d[\"records\"][\"r1\"][\"content\"], d[\"records\"][\"r1\"][\"proxied\"]") == "203.0.113.10 True" ]]' "$R $(cfs)"
 R=$(dd GET /overview); check "状态正常，显示主节点和备用节点" '[[ $(echo "$R" | J1 "[(b[\"status\"], b[\"confirmed\"], b[\"standbyName\"], b[\"activeNode\"]) for b in d[\"data\"][\"bindings\"]][0]") == "('"'"'ok'"'"', '"'"'203.0.113.10'"'"', '"'"'备用机-东京'"'"', '"'"'primary'"'"')" ]]' "$R"
+check "列表里也写明备用节点切不过去" '[[ $(echo "$R" | J1 "d[\"data\"][\"bindings\"][0][\"standbyWarning\"]") == *没有公网\ IPv4* ]]' "$R"
 R=$(dd POST /bindings "{\"sid\":\"$S1\",\"recordName\":\"home.example.com\",\"recordType\":\"A\"}"); check "同一条记录不能绑两次" '[[ $R == *DDNS_EXISTS* ]]' "$R"
 R=$(dd POST /bindings "{\"sid\":\"$S1\",\"recordName\":\"nas.example.com\",\"recordType\":\"A\"}"); check "记录不存在、没勾选新建 → 提示" '[[ $R == *新建这条记录* ]]' "$R"
 R=$(dd POST /bindings "{\"sid\":\"$S1\",\"recordName\":\"nas.example.com\",\"recordType\":\"A\",\"create\":true}"); BID2=$(echo "$R" | J1 'd["data"]["binding"]["id"]')

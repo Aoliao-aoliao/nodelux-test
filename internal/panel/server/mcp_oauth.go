@@ -39,15 +39,15 @@ type oauthClient struct {
 }
 
 type oauthGrant struct {
-	ID          string `json:"id"`
-	ClientID    string `json:"clientId"`
-	ClientName  string `json:"clientName"`
-	AccessHash  string `json:"accessHash"`
-	AccessExp   int64  `json:"accessExp"`
-	RefreshHash string `json:"refreshHash"`
-	CreatedAt   int64  `json:"createdAt"`
-	LastUsedAt  int64  `json:"lastUsedAt"`
-	LastIP      string `json:"lastIp"`
+	ID          string          `json:"id"`
+	ClientID    string          `json:"clientId"`
+	ClientName  string          `json:"clientName"`
+	AccessHash  string          `json:"accessHash"`
+	AccessExp   int64           `json:"accessExp"`
+	RefreshHash string          `json:"refreshHash"`
+	CreatedAt   int64           `json:"createdAt"`
+	LastUsedAt  int64           `json:"lastUsedAt"`
+	LastIP      string          `json:"lastIp"`
 	ToolGroups  map[string]bool `json:"toolGroups,omitempty"`  // 自定义权限；没有 = 用默认
 	PrevRefresh []string        `json:"prevRefresh,omitempty"` // 轮换掉的旧刷新令牌哈希：再出现就是凭证被重复使用
 }
@@ -76,7 +76,7 @@ type oauthPair struct {
 const oauthRetryTTL = time.Minute
 
 var (
-	oauthMu    sync.Mutex // 读改写 oauthData 串行
+	oauthMu    sync.Mutex               // 读改写 oauthData 串行
 	oauthRetry = map[string]oauthPair{} // 刚换掉的刷新令牌哈希 → 换给它的新令牌
 	oauthCodes = map[string]oauthCode{}
 	oauthRegs  = map[string][]time.Time{} // IP → 最近注册时间（限流）

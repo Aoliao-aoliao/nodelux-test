@@ -134,6 +134,7 @@ check "调换分组顺序" '[[ $R == *默认分组*欧洲*亚太地区* ]]' "$R"
 X /admin/servers/$S1/edit "{\"group_ids\":[\"$G1\"]}" >/dev/null; X /admin/servers/$S2/edit "{\"group_ids\":[\"$G1\",\"$G2\"]}" >/dev/null
 R=$(curl -s -b $J $B/api/admin/v1/groups); check "分组服务器数量" '[[ $R == *"\"id\":\"$G1\""*"\"server_count\":2"* ]]' "$R"
 R=$(X /admin/groups/default/del '{}'); check "默认分组不能删除" '[[ $R == *DEFAULT_GROUP* ]]' "$R"
+R=$(curl -s -b $J $B/api/admin/v1/groups/$G1/usage); check "删除分组前能查到哪些规则和路由监控方案在用它" '[[ $R == *'"'"'"routePolicies":[]'"'"'* && $R == *'"'"'"rules":[]'"'"'* ]]' "$R"
 X /admin/groups/$G1/del '{}' >/dev/null; R=$(curl -s -b $J $B/api/admin/v1/servers/overview)
 GI() { echo "$R" | python3 -c "import json,sys; print(','.join(next(x['group_ids'] for x in json.load(sys.stdin)['data']['servers'] if x['sid']=='$1')))"; }
 check "删除分组后只属于它的服务器回到默认分组" '[[ $(GI $S1) == default ]]' "$(GI $S1)"
@@ -242,6 +243,7 @@ check "手动指定统计网卡后探针按指定网卡统计" '[[ $R == "manual
 post -H "X-CSRF-Token: $CSRF" -d '{"data":{"device":"nosuch0"}}' $B/admin/servers/$SA/edit >/dev/null; sleep 5
 R=$(curl -s -b $J $B/stats/$SA/latest | python3 -c "import json,sys; print(json.load(sys.stdin)['data']['$SA']['stat']['net']['deviceSelection']['source'])")
 check "指定的网卡不存在时退回自动" '[[ $R == auto-fallback ]]' "$R"
+R=$(curl -s -b $J $B/api/admin/v1/servers/$SA/network-interfaces); check "编辑页说明填的网卡没找到" '[[ $R == *'"'"'"missing":"nosuch0"'"'"'* ]]' "$R"
 post -H "X-CSRF-Token: $CSRF" -d '{"data":{"device":""}}' $B/admin/servers/$SA/edit >/dev/null
 C=$(post -H "X-CSRF-Token: $CSRF" -d '{"retainBillingHistory":true}' -o /dev/null -w %{http_code} $B/admin/servers/$SB/del); sleep 3
 check "删除节点成功" '[[ $C == 200 ]]' "$C"

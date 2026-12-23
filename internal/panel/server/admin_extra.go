@@ -9,7 +9,7 @@ import (
 func (s *Server) adminExtraRoutes(a func(string, http.HandlerFunc)) {
 	// 控制台
 	a("GET /api/admin/v1/dashboard/trends", s.apiDashboardTrends) // dashboard_trends.go
-	s.dashboardRoutes(a) // 疑似闲置、硬盘预测（dashboard_idle.go）
+	s.dashboardRoutes(a)                                          // 疑似闲置、硬盘预测（dashboard_idle.go）
 	a("GET /api/admin/v1/dashboard/versions", s.apiAgentVersions)
 
 	// 服务器管理

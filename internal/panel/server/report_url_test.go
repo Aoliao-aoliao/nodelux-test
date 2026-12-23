@@ -7,7 +7,7 @@ import (
 	"nodelux/internal/panel/store"
 )
 
-// 没设过上报地址时，节点的"原地址"是它现在连着的地址，不是打开后台用的地址：否则换新域名时不会通知节点切换。
+// 没设过上报地址时，重装命令用节点现在连着的地址，不是打开后台用的地址。
 func TestReportURLUsesLiveConnection(t *testing.T) {
 	s := testServer(t)
 	s.agents = map[string]*agentConn{}
@@ -22,6 +22,15 @@ func TestReportURLUsesLiveConnection(t *testing.T) {
 		if got := s.reportURL(r, v); got != c.want {
 			t.Errorf("连着 %q：得到 %q，应为 %q", c.origin, got, c.want)
 		}
+	}
+	ac := &agentConn{origin: "http://panel.example.com"} // 反向代理没告诉面板外面是 https
+	ac.panel.Store("https://panel.example.com")
+	if s.agents["a"] = ac; s.panelOf(v) != "https://panel.example.com" {
+		t.Errorf("应以探针自己报的地址为准：%q", s.panelOf(v))
+	}
+	delete(s.agents, "a")
+	if v.HostInfo = []byte(`{"panel":"https://last.example.com"}`); s.panelOf(v) != "https://last.example.com" {
+		t.Errorf("离线时应用上次连着的地址：%q", s.panelOf(v))
 	}
 }
 

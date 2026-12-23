@@ -1,28 +1,28 @@
 package server
 
 import (
-	"slices"
-	"maps"
-	"cmp"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha1"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"net"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"nodelux/internal/protocol"
 	"nodelux/internal/panel/store"
+	"nodelux/internal/protocol"
 )
 
 // MTR 路由检测：手动检测、每台节点的定时计划、路由看板、快照。
@@ -180,11 +180,11 @@ func decorateHops(hops []protocol.MTRHop, geo map[string]*hopGeo) []map[string]a
 
 type mtrSnap struct {
 	ID, SID, TargetKey, TargetHost, Label, Family, Trigger, ScheduleID, Address, RouteHash string
-	Reached                                                                               bool
-	EndpointAvg                                                                           *float64
-	EndpointLoss                                                                          float64
-	Hops                                                                                  []map[string]any
-	CreatedAt                                                                             int64
+	Reached                                                                                bool
+	EndpointAvg                                                                            *float64
+	EndpointLoss                                                                           float64
+	Hops                                                                                   []map[string]any
+	CreatedAt                                                                              int64
 }
 
 const snapCols = `id,sid,target_key,target_host,label,family,trigger_type,schedule_id,address,reached,endpoint_avg,endpoint_loss,route_hash,hops,created_at`

@@ -388,7 +388,9 @@ func (s *Server) mtrPolicyRoutes(a func(string, http.HandlerFunc)) {
 		}
 		return out
 	}
-	isDry := func(r *http.Request, b map[string]any) bool { return b["dryRun"] == true || r.URL.Query().Get("dryRun") == "true" }
+	isDry := func(r *http.Request, b map[string]any) bool {
+		return b["dryRun"] == true || r.URL.Query().Get("dryRun") == "true"
+	}
 	onlyWindows := func(w http.ResponseWriter) {
 		fail(w, 400, "WINDOWS_ONLY", "选中的都是 Windows 节点，Windows 探针暂不支持路由检测，没有保存")
 	}
@@ -403,7 +405,9 @@ func (s *Server) mtrPolicyRoutes(a func(string, http.HandlerFunc)) {
 		items := []map[string]any{}
 		for _, p := range s.mtrPolicies() {
 			if k := strings.ToLower(q.Get("search")); k != "" && !strings.Contains(strings.ToLower(p.Name), k) &&
-				!slices.ContainsFunc(p.Targets, func(t polTarget) bool { return strings.Contains(t.Host, k) || strings.Contains(strings.ToLower(t.Label), k) }) {
+				!slices.ContainsFunc(p.Targets, func(t polTarget) bool {
+					return strings.Contains(t.Host, k) || strings.Contains(strings.ToLower(t.Label), k)
+				}) {
 				continue
 			}
 			if e := q.Get("enabled"); e != "" && (e == "true") != p.Enabled {
