@@ -72,8 +72,8 @@ vm_boot(){ # 名字 序号 镜像 内存MB [其他 QEMU 参数…]。设好 N W 
   qemu-img create -q -f qcow2 -b "$img" -F "$fmt" "$W/disk.qcow2" "${VM_DISK:-20G}"
   [[ -n ${VM_NOSEED:-} ]] || vm_seed
   qemu-system-x86_64 -name "$N" -machine "${VM_MACHINE:-q35},accel=kvm" -cpu "${VM_CPU:-host}" -smp "${VM_CPUS:-2}" -m "$mem" \
-    -drive "file=$W/disk.qcow2,if=${VM_BUS:-virtio},format=qcow2,cache=unsafe" \
-    $([[ -n ${VM_NOSEED:-} ]] || echo "-drive file=$W/seed.img,if=${VM_BUS:-virtio},format=raw,readonly=on") \
+    -drive "file=$W/disk.qcow2,if=none,id=root,format=qcow2,cache=unsafe" -device "${VM_BUS:-virtio-blk-pci},drive=root,bootindex=1" \
+    $([[ -n ${VM_NOSEED:-} ]] || echo "-drive file=$W/seed.img,if=virtio,format=raw,readonly=on") \
     ${VM_NET:--netdev user,id=n0,hostfwd=tcp:127.0.0.1:$SP-:22,hostfwd=tcp:0.0.0.0:$PP-:5555 -device virtio-net-pci,netdev=n0} \
     -device virtio-rng-pci -display none -serial "${VM_SERIAL:-file:$W/console.log}" -monitor "unix:$W/mon.sock,server,nowait" -daemonize -pidfile "$W/pid" "$@"; }
 S(){ ssh "${SSHOPT[@]}" -p "$SP" "$@"; }

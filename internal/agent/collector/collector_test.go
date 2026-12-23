@@ -144,3 +144,28 @@ func TestWithRoot(t *testing.T) {
 		}
 	}
 }
+
+func TestCountNetstat(t *testing.T) {
+	mac := `Active Internet connections (including servers)
+Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)
+tcp4       0      0  192.168.64.5.49301     20.85.130.105.443      ESTABLISHED
+tcp6       0      0  *.22                   *.*                    LISTEN
+tcp4       0      0  *.22                   *.*                    LISTEN
+tcp4       0      0  127.0.0.1.49320        127.0.0.1.18160        TIME_WAIT
+`
+	if a, b, c := countNetstat(mac, "tcp"); a != 4 || b != 1 || c != 2 {
+		t.Errorf("TCP 应为 4/1/2，得到 %d/%d/%d", a, b, c)
+	}
+	udp := `Active Internet connections (including servers)
+Proto Recv-Q Send-Q Local Address          Foreign Address        (state)
+udp4       0      0 *.514                  *.*
+udp6       0      0 *.514                  *.*
+udp46      0      0 *.5353                 *.*
+`
+	if a, _, _ := countNetstat(udp, "udp"); a != 3 {
+		t.Errorf("UDP 应为 3，得到 %d", a)
+	}
+	if a, _, _ := countNetstat("", "tcp"); a != 0 {
+		t.Errorf("没有输出应为 0，得到 %d", a)
+	}
+}

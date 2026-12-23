@@ -48,7 +48,7 @@ for c in curl wget tar gzip sha256sum ss crontab ldconfig sudo firewall-cmd dock
 pm(){ G "if command -v apt-get >/dev/null; then apt-get update -qq >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $* >/dev/null 2>&1; elif command -v dnf >/dev/null; then dnf install -y -q $* >/dev/null 2>&1; elif command -v yum >/dev/null; then yum install -y -q $* >/dev/null 2>&1; elif command -v zypper >/dev/null; then zypper -n -q in $* >/dev/null 2>&1; elif command -v pacman >/dev/null; then pacman -Sy --noconfirm $* >/dev/null 2>&1; fi; command -v ${1##* } >/dev/null && echo 已装上 || echo 没装上"; }
 [[ $D != centos7 ]] || G 'sed -i "s/^mirrorlist/#mirrorlist/; s|^#baseurl=http://mirror.centos.org|baseurl=http://vault.centos.org|" /etc/yum.repos.d/*.repo'
 nat(){ G "curl -fsSL $SITE/install-native.sh | bash -s -- $*"; }
-left(){ G 'ls -d /etc/systemd/system/nodelux.service /usr/local/bin/nlx /usr/local/bin/nodelux 2>/dev/null; pgrep -fa "[n]odelux-panel serve"'; }
+left(){ G 'ls -d /etc/systemd/system/nodelux.service /usr/local/bin/nlx /usr/local/bin/nodelux 2>/dev/null; pgrep -xa nodelux-panel'; }
 G command -v curl >/dev/null || { R=$(nat); echo "    没有 curl 时：$R"; pm curl; }
 G command -v tar >/dev/null || { R=$(nat); check "系统自带没有 tar：写明需要 tar" '[[ $R == *需要\ tar* && -z $(left) ]]' "$R"; echo "    装 tar：$(pm tar)"; }
 
@@ -83,14 +83,14 @@ booted "重启后普通账号的探针自己起来（没有登录过）" 'wait_o
 
 echo "== 4 root 装探针"
 R=$(G "curl -fsSL $BG/nodelux/install-nodelux-agent.sh | bash -s -- '$TOK' '$BG' active-report"); check "root 安装完成，自动停用普通账号那个" '[[ $R == *安装完成* && $R == *已停用账号\ tester* ]]' "$R"
-SID=$(G cat /etc/nodelux/agent.json | J1 "d['sid']" 2>/dev/null); check "上线，只剩一个探针在跑" 'wait_online "$SID" 40 && [[ $(G "pgrep -fc [n]odelux-agent.run") == 1 ]]' "$(G 'pgrep -fa nodelux-agent; systemctl status nodelux-agent --no-pager; journalctl -u nodelux-agent -n 10 --no-pager')"
+SID=$(G cat /etc/nodelux/agent.json | J1 "d['sid']" 2>/dev/null); check "上线，只剩一个探针在跑" 'wait_online "$SID" 40 && [[ $(G "pgrep -xc nodelux-agent") == 1 ]]' "$(G 'pgrep -xa nodelux-agent; systemctl status nodelux-agent --no-pager; journalctl -u nodelux-agent -n 10 --no-pager')"
 [[ $(G getenforce 2>/dev/null) != Enforcing ]] || echo "    SELinux 域：$(G 'ps -eZ | grep nodelux-agent' | tr -s ' ')"
 R=$(U "curl -fsSL $BG/nodelux/install-nodelux-agent.sh | bash -s -- '$TOK' '$BG' active-report"); check "已有系统级探针时普通账号再装：拦下并说明" '[[ $R == *已经装了系统级探针* ]]' "$R"
 sleep 12; stat_of "$SID" > "$W/stat.json"; S root@127.0.0.1 sh -s < "$HERE/snap.sh" > "$W/snap.txt"
 python3 "$HERE/compare.py" "$W/stat.json" "$W/snap.txt" | tee "$W/cmp.txt"; check "数据和系统命令对得上" 'tail -1 "$W/cmp.txt" | grep -q "失败 0"' "$(grep FAIL "$W/cmp.txt")"
 
 echo "== 5 nlxa"
-R=$(G nlxa status --json); check "nlxa status --json：systemd、运行中" '[[ $(J1 "d[\"service\"][\"manager\"], d[\"service\"][\"running\"]" <<<"$R") == "('"'systemd'"', True)" ]]' "$R"
+R=$(G nlxa status --json); check "nlxa status --json：systemd、运行中" '[[ $(J1 "d[\"service\"][\"manager\"]+str(d[\"service\"][\"running\"])" <<<"$R") == systemdTrue ]]' "$R"
 check "nlxa status / logs / help" '[[ $(G nlxa status) == *运行中* && $(G nlxa logs) == *已连接面板* && $(G nlxa help) == *uninstall* ]]' "$(G 'nlxa status; nlxa logs | tail -3')"
 R=$(G 'nlxa exec on && nlxa auto-upgrade off && nlxa public-ip off && nlxa public-ip on && nlxa exec off && nlxa restart'); check "nlxa 各开关和重启" '[[ $R == *已允许* && $R == *已关闭自动升级* && $R == *已关闭上报* && $R == *已禁止* && $R == *已重启* ]]' "$R"
 R=$(G 'nlxa mode passive 9999; sleep 2; ss -ltn 2>/dev/null | grep -c ":9999 "; nlxa mode active'); check "nlxa mode 切被动再切回主动" '[[ $R == *监听\ 9999* && $R == *$'"'\n1\n'"'* && $R == *已切回主动模式* ]] && wait_online "$SID" 30' "$R"
@@ -110,7 +110,7 @@ NB=$(nodes); R=$(nat); R2=$(G "curl -fsSL $BG/nodelux/install-nodelux-agent.sh |
 check "面板、探针重新运行安装：都成功，节点没有多出来" '[[ $R == *已升级* && $R2 == *安装完成* && $(nodes) == "$NB" && $(G cat /etc/nodelux/agent.json | J1 "d[\"sid\"]") == "$SID" ]] && wait_online "$SID" 40' "$NB → $(nodes) $R $R2"
 
 echo "== 8 卸载"
-R=$(G nlxa uninstall --yes); check "nlxa uninstall：进程、服务、文件都没了" '[[ $R == *已卸载* && -z $(G "pgrep -fa [n]odelux-agent; ls -d /etc/nodelux /usr/local/bin/nlxa /usr/local/bin/nodelux-agent* /etc/systemd/system/nodelux-agent* /etc/systemd/system/*/nodelux-agent* /var/log/nodelux-agent* /home/tester/.nodelux /home/tester/.config/systemd/user/*nodelux* 2>/dev/null; crontab -l -u tester 2>/dev/null | grep nodelux") ]]' "$R $(G 'pgrep -fa nodelux; ls -d /etc/nodelux /usr/local/bin/n* /etc/systemd/system/*nodelux* /home/tester/.nodelux')"
+R=$(G nlxa uninstall --yes); check "nlxa uninstall：进程、服务、文件都没了" '[[ $R == *已卸载* && -z $(G "pgrep -xa nodelux-agent; ls -d /etc/nodelux /usr/local/bin/nlxa /usr/local/bin/nodelux-agent* /etc/systemd/system/nodelux-agent* /etc/systemd/system/*/nodelux-agent* /var/log/nodelux-agent* /home/tester/.nodelux /home/tester/.config/systemd/user/*nodelux* 2>/dev/null; crontab -l -u tester 2>/dev/null | grep nodelux") ]]' "$R $(G 'pgrep -xa nodelux-agent; ls -d /etc/nodelux /usr/local/bin/nlxa /usr/local/bin/nodelux-agent* /etc/systemd/system/*nodelux-agent* /home/tester/.nodelux 2>/dev/null')"
 R=$(G nlx uninstall); check "nlx uninstall：服务和命令没了，数据还在" '[[ $R == *已卸载* && -z $(left) && -n $(G "ls /opt/nodelux/data/nodelux.db") && $(G "systemctl is-active nodelux") != active && -z $(G "ls /etc/systemd/system/*/nodelux* 2>/dev/null") ]]' "$R $(left)"
 G 'rm -rf /opt/nodelux'; R=$(G 'find / -xdev -iname "*nodelux*" -not -path "/proc/*" -not -path "/var/log/journal/*" -not -path "/home/runner/*" -not -path "/mnt/vm/*" 2>/dev/null; ls /usr/local/bin/nlx* 2>/dev/null'); check "机器上没有留下我们的文件" '[[ -z $R ]]' "$R"
 if [[ $(G getenforce 2>/dev/null) == Enforcing ]]; then R=$(G 'ausearch -m avc,user_avc -ts yesterday 2>/dev/null | grep -i nodelux | head -5'); check "SELinux 没有拦过我们的程序" '[[ -z $R ]]' "$R"; fi

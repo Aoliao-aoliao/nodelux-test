@@ -2,12 +2,14 @@
 package collector
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
 	"math"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -314,6 +316,10 @@ func (c *Collector) connections(now time.Time) protocol.Connections {
 		return c.conns
 	}
 	c.connsAt = now
+	if r, ok := netstatConns(); ok {
+		c.conns = r
+		return r
+	}
 	var r protocol.Connections
 	if tcp, err := gnet.Connections("tcp"); err == nil {
 		r.TCPTotal = len(tcp)
@@ -331,6 +337,44 @@ func (c *Collector) connections(now time.Time) protocol.Connections {
 	}
 	c.conns = r
 	return r
+}
+
+// netstatConns macOS 和 FreeBSD 用系统自带的 netstat 数连接：lsof 只列得出查得到进程的（普通用户只有自己的），FreeBSD 还不自带。
+func netstatConns() (r protocol.Connections, ok bool) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "freebsd" {
+		return r, false
+	}
+	list := func(proto string) (string, bool) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, "netstat", "-an", "-p", proto).Output()
+		return string(out), err == nil
+	}
+	tcp, ok1 := list("tcp")
+	udp, ok2 := list("udp")
+	if !ok1 || !ok2 {
+		return r, false
+	}
+	r.TCPTotal, r.TCPEstablished, r.TCPListen = countNetstat(tcp, "tcp")
+	r.UDPTotal, _, _ = countNetstat(udp, "udp")
+	return r, true
+}
+
+// countNetstat 数 netstat -an 输出里某种协议的连接：总数、已建立、监听。
+func countNetstat(out, proto string) (total, established, listen int) {
+	for _, l := range strings.Split(out, "\n") {
+		f := strings.Fields(l) // tcp4  0  0  本机地址  对方地址  状态
+		if len(f) < 5 || !strings.HasPrefix(f[0], proto) {
+			continue
+		}
+		total++
+		if slices.Contains(f[5:], "ESTABLISHED") {
+			established++
+		} else if slices.Contains(f[5:], "LISTEN") {
+			listen++
+		}
+	}
+	return
 }
 
 // 虚拟文件系统、光盘和只读镜像不算硬盘（它们一直显示 100%）。

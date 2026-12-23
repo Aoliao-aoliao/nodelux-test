@@ -7,7 +7,7 @@ D=$1; PKG=$(realpath "$2"); IDX=${3:-1}; IDX=$((IDX+50)); MEM=512; CMPOPT=""
 latest(){ curl -fsSL "$1" | grep -oE "$2" | sort -V | uniq | tail -1; }
 OW=https://downloads.openwrt.org/releases; FB=https://download.freebsd.org/releases
 case "$D" in
-  alpine) U0=https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/cloud; IMG=$U0/$(latest $U0/ 'nocloud_alpine-[0-9.]+-x86_64-bios-cloudinit-r[0-9]+\.qcow2') ;;
+  alpine) U0=https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/cloud; IMG=$U0/$(latest $U0/ 'alpine-[0-9.]+-x86_64-cloudinit-r[0-9]+\.qcow2') ;;
   openwrt24|openwrt25) v=$(latest $OW/ "$([[ $D == openwrt24 ]] && echo '24\.10' || echo '25\.12')\.[0-9]+"); MEM=256
     t=$([[ $D == openwrt24 ]] && echo squashfs || echo ext4); IMG=$OW/$v/targets/x86/64/openwrt-$v-x86-64-generic-$t-combined.img.gz ;;
   freebsd14) v=$(latest $FB/CI-IMAGES/ '14\.[0-9]+-RELEASE'); IMG=$FB/CI-IMAGES/$v/amd64/Latest/$(latest $FB/CI-IMAGES/$v/amd64/Latest/ 'FreeBSD-14[A-Za-z0-9.-]*BASIC-CI-ufs\.raw\.xz') ;;
@@ -17,11 +17,14 @@ case "$D" in
 esac
 echo "######## $D（内存 ${MEM}MB） $IMG"
 vm_prepare; F=$(vm_image "$IMG") || { bad "下载系统镜像 $IMG"; done_; exit 1; }
-K=$(cat "$VMROOT/key.pub"); SP=$((22000+IDX)); VM_SHELL=/bin/sh
+K=$(cat "$VMROOT/key.pub"); SP=$((22000+IDX)); VM_SHELL=/bin/sh; VM_NET="-netdev user,id=n0,hostfwd=tcp:127.0.0.1:$SP-:22 -device virtio-net-pci,netdev=n0"   # 面板在宿主机上，不用转发 5555
 case "$D" in
   alpine) VM_USERDATA='runcmd: [ "sed -i s/^root:!/root:*/ /etc/shadow", "sed -i s/^tester:!/tester:*/ /etc/shadow" ]' ;;
   openwrt*) VM_NOSEED=1; VM_DISK=1G; VM_NET="-netdev user,id=lan,net=192.168.1.0/24,dhcpstart=192.168.1.100,hostfwd=tcp:127.0.0.1:$SP-192.168.1.1:22 -device virtio-net-pci,netdev=lan -netdev user,id=wan -device virtio-net-pci,netdev=wan" ;;
 esac
+if [[ $D == openwrt* ]]; then # 登录 shell 会先打印欢迎横幅，这里不用它；PATH 和登录后的一样（下面会核对）
+  G(){ S root@127.0.0.1 "$*" 2>&1; }
+fi
 if [[ $D == openwrtmips ]]; then # 小端 MIPS 路由器：整机模拟（没有 KVM，慢一些）
   command -v qemu-system-mipsel >/dev/null || sudo apt-get install -y -qq qemu-system-mips >/dev/null; K0=$(vm_image "$KIMG") || { bad "下载内核 $KIMG"; done_; exit 1; }
   vm_boot(){ N=$1; W=$VMROOT/$N; mkdir -p "$W"; PP=$((15500+$2)); qemu-img create -q -f qcow2 -b "$3" -F raw "$W/disk.qcow2" 512M
@@ -33,7 +36,7 @@ if [[ $D == freebsd* ]]; then # 第一次开机时执行：允许 root 用钥匙
     printf 'instance-id: i-1\nlocal-hostname: vm-%s\n' "$N" > "$W/meta-data"; genisoimage -quiet -output "$W/seed.img" -volid cidata -joliet -rock "$W/user-data" "$W/meta-data"; }
 fi
 vm_boot "$D" "$IDX" "$F" "$MEM" || { bad "虚拟机起不来"; done_; exit 1; }
-trap 'vm_kill; kill $PANEL 2>/dev/null' EXIT
+trap 'vm_kill; kill ${PANEL:-} 2>/dev/null' EXIT
 J=$W/jar; PP=$((15500+IDX)); B=http://127.0.0.1:$PP; BG=http://10.0.2.2:$PP; 
 V1=$(J1 "d['stable']" < "$PKG/releases/manifest.json"); V2=$(J1 "d['dev']" < "$PKG/releases/manifest.json"); A1=$(sed -n 's/^var Version = "\(.*\)"/\1/p' "$HERE/../../../internal/protocol/protocol.go")
 panel(){ [[ -z ${PANEL:-} ]] || { kill "$PANEL"; wait "$PANEL" 2>/dev/null; }; mkdir -p "$W/$1" "$W/data"; tar xzf "$PKG/releases/$1/nodelux-$1-linux-amd64.tar.gz" -C "$W/$1"; mkdir -p "$W/data/agents"; cp -f "$W/$1"/agents/* "$W/data/agents/"
@@ -45,13 +48,14 @@ procs(){ G 'if command -v pgrep >/dev/null; then pgrep -f "[n]odelux-agent run";
 newpid(){ local i p; for i in $(seq 1 "${2:-30}"); do p=$(procs); [[ -n $p && $p != "$1" ]] && return 0; sleep 1; done; return 1; }
 
 echo "== 0 系统"
+[[ $D != openwrt* ]] || check "登录后的 PATH 和这里测试用的一样" '[[ $(G ". /etc/profile >/dev/null 2>&1; echo \$PATH") == "$(G "echo \$PATH")" ]]' "$(G '. /etc/profile; echo $PATH')"
 G 'cat /etc/openwrt_release 2>/dev/null | grep -E "RELEASE|TARGET"; grep PRETTY /etc/os-release; uname -a; echo "PATH=$PATH"; df -h 2>/dev/null || df; free 2>/dev/null; for c in bash curl wget uclient-fetch fetch sudo opkg apk pkg crontab pgrep pkill lsof logread; do command -v $c >/dev/null 2>&1 && printf "有 %s；" $c || printf "缺 %s；" $c; done; echo; cat /proc/mounts 2>/dev/null | grep -vE "proc|sysfs|cgroup|devpts" || mount' | sed 's/^/    /'
 
 echo "== 1 装探针"
 R=$(G "$CMD"); echo "    什么都没装时直接运行安装命令：$(tr '\n' ' ' <<<"$R" | cut -c1-300)"
 case "$D" in
   alpine) R=$(G 'apk add bash curl') ;;
-  openwrt24) R=$(G 'opkg update && opkg install bash curl') ;;
+  openwrt24|openwrtmips) R=$(G 'opkg update && opkg install bash curl') ;;
   openwrt25) R=$(G 'opkg update && opkg install bash curl'); echo "    文档写的 opkg 命令：$(tail -2 <<<"$R" | tr '\n' ' ')"; R=$(G 'apk update && apk add bash curl') ;;
   freebsd*) R=$(G 'env ASSUME_ALWAYS_YES=yes pkg install -y bash curl') ;;
 esac

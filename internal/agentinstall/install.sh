@@ -8,6 +8,7 @@
 # 不是 root 时装在当前用户下（~/.nodelux）：基础监控正常，开机自启尽量配置（systemd --user 或 cron），没有 nlxa 命令。
 # 环境变量：NODELUX_INSTALL_SCOPE=system（macOS 装成开机即运行的系统级探针，要 root）、NODELUX_ALLOW_EXEC=1、NODELUX_AGENT_FILE=本机探针文件
 set -euo pipefail
+# 变量后面紧跟中文时要写成 ${变量}：苹果自带的 bash 3.2 会把中文的第一个字节当成变量名的一部分，直接报错退出
 
 SVC=nodelux-agent
 say() { printf '\033[1;32m[nodelux]\033[0m %s\n' "$*"; }
@@ -118,6 +119,7 @@ uninstall() {
     rm -f /usr/local/bin/nodelux-agent /usr/local/bin/nodelux-agent.old /usr/local/bin/nodelux-agent.new /usr/local/bin/nlxa \
       /var/log/nodelux-agent.log /etc/init.d/$SVC /usr/local/etc/rc.d/nodelux-agent.sh \
       /boot/config/plugins/nodelux-agent.plg /Library/LaunchDaemons/com.nodelux.agent.plist
+    [ "$(readlink /usr/bin/nlxa 2>/dev/null)" != /usr/local/bin/nodelux-agent ] || rm -f /usr/bin/nlxa   # OpenWrt
     rm -rf /etc/nodelux /boot/config/plugins/nodelux-agent
   fi
   rm -f "$HOME/Library/LaunchAgents/com.nodelux.agent.plist"
@@ -137,19 +139,19 @@ case "$MODE" in
     case "$PORT" in ''|*[!0-9]*) die "端口无效: $PORT" ;; esac
     [ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || die "端口无效: $PORT"
     LISTEN="$PORT" ;;
-  *) die "未知模式: $MODE（可用 active-report 或 passive）" ;;
+  *) die "未知模式: ${MODE}（可用 active-report 或 passive）" ;;
 esac
 if [ "$SCOPE" = user ] && [ -e /usr/local/bin/nodelux-agent ]; then   # /etc/nodelux 普通账号看不到里面，只能看程序在不在
   [ "$PLATFORM" = macos ] && die "这台机器已经装了系统级探针，重装要 root：把安装命令里的 bash 换成 sudo NODELUX_INSTALL_SCOPE=system bash 再运行"
   die "这台机器已经装了系统级探针，当前账号权限不足：请用 root（sudo -i）重新运行"
 fi
 if [ "$SCOPE" = user ] && [ "$PLATFORM" = macos ]; then
-  warn "探针装在当前用户下（$CONF_DIR），登录后运行。路由检测要装成系统级：把安装命令里的 bash 换成 sudo NODELUX_INSTALL_SCOPE=system bash 再运行"
+  warn "探针装在当前用户下（${CONF_DIR}），登录后运行。路由检测要装成系统级：把安装命令里的 bash 换成 sudo NODELUX_INSTALL_SCOPE=system bash 再运行"
 elif [ "$SCOPE" = user ]; then
-  warn "不是 root：探针装在当前用户下（$CONF_DIR），基础监控正常；开机自启、网络质量检测和 nlxa 命令受限。用 root 重装会自动转成系统级"
+  warn "不是 root：探针装在当前用户下（${CONF_DIR}），基础监控正常；开机自启、网络质量检测和 nlxa 命令受限。用 root 重装会自动转成系统级"
 fi
 
-case "$OSNAME" in Linux) OS=linux ;; Darwin) OS=darwin ;; FreeBSD) OS=freebsd ;; *) die "暂不支持此系统: $OSNAME（Windows 请用 PowerShell 安装命令）" ;; esac
+case "$OSNAME" in Linux) OS=linux ;; Darwin) OS=darwin ;; FreeBSD) OS=freebsd ;; *) die "暂不支持此系统: ${OSNAME}（Windows 请用 PowerShell 安装命令）" ;; esac
 case "$(uname -m)" in
   x86_64|amd64) ARCH=amd64 ;;
   aarch64|arm64) ARCH=arm64 ;;
@@ -204,7 +206,7 @@ else
   fi
 fi
 # 先放成临时文件试运行：文件不对、磁盘满了，都不影响正在跑的旧探针
-cp -f "$TMP" "$NEW" && chmod 0755 "$NEW" || die "写不进 $BIN_DIR：磁盘空间不足或目录只读"
+cp -f "$TMP" "$NEW" && chmod 0755 "$NEW" || die "写不进 ${BIN_DIR}：磁盘空间不足或目录只读"
 rm -f "$TMP"
 "$NEW" version >/dev/null 2>&1 || die "探针程序在这台设备上运行不了（架构 $(uname -m)），请确认系统与架构"
 
@@ -266,6 +268,7 @@ EOF
   sh "$HELPER" restart
   MANAGER=cron
 }
+# launchd 会把退出的探针马上拉起来，所以 service.sh 的 stop 要让它不再管这个探针（bootout），start 时再加载回来
 boot_launchd() { # 域 配置文件。旧的刚停下时马上启动会报错，多试几次
   local i
   launchctl bootout "$1/com.nodelux.agent" >/dev/null 2>&1 || true
@@ -303,7 +306,7 @@ EOF
     MANAGER=procd ;;
   system:unraid)
     # Unraid 的系统盘在内存里：程序和配置放 U 盘（/boot），装成插件，开机由插件拷回来启动；「Plugins」页能看到、能卸载
-    cp -f "$BIN" "$CONF_DIR/nodelux-agent.new" && mv -f "$CONF_DIR/nodelux-agent.new" "$CONF_DIR/nodelux-agent" || die "写不进 U 盘（$CONF_DIR）：空间不足或只读"
+    cp -f "$BIN" "$CONF_DIR/nodelux-agent.new" && mv -f "$CONF_DIR/nodelux-agent.new" "$CONF_DIR/nodelux-agent" || die "写不进 U 盘（${CONF_DIR}）：空间不足或只读"
     cat > /boot/config/plugins/nodelux-agent.plg <<'EOF'
 <?xml version='1.0' standalone='yes'?>
 <!DOCTYPE PLUGIN [
@@ -376,9 +379,9 @@ EOF
 EOF
     boot_launchd system "$PL"
     write_helper launchd <<EOF
-  start) launchctl kickstart system/com.nodelux.agent ;;
-  stop) launchctl kill TERM system/com.nodelux.agent ;;
-  restart) launchctl kickstart -k system/com.nodelux.agent ;;
+  start) launchctl print system/com.nodelux.agent >/dev/null 2>&1 || launchctl bootstrap system $PL; launchctl kickstart system/com.nodelux.agent ;;
+  stop) launchctl bootout system/com.nodelux.agent ;;
+  restart) launchctl kickstart -k system/com.nodelux.agent || sh "\$0" start ;;
   status) launchctl print system/com.nodelux.agent 2>/dev/null | grep -q 'state = running' ;;
   remove) launchctl bootout system/com.nodelux.agent; rm -f $PL ;;
 EOF
@@ -398,9 +401,9 @@ EOF
     U="gui/$(id -u)"
     boot_launchd "$U" "$PL"
     write_helper launchd <<EOF
-  start) launchctl kickstart $U/com.nodelux.agent ;;
-  stop) launchctl kill TERM $U/com.nodelux.agent ;;
-  restart) launchctl kickstart -k $U/com.nodelux.agent ;;
+  start) launchctl print $U/com.nodelux.agent >/dev/null 2>&1 || launchctl bootstrap $U "$PL"; launchctl kickstart $U/com.nodelux.agent ;;
+  stop) launchctl bootout $U/com.nodelux.agent ;;
+  restart) launchctl kickstart -k $U/com.nodelux.agent || sh "\$0" start ;;
   status) launchctl print $U/com.nodelux.agent 2>/dev/null | grep -q 'state = running' ;;
   remove) launchctl bootout $U/com.nodelux.agent; rm -f "$PL" ;;
 EOF
@@ -469,6 +472,7 @@ STOPPED=0   # 新探针已经跑起来了
 
 if [ "$SCOPE" = system ] && [ "$PLATFORM" != unraid ]; then
   ln -sf "$BIN" "$BIN_DIR/nlxa"   # 节点上的管理命令：sudo nlxa
+  [ "$PLATFORM" != openwrt ] || ln -sf "$BIN" /usr/bin/nlxa   # OpenWrt 的 PATH 里没有 /usr/local/bin
 fi
 [ "$PLATFORM" = unraid ] && ln -sf /usr/local/bin/nodelux-agent /usr/local/bin/nlxa
 
@@ -486,14 +490,15 @@ fi
 
 case "$MANAGER" in
   systemd) say "安装完成，探针已启动（systemctl status $SVC 查看状态）" ;;
-  procd) say "安装完成，探针已启动并设为开机自启（OpenWrt：/etc/init.d/$SVC）" ;;
+  procd) say "安装完成，探针已启动并设为开机自启（OpenWrt：/etc/init.d/${SVC}）" ;;
   openrc) say "安装完成，探针已启动并设为开机自启（rc-service $SVC status 查看状态）" ;;
   unraid) say "安装完成：「Plugins」页会出现 nodelux-agent，重启 Unraid 后自动运行（安全模式除外）" ;;
   synology) say "安装完成，探针已启动；升级 DSM 后会自动恢复" ;;
   launchd) say "安装完成，探针已启动（launchd：com.nodelux.agent）" ;;
-  systemd-user) say "安装完成，探针在当前用户下运行（systemctl --user status $SVC）" ;;
-  cron) say "安装完成，探针在后台运行，开机由 cron 拉起（日志 $LOG）" ;;
+  systemd-user) say "安装完成，探针在当前用户下运行（systemctl --user status ${SVC}）" ;;
+  cron) say "安装完成，探针在后台运行，开机由 cron 拉起（日志 ${LOG}）" ;;
 esac
 [ "$LISTEN" = "0" ] || say "被动模式：探针监听 $LISTEN 端口，面板会来连接。请在防火墙 / 安全组放行该端口（建议只放行面板的 IP）"
-[ "$SCOPE" = system ] && [ "$PLATFORM" != macos ] && say "管理探针：sudo nlxa（查看状态、开关运行脚本、重启、升级、卸载）"
+SUDO="sudo "; have sudo || SUDO=""   # OpenWrt、Alpine 这类系统没有 sudo
+[ "$SCOPE" = system ] && [ "$PLATFORM" != macos ] && say "管理探针：${SUDO}nlxa（查看状态、开关运行脚本、重启、升级、卸载）"
 exit 0

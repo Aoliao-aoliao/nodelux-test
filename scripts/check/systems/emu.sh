@@ -7,15 +7,15 @@ PKG=$(realpath "$1"); W=/tmp/emu; J=$W/jar; B=http://127.0.0.1:18170; mkdir -p "
 V1=$(J1 "d['stable']" < "$PKG/releases/manifest.json"); V2=$(J1 "d['dev']" < "$PKG/releases/manifest.json"); A1=$(sed -n 's/^var Version = "\(.*\)"/\1/p' "$HERE/../../../internal/protocol/protocol.go")
 panel(){ [[ -z ${PANEL:-} ]] || { kill "$PANEL"; wait "$PANEL" 2>/dev/null; }; mkdir -p "$W/$1"; tar xzf "$PKG/releases/$1/nodelux-$1-linux-amd64.tar.gz" -C "$W/$1"; cp -f "$W/$1"/agents/* "$W/data/agents/"
   "$W/$1/nodelux-panel" serve --listen :18170 --data "$W/data" >> "$W/panel.log" 2>&1 & PANEL=$!; wait_http "$B/health" 30; }
-trap 'kill $PANEL 2>/dev/null; docker rm -f nx-armv7 nx-armv6 nx-386 >/dev/null 2>&1' EXIT
+trap 'kill ${PANEL:-} 2>/dev/null; docker rm -f nx-armv7 nx-armv6 nx-386 >/dev/null 2>&1' EXIT
 sudo apt-get update -qq; sudo apt-get install -y -qq qemu-user-static >/dev/null 2>&1 || sudo apt-get install -y -qq qemu-user qemu-user-binfmt >/dev/null
 echo "QEMU 登记：$(tr '\n' ' ' < /proc/sys/fs/binfmt_misc/qemu-arm)"
 grep -q 'flags:.*F' /proc/sys/fs/binfmt_misc/qemu-arm || docker run --rm --privileged tonistiigi/binfmt --install arm | tail -3
 one(){ # 名称 容器平台 QEMU_CPU 命令前缀 应该选的安装包 uname 应该显示
-  local n=$1 want=$5 R SID ID; echo "== $n"
+  local n=$1 want=$5 un=$6 R SID ID; echo "== $n"
   docker rm -f "nx-$n" >/dev/null 2>&1; docker run -d --name "nx-$n" --hostname "nx-$n" --platform "$2" ${3:+-e QEMU_CPU=$3} --network host alpine:3 sleep 3600 >/dev/null || { bad "$n 容器起不来"; return; }
   X(){ docker exec "nx-$n" ${PRE:-} sh -c "$*" 2>&1; }; PRE=$4
-  R=$(X uname -m); check "$n：系统报的架构是 $6" '[[ $R == "$6" ]]' "$R"
+  R=$(X uname -m); check "$n：系统报的架构是 $un" '[[ $R == "$un" ]]' "$R"
   X 'apk add bash curl' >/dev/null
   panel "$V1"; api_pwlogin || { api_login "$("$W/$V1/nodelux-panel" login --data "$W/data" | grep -oE '[A-Z0-9]{4}-[A-Z0-9]{4}')"; api_password; }
   R=$(X "curl -fsSL $B/nodelux/install-nodelux-agent.sh | bash -s -- '$(enroll)' '$B' active-report"); check "$n：选对安装包，安装完成" '[[ $R == *"下载探针 linux-$want "* && $R == *安装完成* ]]' "$R"

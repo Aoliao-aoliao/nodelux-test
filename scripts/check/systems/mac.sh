@@ -11,7 +11,7 @@ rm -rf "$D"; mkdir -p "$D/data"
 echo "######## $(sw_vers -productVersion) ${ARCH}，$(sysctl -n machdep.cpu.brand_string)，bash ${BASH_VERSION}，$(command -v bash)，语言 ${LC_ALL:-}/${LANG:-}"
 put(){ tar xzf "$PKG/releases/$1/nodelux-$1-linux-amd64.tar.gz" -C "$D/data" agents; }
 panel(){ [[ -z ${PANEL:-} ]] || { kill "$PANEL"; wait "$PANEL" 2>/dev/null; }; put "$1"; "$PKG/panel-$1-darwin-$ARCH" serve --listen :18160 --data "$D/data" >> "$D/panel.log" 2>&1 & PANEL=$!; wait_http "$B/health" 30; }
-trap 'kill $PANEL 2>/dev/null' EXIT
+trap 'kill ${PANEL:-} 2>/dev/null' EXIT
 panel "$V1" || { bad "面板没起来"; tail -20 "$D/panel.log"; done_; exit 1; }
 api_login "$("$PKG/panel-$V1-darwin-$ARCH" login --data "$D/data" | grep -oE '[A-Z0-9]{4}-[A-Z0-9]{4}')"; api_password || { bad "登录不了后台"; done_; exit 1; }
 TOK=$(enroll); U=$B/nodelux/install-nodelux-agent.sh
@@ -50,7 +50,7 @@ check "配置文件归 root、不是谁都能改（不然 launchd 开机时不�
 R=$(inst); check "已有系统级探针时普通用户再装：拦下并写明" '[[ $R == *已经装了系统级探针* && ! -e ~/.nodelux ]]' "$R"
 
 echo "== 3 nlxa"
-R=$(sudo nlxa status --json); check "status --json" '[[ $(J1 "d[\"service\"][\"manager\"], d[\"service\"][\"running\"], d[\"configured\"], d[\"mode\"]" <<<"$R") == "('"'launchd'"', True, True, '"'active'"')" ]]' "$R"
+R=$(sudo nlxa status --json); check "status --json" '[[ $(J1 "d[\"service\"][\"manager\"]+str(d[\"service\"][\"running\"])+str(d[\"configured\"])+d[\"mode\"]" <<<"$R") == launchdTrueTrueactive ]]' "$R"
 R=$(sudo nlxa status); check "status" '[[ $R == *运行中* && $R == *$B* ]]' "$R"
 R=$(nlxa status); check "不加 sudo 时写明要 sudo" '[[ $R == *sudo* ]]' "$R"
 R=$(sudo nlxa exec on 2>&1); check "exec on：写明只有 Linux 支持" '[[ $? == 1 && $R == *只有\ Linux* ]]' "$R"
@@ -71,8 +71,8 @@ tgt '{"name":"web","test_type":"http","mode":"all","auto_assign":"all","node_ids
 task(){ local r i; for i in $(seq 1 "${2:-60}"); do r=$(get "$B/api/admin/v1/servers/$SID/manual-diagnosis/tasks/$1"); [[ $r =~ \"status\":\"(done|failed|canceled|expired)\" ]] && break; sleep 1; done; echo "$r"; }
 diag(){ task "$(post -d "$2" "$B/api/admin/v1/servers/$SID/$1/diagnose" | J1 "d['data']['taskId']")"; }
 R=$(diag tcping '{"host":"1.1.1.1","port":443,"count":3,"timeout":3}'); check "手动 TCPing" '[[ $(J1 "d[\"data\"][\"result\"][\"successful\"]" <<<"$R") == 3 ]]' "$R"
-R=$(diag mtr '{"host":"1.1.1.1","count":3}'); echo "$R" | J1 "'    路由：'+' → '.join(str(h.get('host'))+'('+str(h.get('avg'))+')' for h in d['data']['result']['hops'])"
-check "路由检测：到达目标，中间有跳点，延迟合理" '[[ $(J1 "d[\"data\"][\"result\"][\"reached\"], len(d[\"data\"][\"result\"][\"hops\"])>2, sum(1 for h in d[\"data\"][\"result\"][\"hops\"] if h[\"host\"]!=\"*\")>2, 0 < (d[\"data\"][\"result\"][\"hops\"][-1].get(\"avg\") or 0) < 500" <<<"$R") == "(True, True, True, True)" ]]' "$R"
+R=$(diag mtr '{"host":"1.1.1.1","count":3}'); echo "$R" | J1 "'    路由：'+' → '.join(str(h.get('host'))+'('+str(h.get('avgMs'))+')' for h in d['data']['result']['hops'])"
+check "路由检测：到达目标，中间有跳点，延迟合理" '[[ $(J1 "d[\"data\"][\"result\"][\"reached\"], len(d[\"data\"][\"result\"][\"hops\"])>2, sum(1 for h in d[\"data\"][\"result\"][\"hops\"] if h[\"host\"]!=\"*\")>2, 0 < (d[\"data\"][\"result\"][\"hops\"][-1].get(\"avgMs\") or 0) < 500" <<<"$R") == "(True, True, True, True)" ]]' "$R"
 R=$(diag iperf3 '{"host":"127.0.0.1","port":5201,"time":2,"parallel":1,"protocol":"tcp"}'); echo "    没装 iperf3 时：$(J1 "d['data'].get('error')" <<<"$R")"
 sleep 60; R=$(get "$B/api/admin/monitor/targets"); echo "$R" | python3 -c "import json,sys; [print('    ', t['test_type'], t['name'], t['display_status'], t.get('display_text'), t.get('latest_avg_time')) for t in json.load(sys.stdin)['data']]"
 check "TCPing、Ping、HTTP 有数据，关着的端口报失败" '[[ $(python3 -c "import json,sys; t={x[\"name\"]:x for x in json.load(sys.stdin)[\"data\"]}; print(all((t[n].get(\"latest_avg_time\") or 0)>0 for n in (\"tcp\",\"ping\",\"web\")), not t[\"closed\"].get(\"latest_avg_time\"))" <<<"$R") == "True True" ]]' "$R"
@@ -87,7 +87,7 @@ sed 's/^./A/' "$D/ok.sig" > "$F.sig"; cmp -s "$D/ok.sig" "$F.sig" && sed 's/^./B
 cp "$D/ok.sig" "$F.sig"; cp "$F" "$D/ok.bin"; printf 'x' >> "$F"; R=$(up); check "安装包被改过：拒绝，旧版本继续跑" '[[ $R != *已升级* && $R == *签名* ]] && keep' "$R"; cp "$D/ok.bin" "$F"
 P=$(pids); R=$(up); check "升级成功 $A1 → $V2" '[[ $R == *"已升级到 v$V2"* && $(nodelux-agent version) == "$V2" ]] && wait_ver "$SID" "$V2" 40' "$R $(sudo tail -5 /var/log/nodelux-agent.log)"
 check "只有一个探针在跑，launchd 还在管" '[[ $(pids | wc -w) -eq 1 ]] && sudo launchctl print system/com.nodelux.agent | grep -q "state = running"' "$P → $(pids)"
-sudo mv /usr/local/bin/nodelux-agent.old "$D/old"; sudo cp "$D/old" /usr/local/bin/nodelux-agent; sudo nlxa restart >/dev/null; wait_ver "$SID" "$A1" 30
+sudo mv /usr/local/bin/nodelux-agent.old /usr/local/bin/nodelux-agent; sudo nlxa restart >/dev/null; wait_ver "$SID" "$A1" 30
 R=$(sudo nlxa upgrade); check "nlxa upgrade" '[[ $R == *已升级到\ $V2* ]] && wait_ver "$SID" "$V2" 40' "$R"
 P=$(pids); sudo kill -9 $P; check "升级后被强制结束也能拉起，还是新版本" 'newpid "$P" && wait_ver "$SID" "$V2" 30' "$(pids)"
 
