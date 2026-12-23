@@ -13,7 +13,7 @@ const near = (a, b, pct) => Math.abs(a - b) <= Math.max(Math.abs(b) * pct / 100,
 (async () => {
   const b = await launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
   const c = await context(b, { viewport: { width: 1440, height: 1000 }, locale: 'zh-CN', timezoneId: 'Asia/Shanghai' }), p = await c.newPage();
-  await p.goto(BASE + '/login'); await p.fill('input[type=password]', PASS); await p.click('button[type=submit]'); await p.waitForURL((u) => !u.pathname.startsWith('/login'));
+  await p.goto(BASE + '/login'); await p.fill('input[type=password]', PASS); await p.click('button[type=submit]'); await p.waitForURL((u) => !u.pathname.startsWith('/login')); await p.waitForLoadState('load');
   await p.goto(`${BASE}/stats/${SID}/`); await p.waitForTimeout(8000);
   const T = (id) => p.evaluate((i) => document.getElementById(i)?.innerText?.trim() ?? '（没有）', id);
   const mem = () => Object.fromEntries(fs.readFileSync('/proc/meminfo', 'utf8').split('\n').filter(Boolean).map((l) => [l.split(':')[0], parseInt(l.split(':')[1]) * 1024]));
@@ -31,7 +31,8 @@ const near = (a, b, pct) => Math.abs(a - b) <= Math.max(Math.abs(b) * pct / 100,
   t = await T('uptime-display'); const up = os.uptime(), sec = [...t.matchAll(/(\d+)\s*(天|小时|时|分钟|分|秒|d|h|m|s)/g)].reduce((a, x) => a + x[1] * ({ 天: 86400, d: 86400, 小时: 3600, 时: 3600, h: 3600, 分钟: 60, 分: 60, m: 60 }[x[2]] || 1), 0); check('运行时间', Math.abs(sec - up) < 130, `页面「${t}」 实际 ${Math.round(up)} 秒`);
   const l = JSON.parse(await p.evaluate(async (s) => (await fetch(`/api/stats/${s}/detail`)).text(), SID)), node = JSON.stringify(l).slice(0, 0);
   // 流量：下载 30MB，页面多出来的要和系统网卡多出来的一样；数据库每分钟才写一次，等它写完再和页面比
-  const nic = () => fs.readdirSync('/sys/class/net').filter((i) => fs.existsSync(`/sys/class/net/${i}/device`) && !fs.existsSync(`/sys/class/net/${i}/master`))
+  const cards = fs.readdirSync('/sys/class/net').filter((i) => i !== 'lo'), hard = cards.filter((i) => fs.existsSync(`/sys/class/net/${i}/device`) && !fs.existsSync(`/sys/class/net/${i}/master`)); // 盒子里没有真网卡，就用它自己的那块
+  const nic = () => (hard.length ? hard : cards)
     .flatMap((i) => ['rx', 'tx'].map((k) => Number(fs.readFileSync(`/sys/class/net/${i}/statistics/${k}_bytes`, 'utf8')))).reduce((x, y) => x + y, 0);
   const used = async () => { await p.reload(); await p.waitForTimeout(6000); return size(await T('monthly-used-overview')); };
   const u0 = await used(), n0 = nic(); sh('curl -s -o /dev/null --max-time 90 "https://speed.cloudflare.com/__down?bytes=30000000" || true'); await p.waitForTimeout(5000);

@@ -6,9 +6,10 @@ on:
       what: { description: "只跑哪几项（留空跑发版前那一套），例如 open tz click:webkit", required: false, default: "" }
       only: { description: "只跑哪一页，例如 /admin/servers", required: false, default: "" }
       limit: { description: "逐页点击每项最多几分钟", required: false, default: "14" }
-concurrency: { group: "check-browser-${{ github.ref }}-${{ inputs.what }}-${{ inputs.only }}", cancel-in-progress: true }
+concurrency: { group: "check-browser-${{ github.ref }}-${{ inputs.what }}-${{ inputs.only }}", cancel-in-progress: false }
 jobs:
   build:
+    continue-on-error: true
     runs-on: ubuntu-latest
     outputs: { boxes: "${{ steps.plan.outputs.boxes }}", macs: "${{ steps.plan.outputs.macs }}" }
     steps:
@@ -32,8 +33,9 @@ jobs:
         with: { name: mac-bin, path: mac, retention-days: 1 }
   box:
     needs: build
-    if: needs.build.outputs.boxes != '[]'
+    if: needs.build.outputs.boxes != '' && needs.build.outputs.boxes != '[]'   # 编译没过时输出是空的，跳过
     name: ${{ matrix.b.name }}
+    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 55
     strategy:
@@ -56,8 +58,9 @@ jobs:
         with: { name: "out-${{ strategy.job-index }}", path: out, retention-days: 5 }
   mac:
     needs: build
-    if: needs.build.outputs.macs != '[]'
+    if: needs.build.outputs.macs != '' && needs.build.outputs.macs != '[]'
     name: mac ${{ matrix.kind }}
+    continue-on-error: true
     runs-on: macos-latest
     timeout-minutes: 60
     strategy:

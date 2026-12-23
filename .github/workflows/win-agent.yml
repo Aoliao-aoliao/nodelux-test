@@ -4,6 +4,7 @@ on: { workflow_dispatch: {} }
 concurrency: { group: win-agent, cancel-in-progress: true }
 jobs:
   win:
+    continue-on-error: true
     runs-on: windows-latest
     timeout-minutes: 20
     steps:

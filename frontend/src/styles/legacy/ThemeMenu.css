@@ -18,6 +18,8 @@
     "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
   --font-mono: ui-monospace, Menlo, Consolas, "Liberation Mono", monospace;
   --safe-area-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-area-left: env(safe-area-inset-left, 0px);
+  --safe-area-right: env(safe-area-inset-right, 0px);
   --accent-color: var(--ds-accent);
   --accent-hover-color: color-mix(in srgb, var(--accent-color) 82%, black 18%);
   --accent-light-color: color-mix(
@@ -2262,9 +2264,16 @@ html {
   font-family: var(--font-sans);
   -webkit-text-size-adjust: 100%;
 }
+/* 手机横着拿时，内容让开两边的刘海和圆角；导航栏、页脚的底色仍然铺满 */
 body {
   min-height: 100vh;
+  padding-inline: var(--safe-area-left) var(--safe-area-right);
   background-color: var(--bg-color);
+}
+.ds-nav,
+.ds-footer {
+  margin-inline: calc(-1 * var(--safe-area-left)) calc(-1 * var(--safe-area-right));
+  padding-inline: var(--safe-area-left) var(--safe-area-right);
 }
 .os-icon-img[data-os-slug="apple"],
 .os-icon-img[data-os-slug="linux"] {
@@ -2454,6 +2463,7 @@ html[data-wallpaper="image"] body:before {
   position: fixed;
   top: 0;
   left: 0;
+  margin-inline: 0;
 }
 .ds-nav[data-scroll="scroll"] {
   position: relative;
@@ -2674,13 +2684,13 @@ html[data-wallpaper="image"] body:before {
 .ds-footer {
   position: relative;
   z-index: 10;
-  padding: 0.75rem 0;
+  padding-block: 0.75rem;
   border-top: 1px solid var(--border-color);
   background-color: var(--footer-bg);
 }
 @media (min-width: 768px) {
   .ds-footer {
-    padding: 0.875rem 0;
+    padding-block: 0.875rem;
   }
 }
 .ds-footer a {
@@ -2874,9 +2884,9 @@ html[data-wallpaper="image"] body:before {
 }
 .ds-install {
   position: fixed;
-  right: 12px;
+  right: calc(12px + var(--safe-area-right));
   bottom: calc(12px + env(safe-area-inset-bottom));
-  left: 12px;
+  left: calc(12px + var(--safe-area-left));
   z-index: var(--z-banner);
   padding: 14px;
   border: 1px solid var(--border-color);

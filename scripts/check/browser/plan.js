@@ -1,6 +1,7 @@
 // 把 what 拆成任务，一台机器同时开几个盒子。what 用空格分开：
 //   open              每一页在 Chromium、WebKit、Firefox 里各打开一遍：报错、撑破屏幕、和 Chromium 排版差很多的地方，附截图
-//   tz                几种时区的浏览器同时看每一页、填日期时间，写出来的必须都是北京时间；tz:webkit、tz:firefox 换浏览器
+//   tz                几种时区的浏览器同时看每一页、填日期时间，写出来的必须都是北京时间；tz:webkit、tz:firefox 换浏览器；
+//                     look、fill 是其中的一半（只看、只填），写法一样
 //   click:webkit  save:firefox  mobile:webkit  front:webkit  func:firefox  data:webkit   逐页点击（写法同 ui-crawl 的 modes），冒号后面是浏览器；
 //                     后面还能接 @时区，例如 save:chromium@America/Chicago
 //   feat              拖动排序、复制、上传下载、前进后退、断线重连等，三种浏览器各做一遍；feat:webkit 只跑一种
@@ -21,8 +22,8 @@ for (const w of (W === 'all' ? ALL : W).split(/\s+/)) {
     const front = ['/,/network-quality,/service-status,/service-status/services/@svc,/theme/orbit,/login', '#status,#ip-info,#network-quality,#mtr-monitor,#terminal,#manual-diagnosis/tcping,#manual-diagnosis/iperf3'.split(',').map((x) => '/stats/@sid/' + x).join(',')];
     const admin = ADMIN.join(',').split(','), n = Math.ceil(admin.length / 4);
     for (const p of O ? [O] : [...front, ...[0, 1, 2, 3].map((i) => admin.slice(i * n, i * n + n).join(','))]) task('open ' + p, { KIND: 'open', PAGES: p }, { weight: 2 });
-  } else if (k === 'tz') {
-    for (const [PART, SHARD] of O ? [['look', '']] : [['look', '1/3'], ['look', '2/3'], ['look', '3/3'], ['fill', '']]) task(`tz ${PART} ${b || 'chromium'} ${SHARD.replace('/', '-')}`, { KIND: 'tz', PART, SHARD, BROWSER: b || 'chromium', ONLY: O, DEBUG: O }, { weight: 4 });
+  } else if (['tz', 'look', 'fill'].includes(k)) {
+    for (const [PART, SHARD] of O ? [['look', '']] : [['look', '1/3'], ['look', '2/3'], ['look', '3/3'], ['fill', '']].filter(([x]) => k === 'tz' || k === x)) task(`tz ${PART} ${b || 'chromium'} ${SHARD.replace('/', '-')}`, { KIND: 'tz', PART, SHARD, BROWSER: b || 'chromium', ONLY: O, DEBUG: O }, { weight: 4 });
   } else if (k === 'feat') {
     for (const n of b ? [b] : ['chromium', 'webkit', 'firefox']) for (const VIEW of ['', 'mobile']) task(`feat ${n} ${VIEW}`, { KIND: 'feat', BROWSER: n, VIEW, ONLY: O }, { weight: 2 });
   } else if (k === 'notch') {
