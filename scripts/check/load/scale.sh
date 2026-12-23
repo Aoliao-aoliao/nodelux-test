@@ -6,7 +6,7 @@ MEM=$1; N=$2; T=$3; K=${4:-1}; CPU=${5:-100%}; ROUNDS=${6:-8}
 fresh; say "准备：内存 $MEM，CPU $CPU，$N 台节点 × $T 个目标，历史 ×$K"
 seed_nodes "$N" "$T"; [[ $K != 0 ]] && { t0=$(ms); bash "$HERE/history.sh" "$D/nodelux.db" "$K"; echo "造数据用了 $((($(ms) - t0) / 1000)) 秒"; }
 start_panel "$MEM" "$CPU"; echo "启动到能访问：$(wait_up 120) 毫秒"; machine; login || exit 1
-api /api/admin/v1/auth/second-factor/reminder/actions/snooze '{}' > /dev/null
+api /api/admin/v1/auth/second-factor/reminder/actions/snooze '{}' > /dev/null; api /api/admin/personalization '{"personalization":{"themeSettings":{"themes":{"orbit":{"enabled":true}}}}}' > /dev/null
 $LOAD watch --unit "$UNIT" --data "$D" --dur 20s --label "空闲（没有探针）"
 
 say "接入探针"
@@ -19,7 +19,7 @@ echo "探针：$(agents_status 1)"
 say "逐个接口（探针照常上报，没有别的访客）"
 $LOAD bench --panel "$B" --nodes "$W/nodes.json" --cookie "$COOKIE" --csrf "$CSRF" --rounds "$ROUNDS" --limit 6m --out "$W/bench.json" & BP=$!
 $LOAD watch --unit "$UNIT" --data "$D" --csv "$W/bench.csv" --label "量接口期间" & WP=$!
-wait $BP; kill -INT $WP; wait $WP
+wait $BP; kill -TERM $WP; wait $WP
 echo "探针：$(agents_status 1)"
 
 say "100 个访客同时开着首页"

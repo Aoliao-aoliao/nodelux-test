@@ -5,6 +5,7 @@
 //	load visit   很多访客同时开着首页的实时连接
 //	load bench   逐个接口量耗时（p50 / p95 / 最慢）
 //	load watch   按固定间隔记录面板的 CPU、内存、协程、句柄、数据库大小
+//	load stall   不停地请求，看面板有没有卡住
 //	load hook    假的 Telegram 接口和 Webhook，可以按频率返回 429
 package main
 
@@ -16,9 +17,9 @@ import (
 )
 
 func main() {
-	cmds := map[string]func([]string){"seed": seed, "agents": agents, "visit": visit, "bench": bench, "watch": watch, "hook": hook}
+	cmds := map[string]func([]string){"seed": seed, "agents": agents, "visit": visit, "bench": bench, "watch": watch, "hook": hook, "stall": stall}
 	if len(os.Args) < 2 || cmds[os.Args[1]] == nil {
-		fmt.Fprintln(os.Stderr, "用法：load seed|agents|visit|bench|watch|hook [参数]")
+		fmt.Fprintln(os.Stderr, "用法：load seed|agents|visit|bench|watch|stall|hook [参数]")
 		os.Exit(2)
 	}
 	cmds[os.Args[1]](os.Args[2:])

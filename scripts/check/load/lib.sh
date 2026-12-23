@@ -9,6 +9,7 @@ bad() { FAILN=$((FAILN + 1)); echo "  FAIL $*"; }
 want() { if eval "$2"; then ok "$1"; else bad "$1 :: ${3:-}"; fi; }   # 名称 条件 出错时显示的内容
 finish() { echo; echo "结果：失败 $FAILN"; [[ $FAILN == 0 ]]; }
 ms() { date +%s%3N; }
+secs() { awk "BEGIN{printf \"%.1f\", ($(ms) - $1) / 1000}"; }   # 从某个毫秒时刻到现在几秒
 
 # 起面板：start_panel <内存，如 1G> [CPU 配额，默认 100%] [systemd-run 的其它参数…]
 start_panel() {
