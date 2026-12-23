@@ -4,9 +4,11 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -282,6 +284,94 @@ func TestDBDownCredentials(t *testing.T) {
 	}
 }
 
+// 一键收回：读不到登录列表时，那一项要说没成功。
+func TestRevokeAllReadFail(t *testing.T) {
+	s := fullServer(t)
+	m := http.NewServeMux()
+	s.accessRoutes(m, func(p string, h http.HandlerFunc) { m.HandleFunc(p, h) })
+	run := func() any {
+		list, _ := mm(do(m.ServeHTTP, "POST", "/api/admin/v1/security/revoke-all", `{"Items":["sessions"]}`)["data"])["items"].([]any)
+		if len(list) != 1 {
+			t.Fatalf("应有一项结果：%v", list)
+		}
+		return mm(list[0])["ok"]
+	}
+	if run() != true {
+		t.Fatal("平时应该成功")
+	}
+	if _, err := s.store.DB.Exec(`ALTER TABLE sessions RENAME TO sessions_x`); err != nil {
+		t.Fatal(err)
+	}
+	if run() != false {
+		t.Error("读不到登录列表，却说已收回")
+	}
+}
+
+// 硬盘满了存不进去时直接说是硬盘满了，腾出空间后马上恢复正常。PostgreSQL 的用真的小硬盘测。
+func TestDiskFullText(t *testing.T) {
+	s := fullServer(t)
+	if s.store.IsPG() {
+		t.Skip("只针对 SQLite")
+	}
+	saveNode(t, s, &store.Server{SID: "a", Status: 1})
+	m := mux4(s)
+	host := `{"targetHost":"` + strings.Repeat("a", 200) + `.example"}`
+	save := func() map[string]any {
+		return do(m.ServeHTTP, "PUT", "/api/admin/v1/servers/a/mtr/default-target", host)
+	}
+	limit := func(n int) {
+		if _, err := s.store.DB.Exec(fmt.Sprintf(`PRAGMA max_page_count=%d`, n)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var pages int
+	if err := s.store.DB.QueryRow(`PRAGMA page_count`).Scan(&pages); err != nil {
+		t.Fatal(err)
+	}
+	const why = "面板所在的硬盘满了"
+	// 写文件的地方不够，只说这一次，不当成数据库也存不进去
+	if got := saveText("保存失败", &fs.PathError{Op: "write", Path: "x", Err: syscall.ENOSPC}); !strings.Contains(got, why) || saveText("保存失败") != "保存失败" {
+		t.Errorf("写文件：%q，之后 %q", got, saveText("保存失败"))
+	}
+	limit(pages)
+	for n, i := 3000, 0; n > 0; n /= 2 { // 把剩下的零碎空间也占满
+		for ; s.store.SetSetting(fmt.Sprintf("zz%06d", i), strings.Repeat("a", n)) == nil; i++ {
+		}
+	}
+	if r := save(); r["_status"] != 500 || !strings.Contains(fmt.Sprint(r["message"]), why) {
+		t.Errorf("硬盘满了：%v", r)
+	}
+	msg := ""
+	for i := 0; i < 100 && msg == ""; i++ { // 不走 fail 的回复；表里原有的空位要先占满
+		_, msg = s.createShare("a", 3600, strings.Repeat("备", 100))
+	}
+	if !strings.Contains(msg, why) {
+		t.Errorf("建分享链接：%q", msg)
+	}
+	limit(1 << 20)
+	if r := save(); r["_status"] != 200 {
+		t.Errorf("腾出空间以后：%v", r)
+	}
+}
+
+// 大文件先写到临时目录，那里满了要说硬盘满了，不能说成文件太大。
+func TestUploadFail(t *testing.T) {
+	for _, c := range []struct {
+		err    error
+		status int
+		want   string
+	}{
+		{&fs.PathError{Op: "write", Path: "x", Err: syscall.ENOSPC}, 500, "面板所在的硬盘满了"},
+		{&http.MaxBytesError{Limit: 1}, 400, "文件不能超过"},
+	} {
+		w := httptest.NewRecorder()
+		uploadFail(w, c.err, "FILE_TOO_LARGE", "文件不能超过 100 MB")
+		if w.Code != c.status || !strings.Contains(w.Body.String(), c.want) {
+			t.Errorf("%v：%d %s", c.err, w.Code, w.Body)
+		}
+	}
+}
+
 // 同一秒里建的监控分组，改名以后先后不能变（PostgreSQL 里改过的行会挪到后面）。
 func TestRegionOrder(t *testing.T) {
 	s := fullServer(t)
@@ -339,5 +429,58 @@ func TestReadFailNotCached(t *testing.T) {
 	rename("settings2", "settings")
 	if s.guestVisible("nodeDetail") {
 		t.Error("能读到以后，「访客查看节点详情」应还是关着的")
+	}
+}
+
+// 数据库刚重启过，手里的连接是断的：流量要能接着查出来，不能变成 0。
+func TestTrafficAfterConnLoss(t *testing.T) {
+	s := fullServer(t)
+	lose := loseConn(t, s)
+	hour := time.Now().Truncate(time.Hour)
+	if _, err := s.store.DB.Exec(`INSERT INTO traffic_hourly(sid,ts,rx,tx) VALUES('a',?,?,0)`, hour.UnixMilli(), int64(5)<<30); err != nil {
+		t.Fatal(err)
+	}
+	lose()
+	if got := s.metrics.Usage("a", hour).In; got != 5<<30 {
+		t.Errorf("连接断开后流量读成了 %d", got)
+	}
+}
+
+// 流量读不出来时不能当成 0：首页先用上次的；流量告警不能退回没提醒过，恢复后又提醒一遍。
+func TestTrafficUnreadable(t *testing.T) {
+	s := fullServer(t)
+	turn, wait := hookSwitch(t, s)
+	turn(true)
+	v := &store.Server{SID: "a", Name: "hk", Status: 1, TrafficReset: 1, TrafficLimit: 100 << 30}
+	saveNode(t, s, v)
+	now, list := time.Now(), []*store.Server{v}
+	hour := now.Truncate(time.Hour).UnixMilli()
+	if trafficStart(v, now).UnixMilli() > hour {
+		t.Skip("正好跨月")
+	}
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := s.store.DB.Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO traffic_hourly(sid,ts,rx,tx) VALUES('a',?,?,0)`, hour, int64(85)<<30)
+	mustDo(t, s.saveRule(newRule("流量", "traffic-threshold", "", map[string]any{"mode": "all"}, map[string]any{"metric": "traffic.ratio"},
+		map[string]any{"thresholds": []any{80.0}, "forecast": false}, map[string]any{}, defActions(), true)))
+	run := func() { s.evalTraffic(s.rulesCached(), list, now) }
+	run()
+	wait(1)
+	if got := s.trafficAll(list, now)["a"].In; got != 85<<30 {
+		t.Fatalf("流量不对：%d", got)
+	}
+	exec(`ALTER TABLE traffic_hourly RENAME TO traffic_x`)
+	run()
+	if got := s.trafficAll(list, now.Add(10*time.Second))["a"].In; got != 85<<30 {
+		t.Errorf("读不出来时首页流量变成了 %d", got)
+	}
+	exec(`ALTER TABLE traffic_x RENAME TO traffic_hourly`)
+	run()
+	if n := count(t, s, `SELECT COUNT(*) FROM notify_events`); n != 1 {
+		t.Errorf("同一档流量告警提醒了 %d 次", n)
 	}
 }

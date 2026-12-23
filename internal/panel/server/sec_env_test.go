@@ -44,12 +44,13 @@ const (
 )
 
 type secEnv struct {
-	t     testing.TB
-	s     *Server
-	h     http.Handler
-	dir   string
-	admin store.Session // 管理员会话（ID 是 Cookie 里的原文）
-	ids   map[string]string
+	t       testing.TB
+	s       *Server
+	h       http.Handler
+	dir     string
+	admin   store.Session // 管理员会话（ID 是 Cookie 里的原文）
+	ids     map[string]string
+	counted bool // PostgreSQL：数改动的触发器挂好了
 }
 
 // newSecEnv 起一个完整的面板；mode 是访问模式（public / passphrase / private）。
@@ -373,30 +374,52 @@ func (e *secEnv) asAdmin(r *http.Request) {
 
 // ---------- 有没有改数据 ----------
 
-// dbChanges SQLite 从打开到现在一共改了多少行（面板只用一个连接，所以数得准）。
+// dbChanges 到现在一共改了多少行。SQLite 自己会数（面板只用一个连接，所以数得准）；PostgreSQL 给每张表挂一个触发器来数。
 func (e *secEnv) dbChanges() (n int64) {
-	mustDo(e.t, e.s.store.DB.QueryRow(`SELECT total_changes()`).Scan(&n))
+	q := `SELECT total_changes()`
+	if e.s.store.IsPG() {
+		q = `SELECT last_value FROM sec_changes`
+		if !e.counted {
+			e.counted = true
+			e.exec(`CREATE SEQUENCE sec_changes`)
+			e.exec(`CREATE FUNCTION sec_count() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN PERFORM nextval(''sec_changes''); RETURN NULL; END'`)
+			e.exec(`SELECT nextval('sec_changes')`) // 用过一次以后 last_value 才跟着变
+			for _, n := range e.tables() {
+				e.exec(`CREATE TRIGGER sec_count AFTER INSERT OR UPDATE OR DELETE ON "` + n + `" FOR EACH ROW EXECUTE FUNCTION sec_count()`)
+			}
+		}
+	}
+	mustDo(e.t, e.s.store.DB.QueryRow(q).Scan(&n))
+	return
+}
+
+func (e *secEnv) tables() (names []string) {
+	q := `SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'`
+	if e.s.store.IsPG() {
+		q = `SELECT tablename FROM pg_tables WHERE schemaname=current_schema()`
+	}
+	rows, err := e.s.store.DB.Query(q)
+	mustDo(e.t, err)
+	defer rows.Close()
+	for rows.Next() {
+		var n string
+		mustDo(e.t, rows.Scan(&n))
+		names = append(names, n)
+	}
 	return
 }
 
 // tableSums 每张表内容的指纹，用来说明改的是哪张表；写了表名就只看那几张。
 func (e *secEnv) tableSums(names ...string) map[string]string {
 	if len(names) == 0 {
-		rows, err := e.s.store.DB.Query(`SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'`)
-		mustDo(e.t, err)
-		for rows.Next() {
-			var n string
-			mustDo(e.t, rows.Scan(&n))
-			names = append(names, n)
-		}
-		rows.Close()
+		names = e.tables()
 	}
 	out := map[string]string{}
 	for _, n := range names {
 		rs, err := e.s.store.DB.Query(`SELECT * FROM "` + n + `"`)
 		mustDo(e.t, err)
 		cols, _ := rs.Columns()
-		h := sha256.New()
+		var list []string // PostgreSQL 改过的行会换位置，排好序再算
 		for rs.Next() {
 			vals := make([]any, len(cols))
 			ptr := make([]any, len(cols))
@@ -404,10 +427,12 @@ func (e *secEnv) tableSums(names ...string) map[string]string {
 				ptr[i] = &vals[i]
 			}
 			mustDo(e.t, rs.Scan(ptr...))
-			fmt.Fprintln(h, vals...)
+			list = append(list, fmt.Sprintln(vals...))
 		}
 		rs.Close()
-		out[n] = hex.EncodeToString(h.Sum(nil))
+		sort.Strings(list)
+		h := sha256.Sum256([]byte(strings.Join(list, "")))
+		out[n] = hex.EncodeToString(h[:])
 	}
 	return out
 }

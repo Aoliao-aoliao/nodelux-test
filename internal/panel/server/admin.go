@@ -531,7 +531,7 @@ func (s *Server) apiServerAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := f.saveRest(s, v); err != nil { // 认证没存上：节点也不留，重新提交不会多出一台
 		_ = s.dropServer(v.SID)
-		fail(w, 500, "INTERNAL", "保存失败："+err.Error())
+		fail(w, 500, "INTERNAL", "保存失败："+whyText(err))
 		return
 	}
 	defer s.pushProbes(v.SID)

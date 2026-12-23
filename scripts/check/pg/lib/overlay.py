@@ -30,20 +30,24 @@ def patch(path, subs, name):
 
 st = os.path.join(repo, "internal", "panel", "store")
 patch(os.path.join(st, "driver.go"), [
-    ("""	return e.ExecContext(ctx, q2, args)
-}
-
-func (c *wrapConn) QueryContext""", """	t0 := time.Now()
-	res, err := e.ExecContext(ctx, q2, args)
+    ("""	r, err := e.ExecContext(ctx, q2, args)
+""", """	t0 := time.Now()
+	r, err := e.ExecContext(ctx, q2, args)
 	traceSQL(c.pg, q, q2, args, err, time.Since(t0))
-	return res, err
-}
-
-func (c *wrapConn) QueryContext""", 1),
+""", 1),
     ("""	rows, err := e.QueryContext(ctx, q2, args)
 """, """	t0 := time.Now()
 	rows, err := e.QueryContext(ctx, q2, args)
 	traceSQL(c.pg, q, q2, args, err, time.Since(t0))
+""", 1),
+    # 先预编译、再执行的：预编译时记下 SQL，执行时记下位置
+    ("""	return &wrapStmt{inner: st, pg: c.pg, write: c.gate && isWrite(q)}, nil
+""", """	traceSQL(c.pg, q, q2, nil, nil, 0)
+	return &wrapStmt{inner: st, pg: c.pg, write: c.gate && isWrite(q)}, nil
+""", 1),
+    ("""	if e, ok := s.inner.(driver.StmtQueryContext); ok {
+""", """	traceSQL(s.pg, "（预编译）", "（预编译）", args, nil, 0)
+	if e, ok := s.inner.(driver.StmtQueryContext); ok {
 """, 1),
 ], "driver.go")
 patch(os.path.join(st, "engine.go"), [

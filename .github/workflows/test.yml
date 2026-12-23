@@ -99,8 +99,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: build
-      - name: 插件测试要 Node 26（自带权限隔离）
-        if: startsWith(matrix.suite, 'e2e-plug') || matrix.suite == 'e2e-official'
+      - name: 插件测试要 Node 26（自带权限隔离），远程 MCP 的客户端也要新版
+        if: startsWith(matrix.suite, 'e2e-plug') || matrix.suite == 'e2e-official' || startsWith(matrix.suite, 'e2e-mcpsdk')
         uses: actions/setup-node@v4
         with:
           node-version: 26

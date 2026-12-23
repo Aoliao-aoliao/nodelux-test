@@ -271,14 +271,17 @@ v = wait(lambda: [x for x in runs(TB) if x["status"] == "completed"], 130); chec
 d = req("GET", f"/api/admin/scheduled-tasks/runs/{runs(TS)[0]['id']}") if runs(TS) else {}; check("能看到脚本输出", "到点了-42" in S(d) or "到点了-42" in S(runs(TS)), S(d)[:300])
 for t in (TS, TB): req("PATCH", f"/api/admin/scheduled-tasks/{t}", {"enabled": False})
 
-print("== 10 切换数据库中途失败：继续用原来的库", flush=True)
-r = req("POST", "/admin/postgresql-config", {"enabled": True, "host": "127.0.0.1", "port": 5432, "database": "nlxrare", "username": "nlxrare", "password": "e2e-Pass-9"}); check("存 PostgreSQL 连接", r.get("status") in (1, True), r)
-r = req("POST", "/admin/database-switch", {"targetMode": "postgresql"})
-if "已开始" in S(r):
-    v = wait(lambda: not (req("GET", "/admin/migration-progress").get("data") or {}).get("isSwitching", True) and req("GET", "/admin/migration-progress"), 60); check("没有建表权限：切换失败，写明原因", "失败" in S(v), v)
-else: check("没有建表权限：切换前就拦下，写明原因", "权限" in S(r) or "permission" in S(r), r)
-r = req("POST", "/admin/setting", {"site": {"name": "失败后还能存"}}); check("失败后照常能保存设置（没有停在「暂停写入」）", db("select v from settings where k='site'")[0][0].find("失败后还能存") >= 0, r)
-check("还在用原来的库", panel.poll() is None and "sqlite" in S(req("GET", "/api/system/capabilities")), "")
+if req("GET", "/api/system/capabilities")["data"]["database"]["type"] == "postgresql":  # 已经在用 PostgreSQL，没有要切换的
+    print("== 10 切换数据库中途失败：不适用", flush=True)
+else:
+    print("== 10 切换数据库中途失败：继续用原来的库", flush=True)
+    r = req("POST", "/admin/postgresql-config", {"enabled": True, "host": "127.0.0.1", "port": 5432, "database": "nlxrare", "username": "nlxrare", "password": "e2e-Pass-9"}); check("存 PostgreSQL 连接", r.get("status") in (1, True), r)
+    r = req("POST", "/admin/database-switch", {"targetMode": "postgresql"})
+    if "已开始" in S(r):
+        v = wait(lambda: not (req("GET", "/admin/migration-progress").get("data") or {}).get("isSwitching", True) and req("GET", "/admin/migration-progress"), 60); check("没有建表权限：切换失败，写明原因", "失败" in S(v), v)
+    else: check("没有建表权限：切换前就拦下，写明原因", "权限" in S(r) or "permission" in S(r), r)
+    r = req("POST", "/admin/setting", {"site": {"name": "失败后还能存"}}); check("失败后照常能保存设置（没有停在「暂停写入」）", db("select v from settings where k='site'")[0][0].find("失败后还能存") >= 0, r)
+    check("还在用原来的库", panel.poll() is None and "sqlite" in S(req("GET", "/api/system/capabilities")), "")
 
 time.sleep(1); log = open(D + "/panel.log", errors="replace").read()
 bad = [l for l in log.splitlines() if ("panic" in l or "level=ERROR" in l) and "数据库切换失败" not in l and "建表失败" not in l]

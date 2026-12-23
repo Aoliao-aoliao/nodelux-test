@@ -7,7 +7,7 @@ on:
       only: { description: "只跑哪一页，例如 /admin/servers", required: false, default: "" }
       limit: { description: "逐页点击每项最多几分钟", required: false, default: "14" }
       parallel: { description: "同时开几台机器", required: false, default: "8" }
-concurrency: { group: "check-browser-${{ github.ref }}-${{ inputs.what }}-${{ inputs.only }}", cancel-in-progress: false }
+concurrency: { group: "check-browser-${{ github.run_id }}", cancel-in-progress: false }   # 每次各跑各的，不取消正在跑的
 jobs:
   build:
     continue-on-error: true
@@ -23,12 +23,19 @@ jobs:
       - run: |
           mkdir -p out && CGO_ENABLED=0 go build -trimpath -o out/nodelux-panel ./cmd/panel & CGO_ENABLED=0 go build -trimpath -o nodelux-agent-linux-amd64 ./cmd/agent & wait
           mv nodelux-agent-linux-amd64 out/ && ls -la out
+      - name: 修之前的面板（fixes 里做对照）
+        if: contains(steps.plan.outputs.boxes, '"fixes"')
+        continue-on-error: true
+        run: |
+          git fetch -q --depth 1 origin 8f8e971d6acdf0b632fb54f7b34bb52fcda29cb4 && git worktree add -q ../old FETCH_HEAD && mkdir -p out/old && cp out/nodelux-agent-linux-amd64 out/old/
+          (cd ../old && CGO_ENABLED=0 go build -trimpath -o "$GITHUB_WORKSPACE/out/old/nodelux-panel" ./cmd/panel)
       - uses: actions/upload-artifact@v4
         with: { name: ui-bin, path: out, retention-days: 1 }
       - if: steps.plan.outputs.macs != '[]'
         run: |
           mkdir -p mac && export GOOS=darwin GOARCH=arm64 CGO_ENABLED=0
           go build -trimpath -o mac/nodelux-panel ./cmd/panel && go build -trimpath -o mac/nodelux-agent-linux-amd64 ./cmd/agent   # 名字沿用 seed.sh 里写的
+          git fetch -q --depth 1 origin 8f8e971d6acdf0b632fb54f7b34bb52fcda29cb4 && { [ -d ../old ] || git worktree add -q ../old FETCH_HEAD; } && mkdir -p mac/old && cp mac/nodelux-agent-linux-amd64 mac/old/ && (cd ../old && go build -trimpath -o "$GITHUB_WORKSPACE/mac/old/nodelux-panel" ./cmd/panel) || true   # 修之前的面板，做对照
       - if: steps.plan.outputs.macs != '[]'
         uses: actions/upload-artifact@v4
         with: { name: mac-bin, path: mac, retention-days: 1 }
@@ -49,7 +56,7 @@ jobs:
         with: { name: ui-bin, path: bin }
       - name: 准备浏览器
         run: |
-          chmod +x bin/*; P="${{ matrix.b.pw }}"; P=${P:-1.66.1-noble}
+          chmod -R +x bin; P="${{ matrix.b.pw }}"; P=${P:-1.66.1-noble}
           for i in 1 2 3; do docker build -q -t box --build-arg PW=${P%-*} --build-arg OS=${P#*-} scripts/check/browser && break; sleep 20; done
       - name: 跑
         env: { TASKS: "${{ toJSON(matrix.b.tasks) }}" }
@@ -72,6 +79,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: mac-bin, path: bin }
+      - uses: actions/setup-node@v4   # 插件要 Node 26 才能运行
+        with: { node-version: 26 }
       - run: bash scripts/check/browser/mac.sh ${{ matrix.kind }}
         env: { ONLY: "${{ inputs.only }}" }
       - uses: actions/upload-artifact@v4

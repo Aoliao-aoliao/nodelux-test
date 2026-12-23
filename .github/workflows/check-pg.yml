@@ -3,7 +3,8 @@
 # what 里空格分开写要跑的项（留空全部），每项可带 @PostgreSQL 版本：
 #   suites@16            现有全部 e2e 测试都用 PostgreSQL 16 跑一遍，并核对哪些 SQL 没跑到
 #   one@16:e2e,e2e-nq    只跑指定的几套
-#   unit@16              单元测试里的数据库换成 PostgreSQL（unit@16:TestXxx 只跑这几个）
+#   unit@16              单元测试里的数据库换成 PostgreSQL（unit@16:TestXxx 只跑这几个，unit@sqlite 是平常的跑法）
+#   old@提交:文件:TestXxx  和 unit@ 一起写：把这个文件换回旧版本再跑，确认测试抓得到问题（oldpg@… 用 PostgreSQL 跑）
 #   compare@16           同一份数据放 SQLite 和 PostgreSQL，对比接口返回、切换、备份恢复
 #   outage@16            数据库重启、断开、改密码、连接占满、磁盘写满时的表现
 #   pgconn@16            各种编码、权限、PgBouncer 等数据库设置
@@ -14,7 +15,6 @@ on:
   workflow_dispatch:
     inputs:
       what: { description: "只跑哪几项（留空全部）", required: false, default: "" }
-concurrency: { group: "check-pg-${{ github.ref }}-${{ inputs.what }}", cancel-in-progress: false }
 env:
   GOTOOLCHAIN: local
 jobs:
@@ -25,6 +25,7 @@ jobs:
     outputs:
       suites: ${{ steps.p.outputs.suites }}
       real: ${{ steps.p.outputs.real }}
+      rp: ${{ steps.p.outputs.rp }}
       ok: ${{ steps.ok.outputs.ok }}   # 编译没过时整个任务也可能显示成功，后面的任务看这一项决定跑不跑
     steps:
       - uses: actions/checkout@v4
@@ -63,7 +64,7 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      max-parallel: 5
+      max-parallel: 4   # real 按这里剩下的台数来（见 plan.py），加上 unit 的 1 台，最多同时 8 台
       matrix:
         job: ${{ fromJson(needs.build.outputs.suites) }}
     name: "suites ${{ matrix.job.db }} ${{ matrix.job.name }}"
@@ -127,7 +128,7 @@ jobs:
     timeout-minutes: 40
     strategy:
       fail-fast: false
-      max-parallel: 3
+      max-parallel: ${{ fromJson(needs.build.outputs.rp) }}
       matrix:
         job: ${{ fromJson(needs.build.outputs.real) }}
     name: "real ${{ matrix.job.name }}"

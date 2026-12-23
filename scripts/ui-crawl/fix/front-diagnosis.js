@@ -1,0 +1,38 @@
+// 手动诊断和文件管理：测到一半切走两分钟，回来能看到结果；TCPing 目标自己带端口时用它的；iperf3 的时长写明是秒；
+// 往文件管理里拖文件夹时写明不支持，一起拖进来的文件照样上传。
+const fs = require('fs');
+require('./lib')(async (t) => {
+  const p = await t.open(), S = t.SID, tcp = p.locator('section[aria-label=TCPing]'), perf = p.locator('section[aria-label=iperf3]'), tidy = async (x) => (await x.innerText()).replace(/\s+/g, ' ');
+  const go = async (hash, re) => { await p.goto('about:blank'); await p.goto(`${t.BASE}/stats/${S}/#${hash}`); await t.until(p, re, 20000); await p.waitForTimeout(1500); };
+  const last = (kind) => { const r = t.rows(`select status, params, result from agent_tasks where kind='${kind}' order by created_at desc, rowid desc limit 1`)[0]; return r && { status: r.status, params: JSON.parse(r.params), result: r.result && JSON.parse(r.result) }; };
+  const count = (kind) => t.rows(`select count(*) n from agent_tasks where kind='${kind}'`)[0].n, tool = (n) => p.locator('button.md-nav').filter({ hasText: n }).click();
+  const startTcp = async (host, port, times) => { await tcp.locator('[aria-label="目标域名或 IP"]').fill(host); if (port) await tcp.locator('[aria-label="端口"]').fill(port); await tcp.locator('[aria-label="探测次数"]').fill(times); await p.keyboard.press('Escape'); const n = count('tcping'); await t.btn(tcp, /^开始测试$/).click(); return n; };
+  const startPerf = async (sec) => { await perf.locator('.md-host input').fill('127.0.0.1'); const n = perf.locator('.md-iperf-fields input[type=number]'); await n.nth(0).fill('15202'); await n.nth(1).fill(sec); const c = count('iperf3'); await t.btn(perf, /^开始测试$/).click(); return c; };
+
+  await t.step('15 TCPing 目标写成 127.0.0.1:18141、端口框里还留着别的端口，按目标里的端口测', async () => {
+    await go('manual-diagnosis/tcping', /TCPing/); await startTcp('127.0.0.1:18141', '443', '3'); await t.wait(async () => /3 ?\/ ?3/.test(await tidy(tcp)), async () => '没有测出 3/3：' + (await tidy(tcp)).slice(0, 400), 30000);
+    const v = await tcp.locator('[aria-label="端口"]').inputValue(), k = last('tcping').params; t.must(v === '18141', '端口框没有跟着变，还是 ' + v); t.must(k.host === '127.0.0.1' && k.port === 18141, '实际测的是 ' + JSON.stringify(k)); return `测的是 ${k.host}:${k.port}`;
+  });
+  await t.step('26 iperf3 的时长写明是秒，填几秒就测几秒，超过 60 秒的确认也写秒', async () => {
+    await go('manual-diagnosis/iperf3', /带宽测试/); const lab = (await perf.locator('.md-iperf-fields label').filter({ has: p.locator('input[max="3600"]') }).innerText()).trim(); t.must(/时长/.test(lab) && /秒/.test(lab) && !/次数/.test(lab), '填时长的框写的是「' + lab + '」');
+    await startPerf('3'); await t.wait(async () => /是否成功 ?(成功|失败)/.test(await tidy(perf)), async () => '没有结果：' + (await tidy(perf)).slice(0, 400), 45000); const s = await tidy(perf), k = last('iperf3').params, iv = s.match(/总区间 ?([\d.]+)-([\d.]+)/); t.must(k.time === 3, '实际测的是 ' + JSON.stringify(k)); t.must(iv && Math.round(iv[2]) === 3, '总区间不是 3 秒：' + s.slice(0, 300));
+    await perf.locator('input[max="3600"]').fill('61'); const c = (await perf.locator('.md-checks').innerText()).replace(/\s+/g, ' '); t.must(/超过 60 秒/.test(c), '勾选项写的是「' + c + '」'); await t.btn(perf, /^开始测试$/).click(); await t.wait(async () => /超过 60 秒的测试需要二次确认/.test(await tidy(perf)), '没勾确认也开始测了'); return lab;
+  });
+  await t.step('8 TCPing、iperf3 测到一半切到「概况」两分钟，回来都有结果', async () => {
+    await go('manual-diagnosis/tcping', /TCPing/); const a = await startTcp('127.0.0.1', '18141', '4'); await t.wait(() => count('tcping') > a, 'TCPing 没有下发'); await tool('iperf3'); await perf.waitFor(); const b = await startPerf('4'); await t.wait(() => count('iperf3') > b, 'iperf3 没有下发');
+    await p.locator('.stat-tab[data-tab="status"]:visible').click(); await t.until(p, /处理器/); t.must(!/是否成功 ?成功/.test(await t.text(p)), '切走之前就已经出结果了'); await p.waitForTimeout(125000);
+    t.must(last('tcping').status === 'done' && last('iperf3').status === 'done', '探针没有测完：' + last('tcping').status + ' / ' + last('iperf3').status);
+    const x = t.btn(p, /^手动诊断$/); if (!(await x.count())) await p.locator('.stat-tools-trigger:visible').click(); await x.click(); await perf.waitFor(); const bad = [];
+    await t.wait(async () => /是否成功 ?成功/.test(await tidy(perf)), '').catch(async () => bad.push('iperf3：' + (await perf.locator('p').allInnerTexts()).join(' ').slice(0, 160)));
+    await tool('TCPing'); await tcp.waitFor(); await t.wait(async () => /4 ?\/ ?4/.test(await tidy(tcp)), '').catch(async () => bad.push('TCPing：' + (await tcp.locator('[role=alert],[role=status]').allInnerTexts()).join(' ').replace(/\s+/g, ' ').slice(0, 160))); t.must(!bad.length, '探针早就测完了，回来看到的是 ' + bad.join('；'));
+  });
+
+  await t.step('14 往文件管理里拖文件夹：写明不支持，一起拖的文件照样传上去', async () => {
+    const from = '/tmp/nlx-drop', to = '/tmp/nlx-up', body = 'hello 你好\n'; fs.mkdirSync(from + '/一个文件夹', { recursive: true }); fs.writeFileSync(from + '/一个文件夹/里面的.txt', 'x'); fs.writeFileSync(from + '/说明.txt', body); fs.mkdirSync(to, { recursive: true });
+    await go('terminal', /连接/); await p.locator('button[aria-label="文件管理"]').click(); const s = p.locator('section[aria-label="文件管理"]'); await s.waitFor(); await t.wait(async () => /\d+ 项/.test(await s.locator('.sftp-status').innerText()), async () => '目录没有打开：' + (await tidy(s)).slice(0, 300), 30000);
+    await s.locator('input[aria-label="目录路径"]').fill(to); await s.locator('input[aria-label="目录路径"]').press('Enter'); await t.wait(async () => /空目录/.test(await tidy(s)), '没有进到空文件夹');
+    const r = await s.locator('.sftp-file-list').boundingBox(), c = await p.context().newCDPSession(p); for (const type of ['dragEnter', 'dragOver', 'drop']) await c.send('Input.dispatchDragEvent', { type, x: r.x + r.width / 2, y: r.y + 60, data: { items: [], files: [from + '/一个文件夹', from + '/说明.txt'], dragOperationsMask: 1 } });
+    await t.wait(() => fs.existsSync(to + '/说明.txt'), async () => '一起拖的文件没有传上去：' + (await tidy(s)).slice(0, 300)); const w = await t.text(p); t.must(/一个文件夹：读不出这个文件（不支持上传文件夹）/.test(w), '没有写明不支持文件夹：' + (w.match(/.{0,20}一个文件夹：.{0,120}/)?.[0] || w.slice(-200)));
+    t.must(fs.readFileSync(to + '/说明.txt', 'utf8') === body, '传上去的内容不对'); await t.wait(async () => /已上传 1 \/ 2/.test(await tidy(s)), async () => '状态写的是 ' + await s.locator('.sftp-status').innerText());
+  });
+});

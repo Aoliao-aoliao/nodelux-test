@@ -1870,11 +1870,10 @@ function AutodiscoveryPage(n) {
         });
         return true;
       } catch (error) {
-        if (
-          d_1(error, "批准节点", {
-            method: "POST",
-          }).kind === "unknown"
-        ) {
+        const why = d_1(error, "批准节点", {
+          method: "POST",
+        });
+        if (why.kind === "unknown") {
           const c = await checkApprovedElsewhere(t);
           if (c === true) {
             const ue = F.current.find((me) => serverId(me) === t);
@@ -1895,7 +1894,7 @@ function AutodiscoveryPage(n) {
         }
         I(t, {
           kind: "failed",
-          message: error instanceof Error && error.message ? error.message : "批准失败",
+          message: why.message || "批准节点失败",
         });
         return false;
       } finally {
@@ -1958,9 +1957,7 @@ function AutodiscoveryPage(n) {
           message:
             s.kind === "unknown"
               ? "未收到拒绝结果，节点可能已拒绝，刷新列表确认"
-              : error instanceof Error && error.message
-                ? error.message
-                : "拒绝失败",
+              : s.message || "拒绝节点失败",
         });
         return false;
       }

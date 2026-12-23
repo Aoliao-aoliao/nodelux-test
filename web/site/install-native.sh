@@ -80,7 +80,7 @@ if [ "$MODE" = uninstall ]; then
   systemctl disable --now "$SERVICE" >/dev/null 2>&1 || true
   rm -f "$UNIT" /usr/local/bin/nodelux
   grep -q "Nodelux 管理命令" /usr/local/bin/nlx 2>/dev/null && rm -f /usr/local/bin/nlx
-  [ "$(readlink /usr/bin/nlx 2>/dev/null)" != /usr/local/bin/nlx ] || [ -e /usr/local/bin/nlx ] || rm -f /usr/bin/nlx
+  [ ! -L /usr/bin/nlx ] || [ -e /usr/bin/nlx ] || rm -f /usr/bin/nlx   # 链到上面那个 nlx 的：断了就删
   systemctl daemon-reload
   green "已卸载。数据还在 $DIR/data；确定不要了再执行：rm -rf $DIR"
   exit 0
@@ -251,6 +251,7 @@ healthy() {
     t="$(prop ExecMainStartTimestampMonotonic)"   # 进程的启动时间，变一次就是重新拉起了一次
     if [ "$t" != "$last" ]; then last="$t"; n=$((n+1)); fi
     [ "$n" -gt 4 ] && return 1   # 一直启动失败，不用等满
+    [ "$i" != 30 ] || [ "$1" -le 90 ] || info "面板还没启动好，最多再等 $((($1 + 29) / 60)) 分钟，不要关掉窗口…"
     sleep 1
   done
   return 1

@@ -81,9 +81,17 @@ raw = sent("587 STARTTLS + 登录")
 sent("465 SSL + 登录", port=465, secure=True)
 sent("2525 不支持加密、不用登录", port=2525, auth_user="", auth_pass="")
 sent("2527/LOGIN：服务器只支持 LOGIN 登录方式", port=2527) if "2527 inet" in open("/etc/postfix/master.cf").read() else None
-# 默认安装的 Postfix 用自己签的证书开着 STARTTLS，面板要求证书可信，所以发不出去，要说清楚是证书的原因
-refused("本机默认安装的 Postfix（127.0.0.1:25，不登录）", "证书", host="127.0.0.1", port=25, auth_user="", auth_pass="")
-refused("本机默认安装的 Postfix（localhost:25，不登录）", "证书", host="localhost", port=25, auth_user="", auth_pass="")
+# 默认安装的 Postfix 用自己签的证书开着 STARTTLS：服务器在本机或内网、不用登录、没开「安全连接」时按不加密发，别的情况照样拒绝
+LAN = re.search(r"src (\S+)", sh("ip -4 route get 192.0.2.1")).group(1); note("本机的内网地址：", LAN); FREE = dict(port=25, auth_user="", auth_pass="")
+for name, h in {"127.0.0.1": "127.0.0.1", "localhost": "localhost", "内网地址": LAN}.items():
+    m = sent(f"本机默认安装的 Postfix（{name}:25，不登录）", host=h, **FREE)
+    if m:
+        top = m.split(b"\r\n\r\n")[0].decode("utf-8", "replace"); check(f"{name}：确实没有加密（没有认那张证书）", "Received" in top and not re.search(r"TLS|with (ESMTP|UTF8SMTP)S", top), top[:700])
+sh("ip link add dmy0 type dummy; ip addr add 203.0.113.77/32 dev dmy0; ip link set dmy0 up")
+refused("公网地址上的服务器用自签证书", "证书", host="203.0.113.77", **FREE)
+refused("内网服务器用自签证书、要登录", "证书", host=LAN, port=2587)
+refused("内网服务器用自签证书、只收加密的", "证书", host=LAN, port=2587, auth_user="", auth_pass="")
+refused("内网服务器用自签证书、开了安全连接", "证书", host=LAN, port=2465, secure=True, auth_user="", auth_pass="")
 sent("拒绝不合规范 HELO 名字的服务器", port=2528, auth_user="", auth_pass="")
 
 print("== 2 收到的信内容对不对", flush=True)
@@ -137,7 +145,7 @@ sent("465 端口忘了开 SSL：自动按加密连", port=465, secure=False)
 refused("端口没开", "拒绝", port=2999)
 refused("主机名不存在", "找不到", host="no-such-host.invalid")
 refused("必须登录却没填用户名", "服务器拒绝|先登录", auth_user="", auth_pass="")
-refused("服务器不让用这个发件人 / 转发到外面", "服务器拒绝", port=2528, auth_user="", auth_pass="", default_to=["x@outside.example"])
+refused("服务器不让用这个发件人 / 转发到外面", "不给转发", port=2528, auth_user="", auth_pass="", default_to=["x@outside.example"])
 
 print("== 5 国际化、老服务器、灰名单", flush=True)
 sent("密码是中文", auth_user="zhpw@mail.test", auth_pass="密码-9")
@@ -152,4 +160,26 @@ for l in p.errors()[:5]:
     note("面板报错：", l)
 check("面板没有崩溃", not [l for l in p.errors() if "panic" in l])
 p.stop()
+
+print("== 6 面板装在 Docker 里，邮件服务器就装在这台服务器上", flush=True)
+
+
+class DP(Panel):
+    def code(s):
+        m = re.search(r"[A-Z0-9]{4}-[A-Z0-9]{4}", sh("docker exec nxm /panel login --data /data")); return m.group(0) if m else ""
+
+    def tail(s, k=800):
+        return sh("docker logs --tail 30 nxm")[-k:]
+
+
+sh("systemctl start docker; docker rm -f nxm; docker network create nxmnet", 60)
+sh("docker run -d --name nxm --network nxmnet -p 127.0.0.1:18602:8080 -v /opt/nodelux/nodelux-panel:/panel:ro debian:12-slim /panel serve --listen :8080 --data /data", 200)
+p = DP(18602, W + "/dk"); check("容器里的面板启动、登录", p.healthy(60) and p.first(), p.tail())
+GW = "172.17.0.1"; note("Docker 里看到的这台服务器：", sh("ip -4 -o addr show docker0")[:80], "｜容器地址：", sh("docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' nxm"))
+refused("容器里填 127.0.0.1", "拒绝", host="127.0.0.1", **FREE)
+sent(f"容器里填 {GW}、收件人在这台服务器上", host=GW, **FREE); sent(f"容器里填内网地址 {LAN}", host=LAN, **FREE)
+refused("Postfix 默认不给容器转发到外面", "不给转发", host=GW, default_to=["old@legacy.test"], **FREE)
+note(sh('postconf -e "mynetworks = 127.0.0.0/8 [::1]/128 172.16.0.0/12"; postfix reload; sleep 2; rm -f /tmp/sink/m.*'))
+r, t = test(); check("mynetworks 加上容器网段后能发到外面", r.get("success") is True and wait(lambda: glob.glob("/tmp/sink/m.*"), 20, 1), (r, sh("tail -5 /var/log/postfix-test.log")))
+sh("docker rm -f nxm; docker network rm nxmnet")
 done()

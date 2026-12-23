@@ -2215,9 +2215,9 @@ function WallpaperDrawer({
         return H;
       });
       n_2(S ? "日夜壁纸已配对" : "壁纸已选择", "success");
-    } catch (error) {
+    } catch {
       if (C.current && k === u.current) {
-        n_2(error?.message || "壁纸加载失败", "error");
+        n_2("壁纸加载失败，没有更换，请检查网络或图片地址后重试", "error");
       }
     }
   };

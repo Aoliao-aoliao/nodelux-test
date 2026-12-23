@@ -161,6 +161,16 @@ if [[ $R == *安装完成* ]]; then
     R=$(dk --ip); check "Docker 开着 SELinux 支持：容器照样能读写数据目录" '[[ $(G "docker info 2>/dev/null") == *selinux* && $R == *安装完成* ]] && wait_http "$B/health" 20' "$R $(G 'docker info 2>&1 | grep -A8 -i security; docker logs --tail 5 nodelux; ls -dZ /opt/nodelux/data')"
     echo "    数据目录的标签：$(G 'ls -dZ /opt/nodelux/data')"; G nlx uninstall --purge-data --yes >/dev/null
   fi
+  if [[ $D == ubuntu* || $D == debian* || $D == fedora ]]; then # 系统软件源里的 Docker 不带 Compose：脚本能补上就补上，补不上要说清楚怎么办
+    G 'docker ps -aq | xargs -r docker rm -f; systemctl stop docker docker.socket containerd; rm -rf /etc/apt/sources.list.d/docker* /etc/yum.repos.d/docker*
+      if command -v apt-get; then export DEBIAN_FRONTEND=noninteractive; apt-get purge -y -qq $(dpkg -l | awk "/^ii +(docker-|containerd)/{print \$2}"); rm -rf /var/lib/docker; apt-get update -qq; apt-get install -y -qq docker.io
+      else dnf remove -y -q $(rpm -qa | grep -E "^(docker-|containerd)"); rm -rf /var/lib/docker /etc/docker; dnf install -y -q docker; systemctl start docker; fi' >/dev/null
+    echo "    系统自带的 Docker：$(G 'docker --version; docker compose version; apt-cache policy docker-compose-v2 docker-compose 2>/dev/null | grep -E "^docker|Candidate"; rpm -q moby-engine 2>/dev/null' | tr '\n' ' ')"
+    if ! G 'command -v docker' >/dev/null; then skip "系统自带的 Docker（软件源里装不上了：$(G 'apt-get install -y -qq docker.io 2>&1 | grep -m1 404' | cut -c1-160)）"; R=""; else R=$(dk --ip); fi
+    if [[ -z $R ]]; then :
+    elif [[ $D == debian11 || $D == debian12 ]]; then check "系统自带的 Docker 没有新版 Compose：写明换官方版或用直装版，照着用直装版能装好" '[[ $R == *换成官方版\ Docker* && $R == *--native* && $R != *安装完成* && $(dk --native --ip) == *安装完成* ]]' "$R"; G 'nlx uninstall; rm -rf /opt/nodelux' >/dev/null
+    else check "系统自带的 Docker 没有 Compose：自动补上，装好" '[[ $R == *安装完成* && $R == *首次登录码* ]] && wait_http "$B/health" 20' "$R"; echo "    补上的：$(G 'docker compose version')"; G nlx uninstall --purge-data --yes >/dev/null; fi
+  fi
 fi; fi
 echo "######## $D 内存：$(G 'free -m | sed -n 2p; dmesg | grep -ci "out of memory"' | tr '\n' ' ')"
 done_

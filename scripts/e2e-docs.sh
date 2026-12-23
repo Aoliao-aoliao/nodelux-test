@@ -115,8 +115,10 @@ R=$(rp "6\n继续\n" --install-dir $D/inst); sleep 3.5
 check "6 关闭强制 HTTPS：几秒后 http 地址又能打开" '[[ $R == *已关闭强制\ HTTPS* && $(hc) == 200 ]]' "$R $(hc)"
 R=$(rp "3\n继续\n" --install-dir $D/inst)
 check "3 恢复 /login：随机入口关掉，/login 能登录" '[[ $R == *恢复为\ /login* && $(login New-Pass-456) == *'"'"'"success":true'"'"'* ]]' "$R $(login New-Pass-456)"
+if [ $SQ = 1 ]; then
 for i in 0 1; do echo keep > $D/inst/data/nodelux.db.rescue-$(date -d "+$i sec" +%Y%m%d%H%M%S); done; R=$(rp "3\n继续\n" --install-dir $D/inst)
 check "备份的位置已经有文件：换个名字，原来的文件不动" '[[ $R == *已备份数据库* && $(grep -lax keep $D/inst/data/nodelux.db.rescue-* | wc -l) == 2 ]]' "$R"
+fi
 $D/inst/nodelux-panel login-path --data $D/inst/data random >/dev/null
 R=$(rp "2\n\n继续\n" --install-dir $D/inst)
 TMPPW=$(echo "$R" | grep -oE "临时密码：[A-Za-z0-9]+" | sed 's/临时密码：//')
