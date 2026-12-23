@@ -132,7 +132,7 @@ echo "== 9 Docker 版"
 site_stable "$V1"; dk(){ G "curl -fsSL $SITE/install.sh | bash -s -- $*"; }
 t0=$SECONDS; R=$(dk --ip); echo "    用时 $((SECONDS-t0)) 秒"
 if [[ $R == *Docker*安装失败* ]]; then
-  ok "装不上 Docker：写明要自己装或用直装版"; echo "    $(tail -c 700 <<<"$R")"
+  case "$D" in arch|leap*|amzn2023) ok "Docker 官方脚本不支持这个系统：写明要自己装或用直装版" ;; *) bad "没有 Docker 时自动装好" ;; esac; echo "    $(tail -c 700 <<<"$R")"
   echo "    用系统软件源装 Docker：$(pm docker-ce docker-compose-plugin docker 2>/dev/null; G 'command -v apt-get >/dev/null && ! command -v docker >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends docker-ce docker-ce-cli containerd.io docker-compose-plugin >/dev/null 2>&1; command -v dnf >/dev/null && ! command -v docker >/dev/null && { dnf install -y -q dnf-plugins-core; dnf config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo; dnf install -y -q docker-ce docker-ce-cli containerd.io docker-compose-plugin; } >/dev/null 2>&1; command -v dnf >/dev/null && ! command -v docker >/dev/null && { dnf install -y -q docker; mkdir -p /usr/local/lib/docker/cli-plugins; curl -fsSL -o /usr/local/lib/docker/cli-plugins/docker-compose https://github.com/docker/compose/releases/latest/download/docker-compose-linux-x86_64; chmod 755 /usr/local/lib/docker/cli-plugins/docker-compose; } >/dev/null 2>&1; command -v zypper >/dev/null && for p in docker docker-compose docker-compose-switch; do zypper -n -q in $p 2>&1 | tail -1; done; command -v pacman >/dev/null && pacman -Sy --noconfirm docker docker-compose >/dev/null 2>&1; docker --version; docker compose version')"
   R=$(dk --ip)
 fi

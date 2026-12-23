@@ -166,9 +166,14 @@ for a in "$@"; do case "$a" in --port=*) PORT="${a#*=}" ;; esac; done
 [ -z "$WATCHTOWER" ] && WATCHTOWER="${SAVED_WATCHTOWER:-0}"
 
 # ---------- Docker ----------
+docker_min() { # 官方脚本顺带要装的附加组件，老系统（Ubuntu 20.04、Debian 11）的软件源里已经没有了：只装必需的几个，软件源它已经加好
+  command -v apt-get >/dev/null 2>&1 && [ -f /etc/apt/sources.list.d/docker.list ] || return 1
+  info "改为只装 Docker 必需的部分…"
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends docker-ce docker-ce-cli containerd.io docker-compose-plugin </dev/null >/dev/null
+}
 if ! command -v docker >/dev/null 2>&1; then
   info "没有检测到 Docker，正在安装…"
-  curl -fsSL https://get.docker.com | sh >/dev/null || die "Docker 安装失败，请手动安装后重试（或加 --native 用直装版）"
+  curl -fsSL https://get.docker.com | sh >/dev/null || docker_min || die "Docker 安装失败，请手动安装后重试（或加 --native 用直装版）"
 fi
 if ! docker compose version >/dev/null 2>&1; then
   info "没有检测到 Docker Compose，正在安装…"
