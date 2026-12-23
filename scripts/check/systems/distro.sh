@@ -26,7 +26,7 @@ case "$D" in
   amzn2023) IMG=https://cdn.amazonlinux.com/al2023/os-images/latest/kvm/$(curl -fsSL https://cdn.amazonlinux.com/al2023/os-images/latest/kvm/ | grep -oE 'al2023-kvm[A-Za-z0-9._-]*x86_64\.xfs\.gpt\.qcow2' | head -1) ;;
   openeuler22|openeuler24) v=$([[ $D == openeuler22 ]] && echo 22.03 || echo 24.03)-LTS-SP4; IMG=https://repo.openeuler.org/openEuler-$v/virtual_machine_img/x86_64/openEuler-$v-x86_64.qcow2.xz; MEM=1536; VM_NOSEED=1 ;;
   anolis8)  IMG=https://mirrors.openanolis.cn/anolis/8.10/isos/GA/x86_64/AnolisOS-8.10-x86_64-ANCK.qcow2; MEM=1536 ;;
-  anolis23) IMG=https://mirrors.openanolis.cn/anolis/23.5/isos/GA/x86_64/AnolisOS-23.5-x86_64.qcow2; MEM=1536 ;;
+  anolis23) IMG=https://mirrors.openanolis.cn/anolis/23.5/isos/GA/x86_64/AnolisOS-23.5-x86_64.qcow2; MEM=1536; VM_NOSEED=1 ;;
   opencloud8) u=$OC/8/images/x86_64/; IMG=$u$(last "$u" 'OpenCloudOS-GenericCloud-8[0-9.]*-[0-9.]*\.x86_64\.qcow2'); MEM=1536 ;;
   opencloud9) u=$OC/9/images/qcow2/x86_64/; u=$u$(last "$u" '2[0-9]{7}\.[0-9]+')/; IMG=$u$(last "$u" 'OpenCloudOS-GenericCloud-9[0-9.]*-[0-9.]*\.x86_64\.qcow2'); MEM=1536 ;;
   oracle9)  IMG=$(last https://yum.oracle.com/oracle-linux-templates.html 'https://[^"<>]*/OL9U[0-9]+_x86_64-kvm-b[0-9]+\.qcow2'); MEM=1536 ;;
