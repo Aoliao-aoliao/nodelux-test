@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # 一键脚本升级面板：数据库很大、机器很慢时等不等得到；新版本一直没起来时等多久、会不会换回原来的版本、提示写了什么。
-# 用法：upgrade.sh native|docker [节点数 100] [目标数 10] [面板能用多少 CPU 15%]。要 root，会在这台机器上真装一遍（测完卸载）
+# 用法：upgrade.sh native|docker [节点数 100] [目标数 10] [面板能用多少 CPU 8%]。要 root，会在这台机器上真装一遍（测完卸载）
 set -u; source "$(dirname "$0")/lib.sh"
-WHAT=${1:-native}; N=${2:-100}; T=${3:-10}; SLOW=${4:-15}; SLOW=${SLOW%\%}
+WHAT=${1:-native}; N=${2:-100}; T=${3:-10}; SLOW=${4:-8}; SLOW=${SLOW%\%}
 I=/opt/nlx-upgrade; P=18130; S=http://127.0.0.1:18131; REL=$W/releases; V1=1.0.1; V2=1.0.2; V3=1.0.3   # 原来的、新的、起不来的
 SRC=$(cd "$HERE/../../.." && pwd); H=http://127.0.0.1:$P/health
 info() { grep -vE $'^ *#+|^$|\r' <<< "$1" | sed -E 's/\x1b\[[0-9;]*m//g; s/^/  | /' | cut -c1-220 | tail -"${2:-12}"; }

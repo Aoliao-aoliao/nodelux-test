@@ -59,8 +59,8 @@ rst() {
   sleep 3; wait_up 300 > /dev/null; curl -s "$B/api/db/restore-status?restoreId=$rid"; echo
 }
 want "两种导出都下载到了" "[[ $(stat -c %s "$W/export.db.gz") -gt 1000000 && $(stat -c %s "$W/lite.db.gz") -gt 10000 ]]"
-during "恢复（到重新能访问）" rst; echo "恢复后全部连上又用了 $(wait_agents 120) 秒"
-want "恢复后节点数对" "[[ $(sqlite3 "$D/nodelux.db" 'SELECT count(*) FROM servers') == $N ]]"
+during "恢复（到重新能访问）" rst; echo "恢复后全部连上又用了 $(wait_agents 120 $((N - 1))) 秒"
+want "恢复后节点数对（前面删了一台）" "[[ $(sqlite3 "$D/nodelux.db" 'SELECT count(*) FROM servers') == $((N - 1)) ]]"
 
 say "清理后文件会不会一直变大：反复塞进一天的数据再清理"
 login; for i in 1 2 3 4; do

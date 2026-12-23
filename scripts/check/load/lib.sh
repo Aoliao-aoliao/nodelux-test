@@ -47,9 +47,9 @@ start_agents() { # 陆续连上的时间 [其它参数]
   $LOAD agents --panel "$B" --nodes "$W/nodes.json" --ramp "$ramp" "$@" > "$W/agents.log" 2>&1 & AGENTS=$!
 }
 agents_status() { curl -s "$CTL/status?reset=${1:-0}"; }
-wait_agents() { # 等到全部在线，最多几秒；输出用了几秒
+wait_agents() { # 等到全部在线（或者写明的台数），最多几秒；输出用了几秒
   local t0 s; t0=$(ms)
-  while (($(ms) - t0 < ${1:-120} * 1000)); do s=$(agents_status | js "d['在线']==d['总数']"); [[ $s == True ]] && { echo $((($(ms) - t0) / 1000)); return 0; }; sleep 0.5; done
+  while (($(ms) - t0 < ${1:-120} * 1000)); do s=$(agents_status | js "d['在线']>=${2:-d['总数']}"); [[ $s == True ]] && { echo $((($(ms) - t0) / 1000)); return 0; }; sleep 0.5; done
   echo "没全连上"; agents_status; return 1
 }
 integrity() { sqlite3 "$1" 'PRAGMA integrity_check' 2>&1 | head -3; }
