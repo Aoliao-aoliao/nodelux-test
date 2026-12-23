@@ -158,7 +158,7 @@ async function testWallpaperUrl(url, sourceMode, csrfToken) {
   if (!r.ok && r.status !== 206) {
     return {
       ok: false,
-      message: `测试失败：HTTP ${r.status}`,
+      message: `测试失败：这个地址返回 ${r.status}，图片打不开，请检查地址或换一张`,
     };
   }
   const d = (r.headers.get("content-type") || "").split(";")[0]?.trim() || "";

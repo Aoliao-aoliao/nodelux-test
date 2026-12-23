@@ -33,7 +33,7 @@ class Store {
 
 function http(key, name, Client, Http, opts, port, ip) {
   return {
-    key, name, ip, stores: {},
+    key, name, ip, parallel: true,
     /** auth：{token} 或 {store}（同一个 store 再来一次就是「下次打开客户端」） */
     async open(auth) {
       const st = auth.store;
@@ -66,7 +66,7 @@ export const ts2 = http('ts2', 'TypeScript SDK 2.6.0', C2, H2, { versionNegotiat
 
 /** mcp-remote：客户端只会 stdio，由它转成远程连接 */
 export const remote = {
-  key: 'remote', name: 'mcp-remote 0.19.1', ip: '10.9.0.3',
+  key: 'remote', name: 'mcp-remote 0.19.1', ip: '10.9.0.3', parallel: true,
   on401: /Request timed out/,   // Token 不能用时它不报错，直接打开浏览器去授权，一直等着
   async open(auth) {
     const dir = auth.store?.dir ?? `${D}/remote-${randomUUID().slice(0, 8)}`;
@@ -82,7 +82,7 @@ export const remote = {
       approve(u).then(goBack).catch((e) => { fail = e; log += '\n授权失败 ' + e.message; });
     }, 100);
     const c = new C1({ name: 'remote', version: '1.0.0' });
-    try { await c.connect(t, { timeout: auth.store ? 45000 : 20000 }); } catch (e) { clearInterval(poll); await c.close().catch(() => {}); await sleep(200); throw new Error(`${fail?.message ?? e.message} ｜ ${log.split('\n').filter((l) => /error|错|fail|403|401|4\d\d/i.test(l)).slice(-4).join(' ')} ｜ ${log.slice(-600)}`); }
+    try { await c.connect(t, { timeout: auth.store ? 45000 : 20000 }); } catch (e) { clearInterval(poll); await c.close().catch(() => {}); await sleep(200); throw new Error(`${fail?.message ?? e.message} ｜ 它的日志：${log.split('\n').filter((l) => /[\u4e00-\u9fff]/.test(l)).slice(0, 3).join(' ')} ｜ ${log.slice(-400)}`); }
     return {
       info: { protocol: t.protocolVersion ?? '（stdio）', server: c.getServerVersion(), instructions: c.getInstructions(), caps: c.getServerCapabilities() },
       list: async () => (await c.listTools()).tools,

@@ -11,7 +11,7 @@ const cc = (dir, args, { env, ...o } = {}) => run(claude, args, { env: { ...base
 const line = (out, n = 'nodelux') => out.split('\n').find((l) => l.startsWith(n + ':')) ?? out;
 
 /** 假的模型接口：按计划一步步要求调用工具，并记下 Claude Code 交回来的结果 */
-function model() {
+function model(steps = plan) {
   const got = [], saved = {}; let tools = [], i = 0, wait = null;
   const srv = http.createServer((req, res) => {
     let b = ''; req.on('data', (c) => { b += c; }); req.on('end', () => {
@@ -31,9 +31,9 @@ function model() {
           wait = null; i++;
         }
         // 没列出来的工具（没权限）模型本来就看不到，跳过
-        while (i < plan.length && !mine.some((t) => t.name === 'mcp__nodelux__' + plan[i][0])) i++;
-        if (i < plan.length) {
-          wait ??= { ...step(i, K, saved), id: 'toolu_' + String(i).padStart(4, '0') };
+        while (i < steps.length && !mine.some((t) => t.name === 'mcp__nodelux__' + steps[i][0])) i++;
+        if (i < steps.length) {
+          wait ??= { ...step(i, K, saved, steps), id: 'toolu_' + String(i).padStart(4, '0') };
           block = { type: 'tool_use', id: wait.id, name: 'mcp__nodelux__' + wait.name, input: wait.args };
         } else block.text = '都调完了';
       }
@@ -53,8 +53,8 @@ function model() {
   return new Promise((r) => { srv.listen(18173, '127.0.0.1', () => r({ got, tools: () => tools, close: () => srv.close() })); });
 }
 /** 无界面模式跑一轮 */
-export async function headless(dir, extra = {}) {
-  const m = await model();
+export async function headless(dir, extra = {}, steps) {
+  const m = await model(steps);
   const r = await cc(dir, ['-p', '把每个工具都调一遍', '--allowedTools', 'mcp__nodelux', '--max-turns', '80', '--output-format', 'json'],
     { timeout: 240000, env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:18173', ANTHROPIC_API_KEY: 'test', ENABLE_TOOL_SEARCH: 'false', ...extra } });
   m.close();
@@ -82,11 +82,16 @@ export async function claudeSuite() {
     const ro = new Set(JSON.parse(fs.readFileSync(`${D}/readonly.json`, 'utf8')));
     await judge({ key: K, hides: /没列出来/, hint: (t) => ro.has(t.name) }, r.got, r.tools.map((t) => ({ name: t.name.replace('mcp__nodelux__', '') })));
     note('最后说', r.out.slice(-300));
+    // 一次返回 256 KB：看 Claude Code 最后交给模型多少
+    r = await headless(dir, {}, [['run_command', { sid: E.sa, command: 'seq 1 60000' }]]);
+    const big = r.got[0]?.text ?? '';
+    note(`命令输出很长时，模型收到 ${Buffer.byteLength(big)} 字节`, big.slice(0, 400));
+    ok(`${K} 命令输出很长：不会整段塞给模型，也不报错`, big.length > 0 && big.length < 60000 && !r.got[0].isError, [r.got.length, big.slice(0, 200), r.out.slice(-200)]);
   } else dump(from);
 
   await reauth(); await mcpSettings({ enabled: false });
   l = await list(); note('关掉远程 MCP 后 claude mcp list 显示', l);
-  ok(`${K} 关掉远程 MCP：显示连不上，不说成要重新授权`, !/Connected/.test(l) && !/authentication/i.test(l), l);
+  ok(`${K} 关掉远程 MCP：显示连不上和中文原因，不说成令牌不对或要重新授权`, !/✔ Connected/.test(l) && /未启用/.test(l) && !/authentication|token is valid/i.test(l), l);
   r = await cc(dir, ['mcp', 'get', 'nodelux'], { timeout: 90000 }); note('claude mcp get 显示', r.out);
   await mcpSettings({ enabled: true });
   idleToken(tk.id); l = await list(); note('Token 过期后显示', l);

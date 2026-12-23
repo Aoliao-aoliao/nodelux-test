@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -46,7 +47,7 @@ func okMsg(w http.ResponseWriter, msg string, data any) {
 }
 
 // rawDB 数据库自己报的英文错误，看不懂，也说不清是硬盘的问题。
-var rawDB = regexp.MustCompile(`(?i)constraint failed|database or disk is full|attempt to write a readonly database|database is locked|disk i/o error|sql logic error|SQLSTATE (53|25006)`)
+var rawDB = regexp.MustCompile(`(?i)constraint failed|database or disk is full|attempt to write a readonly database|database is locked|disk i/o error|sql logic error|SQLSTATE (23|53|57P|25006)`)
 
 // explain 「保存失败」这类提示：带着数据库英文报错的，去掉英文；是因为硬盘满了、变成只读的，把原因补上。
 func explain(status int, msg string) string {
@@ -108,6 +109,15 @@ func saveFailed(w http.ResponseWriter, err error) bool {
 		fail(w, 500, "SAVE_FAILED", "保存失败")
 	}
 	return err != nil
+}
+
+// goneOrFailed 改、删一条记录没成：记录已经不在的说 gone，其余是没写进数据库。返回 true 表示已经回了页面。
+func goneOrFailed(w http.ResponseWriter, err error, gone string) bool {
+	if errors.Is(err, store.ErrNotFound) {
+		fail(w, 404, "NOT_FOUND", gone)
+		return true
+	}
+	return saveFailed(w, err)
 }
 
 // 登录相关接口沿用旧格式：{status:1,data} / {status:0,errorCode,message}。

@@ -1914,9 +1914,10 @@ class ThemeStore {
     this.prefs = emptyAppearance(false);
     this.update();
   }
+  // 上一次还没存完时不再发，返回 false
   async saveSite(t, personalization, a) {
     if (this.saving.has(t)) {
-      return;
+      return false;
     }
     const input = this.input;
     this.input = a(input);
@@ -2138,7 +2139,7 @@ function swatchColors(e, dark) {
 }
 function saveWithToast(e, t, n) {
   return e.then(
-    () => n && toast(n, "success"),
+    (done) => n && done !== false && toast(n, "success"),
     (a) => {
       const r = describeRequestError(a, `保存${t}`);
       if (r.message) {
@@ -2162,6 +2163,7 @@ function ColorPresetMenu() {
           className="flex items-center gap-1.5 flex-wrap"
           role="radiogroup"
           aria-label="配色预设"
+          aria-busy={saving.has("branding") || undefined}
         >
           {COLOR_PRESETS.map((i) => (
             <button
@@ -2169,6 +2171,7 @@ function ColorPresetMenu() {
               role="radio"
               className="ds-swatch"
               aria-checked={o === i.id}
+              aria-disabled={saving.has("branding") || undefined}
               aria-label={i.label}
               title={i.label}
               onClick={() =>

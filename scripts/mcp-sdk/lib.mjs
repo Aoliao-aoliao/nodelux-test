@@ -84,7 +84,7 @@ const fill = (v, vars) => (typeof v === 'string' ? (v.startsWith('$') && !v.incl
   : Array.isArray(v) ? v.map((x) => fill(x, vars)) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fill(x, vars)])) : v);
 const pick = (o, path) => path.split('.').reduce((x, k) => x?.[k], o);
 /** 给一步计划填好参数 */
-export const step = (i, client, saved) => ({ name: plan[i][0], args: fill(plan[i][1], { ...E, client, ...saved }), save: plan[i][2] ?? {} });
+export const step = (i, client, saved, steps = plan) => ({ name: steps[i][0], args: fill(steps[i][1], { ...E, client, ...saved }), save: steps[i][2] ?? {} });
 export const remember = (st, data, saved) => { for (const [k, path] of Object.entries(st.save)) saved[k] = pick(data, path); };
 export const parse = (t) => { try { return JSON.parse(t); } catch { return undefined; } };
 

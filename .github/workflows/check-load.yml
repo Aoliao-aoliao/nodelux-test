@@ -73,7 +73,7 @@ jobs:
       - if: always()
         run: |
           mkdir -p keep; for f in csv json log pb png; do sudo cp /tmp/nlx-load/*.$f keep/ 2>/dev/null || true; done
-          sudo rm -f keep/nodes.json; sudo chown -R "$USER" keep; echo "NAME=$(echo '${{ matrix.j }}' | tr ':/ ' '---')" >> "$GITHUB_ENV"
+          sudo rm -f keep/nodes.json; sudo chown -R "$USER" keep; echo "NAME=$(echo '${{ matrix.j }}' | tr -c 'A-Za-z0-9.%\n' '-')" >> "$GITHUB_ENV"
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: "load-${{ env.NAME }}", path: keep, retention-days: 3, if-no-files-found: ignore }

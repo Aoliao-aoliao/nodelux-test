@@ -670,8 +670,10 @@ func (s *Server) pluginHTTP(w http.ResponseWriter, r *http.Request) {
 
 // ---------- 开发者模式 ----------
 
-func (p *plugMgr) setDevMode(on bool) {
-	_ = p.s.store.SetSetting(settingPluginDevMode, on)
+func (p *plugMgr) setDevMode(on bool) error {
+	if err := p.s.store.SetSetting(settingPluginDevMode, on); err != nil {
+		return err
+	}
 	if !on {
 		for _, r := range p.list() {
 			if r.dev() {
@@ -679,7 +681,7 @@ func (p *plugMgr) setDevMode(on bool) {
 				p.apply(r.ID)
 			}
 		}
-		return
+		return nil
 	}
 	p.scanDev(true)
 	for _, r := range p.list() {
@@ -687,6 +689,7 @@ func (p *plugMgr) setDevMode(on bool) {
 			p.apply(r.ID)
 		}
 	}
+	return nil
 }
 
 func dirFingerprint(dir string) string {
@@ -1480,7 +1483,9 @@ func (s *Server) pluginExtRoutes(m *http.ServeMux, a func(string, http.HandlerFu
 		if b.Enabled && s.needReauth(w, r) {
 			return
 		}
-		p.setDevMode(b.Enabled)
+		if saveFailed(w, p.setDevMode(b.Enabled)) {
+			return
+		}
 		s.audit(r, "plugin_dev_mode", map[string]any{"enabled": b.Enabled})
 		okMsg(w, "已保存", map[string]any{"enabled": b.Enabled})
 	})

@@ -52,8 +52,7 @@ patch(os.path.join(st, "driver.go"), [
 ], "driver.go")
 patch(os.path.join(st, "engine.go"), [
     ("""func LoadDBConfig(dir string) DBConfig {
-""", """func LoadDBConfig(dir string) DBConfig {
-	pgTestPrepare(dir)
+""", """func LoadDBConfig(dir string) DBConfig { pgTestPrepare(dir) // 写在同一行，后面的行号才和仓库里的对得上
 """, 1),
 ], "engine.go")
 rep[os.path.join(st, "zz_pgtest.go")] = os.path.join(os.path.dirname(os.path.abspath(__file__)), "zz_pgtest.go.txt")

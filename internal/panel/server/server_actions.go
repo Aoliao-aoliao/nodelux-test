@@ -287,7 +287,12 @@ func (s *Server) applyBulkPatch(v *store.Server, p map[string]any) string {
 		if err != nil {
 			return "到期日期格式不正确"
 		}
+		was := v.ExpireTime
 		v.ExpireTime = t.Add(24*time.Hour - time.Second).Unix()
+		if b["renewDay"] != nil && v.ExpireTime != was { // 以后按新日子续
+			delete(b, "renewDay")
+			changed = true
+		}
 	}
 	for _, k := range []string{"price", "manualRateCNY", "periodDays", "graceDays"} {
 		if f, okF := num(p[k]); okF && f >= 0 {
@@ -401,6 +406,8 @@ func (s *Server) previewServer(old *store.Server, b map[string]any) *store.Serve
 	if c, ok := b["billing_cycle"].(string); ok {
 		v.SetData("billing", mergeMap(v.Billing(), map[string]any{"cycle": c, "periodDays": b["billing_period_days"]}))
 	}
+	day, _ := bnum(b, "renew_day")
+	keepRenewDay(&v, old.ExpireTime, int(day))
 	if c, ok := b["traffic_cycle"].(string); ok {
 		v.SetData("traffic", map[string]any{"cycle": c, "cycleSource": b["traffic_cycle_source"], "resetMinute": b["resetMinute"],
 			"periodDays": b["traffic_period_days"], "anchorTime": b["traffic_anchor_time"]})

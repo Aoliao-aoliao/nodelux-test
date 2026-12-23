@@ -16,6 +16,7 @@ p /api/admin/database-backups '{}' >/dev/null
 p /api/admin/v1/notification/inbound/endpoints '{"name":"备份任务","kind":"webhook","source":"json"}' >/dev/null
 p /api/admin/packages/install '{"bundled":"nodelux-weekly-report"}' >/dev/null
 p /api/admin/v1/mtr/policies '{"name":"测试路由","targets":[{"host":"127.0.0.1","label":"本机","addressFamily":"auto"}],"addressFamily":"auto","intervalType":"daily","mtrCount":3,"enabled":true,"alertOnChange":true,"scope":{"mode":"all"}}' >/dev/null
+p /api/admin/v1/auth/reauth '{"secret":"Test-Pass-123"}' >/dev/null   # 建令牌要先验证身份
 p /api/admin/v1/mcp/tokens '{"name":"测试客户端"}' >/dev/null
 p /api/admin/v1/access-control/tokens '{"expiresInSec":86400,"remark":"临时访问"}' >/dev/null
 p /api/admin/v1/dashboard/idle-ignores "{\"sid\":\"$SID\"}" >/dev/null

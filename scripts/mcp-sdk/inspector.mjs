@@ -14,7 +14,8 @@ export const inspector = {
       const r = await run(`${BIN}/mcp-inspector`, ['--cli', U, '--format', 'json', '--quiet', ...a, ...(auth.token ? ['--header', 'Authorization: Bearer ' + auth.token] : [])],
         { env: { HOME: home, MCP_AUTO_OPEN_ENABLED: 'true' }, login: auth.store ? true : undefined, timeout: auth.store ? 60000 : 20000 });
       if (r.url) auth.store.asked++;
-      const j = r.out.split('\n').map(parse).filter(Boolean).pop() ?? parse(r.out.slice(r.out.indexOf('{')));
+      // 工具报错时先印结果，再印一条错误说明：有结果就用结果
+      const all = r.out.split('\n').map(parse).filter(Boolean), j = all.find((x) => x.result) ?? all.pop() ?? parse(r.out.slice(r.out.indexOf('{')));
       if (!j?.result) throw new Error(j?.error ? `${j.error.code} ${j.error.message}` : `退出码 ${r.code} ${r.out.slice(-500)}`);
       return j.result;
     };

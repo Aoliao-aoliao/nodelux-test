@@ -11,7 +11,7 @@ require('./lib')(async (t) => {
   const create = async (method) => { await k.go(p, L); await k.btn(p, '新建监控').click(); const d = k.dlg(p, '新建监控'); await d.waitFor(); if (method) await d.locator(`[data-unified-method=${method}]`).click(); return d; };
   const edit = async (row) => { await row.waitFor(); await row.locator('button', { hasText: /^编辑$/ }).click(); const d = k.dlg(p, /编辑/); await d.locator('#mon-unified-name,[data-unified-monitor-drawer]').first().waitFor(); return d; };
   const family = (d, x) => k.radio(d, '地址类型', x).click();
-  const addHost = async (d, h) => { await d.locator('#mon-unified-catalog').fill(h); await d.locator('#mon-unified-catalog').press('Enter'); await d.locator('[data-unified-target-chips]').waitFor(); await d.locator('#mon-unified-catalog').press('Tab'); };
+  const addHost = async (d, h) => { await d.locator('#mon-unified-catalog').fill(h); await d.locator('#mon-unified-catalog').press('Enter'); await d.locator('[data-unified-target-chips]').waitFor(); await d.locator('h2').first().click(); await p.locator('[data-catalog-popover]').waitFor({ state: 'hidden' }); }; // 点一下空白处，预设列表才收起来
   const closed = (d) => d.waitFor({ state: 'hidden', timeout: 15000 });
 
   await k.step('2 流媒体方案里有连不上的节点：连着保存两次，其他节点的计划还在', async () => {

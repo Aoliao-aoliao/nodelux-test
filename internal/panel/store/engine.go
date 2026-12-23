@@ -21,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const (
@@ -301,20 +303,25 @@ func TestPG(p PGConfig) (string, error) {
 	return v, nil
 }
 
+// friendlyPGErr 连不上、用不了的原因写成看得懂的话。先认错误码：PostgreSQL 装成中文版时报错不是英文。
 func friendlyPGErr(err error) error {
-	m := err.Error()
+	m, code := err.Error(), ""
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) {
+		code = pe.Code
+	}
 	switch {
-	case strings.Contains(m, "password authentication failed"):
+	case code == "28P01" || strings.Contains(m, "password authentication failed"):
 		return errors.New("用户名或密码不对")
-	case strings.Contains(m, "does not exist") && strings.Contains(m, "database"):
+	case code == "3D000" || strings.Contains(m, "does not exist") && strings.Contains(m, "database"):
 		return errors.New("数据库不存在，请先在 PostgreSQL 里创建")
 	case strings.Contains(m, "connection refused"):
 		return errors.New("连接被拒绝：检查主机、端口，以及 PostgreSQL 是否允许这台机器连接")
-	case strings.Contains(m, "too many connections") || strings.Contains(m, "too many clients") || strings.Contains(m, "remaining connection slots"):
+	case code == "53300" || strings.Contains(m, "too many connections") || strings.Contains(m, "too many clients") || strings.Contains(m, "remaining connection slots"):
 		return errors.New("PostgreSQL 的连接数满了：调大 max_connections 或这个账号的连接数上限，或者关掉别的占着连接的程序")
-	case strings.Contains(m, "No space left on device"):
+	case code == "53100" || strings.Contains(m, "No space left on device"):
 		return errors.New("PostgreSQL 所在的硬盘满了")
-	case strings.Contains(m, "terminating connection") || strings.Contains(m, "unexpected EOF") || strings.Contains(m, "connection reset") ||
+	case code == "57P01" || code == "57P02" || code == "57P03" || strings.Contains(m, "terminating connection") || strings.Contains(m, "unexpected EOF") || strings.Contains(m, "connection reset") ||
 		strings.Contains(m, "broken pipe") || strings.Contains(m, "connection timed out") || strings.Contains(m, "conn closed") ||
 		strings.Contains(m, "system is starting up") || strings.Contains(m, "system is shutting down"):
 		return errors.New("和 PostgreSQL 的连接断开了，它可能在重启，请稍后再试")
@@ -322,11 +329,11 @@ func friendlyPGErr(err error) error {
 		return errors.New("连接超时：检查主机地址和防火墙")
 	case strings.Contains(m, "no such host"):
 		return errors.New("主机地址解析不了")
-	case strings.Contains(m, "read-only transaction"):
+	case code == "25006" || strings.Contains(m, "read-only transaction"):
 		return errors.New("这个账号或数据库是只读的，请换一个能写入的")
-	case strings.Contains(m, "permission denied for schema"):
+	case strings.Contains(m, "permission denied for schema") || strings.Contains(m, "对模式"): // 这个错误码还管别的权限，只能看文字
 		return errors.New("用管理员账号执行 ALTER DATABASE 库名 OWNER TO 用户名 后再试")
-	case strings.Contains(m, "no pg_hba.conf entry"):
+	case strings.Contains(m, "pg_hba.conf"):
 		return errors.New("PostgreSQL 不允许这台机器连接（pg_hba.conf）")
 	}
 	return err

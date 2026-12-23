@@ -38,7 +38,7 @@ async function check() {
     for (const [p, s] of walk(t.inputSchema, t.name)) {
       if ('nullable' in s) bad.push(`${p}：nullable 不是 JSON Schema 的写法`);
       if (s.format && !FORMATS.includes(s.format)) bad.push(`${p}：没有 ${s.format} 这种 format`);
-      if (p.includes('.') && !s.description && !t.name.startsWith('sdkt_')) miss.push(p);
+      if (p.includes('.') && !p.endsWith('[]') && !s.description && !t.name.startsWith('sdkt_')) miss.push(p);
     }
   }
   ok('inputSchema 都是合法的 JSON Schema 2020-12（严格检查）', !bad.length, bad.join(' ｜ '));

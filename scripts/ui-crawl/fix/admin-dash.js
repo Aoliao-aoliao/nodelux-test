@@ -5,23 +5,31 @@ require('./lib')(async (t) => {
   const flat = async (l) => (await l.innerText()).replace(/\s+/g, ' '), DAY = 86400, today = Math.floor((Date.now() / 1000 + 8 * 3600) / DAY) * DAY - 8 * 3600; // 今天零点（北京时间）
   const date = (s) => new Date((s + 8 * 3600) * 1000).toISOString().slice(0, 10), agent = (sig) => execFileSync('sudo', ['pkill', sig, '-f', `[r]un --config ${t.D}/agent.json`]);
   // 时间轴是滚到那里才加载的；「解锁滚动」要鼠标移上去才出现
-  const line = async () => { await k.go(p, '/admin/dashboard'); const l = p.locator('#timeline'); await k.wait(async () => { await l.locator('[data-range="30d"]').click({ timeout: 3000 }); return true; }, 20000); await l.locator(`button[data-timeline-day][data-sid="${HK}"]`).first().waitFor(); const v = l.locator('.dash-tl-viewport'), b = l.locator('[data-timeline-scroll-toggle]'); await v.scrollIntoViewIfNeeded(); const x = await v.boundingBox(); await p.mouse.move(x.x + 40, x.y + 40); if (await b.getAttribute('aria-pressed') !== 'true') await b.click(); return l; };
+  const line = async () => { await k.go(p, '/admin/dashboard'); const l = p.locator('#timeline'); await k.wait(async () => { await l.locator('[data-range="30d"]').click({ timeout: 3000 }); return true; }, 20000); await l.locator(`button[data-timeline-day][data-sid="${HK}"]`).first().waitFor(); const v = l.locator('.dash-tl-viewport'), b = l.locator('[data-timeline-scroll-toggle]'); await v.scrollIntoViewIfNeeded(); const x = await v.boundingBox(); await p.mouse.move(x.x + 40, x.y + 40); if (await b.getAttribute('aria-pressed') !== 'true') await b.click(); await k.wait(async () => await b.getAttribute('aria-pressed') === 'true', 3000, '点了「解锁滚动」没解开'); return l; };
 
+  const cell = (l, n) => l.locator(`button[data-timeline-day][data-sid="${HK}"][data-day="${today - n * DAY}"]`), look = async (l, n) => { await cell(l, n).click(); const d = k.dlg(p, '主机掉线明细'); await d.waitFor({ timeout: 6000 }); await k.wait(async () => !(await d.locator('[aria-busy=true]').count()), 10000, '一直在读取'); const s = await flat(d); await k.btn(d, '关闭').click(); await d.waitFor({ state: 'hidden' }); return s; };
   await k.step('甲12 30 天视图点没掉过线的一天：写「没有掉线记录」；点掉线那天才列出那一次', async () => {
-    const l = await line(), cell = (n) => l.locator(`button[data-timeline-day][data-sid="${HK}"][data-day="${today - n * DAY}"]`), look = async (n) => { await cell(n).click(); const d = k.dlg(p, '主机掉线明细'); await d.waitFor(); await k.wait(async () => !(await d.locator('[aria-busy=true]').count()), 10000, '一直在读取'); const s = await flat(d); await k.btn(d, '关闭').click(); await d.waitFor({ state: 'hidden' }); return s; };
-    t.must(await cell(3).getAttribute('data-level') === 'normal' && await cell(5).getAttribute('data-level') !== 'normal', `3 天前是 ${await cell(3).getAttribute('data-level')}，5 天前是 ${await cell(5).getAttribute('data-level')}`); const bad = await look(5); t.must(/总掉线 1 次/.test(bad), '掉线那天写的是 ' + bad.slice(0, 300)); const s = await look(3); t.must(/此时段没有掉线记录/.test(s), '没掉线那天却写着 ' + s.slice(0, 300));
+    let l = await line(); t.must(await cell(l, 3).getAttribute('data-level') === 'normal' && await cell(l, 5).getAttribute('data-level') !== 'normal', `3 天前是 ${await cell(l, 3).getAttribute('data-level')}，5 天前是 ${await cell(l, 5).getAttribute('data-level')}`); const bad = await look(l, 5); t.must(/总掉线 1 次/.test(bad), '掉线那天写的是 ' + bad.slice(0, 300)); l = await line(); const s = await look(l, 3); t.must(/此时段没有掉线记录/.test(s), '没掉线那天却写着 ' + s.slice(0, 300));
   });
 
+  await k.step('新 看完一天的掉线明细关掉：时间轴还是解锁的，接着点得开另一天', async () => {
+    const l = await line(); await look(l, 5); t.must(await l.locator('[data-timeline-scroll-toggle]').getAttribute('aria-pressed') === 'true', '关掉明细后时间轴又锁上了，要再点一次「解锁滚动」'); await look(l, 3); await cell(l, 5).click(); await k.dlg(p, '主机掉线明细').waitFor(); await p.keyboard.press('Escape'); await k.dlg(p, '主机掉线明细').waitFor({ state: 'hidden' }); t.must(await l.locator('[data-timeline-scroll-toggle]').getAttribute('aria-pressed') === 'true', '按 Esc 关掉明细后时间轴又锁上了');
+  });
+
+  // 按住 Ctrl 滚三下；返回每一下有没有拦住浏览器自己的缩放
+  const zoom = async () => { await p.evaluate(() => { window.__w = []; if (!window.__on) window.addEventListener('wheel', (e) => window.__w.push(e.defaultPrevented)); window.__on = true; }); await p.keyboard.down('Control'); for (let i = 0; i < 3; i++) { await p.mouse.wheel(0, -120); await p.waitForTimeout(200); } await p.keyboard.up('Control'); await p.waitForTimeout(800); const w = await p.evaluate(() => window.__w); t.must(w.length, '滚轮没有传到页面'); return w; };
+  const held = (w, where) => t.must(w.every(Boolean), `${where}滚了 ${w.length} 下，只拦住 ${w.filter(Boolean).length} 下，整个网页会一起变大`);
   await k.step('甲13 按住 Ctrl 滚轮缩放时间轴：只缩放时间轴，浏览器的整页缩放被拦住', async () => {
-    const l = await line(), v = l.locator('.dash-tl-viewport'), info = l.locator('[data-timeline-info]'), before = await flat(info); await p.evaluate(() => { window.__w = []; window.addEventListener('wheel', (e) => window.__w.push(e.defaultPrevented)); });
-    await v.scrollIntoViewIfNeeded(); const b = await v.boundingBox(); await p.mouse.move(b.x + b.width / 2, b.y + b.height / 2); await p.keyboard.down('Control'); for (let i = 0; i < 3; i++) { await p.mouse.wheel(0, -120); await p.waitForTimeout(200); } await p.keyboard.up('Control'); await p.waitForTimeout(800);
-    const w = await p.evaluate(() => window.__w); t.must(w.length, '滚轮没有传到页面'); t.must(await flat(info) !== before || await l.locator('[data-timeline-reset]').count(), '时间轴没有缩放：' + before); t.must(w.every(Boolean), `滚了 ${w.length} 下，只拦住 ${w.filter(Boolean).length} 下，整个网页会一起变大`);
+    const l = await line(), b = await l.locator('.dash-tl-viewport').boundingBox(); await p.mouse.move(b.x + b.width * 0.8, b.y + b.height - 14); const w = await zoom(), z = await l.locator('[data-timeline-reset]').count(); held(w, `时间轴${z ? '放大了' : '没有放大'}，`); t.must(z, '时间轴没有放大');
+  });
+  await k.step('新 刚点完「解锁滚动」、鼠标没动就按住 Ctrl 滚：也是只放大时间轴', async () => {
+    const l = await line(), w = await zoom(), z = await l.locator('[data-timeline-reset]').count(); held(w, `时间轴${z ? '放大了' : '没有放大'}，`); t.must(z, '时间轴没有放大');
   });
 
   await k.step('甲13 按住 Ctrl 滚轮缩放节点页的路由地图：只缩放地图，浏览器的整页缩放被拦住', async () => {
     for (const host of ['127.0.0.1', '127.0.0.2']) { const r = await t.api(p, `/api/admin/v1/servers/${t.SID}/mtr/diagnose`, { host, count: 1 }); t.must(r.success, JSON.stringify(r).slice(0, 200)); } const board = async () => JSON.stringify(await t.api(p, `/api/admin/v1/servers/${t.SID}/mtr/snapshots/board?triggerType=manual`)); await k.wait(async () => { const s = await board(); return s.includes('127.0.0.1') && s.includes('127.0.0.2'); }, 60000, board);
-    await k.go(p, `/stats/${t.SID}/#mtr-monitor`); await k.btn(p, '手动快照').click(); await p.locator('.rk-dir-overview').click(); const g = p.locator('svg[aria-label=路由总览地图]'), at = () => g.locator('g').first().getAttribute('transform'); await g.scrollIntoViewIfNeeded(); await p.waitForTimeout(1000); const a = await at(), b = await g.boundingBox(); await p.evaluate(() => { window.__w = []; window.addEventListener('wheel', (e) => window.__w.push(e.defaultPrevented)); });
-    await p.mouse.move(b.x + b.width / 2, b.y + b.height / 2); await p.keyboard.down('Control'); for (let i = 0; i < 3; i++) { await p.mouse.wheel(0, -120); await p.waitForTimeout(200); } await p.keyboard.up('Control'); await p.waitForTimeout(500); const w = await p.evaluate(() => window.__w); t.must(w.length && await at() !== a, '地图没有缩放：' + await at()); t.must(w.every(Boolean), `滚了 ${w.length} 下，只拦住 ${w.filter(Boolean).length} 下，整个网页会一起变大`);
+    await k.go(p, `/stats/${t.SID}/#mtr-monitor`); await k.btn(p, '手动快照').click(); await p.locator('.rk-dir-overview').click(); const g = p.locator('svg[aria-label=路由总览地图]'), at = () => g.locator('g').first().getAttribute('transform'); await g.scrollIntoViewIfNeeded(); await p.waitForTimeout(1000); const a = await at(), b = await g.boundingBox();
+    await p.mouse.move(b.x + b.width / 2, b.y + b.height / 2); const w = await zoom(); t.must(await at() !== a, '地图没有缩放：' + await at()); held(w, '');
   });
 
   await k.step('10 停一台节点：账单报告里这台变成「离线」，「离线」的数字加 1', async () => {
@@ -41,10 +49,10 @@ require('./lib')(async (t) => {
     await d.locator('a,button', { hasText: '查看账单报告' }).click(); await p.waitForURL(/\/admin\/billing-report/); await t.until(p, /账单报告/);
   });
 
-  await k.step('新 在编辑页改完价格马上回控制台：续费日历的合计就是新的，不用再点刷新', async () => {
+  await k.step('新 在编辑页改完价格、停用一台节点马上回控制台：续费日历的合计、离线台数就是新的，不用再点刷新', async () => {
     const cal = p.locator('[data-dashboard-block=renewalCalendar]'), sum = async () => ((await flat(cal)).match(/360 天[^¥]*¥([\d,.]+)/) || [])[1], nav = p.locator('[aria-label=后台导航]'), other = async (a, why) => k.wait(async () => { const b = await sum(); return b && b !== a; }, 8000, async () => `${why} ¥${await sum()}`);
-    await k.go(p, '/admin/dashboard'); await cal.scrollIntoViewIfNeeded(); await k.wait(sum, 15000, '日历没出来'); await p.waitForTimeout(4000); const a = await sum(); const list = nav.locator('a:visible', { hasText: '服务器列表' }).first(); if (!(await list.count())) await nav.locator('button', { hasText: '服务器管理' }).first().click(); await list.click(); await k.btn(p.locator(`tr.srv-row[data-server-sid="${t.SID}"]`), '编辑').click();
-    await p.locator('[role=tab]:visible', { hasText: '账单与流量' }).click(); await p.locator('#srv-billing-price').fill('34'); await k.btn(p, '保存修改').click(); await t.reauth(p, 1500); await k.toast(p, /已保存|已更新/); await nav.locator('a:visible', { hasText: '控制台' }).first().click(); await cal.scrollIntoViewIfNeeded(); await other(a, `改之前合计 ¥${a}，改完回来还是`);
+    await k.go(p, '/admin/dashboard'); await cal.scrollIntoViewIfNeeded(); await k.wait(sum, 15000, '日历没出来'); await p.waitForTimeout(4000); const a = await sum(), off = async () => Number(((await t.text(p)).match(/在线 \d+ 离线 (\d+) 异常/) || [])[1]), n = await off(); const list = nav.locator('a:visible', { hasText: '服务器列表' }).first(); if (!(await list.count())) await nav.locator('button', { hasText: '服务器管理' }).first().click(); await list.click(); await k.btn(p.locator(`tr.srv-row[data-server-sid="${t.SID}"]`), '编辑').click();
+    await p.locator('[role=tab]:visible', { hasText: '账单与流量' }).click(); await p.locator('#srv-billing-price').fill('34'); await k.btn(p, '保存修改').click(); await t.reauth(p, 1500); await k.toast(p, /已保存|已更新/); t.must((await t.api(p, `/admin/servers/${sid['离线机']}/edit`, { status: 0 })).success, '停用没成功'); await nav.locator('a:visible', { hasText: '控制台' }).first().click(); await cal.scrollIntoViewIfNeeded(); await other(a, `改之前合计 ¥${a}，改完回来还是`); await k.wait(async () => await off() === n - 1, 8000, async () => `停用前离线 ${n} 台，回来还是 ${await off()} 台`);
     const b = await sum(), r = await t.api(p, `/admin/servers/${t.SID}/edit`, { data: { billing: { price: 56, currency: 'USD', cycle: 'monthly' } } }); t.must(r.success, JSON.stringify(r).slice(0, 200)); await k.reload(p); await cal.scrollIntoViewIfNeeded(); await k.wait(sum, 15000, '日历没出来'); await other(b, `又改了一次，按 F5 刷新后还是`); return `${a} → ${b} → ${await sum()}`;
   });
 
@@ -53,7 +61,7 @@ require('./lib')(async (t) => {
   });
 
   await k.step('甲16 新手引导里填价格那一步：说的是控制台真有的「每月费用和续费日历」', async () => {
-    await k.go(p, '/admin/settings'); await k.btn(p, '重新开启引导').click(); await p.waitForURL(/\/admin\/dashboard/); await k.btn(p, '看看接下来可以做').click(); const m = await t.until(p, /记下到期日和费用，到期前自动提醒，控制台[^ ]+/, 15000); t.must(/会算出每月费用和续费日历/.test(m[0]), '写的是 ' + m[0]); return m[0];
+    await k.go(p, '/admin/settings'); await k.btn(p, '重新开启引导').click(); await p.waitForURL(/\/admin\/dashboard/); const b = k.btn(p, '看看接下来可以做'); await b.waitFor(); await k.wait(async () => { await p.evaluate(() => scrollTo({ top: 0, behavior: 'instant' })); await b.click({ timeout: 3000 }); return true; }); const m = await t.until(p, /记下到期日和费用，到期前自动提醒，控制台[^ ]+/, 15000); t.must(/会算出每月费用和续费日历/.test(m[0]), '写的是 ' + m[0]); return m[0];
   });
 
   await k.step('甲18 商家：「给已有节点补上标签」没有要补的就说没有；有的真的补上', async () => {

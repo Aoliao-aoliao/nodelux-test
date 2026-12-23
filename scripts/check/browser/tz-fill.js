@@ -53,7 +53,7 @@ module.exports = async ({ BASE, SID, ZONES, C, found, sh, wait, press, D, order 
       const t = await text(); if (!/UTC\+8/.test(t)) throw new Error('没写明是北京时间'); return `22:${pad(10 + i)}–07:${pad(20 + i)}`;
     });
     await step('规则静默时段的 7 天预览', async () => {
-      await p.goto('about:blank'); await p.goto(`${BASE}/admin/notification#tasks`); await btn(/^\s*新建规则\s*$/).waitFor(); await p.waitForTimeout(1200); await btn(/^\s*新建规则\s*$/).click(); const d = p.locator('[role=dialog]:visible').last(), more = d.locator('summary').filter({ hasText: '静默时段' }); await more.waitFor(); await p.waitForTimeout(800);
+      await p.goto('about:blank'); await p.goto(`${BASE}/admin/notification#tasks`); await btn(/^\s*新建规则\s*$/).waitFor(); await p.waitForTimeout(1200); await btn(/^\s*新建规则\s*$/).click(); const d = p.locator('[role=dialog]:visible').last(), more = d.locator('summary').filter({ hasText: '静默时段' }); await d.locator('button.notif-type-tile').filter({ hasText: 'CPU 使用率' }).first().click(); await more.waitFor(); await p.waitForTimeout(800);
       await more.click(); await d.locator('button').filter({ hasText: '添加时段' }).click(); await p.waitForTimeout(400); const t = (await d.locator('[data-quiet-preview]').innerText()).replace(/\s+/g, ' '), ymd = bj(Date.now()).ymd, [, m, dd] = ymd.split('-').map(Number), w = `${m}/${dd} 周${'日一二三四五六'[new Date(ymd).getUTCDay()]} · UTC+8`;
       if (!t.includes(`${w} 静默 23:00–次日 08:00`)) throw new Error(`第一行应该是「${w} 静默 23:00–次日 08:00」：${t.slice(0, 160)}`); await p.goto('about:blank'); return w;
     });
@@ -84,7 +84,7 @@ module.exports = async ({ BASE, SID, ZONES, C, found, sh, wait, press, D, order 
       } finally { await q.close(); }
     });
     if (i === 1) await step('批量改到期日', async () => {
-      const sid2 = order[1]; await p.goto(BASE + '/admin/servers'); await p.waitForTimeout(4000); await btn(/^\s*批量操作\s*$/).click(); await p.waitForTimeout(500); await p.locator(`tr[data-server-sid="${sid2}"] input[type=checkbox]`).first().check({ force: true }); await p.waitForTimeout(600); await btn(/批量改组/).click(); await p.locator('#bulk-expire-date').waitFor(); await fill('#bulk-expire-date', '2027-03-14'); await p.locator('[role=dialog]:visible button').filter({ hasText: /应用|保存|确认|提交/ }).last().click(); await p.waitForTimeout(2500); const n = db(`select count(*) from servers where expire_time=${dayEnd('2027-03-14')}`); if (+n < 1) throw new Error('没有节点的到期时间变成北京时间 2027-03-14 23:59:59；' + (await text()).slice(-300)); void sid2; return `${n} 台改成 2027-03-14 23:59:59`;
+      const sid2 = order[1]; await p.goto(BASE + '/admin/servers'); await p.waitForTimeout(4000); await btn(/^\s*批量操作\s*$/).click(); await p.waitForTimeout(500); const box = p.locator(`tr[data-server-sid="${sid2}"] input[type=checkbox]`).first(); for (let n = 0; !(await box.isChecked()) && n < 4; n++) { await box.click(); await p.waitForTimeout(800); } if (!(await box.isChecked())) throw new Error('点了 4 次都没勾上'); await p.waitForTimeout(600); await btn(/批量改组/).click(); await p.locator('#bulk-expire-date').waitFor(); await fill('#bulk-expire-date', '2027-03-14'); await p.locator('[role=dialog]:visible button').filter({ hasText: /应用|保存|确认|提交/ }).last().click(); await p.waitForTimeout(2500); const n = db(`select count(*) from servers where expire_time=${dayEnd('2027-03-14')}`); if (+n < 1) throw new Error('没有节点的到期时间变成北京时间 2027-03-14 23:59:59；' + (await text()).slice(-300)); void sid2; return `${n} 台改成 2027-03-14 23:59:59`;
     });
     await p.close(); await wait(200);
   }

@@ -2,11 +2,14 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // 连接时固定编码和引号规则：库的编码是 SQL_ASCII、账号改过默认值时也要能连。
@@ -38,6 +41,16 @@ func TestFriendlyPGErr(t *testing.T) {
 		if got := friendlyPGErr(errors.New(in)).Error(); !strings.Contains(got, want) {
 			t.Errorf("%s → %s", in, got)
 		}
+	}
+	// PostgreSQL 装成中文版时，报错只有错误码是一样的
+	for code, want := range map[string]string{"28P01": "用户名或密码不对", "3D000": "数据库不存在", "53300": "连接数满了", "53100": "硬盘满了", "57P03": "断开了", "25006": "只读"} {
+		err := fmt.Errorf("连不上：%w", &pgconn.PgError{Severity: "致命错误", Code: code, Message: "中文写的原因"})
+		if got := friendlyPGErr(err).Error(); !strings.Contains(got, want) {
+			t.Errorf("%s → %s", code, got)
+		}
+	}
+	if got := friendlyPGErr(errors.New("错误: 对模式 public 权限不够 (SQLSTATE 42501)")).Error(); !strings.Contains(got, "OWNER TO") {
+		t.Errorf("中文版没有建表权限 → %s", got)
 	}
 }
 

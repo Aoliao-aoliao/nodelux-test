@@ -14,7 +14,8 @@ BINS = {
     "h": "e2e-move e2e-pwa e2e-savedui e2e-theme e2e-mcpops e2e-agentexec e2e-diag",
     "i": "e2e-passive e2e-agentsys",
     "j": "e2e-publicapi e2e-rare e2e-themeui e2e-sshinstall",
-}
+    "k": "e2e-mcpsdk",
+}   # 没列的三套：e2e-route 要用 ICMP，GitHub 不放行；e2e-docker、e2e-dockerinstall 测的是镜像和安装，PostgreSQL 的由 docker:pg 测
 REAL = ("compare", "outage", "pgconn", "mail", "webdav", "proxy", "docker")
 what = sys.argv[1].split() if len(sys.argv) > 1 else []
 suites, real = [], []

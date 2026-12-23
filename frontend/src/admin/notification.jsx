@@ -4261,6 +4261,7 @@ function ChannelsPanel({
   incidents,
   incidentsLoading = false,
   onOpenDrawer,
+  onReload,
 }) {
   const [l, o] = useState(null);
   const c = useRef(null);
@@ -4367,9 +4368,16 @@ function ChannelsPanel({
         ) : undefined
       }
       actions={
-        <Button size="sm" icon="settings" onClick={() => onOpenDrawer("policy")}>
-          通知设置
-        </Button>
+        <>
+          {onReload && CHANNEL_CARDS.some((k) => slotError(overview, k.slot)) ? (
+            <Button size="sm" icon="retry" loading={!!overviewLoading} onClick={onReload}>
+              重试
+            </Button>
+          ) : null}
+          <Button size="sm" icon="settings" onClick={() => onOpenDrawer("policy")}>
+            通知设置
+          </Button>
+        </>
       }
     >
       {noChannel ? (
@@ -10965,6 +10973,7 @@ function coverageSids(rule) {
 function RulesTab({
   overview,
   overviewLoading = false,
+  onReloadOverview,
   incidents,
   incidentsLoading = false,
   rules,
@@ -11515,6 +11524,7 @@ function RulesTab({
         incidents={incidents}
         incidentsLoading={incidentsLoading}
         onOpenDrawer={onOpenChannelDrawer}
+        onReload={onReloadOverview}
       />
       <Card
         title="通知规则"
@@ -12224,6 +12234,7 @@ function NotificationPage(e) {
           <RulesTab
             overview={overview}
             overviewLoading={overviewLoading}
+            onReloadOverview={() => void re()}
             incidents={Ae}
             incidentsLoading={N}
             rules={rules}

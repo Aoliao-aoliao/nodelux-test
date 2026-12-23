@@ -96,6 +96,12 @@ require('./lib')(async (t) => {
     await k.btn(d, '生成 Token').click(); await t.reauth(p, 1500); await k.toast(p, 'MCP Token 已生成'); t.must(k.setting('mcp.tokens').length === 1, '数据库里没有令牌');
   });
 
+  await k.step('甲26 令牌名用中文输入法打字，按回车上屏：不会没打完就生成一个令牌', async () => {
+    const d = await drawer('remote-mcp', '远程 MCP'), i = d.locator('input[aria-label="MCP Token 名称"]'), names = () => (k.setting('mcp.tokens') || []).map((x) => x.name), n = names().length; if (!(await i.isVisible())) await d.locator('summary', { hasText: 'Token 备用连接' }).click(); await i.click(); const c = await p.context().newCDPSession(p); await c.send('Input.imeSetComposition', { text: 'benji', selectionStart: 5, selectionEnd: 5 }); await p.waitForTimeout(300);
+    for (const type of ['rawKeyDown', 'keyUp']) await c.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: type === 'keyUp' ? 13 : 229 }); await t.reauth(p, 1500); await p.waitForTimeout(1500); t.must(names().length === n, '按回车选字，马上生成了一个叫「' + names().pop() + '」的令牌');
+    await c.send('Input.insertText', { text: '本机备用' }); t.must(await i.inputValue() === '本机备用', '输入框里是 ' + await i.inputValue()); await i.press('Enter'); await t.reauth(p, 1500); await k.toast(p, 'MCP Token 已生成'); t.must(names().includes('本机备用'), '数据库里没有「本机备用」');
+  });
+
   await k.step('47 人机验证只改「挑战过期」：没保存就关会提醒，保存后刷新还在', async () => {
     let d = await drawer('captcha', '人机验证'); await k.btn(d, '展开高级参数').click(); await p.fill('#sec-cap-expires', '120000'); await k.btn(d, '关闭').click();
     const c = k.dlg(p, '放弃未保存的修改'); await c.waitFor({ timeout: 5000 }); await k.btn(c, '继续编辑').click(); t.must(await val('#sec-cap-expires') === '120000', '填的数没了');

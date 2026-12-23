@@ -30,11 +30,11 @@ wait $BP; kill -TERM $WP; wait $WP
 echo "探针：$(agents_status 1)"
 
 say "100 个访客同时开着首页"
-$LOAD visit --panel "$B" --nodes "$W/nodes.json" --n 100 --dur 100s & VP=$!
-sleep 15; $LOAD watch --unit "$UNIT" --data "$D" --dur 80s --csv "$W/visit.csv" --label "100 个访客" & WP=$!
-sleep 10; curl -s -o "$W/cpu-visit.pb" "$PP/debug/pprof/profile?seconds=30"; curl -s -o "$W/heap-visit.pb" "$PP/debug/pprof/heap"
+$LOAD watch --unit "$UNIT" --data "$D" --dur 100s --csv "$W/visit.csv" --label "100 个访客" & WP=$!   # 先开始记：访客刚涌进来那几秒最吃内存
+sleep 3; $LOAD visit --panel "$B" --nodes "$W/nodes.json" --n 100 --dur 95s > "$W/visit.txt" & VP=$!
+sleep 25; curl -s -o "$W/cpu-visit.pb" "$PP/debug/pprof/profile?seconds=30"; curl -s -o "$W/heap-visit.pb" "$PP/debug/pprof/heap"
 $LOAD bench --panel "$B" --nodes "$W/nodes.json" --cookie "$COOKIE" --csrf "$CSRF" --rounds 2 --limit 40s --only "首页,后台服务器,健康检查,网络质量 24h,详情最新" --out "$W/bench-visit.json"
-wait $WP $VP
+wait $WP $VP; cat "$W/visit.txt"
 echo "探针：$(agents_status 1)"
 go tool pprof -top -nodecount=25 "$BIN/nodelux-panel" "$W/cpu-visit.pb" 2>/dev/null | head -32
 go tool pprof -top -nodecount=12 -sample_index=inuse_space "$BIN/nodelux-panel" "$W/heap-visit.pb" 2>/dev/null | head -18
@@ -45,7 +45,7 @@ sleep $((325 - $(date +%s) % 300)); NEXT=$(curl -s -o /dev/null -w "%{time_total
 say "日志里的问题"; problems; RS=$(systemctl show "$UNIT" -p NRestarts --value)
 want "面板没有重启过" '[[ $RS == 0 ]]' "$(tail -5 "$W/panel.log")"
 stop_panel; python3 - "$W" "$MEM" "$CPU" "$N" "$T" "$KEPT" "$NEXT" "$(du -m "$D/nodelux.db" | cut -f1)" "$RS" "$UPMS" <<'PY'
-import csv,json,sys,os
+import csv,json,sys,os,re
 w,mem,cpu,n,t,kept,nxt,db,rs,up=sys.argv[1:]
 def col(f,k,skip=0):
     p=f'{w}/{f}.csv'; r=list(csv.DictReader(open(p)))[skip:] if os.path.exists(p) else []
@@ -56,11 +56,12 @@ b={x['name']:x for x in json.load(open(f'{w}/bench.json'))}
 q=lambda k:f"{b[k]['first']:.0f}/{b[k]['p50']:.0f}" if k in b else '-'
 main=['首页网页','首页全部节点','首页网络小结(100台)','首页流量(100台)','网络质量 24h','详情网页','详情最新数据','详情图表 24h','详情网络 24h','后台服务器列表页','后台服务器总览','仪表盘网页']
 over=[f"{x['name']} {x['p95']:.0f}" for x in sorted(b.values(),key=lambda x:-x['p95']) if x['p95']>1000]
+v=col('visit','cpu_pct'); full=sum(5 for x in v if x>0.9*float(cpu.strip('%'))); m=re.search(r'接口.*',open(f'{w}/visit.txt').read())
 wrote=col('idle','wrote_mb'); worst=max([(b[k]['max'],k) for k in main if k in b] or [(0,'-')])
 print(f"表格 | {mem} 内存、CPU {cpu} | {n} 台 × {t} 个目标 | 保留 {kept} | 库 {float(db)/1000:.2f} GB，升级后第一次启动 {float(up)/1000 if up.isdigit() else 0:.0f} 秒 | 只有探针：CPU {avg(col('idle','cpu_pct')):.1f}%（最高 {top(col('idle','cpu_pct')):.0f}%）、内存 {avg(col('idle','rss_mb')):.0f} MB、写盘每天 {(wrote[-1]/150*86400/1000 if wrote else 0):.1f} GB"
-      f" | 打开各页面：内存最高 {top(col('bench','rss_mb')):.0f} MB | 第一次/之后（毫秒）：首页小结 {q('首页网络小结(100台)')}，网络质量 1h {q('网络质量 1h')}、24h {q('网络质量 24h')}、7d {q('网络质量 7d')}、30d {q('网络质量 30d')}，详情 30 天 {q('详情网络 30d')}，后台列表 {q('后台服务器列表页')}"
+      f" | 打开各页面：内存最高 {top(col('bench','peak_mb')):.0f} MB | 第一次/之后（毫秒）：首页小结 {q('首页网络小结(100台)')}，网络质量 1h {q('网络质量 1h')}、24h {q('网络质量 24h')}、7d {q('网络质量 7d')}、30d {q('网络质量 30d')}，详情 30 天 {q('详情网络 30d')}，后台列表 {q('后台服务器列表页')}"
       f" | 常用页面最慢的一次 {worst[1]} {worst[0]:.0f} 毫秒 | p95 超过 1 秒的：{'、'.join(over) or '没有'} | 走一格后第一个打开 24h：{float(nxt or 0)*1000:.0f} 毫秒"
-      f" | 100 访客：CPU 平均 {avg(col('visit','cpu_pct',2)):.0f}% 最高 {top(col('visit','cpu_pct',2)):.0f}%、内存最高 {top(col('visit','rss_mb')):.0f} MB | 重启 {rs} 次")
+      f" | 100 个访客一起进来：CPU 占满 {full} 秒、内存最高 {top(col('visit','peak_mb')):.0f} MB，半分钟后 CPU 平均 {avg(v[7:]):.0f}%，{m.group(0) if m else ''} | 重启 {rs} 次")
 PY
 want "数据库完好" '[[ $(sqlite3 "$D/nodelux.db" "PRAGMA quick_check") == ok ]]'
 finish

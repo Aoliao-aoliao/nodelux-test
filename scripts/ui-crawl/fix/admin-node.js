@@ -1,4 +1,4 @@
-// 节点编辑页：删除弹窗、校准、账单调整、私钥文件、保险箱导入、卸载提示、远程关闭脚本、升级结果；还有上报间隔、中文输入法
+// 节点编辑页：删除弹窗、校准、账单调整、私钥文件、保险箱导入、卸载提示、远程关闭脚本、升级结果；还有上报间隔
 const fs = require('fs'), { execFileSync } = require('child_process');
 require('./lib')(async (t) => {
   const k = require('./kit/admin')(t), p = await k.open(), sid = Object.fromEntries(t.rows('select sid,name from servers').map((x) => [x.name, x.sid])), real = Object.keys(sid).find((n) => sid[n] === t.SID);
@@ -39,12 +39,6 @@ require('./lib')(async (t) => {
   await k.step('甲24 上报间隔能删空再填，存下来的就是填的', async () => {
     await k.go(p, '/admin/servers#active-probes'); await k.btn(p, '展开设置').click(); const i = p.locator('#ap-report-interval'); await i.click(); await i.press('Control+a'); await i.press('Backspace'); const e = await i.inputValue(); t.must(e === '', '删空后又变成 ' + e); await p.keyboard.type('5'); t.must(await i.inputValue() === '5', '填 5 变成 ' + await i.inputValue());
     await k.btn(p, '保存策略').click(); await t.reauth(p, 1500); await k.toast(p, /已保存|已更新/); const r = await t.api(p, '/api/admin/servers/active-probes/strategy'); t.must(/"reportInterval(Sec)?":5\b/.test(JSON.stringify(r)), '存成了 ' + JSON.stringify(r).slice(0, 300));
-  });
-
-  await k.step('甲26 打到一半换中文输入法，按回车选字：不会把前面那半截当成地址加进去', async () => {
-    await k.go(p, '/admin/monitor#monitor-targets'); await k.btn(p, '新建监控').click(); const d = k.dlg(p, '新建监控'), i = d.locator('#mon-unified-catalog'); await i.click(); await p.keyboard.type('shang'); const c = await p.context().newCDPSession(p); await c.send('Input.imeSetComposition', { text: 'hai', selectionStart: 3, selectionEnd: 3 }); await p.waitForTimeout(300);
-    for (const type of ['rawKeyDown', 'keyUp']) await c.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: type === 'keyUp' ? 13 : 229 }); await p.waitForTimeout(800); const n = await d.locator('[data-unified-target-chips]').count(); t.must(!n, '没打完就加进去了：' + (n ? await flat(d.locator('[data-unified-target-chips]').first()) : ''));
-    await c.send('Input.insertText', { text: '上海' }); await i.fill('example.com'); await i.press('Enter'); await d.locator('[data-unified-target-chips]').waitFor();
   });
 
   // 升级要官方签名的安装包，测试里没有，所以「升级」这一个请求由这里回答，其他都是真的

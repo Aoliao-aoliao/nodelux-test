@@ -359,6 +359,7 @@ type serverForm struct {
 	TrafficLimit *int64         `json:"traffic_limit"`
 	TrafficReset *int           `json:"traffic_reset_day"`
 	ExpireTime   *int64         `json:"expire_time"`
+	RenewDay     int            `json:"renew_day"` // 点「顺延」改的到期时间：原来是几号
 
 	TrafficDirection *string `json:"traffic_direction"`
 	TrafficAlert     *int64  `json:"traffic_alert_percent"`
@@ -404,6 +405,7 @@ func (s *Server) applyForm(v *store.Server, f *serverForm) {
 	if f.TrafficReset != nil {
 		v.TrafficReset = min(max(*f.TrafficReset, 1), 31)
 	}
+	was := v.ExpireTime
 	if f.ExpireTime != nil && *f.ExpireTime >= 0 {
 		v.ExpireTime = *f.ExpireTime
 	}
@@ -416,6 +418,7 @@ func (s *Server) applyForm(v *store.Server, f *serverForm) {
 		}
 	}()
 	defer s.applyTraffic(v, f)
+	defer keepRenewDay(v, was, f.RenewDay)
 	if f.Data != nil {
 		// SSH 密码 / 私钥加密存到 ssh_credentials，不进 data
 		if ssh, okS := f.Data["ssh"].(map[string]any); okS {
