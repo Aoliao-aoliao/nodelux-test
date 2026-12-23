@@ -4,7 +4,8 @@ require('./lib')(async (t) => {
   const k = require('./kit/admin')(t), p = await k.open(), sid = Object.fromEntries(t.rows('select sid,name from servers').map((x) => [x.name, x.sid])), HK = sid['香港机'], real = Object.keys(sid).find((n) => sid[n] === t.SID);
   const flat = async (l) => (await l.innerText()).replace(/\s+/g, ' '), DAY = 86400, today = Math.floor((Date.now() / 1000 + 8 * 3600) / DAY) * DAY - 8 * 3600; // 今天零点（北京时间）
   const date = (s) => new Date((s + 8 * 3600) * 1000).toISOString().slice(0, 10), agent = (sig) => execFileSync('sudo', ['pkill', sig, '-f', `[r]un --config ${t.D}/agent.json`]);
-  const line = async () => { await k.go(p, '/admin/dashboard'); const l = p.locator('#timeline'); await l.scrollIntoViewIfNeeded(); await l.locator('[data-range="30d"]').click(); await l.locator(`button[data-timeline-day][data-sid="${HK}"]`).first().waitFor(); const b = l.locator('[data-timeline-scroll-toggle]'); await l.locator('.dash-tl-viewport').hover(); if (await b.getAttribute('aria-pressed') !== 'true') await b.click(); return l; };
+  // 时间轴是滚到那里才加载的；「解锁滚动」要鼠标移上去才出现
+  const line = async () => { await k.go(p, '/admin/dashboard'); const l = p.locator('#timeline'); await k.wait(async () => { await l.locator('[data-range="30d"]').click({ timeout: 3000 }); return true; }, 20000); await l.locator(`button[data-timeline-day][data-sid="${HK}"]`).first().waitFor(); const v = l.locator('.dash-tl-viewport'), b = l.locator('[data-timeline-scroll-toggle]'); await v.scrollIntoViewIfNeeded(); const x = await v.boundingBox(); await p.mouse.move(x.x + 40, x.y + 40); if (await b.getAttribute('aria-pressed') !== 'true') await b.click(); return l; };
 
   await k.step('甲12 30 天视图点没掉过线的一天：写「没有掉线记录」；点掉线那天才列出那一次', async () => {
     const l = await line(), cell = (n) => l.locator(`button[data-timeline-day][data-sid="${HK}"][data-day="${today - n * DAY}"]`), look = async (n) => { await cell(n).click(); const d = k.dlg(p, '主机掉线明细'); await d.waitFor(); await k.wait(async () => !(await d.locator('[aria-busy=true]').count()), 10000, '一直在读取'); const s = await flat(d); await k.btn(d, '关闭').click(); await d.waitFor({ state: 'hidden' }); return s; };
@@ -28,6 +29,11 @@ require('./lib')(async (t) => {
     agent('-STOP'); try { await k.wait(async () => (await t.api(p, '/api/admin/v1/servers/overview')).data.servers.find((x) => x.sid === t.SID).isOnline === false, 120000, '两分钟了面板还认为它在线'); await open(); const s = await flat(row); t.must(/离线/.test(s), '停掉以后写的是 ' + s); t.must(await count() === n0 + 1, `离线数原来 ${n0}，现在 ${await count()}`); await off.click(); await row.waitFor(); } finally { agent('-CONT'); }
   });
 
+  await k.step('账单报告的「缺到期时间」「缺账单开始日」：没填价格的节点不算进去', async () => {
+    const l = t.rows('select name,expire_time e,data from servers where status<>0').map((x) => ({ ...x, b: JSON.parse(x.data).billing || {} })), paid = l.filter((x) => x.b.price != null && x.b.price !== ''), exp = paid.filter((x) => !(x.e > 0) && !/^one_time|once$/.test(x.b.cycle || '')).length, start = paid.filter((x) => !(Number(x.b.startTime) > 0)).length;
+    t.must(l.some((x) => !paid.includes(x) && !(x.e > 0)), '没有「没填价格也没填到期」的节点，测不出来'); await k.go(p, '/admin/billing-report'); const m = await t.until(p, /(\d+) 缺到期时间 (\d+) 缺账单开始日/); t.must(Number(m[1]) === exp && Number(m[2]) === start, `页面写着缺到期时间 ${m[1]}、缺账单开始日 ${m[2]}，填了价格的 ${paid.length} 台里其实是 ${exp}、${start}`); return m[0];
+  });
+
   await k.step('甲14 续费日历：到期前不写「原到期」，过期的才写；没设商家写「未设置商家」；下面的按钮是「查看账单报告」', async () => {
     const soon = today + 9 * DAY + 3600, past = today - DAY + 3600; for (const [id, at, price] of [[t.SID, soon, 12], [sid['东京机'], past, 5]]) { const r = await t.api(p, `/admin/servers/${id}/edit`, { expire_time: at, data: { billing: { price, currency: 'USD', cycle: 'monthly' } } }); t.must(r.success, JSON.stringify(r).slice(0, 200)); }
     const day = async (s) => { await p.evaluate(() => sessionStorage.clear()); await k.go(p, '/admin/dashboard'); const c = p.locator(`button.dash-cal-day[data-date="${date(s)}"]`); await p.locator('[data-renewal-calendar-next]').waitFor(); await p.waitForTimeout(1500); if (!(await c.count())) await p.locator('[data-renewal-calendar-next]').click(); await c.click(); const d = k.dlg(p, '续费日历'); await d.waitFor(); return d; };
@@ -36,9 +42,9 @@ require('./lib')(async (t) => {
   });
 
   await k.step('新 在编辑页改完价格马上回控制台：续费日历的合计就是新的，不用再点刷新', async () => {
-    const cal = p.locator('[data-dashboard-block=renewalCalendar]'), sum = async () => ((await flat(cal)).match(/360 天[^¥]*¥([\d,.]+)/) || [])[1], menu = (x) => p.locator('[aria-label=后台导航] a:visible', { hasText: x }).first().click(), other = async (a, why) => k.wait(async () => { const b = await sum(); return b && b !== a; }, 8000, async () => `${why} ¥${await sum()}`);
-    await k.go(p, '/admin/dashboard'); await cal.scrollIntoViewIfNeeded(); await k.wait(sum, 15000, '日历没出来'); await p.waitForTimeout(4000); const a = await sum(); await menu('服务器管理'); await k.btn(p.locator(`tr.srv-row[data-server-sid="${t.SID}"]`), '编辑').click();
-    await p.locator('[role=tab]:visible', { hasText: '账单与流量' }).click(); await p.locator('#srv-billing-price').fill('34'); await k.btn(p, '保存修改').click(); await t.reauth(p, 1500); await k.toast(p, /已保存|已更新/); await menu('控制台'); await cal.scrollIntoViewIfNeeded(); await other(a, `改之前合计 ¥${a}，改完回来还是`);
+    const cal = p.locator('[data-dashboard-block=renewalCalendar]'), sum = async () => ((await flat(cal)).match(/360 天[^¥]*¥([\d,.]+)/) || [])[1], nav = p.locator('[aria-label=后台导航]'), other = async (a, why) => k.wait(async () => { const b = await sum(); return b && b !== a; }, 8000, async () => `${why} ¥${await sum()}`);
+    await k.go(p, '/admin/dashboard'); await cal.scrollIntoViewIfNeeded(); await k.wait(sum, 15000, '日历没出来'); await p.waitForTimeout(4000); const a = await sum(); const list = nav.locator('a:visible', { hasText: '服务器列表' }).first(); if (!(await list.count())) await nav.locator('button', { hasText: '服务器管理' }).first().click(); await list.click(); await k.btn(p.locator(`tr.srv-row[data-server-sid="${t.SID}"]`), '编辑').click();
+    await p.locator('[role=tab]:visible', { hasText: '账单与流量' }).click(); await p.locator('#srv-billing-price').fill('34'); await k.btn(p, '保存修改').click(); await t.reauth(p, 1500); await k.toast(p, /已保存|已更新/); await nav.locator('a:visible', { hasText: '控制台' }).first().click(); await cal.scrollIntoViewIfNeeded(); await other(a, `改之前合计 ¥${a}，改完回来还是`);
     const b = await sum(), r = await t.api(p, `/admin/servers/${t.SID}/edit`, { data: { billing: { price: 56, currency: 'USD', cycle: 'monthly' } } }); t.must(r.success, JSON.stringify(r).slice(0, 200)); await k.reload(p); await cal.scrollIntoViewIfNeeded(); await k.wait(sum, 15000, '日历没出来'); await other(b, `又改了一次，按 F5 刷新后还是`); return `${a} → ${b} → ${await sum()}`;
   });
 

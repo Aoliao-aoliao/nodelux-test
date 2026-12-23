@@ -27,4 +27,8 @@ require('./lib')(async (t) => {
     const hk = t.rows("select sid from servers where name='香港机'")[0].sid, old = await made({ validityMinutes: 60 }), own = await made({ validityMinutes: 60, targetSid: hk }); await go(); const e = await copy(); await k.btn(box, '撤销安装授权').click(); await k.btn(k.dlg(p, '撤销当前安装授权'), '撤销').click(); await k.toast(p, '已撤销安装授权');
     t.must(!join(e.token), '刚撤销的还能装上'); t.must(!join(old.token), '以前复制过的那条命令还能装上服务器'); t.must(join(own.token), '给香港机单独生成的也不能用了');
   });
+
+  await k.step('甲14 新接入节点的详情：名字那一栏写「节点名称」，值和列表里一样', async () => {
+    await k.go(p, P); await p.locator('[role=tab]:visible', { hasText: '已发现' }).click(); const r = p.locator('tr.aud-table-row').first(); await r.waitFor(); const n = (await r.locator('.aud-node-name').innerText()).trim(); await k.btn(r, '详情').click(); const x = k.dlg(p).locator('.aud-detail-item').first(); await x.waitFor(); const s = (await x.innerText()).replace(/\s+/g, ' ').trim(); t.must(s === '节点名称 ' + n, `列表里叫 ${n}，详情里写的是 ${s}`); return s;
+  });
 });

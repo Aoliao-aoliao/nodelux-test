@@ -41,9 +41,9 @@ require('./lib')(async (t) => {
     await k.btn(p, '保存策略').click(); await t.reauth(p, 1500); await k.toast(p, /已保存|已更新/); const r = await t.api(p, '/api/admin/servers/active-probes/strategy'); t.must(/"reportInterval(Sec)?":5\b/.test(JSON.stringify(r)), '存成了 ' + JSON.stringify(r).slice(0, 300));
   });
 
-  await k.step('甲26 用中文输入法打字，按回车选字：不会当成「添加」', async () => {
-    await k.go(p, '/admin/monitor#monitor-targets'); await k.btn(p, '新建监控').click(); const d = k.dlg(p, '新建监控'), i = d.locator('#mon-unified-catalog'); await i.click(); const c = await p.context().newCDPSession(p); await c.send('Input.imeSetComposition', { text: 'shanghai', selectionStart: 8, selectionEnd: 8 }); await p.waitForTimeout(300);
-    for (const type of ['rawKeyDown', 'keyUp']) await c.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: type === 'keyUp' ? 13 : 229 }); await p.waitForTimeout(800); const n = await d.locator('[data-unified-target-chips]').count(); t.must(!n, '拼音被当成地址加进去了：' + (n ? await flat(d.locator('[data-unified-target-chips]').first()) : ''));
+  await k.step('甲26 打到一半换中文输入法，按回车选字：不会把前面那半截当成地址加进去', async () => {
+    await k.go(p, '/admin/monitor#monitor-targets'); await k.btn(p, '新建监控').click(); const d = k.dlg(p, '新建监控'), i = d.locator('#mon-unified-catalog'); await i.click(); await p.keyboard.type('shang'); const c = await p.context().newCDPSession(p); await c.send('Input.imeSetComposition', { text: 'hai', selectionStart: 3, selectionEnd: 3 }); await p.waitForTimeout(300);
+    for (const type of ['rawKeyDown', 'keyUp']) await c.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: type === 'keyUp' ? 13 : 229 }); await p.waitForTimeout(800); const n = await d.locator('[data-unified-target-chips]').count(); t.must(!n, '没打完就加进去了：' + (n ? await flat(d.locator('[data-unified-target-chips]').first()) : ''));
     await c.send('Input.insertText', { text: '上海' }); await i.fill('example.com'); await i.press('Enter'); await d.locator('[data-unified-target-chips]').waitFor();
   });
 
@@ -54,10 +54,10 @@ require('./lib')(async (t) => {
     await k.wait(async () => /已下发升级，3 分钟内没有收到结果/.test(await e.innerText()), 20000, async () => '写的是 ' + (await flat(e)).slice(0, 300)); const s = await flat(e); await p.unroute('**/probe-upgrade'); t.must(/结果未知/.test(s) && !/失败 1|复制更新命令/.test(s), '写的是 ' + s.slice(0, 400));
   });
 
-  await k.step('甲23 升级 Agent 后：看得到安装日志，页面上的版本自己变成新的', async () => {
+  await k.step('甲23 改了上报间隔没保存就点「升级 Agent」，选「保存并升级」：看得到安装日志，页面上的版本自己变成新的', async () => {
     await edit(t.SID, 'connection'); const v = p.locator('[data-agent-version-note]'); await k.wait(async () => /可升级到/.test(await v.innerText()), 15000, async () => '一开始写的是 ' + await flat(v)); const before = await flat(v);
     await p.route('**/probe-upgrade', async (r) => { fs.copyFileSync(t.BIN + '/nodelux-agent-linux-amd64', agent + '.new'); fs.chmodSync(agent + '.new', 0o755); fs.renameSync(agent + '.new', agent); try { execFileSync('sudo', ['pkill', '-f', `[r]un --config ${t.D}/agent.json`]); } catch {} await r.fulfill({ json: { success: true, status: 1, code: 1, method: 'ssh', message: `已经 SSH 升级到 v${latest}，正在等待节点重新连上`, msg: '', log: '下载安装包\n校验通过\n服务已启动', resultUnknown: false } }); });
-    await k.btn(p, '升级 Agent').click(); const c = k.dlg(p); await p.waitForTimeout(1500); if (/确认|升级 Agent？/.test(await c.innerText({ timeout: 500 }).catch(() => ''))) await k.btn(c, /升级/).click().catch(() => {}); await t.reauth(p, 1500);
+    await p.locator('#srv-report-interval').fill('4'); await k.btn(p, '升级 Agent').click(); await k.btn(k.dlg(p, '保存并升级 Agent？'), '保存并升级').click(); await t.reauth(p, 1500);
     await k.wait(async () => /校验通过[\s\S]*服务已启动/.test(await t.text(p)), 15000, '没看到安装日志'); await p.unroute('**/probe-upgrade'); await k.wait(async () => (await flat(v)).includes(`当前 v${latest}。`), 30000, async () => `原来是「${before}」，30 秒后还是「${await flat(v)}」`); return `${before} → ${await flat(v)}`;
   });
 

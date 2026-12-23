@@ -82,6 +82,10 @@ require('./lib')(async (t) => {
     await k.btn(p, '批量删除').click(); await k.btn(k.dlg(p, '删除已选的 2 个监控目标'), '删除').click(); const m = await k.toast(p, /个监控目标|没有删除成功/); t.must(m === '已删除 2 个监控目标', '提示是：' + m); t.must(!target(`id in ('${ids.join("','")}') or dual_parent_id in ('${ids.join("','")}')`).length, '数据库里还有');
   });
 
+  await k.step('新 平铺视图的勾选框有名字，读屏软件读得出选的是哪个', async () => {
+    await view('平铺目标'); const l = await p.locator('table:visible label.admin-checkbox input').evaluateAll((x) => x.map((i) => i.getAttribute('aria-label') || '')); t.must(l.length > 1 && l[0] === '全选当前目标' && l.slice(1).every((x) => /^选择 ./.test(x)), '勾选框的名字是：' + JSON.stringify(l.slice(0, 4))); return l.slice(0, 2).join('、');
+  });
+
   await k.step('23 路由覆盖明细的搜索框写的都真能搜（名称、分组、标签、目标）', async () => {
     await k.go(p, '/admin/monitor#monitor-nodes'); await k.radio(p, '节点视角子视图', '路由覆盖明细').click(); const i = p.locator('input[aria-label="搜索路由检测节点"]'); await i.waitFor(); const x = await i.getAttribute('placeholder'); t.must(!/方案/.test(x) && /节点名称/.test(x), '写的是 ' + x);
     await i.fill('香港'); await k.wait(async () => { const n = await p.locator('tr[data-mtr-node]').allInnerTexts(); return n.length === 1 && /香港机/.test(n[0]); }, 10000, '搜「香港」没有只剩香港机'); return x;
