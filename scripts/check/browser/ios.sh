@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 在 mac 上开一台 iPhone 模拟器，起面板和真探针，用真的 iPhone Safari 查页面。用法：ios.sh <做什么>（程序放在 bin/，mac.sh 会转到这里）
+# 在 mac 上开一台 iPhone 模拟器，起面板和真探针，用真的 iPhone Safari 查页面。用法：ios.sh <做什么> [boot|look|tap|end]（程序放在 bin/）
+# 流程里把开机、看页面、手指点分成几步，前一步的日志和截图不用等全部跑完就能下载；后面那个词不写就一口气做完
 #   ios  最新系统、小屏（iPhone SE）：每一页打开看一遍（ios.js），再用手指点一遍（ios-tap.js）    ios-big  同样的事，换成有刘海的大屏
 #   ios-look、ios-tap  只做其中一半    ios-16.4  先下载这个版本的系统，每一页打开看崩不崩溃    ios-boot  只开机，看机器卡在哪
 # GitHub 的 mac 很小，模拟器刚开机时一百多个后台服务（Siri、照片、健康、小组件、商店……）一起整理数据，机器要卡十多分钟，网址迟迟打不开。
@@ -23,7 +24,7 @@ boot() { # boot <系统版本，空着用最新的> <机型，按顺序试>；�
   off=$(ls "$root/System/Library/LaunchDaemons" 2>/dev/null | sed -n 's/\.plist$//p' | grep -E "$OFF"); export UDID VER; say "iOS $VER ${d}，开机时不启动 $(wc -l <<<"$off" | tr -d ' ') 个后台服务（一共 $(ls "$root/System/Library/LaunchDaemons" | wc -l | tr -d ' ') 个）"
   xcrun simctl boot "$UDID" $(sed 's/^/--disabledJob=/' <<<"$off"); say "开机命令返回 $?"
   xcrun simctl bootstatus "$UDID" -b > /tmp/bootstatus 2>&1 & d=$!; for _ in $(seq 180); do kill -0 $d 2>/dev/null || break; sleep 5; done; kill $d 2>/dev/null; grep -v '^ *$' /tmp/bootstatus | tail -2; say "开机完成"
-  for d in $(seq 30); do [[ $(sysctl -n vm.loadavg | awk '{print int($2)}') -lt ${CALM:-8} ]] && break; sleep 8; done; say "闲下来了，负载 $(sysctl -n vm.loadavg)"
+  for d in $(seq 10); do [[ $(sysctl -n vm.loadavg | awk '{print int($2)}') -lt ${CALM:-12} ]] && break; sleep 8; done; say "负载 $(sysctl -n vm.loadavg)"
 }
 ssh_seed() { # 网页终端要连的本机 SSH（一次性密钥）
   local d=$D/sshd sid csrf r; mkdir -p $d; ssh-keygen -q -t ed25519 -N '' -f $d/id; ssh-keygen -q -t ed25519 -N '' -f $d/host; cp $d/id.pub $d/keys
@@ -31,16 +32,21 @@ ssh_seed() { # 网页终端要连的本机 SSH（一次性密钥）
   sid=$(grep -oE '"sid": "[a-z0-9]+"' $D/agent.json | cut -d'"' -f4); csrf=$(curl -s -b $D/jar $B/admin/servers | grep -oE '"csrfToken":"[0-9a-f]{64}"' | cut -d'"' -f4)
   r=$(python3 -c "import json;print(json.dumps({'data':{'ssh':{'host':'127.0.0.1','port':2222,'username':'$USER','privateKey':open('$d/id').read()}}}))" | curl -s -b $D/jar -H 'Content-Type: application/json' -H "X-CSRF-Token: $csrf" -d @- $B/admin/servers/$sid/edit); [[ $r == *'"success":true'* ]] || echo "FOUND [脚本] SSH 没设上：${r:0:200}"
 }
-stat1; while sleep "${EVERY:-20}"; do stat1; done & WATCH=$!; host_trim
-bash scripts/ui-crawl/seed.sh "$W/bin" > /tmp/seed.log 2>&1 & SEED=$!
-SMALL="iPhone-SE-3rd-generation iPhone-17e iPhone-16e"
-case $K in ios-big) boot "" iPhone-17 iPhone-18-Pro iPhone-16 ;; ios|ios-look|ios-tap|ios-boot) boot "" $SMALL ;; *) boot "${K#ios-}" $([[ $K == ios-16.* ]] && echo iPhone-X) $SMALL ;; esac || exit 0
-wait $SEED || echo "FOUND [脚本] 面板没起来"; tail -3 /tmp/seed.log; ssh_seed
-[[ $K == ios-tap || $K == ios-boot ]] || node "$S/ios.js" $B || echo "FOUND [脚本] 退出码 $?"
-if [[ $K == ios || $K == ios-big || $K == ios-tap ]]; then
+PART=${2:-all}; part() { [[ $PART == all || $PART == "$1" ]]; }; exec > >(tee -a "$OUT/log.txt") 2>&1
+if part boot; then
+  stat1; host_trim; (while sleep 20; do stat1; done) >> "$OUT/load.txt" 2>&1 & echo $! > /tmp/ios.watch
+  nohup bash scripts/ui-crawl/seed.sh "$W/bin" > /tmp/seed.log 2>&1 & SEED=$!
+  SMALL="iPhone-SE-3rd-generation iPhone-17e iPhone-16e"
+  case $K in ios-big*) boot "" iPhone-17 iPhone-18-Pro iPhone-16 ;; ios-[0-9]*) boot "${K#ios-}" $([[ $K == ios-16.* ]] && echo iPhone-X) $SMALL ;; *) boot "" $SMALL ;; esac || exit 1
+  wait $SEED || echo "FOUND [脚本] 面板没起来"; tail -3 /tmp/seed.log; ssh_seed; echo "export UDID=$UDID VER=$VER" > /tmp/ios.env; cat "$OUT/load.txt"
+fi
+. /tmp/ios.env
+if part look && [[ $K != *-tap && $K != *-boot ]]; then node "$S/ios.js" $B || echo "FOUND [脚本] 退出码 $?"; fi
+if part tap && [[ $K != *-look && $K != *-boot && $K != ios-[0-9]* ]]; then
   defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false; swiftc -O -o /tmp/mac-mouse "$S/mac-mouse.swift" && node "$S/ios-tap.js" $B /tmp/mac-mouse || echo "FOUND [脚本] 退出码 $?"
 fi
-if [[ $K == ios-boot ]]; then for i in 1 2 3; do say "第 $i 次打开网址"; xcrun simctl openurl "$UDID" "$B/login"; say "返回 $?"; sleep 25; xcrun simctl io "$UDID" screenshot --type=jpeg "$OUT/boot$i.jpg" >/dev/null 2>&1; done; fi
-echo "开机到现在用处理器最多的（分:秒）："; ps -Ao cputime=,ucomm= | sort -r | head -30 | awk '{printf "%s %s；", $1, $2}'; echo
-grep -E "panic|level=ERROR" $D/panel.log | sort | uniq -c | head
-kill $WATCH; pkill -x Simulator; xcrun simctl shutdown "$UDID"; pkill -x nodelux-panel; pkill -f nodelux-agent; pkill -f 18141; sudo pkill -F $D/sshd/pid 2>/dev/null; exit 0   # 模拟器不关掉，后面传截图会卡住
+if [[ $K == ios-boot ]] && part look; then for i in 1 2 3; do say "第 $i 次打开网址"; xcrun simctl openurl "$UDID" "$B/login"; say "返回 $?"; sleep 25; xcrun simctl io "$UDID" screenshot --type=jpeg "$OUT/boot$i.jpg" >/dev/null 2>&1; done; fi
+if part end; then # 模拟器不关掉，后面传截图会卡住
+  echo "开机到现在用处理器最多的（分:秒）："; ps -Ao cputime=,ucomm= | sort -r | head -30 | awk '{printf "%s %s；", $1, $2}'; echo; grep -E "panic|level=ERROR" $D/panel.log | sort | uniq -c | head
+  kill "$(cat /tmp/ios.watch)"; pkill -x Simulator; xcrun simctl shutdown "$UDID"; pkill -x nodelux-panel; pkill -f nodelux-agent; pkill -f 18141; sudo pkill -F $D/sshd/pid 2>/dev/null
+fi; exit 0

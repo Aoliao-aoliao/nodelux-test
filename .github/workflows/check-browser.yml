@@ -82,9 +82,21 @@ jobs:
         with: { name: mac-bin, path: bin }
       - uses: actions/setup-node@v4   # 插件要 Node 26 才能运行
         with: { node-version: 26 }
-      - run: '[ "$(uname -m)" = arm64 ] || mv -f bin/intel/* bin/; bash scripts/check/browser/mac.sh ${{ matrix.m.kind }}'
+      - run: '[ "$(uname -m)" = arm64 ] || mv -f bin/intel/* bin/; chmod -R +x bin'
+      - if: "!startsWith(matrix.m.kind, 'ios')"
+        run: bash scripts/check/browser/mac.sh ${{ matrix.m.kind }}
         timeout-minutes: 48
         env: { ONLY: "${{ inputs.only }}" }
+      # iPhone 模拟器分几步，看完页面先传一次，不用等全部跑完
+      - { name: 模拟器开机, if: "startsWith(matrix.m.kind, 'ios')", timeout-minutes: 22, run: "bash scripts/check/browser/ios.sh ${{ matrix.m.kind }} boot" }
+      - { name: 逐页打开, if: "startsWith(matrix.m.kind, 'ios')", timeout-minutes: 20, run: "bash scripts/check/browser/ios.sh ${{ matrix.m.kind }} look", env: { ONLY: "${{ inputs.only }}" } }
+      - if: always() && startsWith(matrix.m.kind, 'ios')
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        timeout-minutes: 4
+        with: { name: "look-${{ matrix.m.kind }}-${{ matrix.m.os }}", path: out, retention-days: 5 }
+      - { name: 手指点, if: "startsWith(matrix.m.kind, 'ios')", timeout-minutes: 15, run: "bash scripts/check/browser/ios.sh ${{ matrix.m.kind }} tap", env: { TAP: "${{ inputs.only }}" } }
+      - { name: 关掉模拟器, if: "always() && startsWith(matrix.m.kind, 'ios')", timeout-minutes: 3, continue-on-error: true, run: "bash scripts/check/browser/ios.sh ${{ matrix.m.kind }} end" }
       - uses: actions/upload-artifact@v4
         if: always()
         continue-on-error: true
