@@ -1239,7 +1239,7 @@ func (s *Server) emit(r map[string]any, e nEvent) string {
 			default:
 				d.Status = "queued"
 			}
-			s.saveDelivery(&d)
+			_ = s.saveDelivery(&d)
 			if d.Status == "queued" {
 				go s.deliver(d, msg)
 			}
@@ -1298,7 +1298,7 @@ type delivery struct {
 	CreatedAt                                            int64
 }
 
-func (s *Server) saveDelivery(d *delivery) {
+func (s *Server) saveDelivery(d *delivery) error {
 	now := time.Now().Unix()
 	_, err := s.store.DB.Exec(`INSERT INTO notify_deliveries(id,event_id,channel,recipient_key,recipient_display,status,reason_code,reason_text,latency_ms,attempt_count,created_at,updated_at)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status, reason_code=excluded.reason_code, reason_text=excluded.reason_text,
@@ -1307,6 +1307,7 @@ func (s *Server) saveDelivery(d *delivery) {
 	if err != nil {
 		s.log.Error("notify delivery", "err", err)
 	}
+	return err
 }
 
 // sendOne 发一次，返回错误。
@@ -1342,10 +1343,10 @@ func (s *Server) sendOne(d delivery, msg outMsg) error {
 func (s *Server) deliver(d delivery, msg outMsg, also ...delivery) {
 	defer guard(s.log, "发送通知")
 	save := func() {
-		s.saveDelivery(&d)
+		_ = s.saveDelivery(&d)
 		for _, x := range also {
 			x.Status, x.ReasonCode, x.ReasonText, x.LatencyMs, x.Attempts = d.Status, d.ReasonCode, d.ReasonText, d.LatencyMs, d.Attempts
-			s.saveDelivery(&x)
+			_ = s.saveDelivery(&x)
 		}
 	}
 	waits := []time.Duration{0, 5 * time.Second, 30 * time.Second}

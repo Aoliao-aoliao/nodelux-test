@@ -249,7 +249,9 @@ func (s *Server) flushHeld(now time.Time) {
 			continue
 		}
 		it.d.Status = "queued"
-		s.saveDelivery(&it.d)
+		if s.saveDelivery(&it.d) != nil { // 状态改不了（硬盘满了）：先不发，不然下一分钟又会当成没发过
+			continue
+		}
 		k := it.d.Channel + "|" + it.d.RecipientKey
 		if groups[k] == nil {
 			order = append(order, k)
