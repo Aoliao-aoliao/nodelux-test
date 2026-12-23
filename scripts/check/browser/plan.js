@@ -8,14 +8,15 @@
 //   feat              拖动排序、复制、上传下载、前进后退、断线重连等，三种浏览器各做一遍；feat:webkit 只跑一种
 //   notch             模拟 iPhone 的刘海和底部横条，看每一页有没有东西被挡住
 //   glass             开着毛玻璃时，弹窗后面的内容有没有糊住（在虚拟屏幕上开真窗口截图）
+//   docs              使用文档和官网每一页：报错、撑出屏幕、站内点过去文字一不一样、标签页、搜索、复制，三种浏览器
 //   old               旧版浏览器打开关键页面：能用的不报错，太旧的要看到「请升级」；old:1.32.3-focal 只跑一种（Playwright 镜像的版本）
 //   crash:1.32.3-focal  旧版浏览器一打开就崩溃时，逐样去掉网页里的写法，找是哪一样引起的
 //   safari            四台 mac：真 Safari、iPhone 模拟器里的 Safari、mac 版 WebKit；safari:ios 只跑一种（safari / ios / kit / click / tap / drag）；
 //                     safari:ios-16.4 用旧系统的 iPhone 模拟器打开每一页，看崩不崩溃
-//   留空 = 发版前那一套：open tz feat fixes notch glass old safari func:webkit func:firefox；all = 再加上全部逐页点击
+//   留空 = 发版前那一套：open tz feat fixes notch glass docs old safari func:webkit func:firefox；all = 再加上全部逐页点击
 // ONLY 只跑某一页；PER 一台机器同时开几个（默认 4）
 const { execFileSync } = require('child_process');
-const BASE = 'open tz feat fixes notch glass old safari func:webkit func:firefox', W = (process.env.WHAT || '').trim() || BASE, O = process.env.ONLY || '';
+const BASE = 'open tz feat fixes notch glass docs old safari func:webkit func:firefox', W = (process.env.WHAT || '').trim() || BASE, O = process.env.ONLY || '';
 const ALL = BASE + ' tz:webkit tz:firefox click:webkit click:firefox save:webkit save:firefox mobile:webkit front:webkit front:firefox';
 const list = (modes, only = O) => JSON.parse(execFileSync(process.execPath, [__dirname + '/../../ui-crawl/plan.js'], { env: { ...process.env, MODES: modes, ONLY: only }, encoding: 'utf8' }));
 const ADMIN = list('click').map((x) => x.pages), tasks = [], macs = [];
@@ -34,6 +35,8 @@ for (const w0 of (W === 'all' ? ALL : W).split(/\s+/)) {
     task('notch', { KIND: 'notch', ONLY: O }, { weight: 2 });
   } else if (k === 'glass') {
     task('glass', { KIND: 'glass' });
+  } else if (k === 'docs') {
+    task('docs', { KIND: 'docs', ONLY: O }, { weight: 4 });
   } else if (k === 'old') {
     for (const pw of b ? [b] : ['1.12.3-focal', '1.14.1-focal', '1.16.3-focal', '1.25.2-focal', '1.32.3-focal', '1.37.1-focal', '1.40.1-focal']) task('old ' + pw, { KIND: 'old' }, { pw });
   } else if (k === 'fixes') {

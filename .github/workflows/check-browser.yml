@@ -21,7 +21,7 @@ jobs:
       - uses: actions/setup-go@v5
         with: { go-version: "1.27", check-latest: true }
       - run: |
-          mkdir -p out && CGO_ENABLED=0 go build -trimpath -o out/nodelux-panel ./cmd/panel & CGO_ENABLED=0 go build -trimpath -o nodelux-agent-linux-amd64 ./cmd/agent & wait
+          mkdir -p out && CGO_ENABLED=0 go build -trimpath -o out/nodelux-panel ./cmd/panel & CGO_ENABLED=0 go build -trimpath -o out/nodelux-website ./cmd/website & CGO_ENABLED=0 go build -trimpath -o nodelux-agent-linux-amd64 ./cmd/agent & wait
           mv nodelux-agent-linux-amd64 out/ && ls -la out
       - name: 修之前的面板（fixes 里做对照）
         if: contains(steps.plan.outputs.boxes, '"fixes"')
