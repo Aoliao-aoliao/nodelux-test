@@ -121,7 +121,7 @@ const look = async () => {
   const sids = JSON.parse(sh(`curl -s -b ${D}/jar ${BASE}/api/admin/v1/servers/overview`)); void sids;
   const all = sh(`sqlite3 -readonly ${D}/data/nodelux.db "select sid from servers"`).split('\n'), order = [SID, ...all.filter((x) => x !== SID)];
   await prepare(); // 先真的做一些操作，留下记录
-  sh(`pkill -f "listen :18140" || true; sleep 2`); console.log(sh(`python3 -I ${__dirname}/history.py ${D}/data ${order.slice(0, 2).join(',')}`));
+  sh('pkill -x nodelux-panel || true; sleep 2'); console.log(sh(`python3 -I ${__dirname}/history.py ${D}/data ${order.slice(0, 2).join(',')}`));
   const log = fs.openSync(D + '/panel.log', 'a'); spawn('/bin-nlx/nodelux-panel', ['serve', '--listen', ':18140', '--data', D + '/data'], { detached: true, stdio: ['ignore', log, log], env: { ...process.env, NODELUX_DEBUG_FIELDS: '1' } }).unref();
   for (let i = 0; i < 40; i++) { try { if (sh(`curl -s ${BASE}/health`).includes('ok')) break; } catch {} await wait(500); } await wait(12000); // 等探针连回来
   B = await launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] }); console.log(`浏览器 ${NAME} ${B.version()}`);

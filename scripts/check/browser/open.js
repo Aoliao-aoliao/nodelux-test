@@ -1,5 +1,5 @@
 // 每一页在几种浏览器里各打开一遍（电脑宽度和手机宽度），记下：脚本错误、控制台错误、接口和文件失败、左右撑出屏幕、
-// 和 Chromium 比位置大小差很多的元素；截图拼在一起放到 OUT，方便人看。
+// 和 Chromium 比位置大小差很多的元素、停在半路没播完的动画；截图拼在一起放到 OUT，方便人看。
 // 用法：node open.js <面板地址> <密码>；环境变量 PAGES（逗号分开）、BROWSERS（默认 chromium webkit firefox，第一个当标准）、VIEWS（默认 desktop mobile）
 const pw = require('playwright-core'), fs = require('fs');
 const [,, BASE, PASS] = process.argv, OUT = process.env.OUT || '.', PHONE = pw.devices['iPhone 15'];
@@ -18,10 +18,14 @@ const probe = () => {
   const bad = [...document.images].filter((i) => i.complete && !i.naturalWidth && i.getAttribute('src')).map((i) => i.getAttribute('src').slice(0, 120));
   return { over, box, bad, text: document.body.innerText.slice(0, 200) };
 };
+// 该播完却没播完的动画（一直循环的不算）
+const stuck = () => document.getAnimations().filter((a) => a.playState !== 'finished' && a.playState !== 'idle' && a.effect?.getComputedTiming().endTime !== Infinity).map((a) => `${a.animationName || a.transitionProperty || '脚本动画'} 在 ${a.effect.target?.className?.baseVal ?? a.effect.target?.className ?? ''}`.slice(0, 80));
+// 这台机器上的浏览器画不画得出毛玻璃（没有显卡时，有的浏览器会跳过）：黑白细条纹上盖一层，看糊没糊
+const blurs = async (b) => { const p = await b.newPage({ viewport: { width: 200, height: 120 } }); await p.setContent('<style>body{margin:0;height:120px;background:repeating-linear-gradient(90deg,#000 0 4px,#fff 4px 8px)}div{position:absolute;inset:10px;-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px)}</style><div></div>'); await p.waitForTimeout(300); const g = require('pngjs').PNG.sync.read(await p.screenshot()); await p.close(); let lo = 255, hi = 0; for (let x = 80; x < 120; x++) { const v = g.data[(60 * g.width + x) * 4]; lo = Math.min(lo, v); hi = Math.max(hi, v); } return hi - lo < 120; };
 (async () => {
   const B = {};
-  for (const n of NAMES) B[n] = await pw[n].launch(n === 'chromium' ? { args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] } : {});
-  console.log(NAMES.map((n) => n + ' ' + B[n].version()).join('，'));
+  for (const n of NAMES) B[n] = await pw[n].launch(n === 'chromium' ? { args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] } : n === 'firefox' ? { firefoxUserPrefs: { 'layout.css.backdrop-filter.force-enabled': true } } : {}); // 火狐没有显卡时默认不画毛玻璃
+  for (const n of NAMES) console.log(`${n} ${B[n].version()}，毛玻璃${await blurs(B[n]) ? '画得出' : '画不出（这台机器没有显卡，不是页面的问题）'}`);
   const mk = async (n, v) => {
     const phone = { viewport: PHONE.viewport, deviceScaleFactor: 2, hasTouch: true, ...(n === 'firefox' ? {} : { isMobile: true }), ...(n === 'webkit' ? { userAgent: PHONE.userAgent } : {}) };
     const c = await B[n].newContext({ ...(v === 'mobile' ? phone : { viewport: { width: 1440, height: 900 } }), locale: 'zh-CN', timezoneId: 'Asia/Shanghai' });
@@ -42,6 +46,7 @@ const probe = () => {
       p.on('response', (r) => { if (r.status() >= 400 && r.url().startsWith(BASE)) note(at, '接口 ' + r.status(), r.url().slice(BASE.length)); });
       try {
         await p.goto(BASE + u, { waitUntil: 'load', timeout: 30000 }); await p.waitForTimeout(u.includes('orbit') ? 9000 : 4500);
+        if ((await p.evaluate(stuck).catch(() => [])).length) { await p.waitForTimeout(5000); const s = await p.evaluate(stuck); if (s.length) note(at, '动画没播完', `${s.length} 处：${[...new Set(s)].slice(0, 5).join('、')}`); }
         got[n] = await p.evaluate(probe);
         for (const x of got[n].over) note(at, '撑出屏幕', x); for (const x of got[n].bad) note(at, '图片打不开', x);
         if (got[n].text.trim().length < 20) note(at, '页面是空的', JSON.stringify(got[n].text));
