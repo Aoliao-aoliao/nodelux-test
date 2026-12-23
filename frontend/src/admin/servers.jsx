@@ -1725,20 +1725,6 @@ const CYCLE_MONTHS = {
   three_yearly: 36,
   "3y": 36,
 };
-function nextCycleTs(cycle, a = 30, n = Math.floor(Date.now() / 1000)) {
-  const s = String(cycle || "")
-    .trim()
-    .toLowerCase();
-  if (s === "one_time") {
-    return null;
-  }
-  const o = CYCLE_MONTHS[s] || 0;
-  if (o > 0) {
-    return Math.floor(B_1.addMonths(n * 1000, o) / 1000);
-  }
-  const f = s === "custom" && Number(a) > 0 ? Math.trunc(Number(a)) : 30;
-  return n + Math.max(1, f) * 86400;
-}
 // 新加的节点填了价格没填到期时间：保存时会自动填成一个周期后。返回要填的日期，不用填返回空
 function autoExpireDate(b) {
   if (
@@ -1749,9 +1735,7 @@ function autoExpireDate(b) {
   ) {
     return "";
   }
-  return dateKeyOf(
-    nextCycleTs(b.cycle, Math.trunc(Number(b.periodDays) || 30)),
-  );
+  return renewExpireDate(b, "cycle").expireDate;
 }
 // 从到期日顺延一次；没填到期日就从今天算。31 日到期的遇到小月停在月底，原来是几号记在 renewDay，再顺延到大月还回到 31 日，和自动续期一样
 function renewExpireDate({ expireDate, renewDay, cycle, periodDays }, a) {
@@ -11709,26 +11693,14 @@ function ServerFormPage({ mode, sid = "" }) {
       ),
     };
     {
-      let wt = l.billing.expireDate
-        ? dateToTs(l.billing.expireDate, true)
-        : null;
-      if (
-        !isEdit &&
-        wt === null &&
-        (l.billing.billingMode === "fixed" ||
-          l.billing.billingMode === "overage") &&
-        Number(l.billing.price) > 0 &&
-        l.billing.cycle !== "one_time"
-      ) {
-        wt = nextCycleTs(
-          l.billing.cycle,
-          Math.trunc(Number(l.billing.periodDays) || 30),
-        );
-      }
+      const { expireDate, renewDay } =
+        !isEdit && autoExpireDate(l.billing)
+          ? renewExpireDate(l.billing, "cycle")
+          : l.billing;
       // 编辑时没改过的到期日、排序不提交：页面开着期间自动续期、拖动排序的结果不会被旧值盖回去；清空到期日传 0
       if (!isEdit || l.billing.expireDate !== K?.billing.expireDate) {
-        _r.expire_time = wt ?? 0;
-        _r.renew_day = l.billing.renewDay;
+        _r.expire_time = dateToTs(expireDate, true) ?? 0;
+        _r.renew_day = renewDay;
       }
       if (isEdit && l.top === K?.top) {
         delete _r.top;

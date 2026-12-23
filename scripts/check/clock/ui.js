@@ -55,6 +55,10 @@ const DATE = /\d{4}\s*[-/年.]\s*\d{1,2}|\d{1,2}\s*[-/月]\s*\d{1,2}|\d+\s*(天|
     } catch (e) { out('错', '编辑 ' + name, e.message.split('\n')[0]); }
     for (const e of new Set(errs)) out('错', '编辑 ' + name, e); errs = [];
   }
+  for (const [name, sid] of job.range || []) { // 编辑页上写的流量周期从哪天到哪天
+    await p.goto(B + '/admin/servers/' + sid + '#billing', { waitUntil: 'load' });
+    out('期', name, await p.locator('[data-traffic-period-range]').filter({ hasNotText: '—' }).innerText().catch((e) => e.message.split('\n')[0]));
+  }
   if (job.add) try { // 加一台新节点，只填价格，不填到期时间
     await p.goto(B + '/admin/servers/add?mode=manual', { waitUntil: 'load' }); await p.fill('#srv-name', '页面新加'); await p.getByRole('switch', { name: '开启仅记录模式' }).click();
     await p.getByText('账单与流量', { exact: true }).first().click(); await p.fill('#srv-billing-price', '10'); await p.waitForTimeout(500);
