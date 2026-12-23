@@ -3,6 +3,7 @@ package server
 import (
 	"cmp"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -239,8 +240,8 @@ const sendWaitMax = time.Hour
 // waitSendSlot 一分钟内最多发 n 条，超出的按通知产生的先后（at）排队，不能让后来的「恢复」跑到「离线」前面；最多等一小时。
 // 外部推送（push）只用四分之三的名额，单独排队：推送刷屏时，掉线这类告警不用排在后面。
 func waitSendSlot(key string, n int, push bool, at time.Time) {
-	if n <= 0 {
-		return
+	if n <= 0 { // 没设限速：不限条数，对方说发得太快时照样要等
+		n = math.MaxInt32
 	}
 	if push {
 		n -= n / 4

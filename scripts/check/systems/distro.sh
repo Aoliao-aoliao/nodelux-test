@@ -6,7 +6,10 @@ set -u
 HERE=$(cd "$(dirname "$0")" && pwd); . "$HERE/lib.sh"
 D=$1; PKG=$(realpath "$2"); IDX=${3:-1}; DOCKER=${DOCKER:-1}; MEM=1024; LOCAL=0; HOSTIP=10.0.2.2
 UC=https://cloud-images.ubuntu.com; DC=https://cloud.debian.org/images/cloud; RK=https://dl.rockylinux.org/pub/rocky; AL=https://repo.almalinux.org/almalinux
-FD=https://dl.fedoraproject.org/pub/fedora/linux/releases; SU=https://download.opensuse.org/distribution/leap
+FD=https://dl.fedoraproject.org/pub/fedora/linux/releases; SU=https://download.opensuse.org/distribution/leap; OC=https://mirrors.tencent.com/opencloudos
+last(){ curl -fsSL --retry 3 "$1" | grep -oE "$2" | sort -V | tail -1; }   # 网页里符合的名字，取最新的一个
+fast(){ # 同一个文件在几个镜像站都有：各下载几秒，打印最快的那个地址
+  local u v b=0 r=$1; for u in "$@"; do v=$(curl -fsSL -r 0-30000000 -m 8 -o /dev/null -w '%{speed_download}' "$u" 2>/dev/null); v=${v%.*}; echo "    $((${v:-0}/1024)) KB/s $u" >&2; if (( ${v:-0} > b )); then b=$v; r=$u; fi; done; echo "$r"; }
 case "$D" in
   debian11) IMG=$DC/bullseye/latest/debian-11-genericcloud-amd64.qcow2; MEM=512 ;;
   debian12) IMG=$DC/bookworm/latest/debian-12-genericcloud-amd64.qcow2; MEM=512 ;;
@@ -23,26 +26,37 @@ case "$D" in
   leap16)   IMG=$SU/16.0/appliances/Leap-16.0-Minimal-VM.x86_64-Cloud.qcow2 ;;
   arch)     IMG=https://geo.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2 ;;
   amzn2023) IMG=https://cdn.amazonlinux.com/al2023/os-images/latest/kvm/$(curl -fsSL https://cdn.amazonlinux.com/al2023/os-images/latest/kvm/ | grep -oE 'al2023-kvm[A-Za-z0-9._-]*x86_64\.xfs\.gpt\.qcow2' | head -1) ;;
+  openeuler22|openeuler24) v=$([[ $D == openeuler22 ]] && echo 22.03 || echo 24.03)-LTS-SP4; u=openEuler-$v/virtual_machine_img/x86_64/openEuler-$v-x86_64.qcow2.xz; MEM=1536; VM_NOSEED=1
+    SUM=$(curl -fsSL -m 60 --retry 3 "https://repo.openeuler.org/$u.sha256sum" | cut -c1-64)   # 官方站下载慢，从镜像站下载，用官方的校验值核对
+    IMG=$(fast https://repo.openeuler.org/$u https://mirrors.aliyun.com/openeuler/$u https://mirrors.huaweicloud.com/openeuler/$u https://mirrors.tuna.tsinghua.edu.cn/openeuler/$u https://mirror.sjtu.edu.cn/openeuler/$u https://mirrors.dotsrc.org/openeuler/$u) ;;
+  anolis8)  IMG=https://mirrors.openanolis.cn/anolis/8.10/isos/GA/x86_64/AnolisOS-8.10-x86_64-ANCK.qcow2; MEM=1536; VM_NOSEED=1 ;;
+  anolis23) IMG=https://mirrors.openanolis.cn/anolis/23.5/isos/GA/x86_64/AnolisOS-23.5-x86_64.qcow2; MEM=1536; VM_NOSEED=1 ;;
+  opencloud8) u=$OC/8/images/x86_64/; IMG=$u$(last "$u" 'OpenCloudOS-GenericCloud-8[0-9.]*-[0-9.]*\.x86_64\.qcow2'); MEM=1536 ;;
+  opencloud9) u=$OC/9/images/qcow2/x86_64/; u=$u$(last "$u" '2[0-9]{7}\.[0-9]+')/; IMG=$u$(last "$u" 'OpenCloudOS-GenericCloud-9[0-9.]*-[0-9.]*\.x86_64\.qcow2'); MEM=1536 ;;
+  oracle9)  IMG=$(last https://yum.oracle.com/oracle-linux-templates.html 'https://[^"<>]*/OL9U[0-9]+_x86_64-kvm-b[0-9]+\.qcow2'); MEM=1536 ;;
+  alinux3)  IMG=$(last https://mirrors.aliyun.com/alinux/3/image/ 'https://[^"<> ]*/aliyun_3_x64_20G_nocloud_alibase_[0-9]+\.qcow2'); MEM=1536 ;;
   local) LOCAL=1; HOSTIP=127.0.0.1; MEM=$(free -m | awk '/^Mem/{print $2}') ;;
   *) echo "不认识的系统：$D"; exit 2 ;;
 esac
 echo "######## $D（内存 ${MEM}MB）"
 if [[ $LOCAL == 1 ]]; then local_prepare || { bad "本机没准备好"; done_; exit 1; }
 else
-  vm_prepare; F=$(vm_image "$IMG") || { bad "下载系统镜像 $IMG"; done_; exit 1; }
-  [[ $D != amzn2023 ]] || VM_USERDATA="runcmd:
-  - mkdir -p /root/.ssh; echo '$(cat "$VMROOT/key.pub")' > /root/.ssh/authorized_keys; chmod 700 /root/.ssh; chmod 600 /root/.ssh/authorized_keys; sed -i '/^PermitRootLogin/d' /etc/ssh/sshd_config; echo 'PermitRootLogin prohibit-password' >> /etc/ssh/sshd_config; systemctl restart sshd"   # 这个系统默认不让 root 用钥匙登录
+  echo "    镜像：$IMG"; vm_prepare; F=$(vm_image "$IMG") || { bad "下载系统镜像 $IMG"; done_; exit 1; }
+  [[ -z ${SUM:-} ]] || [[ $(sha256sum "$VMROOT/img/$(basename "$IMG")") == "$SUM "* ]] || { bad "系统镜像和官方的校验值对不上：$IMG"; done_; exit 1; }
+  [[ -z ${VM_NOSEED:-} ]] || F=$(vm_inject "$F") || { bad "登录钥匙写不进系统镜像"; done_; exit 1; }
+  [[ $D != @(amzn2023|opencloud*|oracle9|alinux3) ]] || VM_USERDATA="runcmd:
+  - mkdir -p /root/.ssh; echo '$(cat "$VMROOT/key.pub")' > /root/.ssh/authorized_keys; chmod 700 /root/.ssh; chmod 600 /root/.ssh/authorized_keys; restorecon -R /root/.ssh; sed -i '/^PermitRootLogin/d' /etc/ssh/sshd_config; echo 'PermitRootLogin prohibit-password' >> /etc/ssh/sshd_config; systemctl restart sshd"   # 这几个系统默认不让 root 用钥匙登录
   vm_boot "$D" "$IDX" "$F" "$MEM" || { bad "虚拟机起不来"; done_; exit 1; }
 fi
 trap 'vm_kill; kill "$(cat "$W/site.pid" 2>/dev/null)" 2>/dev/null' EXIT
 J=$W/jar; B=http://127.0.0.1:$PP; BG=http://$HOSTIP:$PP; SITE=http://$HOSTIP:$((18200+IDX))
 site_start "$PKG" $((18200+IDX)) "$SITE" || { bad "临时官网没起来"; cat "$W/site.log"; done_; exit 1; }
 A1=$(sed -n 's/^var Version = "\(.*\)"/\1/p' "$HERE/../../../internal/protocol/protocol.go")
-vm_wait 120 || { bad "虚拟机没有启动成功"; console 4000; done_; exit 1; }
+vm_wait 120 || { bad "虚拟机没有启动成功"; console 4000; vm_autopsy 2>&1; done_; exit 1; }
+for i in $(seq 1 10); do [[ $(G 'cloud-init status --wait >/dev/null 2>&1; echo 好了') == *好了 ]] && break; sleep 3; done   # 开机的最后一步可能重启 sshd，等它做完再开始
 AR=$(G uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 booted(){ # 名称 条件 失败时打印的内容：重启后才有意义的检查
   if [[ $LOCAL == 1 ]]; then skip "$1（GitHub 的机器不能重启）"; else check "$@"; fi; }
-G 'cloud-init status --wait >/dev/null 2>&1; true' >/dev/null
 # 普通账号 tester：有的系统 cloud-init 没建出来，自己建
 G 'id tester >/dev/null 2>&1 || useradd -m -s /bin/bash tester; H=$(getent passwd tester | cut -d: -f6); mkdir -p $H/.ssh; cp /root/.ssh/authorized_keys $H/.ssh/; chown -R tester: $H/.ssh; chmod 700 $H/.ssh; chmod 600 $H/.ssh/authorized_keys; command -v restorecon >/dev/null && restorecon -R $H/.ssh; mkdir -p /etc/sudoers.d; echo "tester ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/tester; chmod 440 /etc/sudoers.d/tester' >/dev/null
 [[ $(U 'id -un') == tester ]] || bad "测试用的普通账号没建好：$(U id)"
@@ -55,12 +69,13 @@ pm(){ G "if command -v apt-get >/dev/null; then apt-get update -qq >/dev/null 2>
 nat(){ G "curl -fsSL $SITE/install-native.sh | bash -s -- $*"; }
 left(){ G 'ls -d /etc/systemd/system/nodelux.service /usr/local/bin/nlx /usr/local/bin/nodelux 2>/dev/null; pgrep -xa nodelux-panel'; }
 G command -v curl >/dev/null || { R=$(nat); echo "    没有 curl 时：$R"; pm curl; }
-G command -v tar >/dev/null || { R=$(nat); check "系统自带没有 tar：写明需要 tar" '[[ $R == *需要\ tar* && -z $(left) ]]' "$R"; echo "    装 tar：$(pm tar)"; }
+G command -v tar >/dev/null || { R=$(nat); check "系统自带没有 tar：写明正在装，自动装上，面板照样装好" '[[ $R == *正在从系统软件源安装\ tar*安装完成* && -n $(G "command -v tar") ]]' "$R"; G 'nlx uninstall; rm -rf /opt/nodelux' >/dev/null; }
 
 echo "== 1 出错提示"
 R=$(U "curl -fsSL $SITE/install-native.sh | bash"); check "普通账号运行：写明要用 root" '[[ $R == *请用\ root\ 运行* && -z $(left) ]]' "$R"
-G 'T=$(command -v tar); mv "$T" "$T.off"; echo "$T" > /root/.t'; R=$(nat); G 'T=$(cat /root/.t); mv "$T.off" "$T"; rm -f /root/.t'
-check "没有 tar：写明需要 tar，什么都没装" '[[ $R == *需要\ tar* && -z $(left) ]]' "$R"
+# 包管理器也一起藏起来：不然软件源里有更新的 tar 时会真的装回来
+G 'for c in tar dnf yum apt-get; do T=$(command -v $c) && mv "$T" "$T.off" && echo "$T" >> /root/.t; done'; R=$(nat); G 'while read -r T; do mv "$T.off" "$T"; done < /root/.t; rm -f /root/.t'
+check "没有 tar、也自动装不上：写明需要 tar，什么都没装" '[[ $R == *需要\ tar*先自己装上* && -z $(left) ]]' "$R"
 mv "$W/rel/manifest.json" "$W/rel/m.off"; R=$(nat); mv "$W/rel/m.off" "$W/rel/manifest.json"
 check "拿不到最新版本号：写明稍后再试，什么都没装" '[[ $R == *获取最新版本号失败* && -z $(left) ]]' "$R"
 G 'mkdir -p /mnt/small && mount -t tmpfs -o size=30m tmpfs /mnt/small'; R=$(nat --install-dir=/mnt/small/nodelux)
@@ -74,7 +89,11 @@ G 'echo "127.0.0.1 api.ipify.org" >> /etc/hosts' >/dev/null   # 查不到公网 
 R=$(nat --ip); G 'sed "/api.ipify.org/d" /etc/hosts > /tmp/h && cat /tmp/h > /etc/hosts' >/dev/null; check "按提示处理后重新运行：装好，给出访问地址和登录码" '[[ ( $R == *安装完成* || $R == *已升级* ) && $R == *首次登录码* && $R == *访问地址* ]]' "$R"
 [[ $R == *首次登录码* ]] || { echo "---- 面板没装好，看服务状态"; G 'systemctl status nodelux --no-pager -l | head -20; journalctl -u nodelux -n 20 --no-pager'; }
 check "服务在跑，开机自启" '[[ $(G "systemctl is-active nodelux; systemctl is-enabled nodelux" | tr "\n" " ") == "active enabled " ]]' "$(G systemctl status nodelux --no-pager)"
-wait_http "$B/health" 15 || { echo "    从外面连不上，系统防火墙：$(G 'firewall-cmd --state; firewall-cmd --list-all' | tr '\n' ' ')"; G 'firewall-cmd --add-port=5555/tcp --permanent && firewall-cmd --reload' >/dev/null; wait_http "$B/health" 10; }
+if ! wait_http "$B/health" 15; then # 系统防火墙开着（Oracle Linux 默认就开）：提示里要有放行的命令，照着运行就能打开
+  echo "    从外面连不上，系统防火墙：$(G 'firewall-cmd --state; firewall-cmd --list-all' | tr '\n' ' ')"
+  C=$(grep -oE '(firewall-cmd|ufw) .*5555/tcp.*' <<<"$R" | head -1); G "${C:-firewall-cmd --add-port=5555/tcp --permanent && firewall-cmd --reload}" >/dev/null
+  check "系统防火墙开着：给出放行的命令，照着运行后从外面能打开" '[[ -n $C ]] && wait_http "$B/health" 10' "$C $R"
+fi
 CODE=$(grep -oE "[A-Z0-9]{4}-[A-Z0-9]{4}" <<<"$R" | head -1); [[ -n $CODE ]] || CODE=$(G "/opt/nodelux/nodelux-panel login --data /opt/nodelux/data" | grep -oE "[A-Z0-9]{4}-[A-Z0-9]{4}")
 api_login "$CODE" && api_password; check "登录码能进后台，设好密码能重新登录" '[[ -n $CSRF ]]' "$CODE"
 check "nlx status / logs / ip / restart / stop / start 都能用" '[[ $(G nlx status) == *nodelux* && $(G nlx logs 5 | wc -l) -ge 1 && $(G nlx ip) == *已允许* && $(G "nlx restart && nlx stop && nlx start && echo 好了") == *好了* ]]' "$(G 'nlx status; nlx ip; nlx restart; nlx stop; nlx start')"
@@ -88,7 +107,10 @@ USID=$(U 'cat ~/.nodelux/agent.json' | J1 "d['sid']" 2>/dev/null); UM=$(U 'sh ~/
 [[ $LOCAL == 1 ]] || vm_reboot; RB=$?; booted "机器真的重启了一次" '[[ $RB == 0 ]]' "$(console 1500)"
 booted "重启后面板自己起来" 'wait_http "$B/health" 60' "$(G 'systemctl status nodelux --no-pager; journalctl -b -u nodelux -n 20 --no-pager')"
 if [[ $UR == *没法开启开机自启* ]]; then echo "    安装时已写明：重启后要登录一次才会运行"; U 'systemctl --user start nodelux-agent' >/dev/null
-else booted "重启后普通账号的探针自己起来（没有登录过）" 'wait_online "$USID" 60' "$(G 'ps aux | grep [n]odelux-agent; loginctl list-users; systemctl status "user@$(id -u tester)" --no-pager | tail -15; crontab -l -u tester; journalctl -b --no-pager | grep -iE "nodelux|tester" | tail')"; fi
+elif [[ $UR == *重启后要手动运行* ]]; then   # openEuler 上普通账号用不了 systemd 和定时任务
+  grep '重启后要手动运行' <<<"$UR" | sed 's/^/    | /'; echo "    普通账号运行 crontab：$(U 'crontab -l 2>&1; ls -l /etc/cron.allow /etc/cron.deny 2>&1' | tr '\n' ' ')"
+  U "$(grep -o 'sh /[^ ]*service.sh start' <<<"$UR" | head -1)" >/dev/null; booted "没法自启：安装时写明了重启后要运行的命令，照着运行能上线" 'wait_online "$USID" 60' "$UR"
+else booted "重启后普通账号的探针自己起来（没有登录过）" 'wait_online "$USID" 60' "$UR $(G 'ps aux | grep [n]odelux-agent; loginctl list-users; systemctl status "user@$(id -u tester)" --no-pager | tail -15; crontab -l -u tester; journalctl -b --no-pager | grep -iE "nodelux|tester" | tail')"; fi
 
 echo "== 4 root 装探针"
 ACMD="curl -fsSL $BG/nodelux/install-nodelux-agent.sh | bash -s -- '$TOK' '$BG' active-report"
@@ -98,8 +120,9 @@ R=$(G "$ACMD"); check "root 安装完成，自动停用普通账号那个" '[[ $
 SID=$(G cat /etc/nodelux/agent.json | J1 "d['sid']" 2>/dev/null); check "上线，只剩一个探针在跑" 'wait_online "$SID" 40 && [[ $(G "pgrep -xc nodelux-agent") == 1 ]]' "$(G 'pgrep -xa nodelux-agent; systemctl status nodelux-agent --no-pager; journalctl -u nodelux-agent -n 10 --no-pager')"
 [[ $(G getenforce 2>/dev/null) != Enforcing ]] || echo "    SELinux 域：$(G 'ps -eZ | grep nodelux-agent' | tr -s ' ')"
 R=$(U "curl -fsSL $BG/nodelux/install-nodelux-agent.sh | bash -s -- '$TOK' '$BG' active-report"); check "已有系统级探针时普通账号再装：拦下并说明" '[[ $R == *已经装了系统级探针* ]]' "$R"
-sleep 12; stat_of "$SID" > "$W/stat.json"; S root@127.0.0.1 sh -s < "$HERE/snap.sh" > "$W/snap.txt"
-python3 "$HERE/compare.py" "$W/stat.json" "$W/snap.txt" | tee "$W/cmp.txt"; check "数据和系统命令对得上" 'tail -1 "$W/cmp.txt" | grep -q "失败 0"' "$(grep FAIL "$W/cmp.txt")"
+for i in 1 2 3; do sleep 12; stat_of "$SID" > "$W/stat.json"; S root@127.0.0.1 sh -s < "$HERE/snap.sh" > "$W/snap.txt"; python3 "$HERE/compare.py" "$W/stat.json" "$W/snap.txt" | tee "$W/cmp.txt"
+  [[ $(grep FAIL "$W/cmp.txt" | grep -c 累计流量) == 1 && $(grep -c FAIL "$W/cmp.txt") == 1 ]] || break; echo "    系统正在后台下载，两边读数差了几秒，过一会再核对"; done
+check "数据和系统命令对得上" 'tail -1 "$W/cmp.txt" | grep -q "失败 0"' "$(grep FAIL "$W/cmp.txt")"
 
 echo "== 5 nlxa"
 R=$(G nlxa status --json); check "nlxa status --json：systemd、运行中" '[[ $(J1 "d[\"service\"][\"manager\"]+str(d[\"service\"][\"running\"])" <<<"$R") == systemdTrue ]]' "$R"
@@ -123,6 +146,10 @@ echo "== 7 重启、重装"
 [[ $LOCAL == 1 ]] || vm_reboot; booted "重启后面板和探针都自己起来" 'wait_http "$B/health" 60 && wait_online "$SID" 60' "$(G 'systemctl --failed --no-pager; journalctl -b -u nodelux -u nodelux-agent -n 30 --no-pager')"
 NB=$(nodes); R=$(nat); R2=$(G "curl -fsSL $BG/nodelux/install-nodelux-agent.sh | bash -s -- '$TOK' '$BG' active-report")
 check "面板、探针重新运行安装：都成功，节点没有多出来" '[[ $R == *已升级* && $R2 == *安装完成* && $(nodes) == "$NB" && $(G cat /etc/nodelux/agent.json | J1 "d[\"sid\"]") == "$SID" ]] && wait_online "$SID" 40' "$NB → $(nodes) $R $R2"
+if [[ $(G firewall-cmd --state 2>/dev/null) == running ]]; then # 开着 firewalld：被动模式要放行端口
+  R=$(G "${ACMD/active-report/passive 9999}"); C=$(grep -oE "firewall-cmd --permanent --add-rich-rule=.*" <<<"$R"); R2=$(G "$(sed 's/面板IP/10.0.2.2/' <<<"$C")")
+  check "被动模式安装：系统防火墙开着，给出放行的命令，照着运行没有报错" '[[ -n $C && $R2 == *success* && $(G "firewall-cmd --list-rich-rules") == *10.0.2.2*9999* ]]' "$R ---- $R2"; G "$ACMD" >/dev/null; wait_online "$SID" 40
+fi
 
 echo "== 8 卸载"
 R=$(G nlxa uninstall --yes); check "nlxa uninstall：进程、服务、文件都没了" '[[ $R == *已卸载* && -z $(G "pgrep -xa nodelux-agent; ls -d /etc/nodelux /usr/local/bin/nlxa /usr/local/bin/nodelux-agent* /etc/systemd/system/nodelux-agent* /etc/systemd/system/*/nodelux-agent* /var/log/nodelux-agent* /home/tester/.nodelux /home/tester/.config/systemd/user/*nodelux* 2>/dev/null; crontab -l -u tester 2>/dev/null | grep nodelux") ]]' "$R $(G 'pgrep -xa nodelux-agent; ls -d /etc/nodelux /usr/local/bin/nlxa /usr/local/bin/nodelux-agent* /etc/systemd/system/*nodelux-agent* /home/tester/.nodelux 2>/dev/null')"
@@ -133,9 +160,19 @@ if [[ $(G getenforce 2>/dev/null) == Enforcing ]]; then R=$(G 'ausearch -m avc,u
 if [[ $DOCKER == 1 ]]; then
 echo "== 9 Docker 版"
 site_stable "$V1"; dk(){ G "curl -fsSL $SITE/install.sh | bash -s -- $*"; }
-t0=$SECONDS; R=$(dk --ip); echo "    用时 $((SECONDS-t0)) 秒"
+G 'firewall-cmd --permanent --remove-port=5555/tcp && firewall-cmd --reload' >/dev/null   # 前面放行过的去掉，看 Docker 版用不用放行
+block(){ G "sed -i '/#nx\$/d' /etc/hosts; [ -z '$1' ] || echo '127.0.0.1 $1 #nx' >> /etc/hosts; sleep 3" >/dev/null; }   # 让这几个网站连不上；有的系统过两秒才重新读 hosts
+if ! G 'command -v docker' >/dev/null; then # GitHub 的机器自带 Docker，不测这项
+  block "get.docker.com download.docker.com mirrors.aliyun.com"; R=$(dk --ip); C=$(grep -oE 'curl -fsSL [^ ]*/install-native.sh \| bash.*' <<<"$R")
+  R2=$(G "${C:-false}"); check "Docker 装不上：给出直装版的完整命令，照着运行能装好" '[[ $R == *Docker\ 安装失败* && $C == *--ip && $R2 == *安装完成* && $R2 == *访问地址* ]]' "$R ---- $R2"; G 'nlx uninstall; rm -rf /opt/nodelux' >/dev/null
+fi
+if [[ $D == @(openeuler*|anolis*|opencloud*|alinux3|amzn2023) ]]; then # Docker 官方脚本不认识的系统，连不上 Docker 官网时从镜像装
+  block "get.docker.com download.docker.com"; R=$(dk --ip); check "连不上 Docker 官网：从镜像装好" '[[ $R == *安装完成* && $R == *首次登录码* && $(G "docker compose version") == *v[2-9]* ]] && wait_http "$B/health" 20' "$R"
+  G 'nlx uninstall --purge-data --yes; systemctl stop docker docker.socket containerd; dnf remove -y -q $(rpm -qa | grep -E "^(docker-|containerd)"); rm -rf /var/lib/docker /var/lib/containerd /etc/docker /etc/yum.repos.d/docker*' >/dev/null
+fi
+block ""; t0=$SECONDS; R=$(dk --ip); echo "    用时 $((SECONDS-t0)) 秒"
 if [[ $R == *Docker*安装失败* ]]; then
-  case "$D" in arch|leap*|amzn2023) ok "Docker 官方脚本不支持这个系统：写明要自己装或用直装版" ;; *) bad "没有 Docker 时自动装好" ;; esac; echo "    $(tail -c 700 <<<"$R")"
+  case "$D" in arch|leap*) ok "Docker 官方脚本不支持这个系统：写明可以用直装版，或者自己装好 Docker" ;; *) bad "没有 Docker 时自动装好" ;; esac; echo "    $(tail -c 700 <<<"$R")"
   echo "    用系统软件源装 Docker：$(pm docker-ce docker-compose-plugin docker 2>/dev/null; G 'command -v apt-get >/dev/null && ! command -v docker >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends docker-ce docker-ce-cli containerd.io docker-compose-plugin >/dev/null 2>&1; command -v dnf >/dev/null && ! command -v docker >/dev/null && { dnf install -y -q dnf-plugins-core; dnf config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo; dnf install -y -q docker-ce docker-ce-cli containerd.io docker-compose-plugin; } >/dev/null 2>&1; command -v dnf >/dev/null && ! command -v docker >/dev/null && { dnf install -y -q docker; mkdir -p /usr/local/lib/docker/cli-plugins; curl -fsSL -o /usr/local/lib/docker/cli-plugins/docker-compose https://github.com/docker/compose/releases/latest/download/docker-compose-linux-x86_64; chmod 755 /usr/local/lib/docker/cli-plugins/docker-compose; } >/dev/null 2>&1; command -v zypper >/dev/null && for p in docker docker-compose docker-compose-switch; do zypper -n -q in $p 2>&1 | tail -1; done; command -v pacman >/dev/null && pacman -Sy --noconfirm docker docker-compose >/dev/null 2>&1; docker --version; docker compose version')"
   R=$(dk --ip)
 fi
@@ -168,7 +205,7 @@ if [[ $R == *安装完成* ]]; then
     echo "    系统自带的 Docker：$(G 'docker --version; docker compose version; apt-cache policy docker-compose-v2 docker-compose 2>/dev/null | grep -E "^docker|Candidate"; rpm -q moby-engine 2>/dev/null' | tr '\n' ' ')"
     if ! G 'command -v docker' >/dev/null; then skip "系统自带的 Docker（软件源里装不上了：$(G 'apt-get install -y -qq docker.io 2>&1 | grep -m1 404' | cut -c1-160)）"; R=""; else R=$(dk --ip); fi
     if [[ -z $R ]]; then :
-    elif [[ $D == debian11 || $D == debian12 ]]; then check "系统自带的 Docker 没有新版 Compose：写明换官方版或用直装版，照着用直装版能装好" '[[ $R == *换成官方版\ Docker* && $R == *--native* && $R != *安装完成* && $(dk --native --ip) == *安装完成* ]]' "$R"; G 'nlx uninstall; rm -rf /opt/nodelux' >/dev/null
+    elif [[ $D == debian11 || $D == debian12 ]]; then check "系统自带的 Docker 没有新版 Compose：写明换官方版或用直装版，照着用直装版能装好" '[[ $R == *换成官方版\ Docker* && $R != *安装完成* && $(G "$(grep -oE "curl -fsSL [^ ]*/install-native.sh \| bash.*" <<<"$R")") == *安装完成* ]]' "$R"; G 'nlx uninstall; rm -rf /opt/nodelux' >/dev/null
     else check "系统自带的 Docker 没有 Compose：自动补上，装好" '[[ $R == *安装完成* && $R == *首次登录码* ]] && wait_http "$B/health" 20' "$R"; echo "    补上的：$(G 'docker compose version')"; G nlx uninstall --purge-data --yes >/dev/null; fi
   fi
 fi; fi

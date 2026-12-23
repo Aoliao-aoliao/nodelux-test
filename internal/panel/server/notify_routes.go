@@ -19,9 +19,14 @@ import (
 // ---------- 规则存储 ----------
 
 func (s *Server) loadRules() []map[string]any {
+	out, _ := s.readRules()
+	return out
+}
+
+func (s *Server) readRules() ([]map[string]any, error) {
 	rows, err := s.store.DB.Query(`SELECT body FROM notify_rules ORDER BY created_at, id`)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer rows.Close()
 	out := []map[string]any{}
@@ -35,7 +40,7 @@ func (s *Server) loadRules() []map[string]any {
 			out = append(out, m)
 		}
 	}
-	return out
+	return out, rows.Err()
 }
 
 func (s *Server) saveRule(r map[string]any) error {
@@ -74,7 +79,11 @@ func defActions() map[string]any {
 // ensureBuiltinRules 首次启动时建好内置规则（已有的不动）。
 func (s *Server) ensureBuiltinRules() {
 	have := map[string]bool{}
-	for _, r := range s.loadRules() {
+	rules, err := s.readRules()
+	if err != nil { // 没读出来就先不补：当成没有会再建一套，之后每条通知都发两遍
+		return
+	}
+	for _, r := range rules {
 		if id, ok := r["source_id"].(string); ok {
 			have[id] = true
 		}
@@ -134,7 +143,11 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 
 	// 规则
 	a("GET "+base+"/alert-rules", func(w http.ResponseWriter, r *http.Request) {
-		list := s.loadRules()
+		list, err := s.readRules()
+		if err != nil {
+			fail(w, 503, "DB_READ_FAILED", dbDownText)
+			return
+		}
 		off, _ := strconv.Atoi(r.URL.Query().Get("offset"))
 		lim, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 		if lim <= 0 || lim > 500 {

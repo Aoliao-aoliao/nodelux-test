@@ -197,8 +197,9 @@ func (s *Server) rulesCached() []map[string]any {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if !n.loaded {
-		n.rules = s.loadRules()
-		n.loaded = true
+		if rules, err := s.readRules(); err == nil { // 没读出来就先用原来的，下次再读：记成一条都没有，告警就全停了
+			n.rules, n.loaded = rules, true
+		}
 	}
 	return n.rules
 }
@@ -945,7 +946,7 @@ func joinMap(a, b map[string]any) map[string]any {
 
 // minuteJobs 每分钟：流量、状态汇总、续费提醒、免打扰结束后补发。
 func (s *Server) minuteJobs(now time.Time) {
-	s.checkWrites(now)
+	s.checkWrites(store.WriteProblem(), now)
 	rules := s.rulesCached()
 	if servers, err := s.store.Servers(); err == nil {
 		s.autoRenew(servers, now)
@@ -953,7 +954,9 @@ func (s *Server) minuteJobs(now time.Time) {
 		if slices.ContainsFunc(rules, func(r map[string]any) bool { return ruleEnabled(r) && r["type"] == "traffic-threshold" }) {
 			s.evalTraffic(rules, servers, now)
 		}
-		s.pruneAlertState(rules, servers)
+		if rules != nil { // 一次都没读出来过，不知道哪些规则还在
+			s.pruneAlertState(rules, servers)
+		}
 	}
 	for _, r := range rules {
 		if !ruleEnabled(r) {
@@ -961,7 +964,9 @@ func (s *Server) minuteJobs(now time.Time) {
 		}
 		switch {
 		case builtinKey(r) == "status-summary":
-			s.runSummary(r, now)
+			if now.Sub(s.nt().since()) >= 90*time.Second { // 刚启动、刚醒来时探针还没连回来，会说成全部离线；过点 10 分钟内都会补发
+				s.runSummary(r, now)
+			}
 		case r["type"] == "server-renewal" || builtinKey(r) == "renewal":
 			s.runRenewal(r, now)
 		}
@@ -1234,7 +1239,7 @@ func (s *Server) emit(r map[string]any, e nEvent) string {
 			default:
 				d.Status = "queued"
 			}
-			s.saveDelivery(&d)
+			_ = s.saveDelivery(&d)
 			if d.Status == "queued" {
 				go s.deliver(d, msg)
 			}
@@ -1293,7 +1298,7 @@ type delivery struct {
 	CreatedAt                                            int64
 }
 
-func (s *Server) saveDelivery(d *delivery) {
+func (s *Server) saveDelivery(d *delivery) error {
 	now := time.Now().Unix()
 	_, err := s.store.DB.Exec(`INSERT INTO notify_deliveries(id,event_id,channel,recipient_key,recipient_display,status,reason_code,reason_text,latency_ms,attempt_count,created_at,updated_at)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status, reason_code=excluded.reason_code, reason_text=excluded.reason_text,
@@ -1302,6 +1307,7 @@ func (s *Server) saveDelivery(d *delivery) {
 	if err != nil {
 		s.log.Error("notify delivery", "err", err)
 	}
+	return err
 }
 
 // sendOne 发一次，返回错误。
@@ -1337,10 +1343,10 @@ func (s *Server) sendOne(d delivery, msg outMsg) error {
 func (s *Server) deliver(d delivery, msg outMsg, also ...delivery) {
 	defer guard(s.log, "发送通知")
 	save := func() {
-		s.saveDelivery(&d)
+		_ = s.saveDelivery(&d)
 		for _, x := range also {
 			x.Status, x.ReasonCode, x.ReasonText, x.LatencyMs, x.Attempts = d.Status, d.ReasonCode, d.ReasonText, d.LatencyMs, d.Attempts
-			s.saveDelivery(&x)
+			_ = s.saveDelivery(&x)
 		}
 	}
 	waits := []time.Duration{0, 5 * time.Second, 30 * time.Second}

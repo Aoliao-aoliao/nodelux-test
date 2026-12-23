@@ -63,4 +63,16 @@ check "5 秒后自动重新运行" 'waitnew "$P2"' "$(apid)"
 echo "== 4 卸载"
 R=$(PS "irm '$B/nodelux/install-nodelux-agent.ps1' | iex; Uninstall-NodeluxAgent"); sleep 7
 check "进程、目录、计划任务都没了" '[[ -z $(apid) && $(PS "Test-Path \"$BASE\"") == False && -z $(PS "Get-ScheduledTask \"Nodelux Agent\" -ErrorAction SilentlyContinue") ]]' "$R $(apid)"
+echo "== 5 已经发布出去的 0.3.5（当时的安装脚本和代码）装好，再在线升级"
+# 前面的 0.3.5 是新代码改了个版本号；这里才是用户机器上真正在跑的那一版
+git clone -q --depth 1 -b v0.1.2 https://github.com/Aoliao-aoliao/nodelux.git $D/src && (cd $D/src && go build -trimpath -ldflags "-s -w -X main.agentSignPub=$PUB" -o $D/real.exe ./cmd/agent)
+OV=$($D/real.exe version | tr -d '\r')
+R=$(NODELUX_INSTALL_SCOPE=System NODELUX_AGENT_FILE=$(cygpath -w $D/real.exe) PS "Get-Content -Raw -Encoding UTF8 '$D/src/internal/agentinstall/install.ps1' | iex; Install-NodeluxAgent -RegistrationKey '$(tok)' -ServerUrl '$B' -Mode 'active-report'")
+check "用当时的脚本装好 $OV，连上新面板" '[[ $OV == 0.3.5 ]] && waitver 0.3.5' "$R $(ver)"
+P1=$(apid); R=$(post -X POST $B/admin/servers/$(sid)/probe-upgrade); check "在线升级成功" '[[ $R == *"已升级到 v$NEWV"* ]]' "$R"
+check "以新版本重新连上，只有一个在运行" 'waitver $NEWV && waitnew "$P1" && [[ $(apid | wc -l) == 1 ]]' "$(ver) $P1 -> $(apid)"
+P2=$(apid); PS "Stop-Process -Force -Name nodelux-agent" >/dev/null
+check "意外退出后自动重新运行，还是新版本" 'waitnew "$P2" && sleep 3 && waitver $NEWV' "$P2 -> $(apid) $(ver)"
+R=$(PS "irm '$B/nodelux/install-nodelux-agent.ps1' | iex; Uninstall-NodeluxAgent"); sleep 7
+check "新脚本能把它卸干净" '[[ -z $(apid) && $(PS "Test-Path \"$BASE\"") == False && -z $(PS "Get-ScheduledTask \"Nodelux Agent\" -ErrorAction SilentlyContinue") ]]' "$R $(apid)"
 echo "结果：通过 $PASS，失败 $FAILN"; [ $FAILN = 0 ]

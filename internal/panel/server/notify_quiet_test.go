@@ -12,6 +12,7 @@ import (
 
 	"nodelux/internal/panel/hub"
 	"nodelux/internal/panel/store"
+	"nodelux/internal/protocol"
 )
 
 // recorder 假的接收端，记下收到的内容；wait(n) 等到收满 n 条。
@@ -434,4 +435,152 @@ func TestAlertAfterClockJumpBack(t *testing.T) {
 	if got := wait(1); !strings.Contains(got[0], "hk 离线") {
 		t.Fatalf("%q", got)
 	}
+}
+
+// 休眠刚醒来，探针都还没连回来：到期的不能说成「离线」、更不能记成续期失败，状态汇总也不能说全部离线。连回来以后照常处理。
+func TestNoFalseRenewFailAfterSleep(t *testing.T) {
+	s := fullServer(t)
+	wait := hookTo(t, s)
+	now := time.Now()
+	wake, all := now.Add(-4*time.Minute), map[string]any{"mode": "all"}
+	mustDo(t, s.saveRule(newRule("续费", "server-renewal", "", all, map[string]any{}, map[string]any{"events": []any{"grace", "failed", "success"}}, map[string]any{}, defActions(), true)))
+	sum := newRule("汇总", "builtin", "", all, map[string]any{"builtin": "status-summary"},
+		map[string]any{"params": map[string]any{"times": []any{wake.Add(-time.Minute).In(cst).Format("15:04")}}}, map[string]any{}, defActions(), true)
+	sum["updated_at"] = now.Add(-time.Hour).Unix()
+	mustDo(t, s.saveRule(sum))
+	for sid, grace := range map[string]float64{"a": 0, "b": 3, "c": 3} {
+		v := &store.Server{SID: sid, Name: sid, Status: 1, AgentVersion: "0.3.6", ExpireTime: now.Add(-time.Hour).Unix()}
+		v.SetData("billing", map[string]any{"price": 5.0, "cycle": "monthly", "autoRenew": true, "offlineAsNoRenew": true, "graceDays": grace})
+		saveNode(t, s, v)
+	}
+	s.nt().resume(wake)
+	s.minuteJobs(wake.Add(10 * time.Second))
+	wait(0)
+	for _, sid := range []string{"a", "b"} {
+		s.hub.Update(sid, protocol.Stat{}, 1000)
+	}
+	s.minuteJobs(now)
+	got := strings.Join(wait(4), "\n")
+	if strings.Count(got, "已自动顺延一期") != 2 || !strings.Contains(got, "状态汇总") {
+		t.Errorf("连回来以后要顺延、发汇总：%q", got)
+	}
+	if !strings.Contains(got, "c：已到期且离线，宽限期中") {
+		t.Errorf("过了 3 分钟还没连回来的是真离线，宽限期提醒要照发：%q", got)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM notify_events WHERE body LIKE '在线 2 台，离线 1 台%'`); n != 1 {
+		t.Error("汇总里应该是 2 台在线、1 台离线")
+	}
+}
+
+// 硬盘满了的提醒赶上免打扰：这时候发不出去，也存不进数据库、没法补发，不能算提醒过，免打扰一结束就要发。
+func TestDiskFullNoticeAfterDND(t *testing.T) {
+	s := testServer(t)
+	wait := hookTo(t, s)
+	s.ensureBuiltinRules()
+	now := time.Now()
+	dnd := func(on bool) {
+		set(t, s, keyPolicy, map[string]any{"defaultChannels": []string{"webhook"}, "doNotDisturb": map[string]any{"enabled": on,
+			"start": now.Add(-time.Hour).In(cst).Format("15:04"), "end": now.Add(time.Hour).In(cst).Format("15:04"), "days": []int{}}})
+	}
+	tell := func(min int) {
+		store.PauseWrites(true)
+		defer store.PauseWrites(false)
+		s.checkWrites("面板所在的硬盘满了", now.Add(time.Duration(min)*time.Minute))
+	}
+	dnd(true)
+	tell(0)
+	wait(0)
+	dnd(false)
+	tell(1)
+	if got := wait(1); !strings.Contains(got[0], "面板存不进数据") {
+		t.Fatalf("%q", got)
+	}
+	tell(2)
+	wait(1)
+}
+
+// 没设每分钟几条的（Webhook 默认就是）：平时不排队，对方说发得太快时一样要等。
+func TestHoldUnlimited(t *testing.T) {
+	const key = "t-free"
+	start := time.Now()
+	together(50, func(int) { waitSendSlot(key, 0, false, start) })
+	if d := time.Since(start); d > 500*time.Millisecond {
+		t.Errorf("没有限速却等了 %v", d)
+	}
+	holdSend(key, 300*time.Millisecond)
+	start = time.Now()
+	waitSendSlot(key, 0, false, start)
+	if d := time.Since(start); d < 700*time.Millisecond {
+		t.Errorf("对方限速期间还在发：只等了 %v", d)
+	}
+}
+
+// 免打扰结束时数据库写不进去（硬盘满了）：改不了「已补发」，就先不发，不能每分钟都把同一批再发一遍；能写了以后补发一次。
+func TestHeldOnceWhenDBUnwritable(t *testing.T) {
+	s := testServer(t)
+	wait := hookTo(t, s)
+	now := time.Now()
+	dnd := func(on bool) {
+		set(t, s, keyPolicy, map[string]any{"defaultChannels": []string{"webhook"}, "doNotDisturb": map[string]any{"enabled": on,
+			"start": now.Add(-time.Hour).In(cst).Format("15:04"), "end": now.Add(time.Hour).In(cst).Format("15:04"), "days": []int{}}})
+	}
+	dnd(true)
+	s.emit(offlineRule(t, s), nEvent{TargetKey: "sid:a", Phase: "notice", Category: "billing", Title: "快到期了"})
+	dnd(false)
+	store.PauseWrites(true)
+	defer store.PauseWrites(false)
+	for range 3 {
+		s.flushHeld(now)
+	}
+	wait(0)
+	store.PauseWrites(false)
+	for range 2 {
+		s.flushHeld(now)
+	}
+	if got := wait(1); !strings.Contains(got[0], "快到期了") {
+		t.Errorf("%q", got)
+	}
+}
+
+// 外部推送、心跳没存下来：如实回 503，让对方重发；重发以后照常通知，不会多也不会少。
+func TestInboundUnsaved(t *testing.T) {
+	s := testServer(t)
+	s.ensureBuiltinRules()
+	wait := hookTo(t, s)
+	mustDo(t, s.inboundSave(&inboundEP{ID: "w", Name: "宝塔", Kind: "webhook", Source: "json", TokenHash: inboundHash("w"), Enabled: true}))
+	mustDo(t, s.inboundSave(&inboundEP{ID: "h", Name: "备份", Kind: "heartbeat", Source: "heartbeat", TokenHash: inboundHash("h"), GraceSec: 900, Enabled: true,
+		HBStatus: "missed", Schedule: inboundSchedule{Type: "daily", Time: "03:00"}}))
+	m := http.NewServeMux()
+	m.HandleFunc("/api/inbound/{token}", s.handleInbound)
+	send := func(when, tok, body string, want int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		m.ServeHTTP(w, httptest.NewRequest("POST", "/api/inbound/"+tok, strings.NewReader(body)))
+		if w.Code != want || strings.Contains(w.Body.String(), `"ok":true`) != (want == 200) {
+			t.Errorf("%s：%s 回了 %d %s，应该是 %d", when, tok, w.Code, w.Body, want)
+		}
+	}
+	fire, fixed := `{"title":"备份失败","key":"k"}`, `{"title":"备份正常","key":"k","status":"resolved"}`
+	defer store.PauseWrites(false)
+	store.PauseWrites(true)
+	send("存不进去", "w", fire, 503)
+	send("存不进去", "h", "", 503)
+	wait(0)
+	store.PauseWrites(false)
+	send("好了以后重发", "w", fire, 200)
+	send("好了以后重报", "h", "", 200)
+	if got := strings.Join(wait(2), "\n"); !strings.Contains(got, "备份失败") || !strings.Contains(got, "恢复上报：备份") {
+		t.Errorf("重发以后的通知不对：%q", got)
+	}
+	store.PauseWrites(true)
+	send("恢复消息存不进去", "w", fixed, 503)
+	store.PauseWrites(false)
+	send("恢复消息重发", "w", fixed, 200)
+	if got := wait(3); !strings.Contains(got[2], "备份正常") {
+		t.Errorf("恢复通知不对：%q", got)
+	}
+	send("没有这个地址", "x", fire, 404)
+	_ = s.store.DB.Close()
+	send("数据库断开", "w", fire, 503)
+	send("数据库断开", "h", "", 503)
 }

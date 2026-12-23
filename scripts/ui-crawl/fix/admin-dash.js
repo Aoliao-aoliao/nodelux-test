@@ -39,7 +39,10 @@ require('./lib')(async (t) => {
 
   await k.step('账单报告的「缺到期时间」「缺账单开始日」：没填价格的节点不算进去', async () => {
     const l = t.rows('select name,expire_time e,data from servers where status<>0').map((x) => ({ ...x, b: JSON.parse(x.data).billing || {} })), paid = l.filter((x) => x.b.price != null && x.b.price !== ''), exp = paid.filter((x) => !(x.e > 0) && !/^one_time|once$/.test(x.b.cycle || '')).length, start = paid.filter((x) => !(Number(x.b.startTime) > 0)).length;
-    t.must(l.some((x) => !paid.includes(x) && !(x.e > 0)), '没有「没填价格也没填到期」的节点，测不出来'); await k.go(p, '/admin/billing-report'); const m = await t.until(p, /(\d+) 缺到期时间 (\d+) 缺账单开始日/); t.must(Number(m[1]) === exp && Number(m[2]) === start, `页面写着缺到期时间 ${m[1]}、缺账单开始日 ${m[2]}，填了价格的 ${paid.length} 台里其实是 ${exp}、${start}`); return m[0];
+    t.must(l.some((x) => !paid.includes(x) && !(x.e > 0)), '没有「没填价格也没填到期」的节点，测不出来'); await k.go(p, '/admin/billing-report'); const m = await t.until(p, /(\d+) 缺到期时间 (\d+) 缺账单开始日/); t.must(Number(m[1]) === exp && Number(m[2]) === start, `页面写着缺到期时间 ${m[1]}、缺账单开始日 ${m[2]}，填了价格的 ${paid.length} 台里其实是 ${exp}、${start}`);
+    const free = l.filter((x) => !paid.includes(x)).map((x) => x.name), tips = await p.locator('[data-tooltip^="缺到期时间："],[data-tooltip^="缺账单开始日："]').evaluateAll((e) => e.map((x) => x.dataset.tooltip));
+    for (const s of tips) for (const n of s.split('：')[1].split('、')) t.must(!free.includes(n), `「${s}」里的「${n}」没填价格，不在这个数字里`);
+    return m[0] + '；' + tips.join('；');
   });
 
   await k.step('甲14 续费日历：到期前不写「原到期」，过期的才写；没设商家写「未设置商家」；下面的按钮是「查看账单报告」', async () => {

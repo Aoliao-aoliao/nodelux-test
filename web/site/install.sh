@@ -161,6 +161,7 @@ if [ -f "$CONF" ]; then
   PIN="${SAVED_PIN:-}"
 fi
 for a in "$@"; do case "$a" in --port=*) PORT="${a#*=}" ;; esac; done
+ASKIP="$IPACCESS"   # 这次命令里写了 --ip 才是 1
 [ -z "$IPACCESS" ] && IPACCESS="${SAVED_IP:-0}"
 [ -z "$WATCHTOWER" ] && WATCHTOWER="${SAVED_WATCHTOWER:-0}"
 if [ "$WATCHTOWER" = 1 ] && [ ! -d /run/systemd/system ]; then   # 自动更新靠 systemd 定时器（Alpine 没有）
@@ -173,9 +174,25 @@ docker_min() { # 官方脚本顺带要装的附加组件，老系统（Ubuntu 20
   info "改为只装 Docker 必需的部分…"
   DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends docker-ce docker-ce-cli containerd.io docker-compose-plugin </dev/null >/dev/null
 }
+docker_el() { # 官方脚本不认识、软件包和 RHEL 通用的系统（openEuler、龙蜥、OpenCloudOS、Alibaba Cloud Linux 等）：用 Docker 官方给 RHEL 的安装包，按 glibc 新旧挑 8 还是 9
+  command -v dnf >/dev/null 2>&1 && ! grep -q '^ID=fedora' /etc/os-release || return 1
+  local v m; v="$(ldd --version 2>/dev/null | sed -n '1s/.*2\.\([0-9]*\).*/\1/p')"
+  if [ "${v:-0}" -ge 34 ]; then v=9; else v=8; fi
+  for m in download.docker.com mirrors.aliyun.com/docker-ce; do   # Docker 官方的地址在国内常连不上，再试阿里云的镜像
+    info "改从 $m 安装 Docker（RHEL $v 的版本）…"
+    curl -fsSL --connect-timeout 10 "https://$m/linux/rhel/docker-ce.repo" | sed "s/\$releasever/$v/g" > /etc/yum.repos.d/docker-ce.repo && \
+      dnf install -y -q --setopt=install_weak_deps=False docker-ce docker-ce-cli containerd.io docker-compose-plugin </dev/null >/dev/null && return 0
+  done
+  rm -f /etc/yum.repos.d/docker-ce.repo; return 1   # 没装成就把软件源去掉，免得影响系统更新
+}
+# 装不上 Docker 时怎么办：能用直装版的给出完整命令（带上这次写的参数）
+HELP="先自己装好 Docker 和 Docker Compose（运行 docker compose version 能看到版本号），再运行一次安装命令"
+[ ! -d /run/systemd/system ] || HELP="可以不用 Docker，改装直装版，运行这条命令：
+  curl -fsSL $SITE/install-native.sh | bash${*:+ -s -- $*}
+一定要用 Docker 的，$HELP"
 if ! command -v docker >/dev/null 2>&1; then
   info "没有检测到 Docker，正在安装…"
-  curl -fsSL https://get.docker.com | sh >/dev/null || docker_min || die "Docker 安装失败，请手动安装后重试（或加 --native 用直装版）"
+  curl -fsSL https://get.docker.com | sh >/dev/null || docker_min || docker_el || die "Docker 安装失败。$HELP"
 fi
 if ! docker compose version >/dev/null 2>&1; then
   info "没有检测到 Docker Compose，正在安装…"
@@ -188,7 +205,7 @@ if ! docker compose version >/dev/null 2>&1; then
   elif command -v dnf >/dev/null 2>&1; then dnf install -y -q docker-compose-plugin </dev/null >/dev/null 2>&1 || dnf install -y -q docker-compose </dev/null >/dev/null 2>&1 || true   # 后一个是 Fedora 的名字
   elif command -v yum >/dev/null 2>&1; then yum install -y -q docker-compose-plugin </dev/null >/dev/null 2>&1 || true
   fi
-  docker compose version >/dev/null 2>&1 || die "Docker Compose 没有装上。请手动装好（运行 docker compose version 能看到版本号）再试；系统软件源里没有的，按 docs.docker.com 换成官方版 Docker，或加 --native 用直装版"
+  docker compose version >/dev/null 2>&1 || die "Docker Compose 没有装上，系统软件源里没有的，要按 docs.docker.com 换成官方版 Docker。$HELP"
 fi
 if ! docker info >/dev/null 2>&1; then
   systemctl enable --now docker >/dev/null 2>&1 || service docker start >/dev/null 2>&1 || true
@@ -414,19 +431,21 @@ rm -f "$COMPOSE_FILE.prev" "$CONF.prev"
 # 清掉旧版本镜像
 { docker images "$REPO" --format '{{.Tag}}' 2>/dev/null | grep -vx "$VER" | while read -r t; do docker rmi "$REPO:$t" >/dev/null 2>&1 || true; done; } || true
 
+addr() {
+  IP="$(curl -fs -m 5 https://api.ipify.org 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}' || true)"   # 都查不到时（Arch、Alpine 没有 hostname -I）也要接着往下走
+  info "访问地址：http://${IP:-服务器IP}:$PORT   （记得在防火墙 / 安全组放行 TCP $PORT）"
+}
 if [ "$MODE" = update ]; then
   if [ "$CUR" = "$VER" ]; then green "设置已生效，版本 $VER，数据保留。"; else green "已升级到 $VER，数据保留。"; fi
   # 还没设过管理员密码（第一次没装成、改好后重跑的）：照样给出访问地址和登录码
   case "$AUTO:$(dc exec -T "$NAME" /app/entrypoint.sh rescue status < /dev/null 2>/dev/null || true)" in
     0:*管理员密码：未设置*) ;;
-    *) exit 0 ;;
+    *) [ "$ASKIP" != 1 ] || addr; exit 0 ;;   # nlx ip on：写明用哪个地址打开、要放行端口
   esac
 else
   green "安装完成（$VER）"
 fi
-if [ "$IPACCESS" = 1 ]; then
-  IP="$(curl -fs -m 5 https://api.ipify.org 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}' || true)"   # 都查不到时（Arch、Alpine 没有 hostname -I）也要接着往下走
-  info "访问地址：http://${IP:-服务器IP}:$PORT   （记得在防火墙 / 安全组放行 TCP $PORT）"
+if [ "$IPACCESS" = 1 ]; then addr
 else
   info "面板只允许本机访问 127.0.0.1:$PORT，请用 Nginx / Caddy 等反向代理绑定域名；想直接用 IP 访问，运行 $DSN ip on。"
 fi

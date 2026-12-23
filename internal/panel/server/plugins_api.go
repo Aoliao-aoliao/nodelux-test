@@ -17,6 +17,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -886,10 +887,9 @@ func (s *Server) ensurePluginRule(r *plugRec) {
 		return
 	}
 	key := pluginRuleKey(r.ID)
-	for _, x := range s.loadRules() {
-		if builtinKey(x) == key {
-			return
-		}
+	rules, err := s.readRules()
+	if err != nil || slices.ContainsFunc(rules, func(x map[string]any) bool { return builtinKey(x) == key }) {
+		return
 	}
 	ev := map[string]any{}
 	for _, e := range r.m.Contributes.NotificationEvents {

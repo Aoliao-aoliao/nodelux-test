@@ -186,6 +186,9 @@ func (n *notifier) since() time.Time {
 	return n.started
 }
 
+// settling 面板刚启动、或者机器刚从休眠里醒来的头 3 分钟：探针还没都连回来，这时候看到的「离线」不算数。
+func (s *Server) settling(now time.Time) bool { return now.Sub(s.nt().since()) < 3*time.Minute }
+
 func (n *notifier) watchedSince(sid string) int64 {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -246,7 +249,9 @@ func (s *Server) flushHeld(now time.Time) {
 			continue
 		}
 		it.d.Status = "queued"
-		s.saveDelivery(&it.d)
+		if s.saveDelivery(&it.d) != nil { // 状态改不了（硬盘满了）：先不发，不然下一分钟又会当成没发过
+			continue
+		}
 		k := it.d.Channel + "|" + it.d.RecipientKey
 		if groups[k] == nil {
 			order = append(order, k)

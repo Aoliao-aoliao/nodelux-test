@@ -316,3 +316,37 @@ func TestDeleteKeepsBill(t *testing.T) {
 		t.Error("节点应该已经删掉")
 	}
 }
+
+// 两个人删同一台：账单历史只留一条；后一个没删成，不能把前一个留下的撤掉。
+func TestDeleteSameNodeTwice(t *testing.T) {
+	s := fullServer(t)
+	node := func(sid string) *store.Server {
+		saveNode(t, s, &store.Server{SID: sid, Status: 1, Data: json.RawMessage(`{"billing":{"price":"10","currency":"USD","cycle":"monthly"}}`)})
+		v, err := s.store.Server(sid)
+		mustDo(t, err)
+		return v
+	}
+	kept := func(sid string) (n int) {
+		for _, x := range s.billingHistory() {
+			if x.SID == sid {
+				n++
+			}
+		}
+		return
+	}
+	v := node("a")
+	mustDo(t, s.dropKeepingBill(v))
+	mustDo(t, s.dropKeepingBill(v))
+	if n := kept("a"); n != 1 {
+		t.Errorf("同一台在账单历史里有 %d 条，应该是 1 条", n)
+	}
+
+	v = node("b")
+	undo, err := s.keepBillingHistory(v)
+	mustDo(t, err)
+	mustDo(t, s.dropServer("b")) // 已经删掉了，只是没收到结果（刚好断开）
+	undo()
+	if n := kept("b"); n != 1 {
+		t.Errorf("节点已经删掉，账单历史里有 %d 条，应该是 1 条", n)
+	}
+}
