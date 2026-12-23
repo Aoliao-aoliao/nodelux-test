@@ -107,7 +107,7 @@ uninstall() {
     fi
     if [ -f "$HOME/.config/systemd/user/$SVC.service" ]; then
       systemctl --user disable --now $SVC >/dev/null 2>&1 || true
-      rm -f "$HOME/.config/systemd/user/$SVC.service"; systemctl --user daemon-reload >/dev/null 2>&1 || true
+      rm -f "$HOME/.config/systemd/user/$SVC.service" "$HOME/.config/systemd/user/default.target.wants/$SVC.service"; systemctl --user daemon-reload >/dev/null 2>&1 || true   # 这个账号没登录时 disable 不了，自启的链接要自己删
     fi
   fi
   if have crontab; then (crontab -l 2>/dev/null | grep -v 'nodelux-agent' || true) | crontab - 2>/dev/null || true; fi
@@ -250,7 +250,7 @@ EOF
   systemctl restart $SVC
   MANAGER=systemd
 }
-setup_cron() { # 没有服务管理器：后台运行 + 开机 @reboot
+setup_cron() { # 没有服务管理器：后台运行 + 开机 @reboot + 每 5 分钟看一眼，意外退出了就重新拉起（错开 20 秒，免得和开机那次撞上）
   local pat="nodelux-agent run --config $CONF_DIR/"
   write_helper cron <<EOF
   start) [ -n "\$(pids "$pat")" ] || { nohup $RUN >>"$LOG" 2>&1 </dev/null & } ;;
@@ -260,7 +260,7 @@ setup_cron() { # 没有服务管理器：后台运行 + 开机 @reboot
   remove) sh "\$0" stop; (crontab -l 2>/dev/null | grep -v 'nodelux-agent' || true) | crontab - 2>/dev/null; true ;;
 EOF
   if have crontab; then
-    ( (crontab -l 2>/dev/null || true) | grep -v 'nodelux-agent'; echo "@reboot sh $HELPER start # nodelux-agent" ) | crontab - 2>/dev/null \
+    ( (crontab -l 2>/dev/null || true) | grep -v 'nodelux-agent'; echo "@reboot sh $HELPER start # nodelux-agent"; echo "*/5 * * * * sleep 20; sh $HELPER start # nodelux-agent" ) | crontab - 2>/dev/null \
       || warn "写 crontab 失败：重启后要手动运行 sh $HELPER start"
   else
     warn "没有 crontab：重启后要手动运行 sh $HELPER start"
@@ -302,7 +302,7 @@ EOF
   status) pgrep -f "nodelux-agent run" >/dev/null 2>&1 ;;
   remove) /etc/init.d/$SVC stop; /etc/init.d/$SVC disable; rm -f /etc/init.d/$SVC ;;
 EOF
-    /etc/init.d/$SVC enable; /etc/init.d/$SVC restart
+    /etc/init.d/$SVC enable; /etc/init.d/$SVC stop >/dev/null 2>&1 || true; /etc/init.d/$SVC start   # 第一次装时还没有这个服务，直接 restart 会显示一行报错
     MANAGER=procd ;;
   system:unraid)
     # Unraid 的系统盘在内存里：程序和配置放 U 盘（/boot），装成插件，开机由插件拷回来启动；「Plugins」页能看到、能卸载
@@ -461,7 +461,7 @@ EOF
       write_helper systemd-user <<EOF
   start|stop|restart) systemctl --user "\$1" $SVC ;;
   status) systemctl --user is-active --quiet $SVC ;;
-  remove) systemctl --user disable --now $SVC; rm -f "$HOME/.config/systemd/user/$SVC.service"; systemctl --user daemon-reload ;;
+  remove) systemctl --user disable --now $SVC; rm -f "$HOME/.config/systemd/user/$SVC.service" "$HOME/.config/systemd/user/default.target.wants/$SVC.service"; systemctl --user daemon-reload ;;
 EOF
       MANAGER=systemd-user
     else

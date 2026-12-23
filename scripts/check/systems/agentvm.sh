@@ -35,7 +35,7 @@ if [[ $D == freebsd* ]]; then # 第一次开机时执行：允许 root 用钥匙
   vm_seed(){ printf '#!/bin/sh\nmkdir -p /root/.ssh; echo "%s" > /root/.ssh/authorized_keys; chmod 700 /root/.ssh; chmod 600 /root/.ssh/authorized_keys\necho "PermitRootLogin yes" >> /etc/ssh/sshd_config\nsysrc sshd_enable=YES; service sshd restart || service sshd start\n' "$K" > "$W/user-data"
     printf 'instance-id: i-1\nlocal-hostname: vm-%s\n' "$N" > "$W/meta-data"; genisoimage -quiet -output "$W/seed.img" -volid cidata -joliet -rock "$W/user-data" "$W/meta-data"; }
 fi
-vm_boot "$D" "$IDX" "$F" "$MEM" || { bad "虚拟机起不来"; done_; exit 1; }
+vm_boot "$D" "$IDX" "$F" "$MEM" $([[ $D == openwrtmips ]] || echo "-uuid $(cat /proc/sys/kernel/random/uuid)") || { bad "虚拟机起不来"; done_; exit 1; }
 trap 'vm_kill; kill ${PANEL:-} 2>/dev/null' EXIT
 J=$W/jar; PP=$((15500+IDX)); B=http://127.0.0.1:$PP; BG=http://10.0.2.2:$PP; 
 V1=$(J1 "d['stable']" < "$PKG/releases/manifest.json"); V2=$(J1 "d['dev']" < "$PKG/releases/manifest.json"); A1=$(sed -n 's/^var Version = "\(.*\)"/\1/p' "$HERE/../../../internal/protocol/protocol.go")
@@ -59,11 +59,18 @@ case "$D" in
   openwrt25) R=$(G 'opkg update && opkg install bash curl'); echo "    文档写的 opkg 命令：$(tail -2 <<<"$R" | tr '\n' ' ')"; R=$(G 'apk update && apk add bash curl') ;;
   freebsd*) R=$(G 'env ASSUME_ALWAYS_YES=yes pkg install -y bash curl') ;;
 esac
-check "装好 bash 和 curl" '[[ $(G "command -v bash curl" | wc -l) -eq 2 ]]' "$R"
+check "装好 bash 和 curl" '[[ $(G "command -v bash && command -v curl" | wc -l) -eq 2 ]]' "$R"
 R=$(G "$CMD"); echo "$R" | sed 's/^/    | /'; check "安装完成" '[[ $R == *安装完成* ]]' "$R"
 SID=$(G cat /etc/nodelux/agent.json | J1 "d['sid']" 2>/dev/null); check "上线" 'wait_online "$SID" 60' "$(procs) $(G 'tail -5 /var/log/nodelux-agent.log; logread -e nodelux | tail -5')"
 sleep 12; stat_of "$SID" > "$W/stat.json"; S root@127.0.0.1 sh -s < "$HERE/snap.sh" > "$W/snap.txt"
 python3 "$HERE/compare.py" "$W/stat.json" "$W/snap.txt" | tee "$W/cmp.txt"; check "数据和系统命令对得上" 'tail -1 "$W/cmp.txt" | grep -q "失败 0"' "$(grep FAIL "$W/cmp.txt")"
+
+if [[ $D == freebsd* ]]; then # 网卡聚合：地址挪到 lagg0 上，同一份流量 vtnet0 和 lagg0 都会计数（重启后恢复原样）
+  G 'echo "ifconfig lagg0 create; ifconfig vtnet0 inet 10.0.2.15 delete; ifconfig lagg0 laggproto failover laggport vtnet0 inet 10.0.2.15/24 up; route delete default; route add default 10.0.2.2" > /tmp/l.sh; nohup sh /tmp/l.sh >/tmp/l.log 2>&1 &' >/dev/null; sleep 6
+  G "for i in 1 2 3 4 5 6; do curl -s -o /dev/null $BG/nodelux/agent/nodelux-agent-linux-amd64; done" >/dev/null; sleep 12
+  stat_of "$SID" > "$W/stat.json"; S root@127.0.0.1 sh -s < "$HERE/snap.sh" > "$W/snap.txt"; python3 "$HERE/compare.py" "$W/stat.json" "$W/snap.txt" net=vtnet0 > "$W/cmp.txt"; grep 流量 "$W/cmp.txt"
+  check "网卡聚合：同一份流量只算一次" '[[ -s $W/cmp.txt ]] && ! grep -q "FAIL.*流量" "$W/cmp.txt"' "$(G 'ifconfig lagg0; cat /tmp/l.log')"
+fi
 
 echo "== 2 nlxa（照安装完成时的提示输入）"
 R=$(G nlxa status); check "登录后直接输入 nlxa status 能用" '[[ $R == *运行中* ]]' "$R"
@@ -75,7 +82,7 @@ if [[ $D == freebsd* ]]; then check "exec on：写明只有 Linux 支持" '[[ $R
 else wait_online "$SID" 40; R=$(runscript "$SID" 'echo run-$((6*7)); id -u; uname -s'); check "exec on 后能在节点上运行脚本" '[[ $R == *run-42* && $R == *Linux* && $R == *exitCode\":\ 0[,}]* ]]' "$R"; fi
 R=$(G "$X logs"); if [[ $D == openwrt* ]]; then echo "    logs：$(tail -2 <<<"$R" | tr '\n' ' ')"; R=$(G 'logread -e nodelux'); check "logread -e nodelux 有内容" '[[ $R == *已连接面板* ]]' "$R"; else check "logs 有内容" '[[ $R == *已连接面板* ]]' "$R"; fi
 R=$(G "$X mode passive 9999; sleep 2; curl -s -m 5 http://127.0.0.1:9999/nodelux/challenge; $X mode active"); check "被动、主动切换" '[[ $R == *nonce* && $R == *已切回主动模式* ]] && wait_online "$SID" 40' "$R"
-P=$(procs); G "kill -9 $P" >/dev/null; check "探针意外退出后自动拉起" 'newpid "$P" 40 && wait_online "$SID" 40' "$P → $(procs)"
+P=$(procs); G "kill -9 $P" >/dev/null; check "探针意外退出后自动拉起" 'newpid "$P" $([[ $D == freebsd* ]] && echo 340 || echo 40) && wait_online "$SID" 40' "$P → $(procs) $(G 'crontab -l')"   # FreeBSD 用 cron 管，最多等 5 分钟
 [[ -n $(procs) ]] || { G "$X restart" >/dev/null; wait_online "$SID" 40; }
 
 echo "== 3 探测"
@@ -91,7 +98,9 @@ panel "$V2"; api_pwlogin; wait_online "$SID" 90; T=200; R=$(post -X POST "$B/adm
 check "面板下发在线升级 $A1 → $V2" '[[ $R == *"已升级到 v$V2"* ]] && wait_ver "$SID" "$V2" 60' "$R"
 vm_reboot; RB=$?; check "机器真的重启了一次" '[[ $RB == 0 ]]' "$(console 1500)"
 check "重启后探针自己起来，还是新版本" 'wait_online "$SID" 120 && [[ $(agent_ver "$SID") == "$V2" ]]' "$(procs) $(G 'crontab -l; ls /etc/rc.d 2>/dev/null | grep nodelux; rc-status 2>/dev/null; tail -5 /var/log/nodelux-agent.log')"
-NB=$(nodes); R=$(G "$CMD"); check "重装：成功，还是原来的节点" '[[ $R == *安装完成* && $(nodes) == "$NB" && $(G cat /etc/nodelux/agent.json | J1 "d[\"sid\"]") == "$SID" ]] && wait_online "$SID" 60 && [[ $(procs | wc -w) -eq 1 ]]' "$NB → $(nodes) $(procs) $R"
+NB=$(nodes); R=$(G "$CMD"); SID2=$(G cat /etc/nodelux/agent.json | J1 "d['sid']")
+if [[ $D == openwrtmips ]]; then echo "    路由器没有固定的机器编号，重启后重装会算成新节点：$SID → $SID2，节点数 $NB → $(nodes)"; SID=$SID2; check "重装成功" '[[ $R == *安装完成* ]] && wait_online "$SID" 60 && [[ $(procs | wc -w) -eq 1 ]]' "$(procs) $R"
+else check "重装：成功，还是原来的节点" '[[ $R == *安装完成* && $(nodes) == "$NB" && $SID2 == "$SID" ]] && wait_online "$SID" 60 && [[ $(procs | wc -w) -eq 1 ]]' "$NB → $(nodes) $(procs) $R"; fi
 
 echo "== 5 卸载"
 R=$(G "$X uninstall --yes"); sleep 1; check "nlxa uninstall：进程、服务、文件都没了" '[[ $R == *已卸载* && -z $(procs) ]]' "$R $(procs)"

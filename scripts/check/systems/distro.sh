@@ -78,11 +78,12 @@ R=$(U 'sudo nlx ip'); if [[ $R == *已允许* ]]; then ok "普通账号 sudo nlx
 
 echo "== 3 普通账号装探针，重启后自己起来"
 wait_http "$B/health" 20; TOK=$(enroll)
-R=$(U "curl -fsSL $BG/nodelux/install-nodelux-agent.sh | bash -s -- '$TOK' '$BG' active-report"); check "普通账号：装在自己目录下，提示功能受限" '[[ $R == *安装完成* && $R == *不是\ root* ]]' "$R"
+R=$(U "curl -fsSL $BG/nodelux/install-nodelux-agent.sh | bash -s -- '$TOK' '$BG' active-report"); UR=$R; check "普通账号：装在自己目录下，提示功能受限" '[[ $R == *安装完成* && $R == *不是\ root* ]]' "$R"
 USID=$(U 'cat ~/.nodelux/agent.json' | J1 "d['sid']" 2>/dev/null); UM=$(U 'sh ~/.nodelux/service.sh manager'); check "上线（管理方式 $UM）" 'wait_online "$USID" 40' "$(U 'tail -5 ~/.nodelux/agent.log; systemctl --user status nodelux-agent --no-pager' | tail -15)"
 [[ $LOCAL == 1 ]] || vm_reboot; RB=$?; booted "机器真的重启了一次" '[[ $RB == 0 ]]' "$(console 1500)"
 booted "重启后面板自己起来" 'wait_http "$B/health" 60' "$(G 'systemctl status nodelux --no-pager; journalctl -b -u nodelux -n 20 --no-pager')"
-booted "重启后普通账号的探针自己起来（没有登录过）" 'wait_online "$USID" 60' "$(G 'ps aux | grep [n]odelux-agent; loginctl list-users; systemctl status "user@$(id -u tester)" --no-pager | tail -15; crontab -l -u tester; journalctl -b --no-pager | grep -iE "nodelux|tester" | tail')"
+if [[ $UR == *没法开启开机自启* ]]; then echo "    安装时已写明：重启后要登录一次才会运行"; U 'systemctl --user start nodelux-agent' >/dev/null
+else booted "重启后普通账号的探针自己起来（没有登录过）" 'wait_online "$USID" 60' "$(G 'ps aux | grep [n]odelux-agent; loginctl list-users; systemctl status "user@$(id -u tester)" --no-pager | tail -15; crontab -l -u tester; journalctl -b --no-pager | grep -iE "nodelux|tester" | tail')"; fi
 
 echo "== 4 root 装探针"
 R=$(G "curl -fsSL $BG/nodelux/install-nodelux-agent.sh | bash -s -- '$TOK' '$BG' active-report"); check "root 安装完成，自动停用普通账号那个" '[[ $R == *安装完成* && $R == *已停用账号\ tester* ]]' "$R"

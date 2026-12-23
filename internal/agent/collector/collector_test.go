@@ -169,3 +169,13 @@ udp46      0      0 *.5353                 *.*
 		t.Errorf("没有输出应为 0，得到 %d", a)
 	}
 }
+
+func TestChipName(t *testing.T) {
+	mips := "system type\t\t: MediaTek MT7621 ver:1 eco:3\nmachine\t\t\t: Router\nprocessor\t\t: 0\ncpu model\t\t: MIPS 1004Kc V2.15\n"
+	arm := "processor\t: 0\nBogoMIPS\t: 48.00\n\nHardware\t: BCM2835\n"
+	for in, want := range map[string]string{mips: "MediaTek MT7621 ver:1 eco:3", arm: "BCM2835", "cpu model : MIPS 24Kc V0.0\n": "MIPS 24Kc V0.0", "": ""} {
+		if got := chipName(in); got != want {
+			t.Errorf("应为 %q，得到 %q", want, got)
+		}
+	}
+}

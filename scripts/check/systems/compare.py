@@ -27,8 +27,8 @@ if sysname == "Linux": up = float(sec["uptime"].split()[0])
 else: up = now - int(re.search(r"sec = (\d+)", sec["uptime"]).group(1))
 check("运行时间", near(stat["uptime"], up, 15), f"{stat['uptime']} / {up:.0f} 秒")
 check("CPU 核数", stat["cpu"].get("cores_logical") == int(sec["ncpu"]) and len(stat["cpu"]["single"]) == int(sec["ncpu"]), f"{stat['cpu'].get('cores_logical')}（每核数据 {len(stat['cpu']['single'])} 个）/ {sec['ncpu']}")
-if sec.get("cpumodel"): check("CPU 型号", stat["cpu"]["model"].split() == sec["cpumodel"].split(), f"{stat['cpu']['model']} / {sec['cpumodel']}")
-else: print(f"  ---- CPU 型号：探针 {stat['cpu']['model']!r}（系统没有这一项）")
+if sec.get("cpumodel") and not mach.startswith("arm"): check("CPU 型号", stat["cpu"]["model"].split() == sec["cpumodel"].split(), f"{stat['cpu']['model']} / {sec['cpumodel']}")
+else: print(f"  ---- CPU 型号：探针 {stat['cpu']['model']!r}，系统 {sec.get('cpumodel')!r}")   # ARM 的 /proc/cpuinfo 没有型号，探针按芯片编号查
 check("CPU 使用率在 0～100%", 0 <= stat["cpu"]["multi"] <= 1 and all(0 <= x <= 1 for x in stat["cpu"]["single"]), stat["cpu"]["multi"])
 la = [float(x) for x in re.findall(r"[\d.]+", sec["loadavg"])[:3]]
 check("负载", near(stat["load"][0], la[0], max(0.6, la[0] * .5)) and near(stat["load"][2], la[2], max(0.3, la[2] * .3)), f"{stat['load']} / {la}")

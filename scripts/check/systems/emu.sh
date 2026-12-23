@@ -12,8 +12,9 @@ sudo apt-get update -qq; sudo apt-get install -y -qq qemu-user-static >/dev/null
 echo "QEMU 登记：$(tr '\n' ' ' < /proc/sys/fs/binfmt_misc/qemu-arm)"
 grep -q 'flags:.*F' /proc/sys/fs/binfmt_misc/qemu-arm || docker run --rm --privileged tonistiigi/binfmt --install arm | tail -3
 one(){ # 名称 容器平台 QEMU_CPU 命令前缀 应该选的安装包 uname 应该显示
+  # seccomp=unconfined：Docker 默认的限制不让 32 位 x86 程序联网，真的 32 位机器没有这层
   local n=$1 want=$5 un=$6 R SID ID; echo "== $n"
-  docker rm -f "nx-$n" >/dev/null 2>&1; docker run -d --name "nx-$n" --hostname "nx-$n" --platform "$2" ${3:+-e QEMU_CPU=$3} --network host alpine:3 sleep 3600 >/dev/null || { bad "$n 容器起不来"; return; }
+  docker rm -f "nx-$n" >/dev/null 2>&1; docker run -d --name "nx-$n" --hostname "nx-$n" --platform "$2" ${3:+-e QEMU_CPU=$3} --network host --security-opt seccomp=unconfined alpine:3 sleep 3600 >/dev/null || { bad "$n 容器起不来"; return; }
   X(){ docker exec "nx-$n" ${PRE:-} sh -c "$*" 2>&1; }; PRE=$4
   R=$(X uname -m); check "$n：系统报的架构是 $un" '[[ $R == "$un" ]]' "$R"
   X 'apk add bash curl' >/dev/null
@@ -26,7 +27,7 @@ one(){ # 名称 容器平台 QEMU_CPU 命令前缀 应该选的安装包 uname �
   ID=$(post -d '{"host":"127.0.0.1","port":18170,"count":3,"timeout":3}' "$B/api/admin/v1/servers/$SID/tcping/diagnose" | J1 "d['data']['taskId']"); sleep 5
   R=$(get "$B/api/admin/v1/servers/$SID/manual-diagnosis/tasks/$ID"); check "$n：TCPing" '[[ $(J1 "d[\"data\"][\"result\"][\"successful\"]" <<<"$R") == 3 ]]' "$R"
   panel "$V2"; api_pwlogin; wait_online "$SID" 60; T=200; R=$(post -X POST "$B/admin/servers/$SID/probe-upgrade"); T=90
-  if [[ $n == armv6 ]]; then check "$n：不支持在线升级，写明原因，原来的继续跑" '[[ $R != *已升级* && $R == *error* ]] && wait_online "$SID" 30 && [[ $(agent_ver "$SID") == "$A1" ]]' "$R"; echo "    提示：$R"
+  if [[ $n == armv6 ]]; then check "$n：不支持在线升级，写明原因，原来的继续跑" '[[ $R != *已升级* && $R == *重新运行安装命令* ]] && wait_online "$SID" 30 && [[ $(agent_ver "$SID") == "$A1" ]]' "$R"; echo "    提示：$R"
   else check "$n：在线升级 $A1 → $V2" '[[ $R == *"已升级到 v$V2"* ]] && wait_ver "$SID" "$V2" 60' "$R $(X 'tail -5 /var/log/nodelux-agent.log')"; fi
   R=$(X nlxa uninstall --yes); check "$n：卸载干净" '[[ $R == *已卸载* && -z $(X "find / -xdev -name \"*nodelux*\" -not -path \"/proc/*\" 2>/dev/null; ls /usr/local/bin/nlxa 2>/dev/null") ]]' "$R"
   docker rm -f "nx-$n" >/dev/null 2>&1; }

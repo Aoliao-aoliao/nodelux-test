@@ -82,9 +82,7 @@ func (c *Collector) SetDevices(devs []string) {
 
 func New() *Collector {
 	c := &Collector{netSrc: "auto"}
-	if infos, err := cpu.Info(); err == nil && len(infos) > 0 {
-		c.cpuModel = strings.TrimSpace(infos[0].ModelName)
-	}
+	c.cpuModel = cpuModel()
 	c.cores, _ = cpu.Counts(false)
 	c.coresLog, _ = cpu.Counts(true)
 	if c.cores == 0 {
@@ -92,6 +90,29 @@ func New() *Collector {
 	}
 	_, _ = cpu.Percent(0, true) // 预热，下次调用才有差值
 	return c
+}
+
+// cpuModel CPU 型号。MIPS 路由器的 /proc/cpuinfo 里没有「model name」，用芯片名（system type）。
+func cpuModel() string {
+	if infos, err := cpu.Info(); err == nil && len(infos) > 0 {
+		if m := strings.TrimSpace(infos[0].ModelName); m != "" {
+			return m
+		}
+	}
+	b, _ := os.ReadFile("/proc/cpuinfo")
+	return chipName(string(b))
+}
+
+// chipName 从 /proc/cpuinfo 里找芯片名，按有用程度依次看这几项。
+func chipName(info string) string {
+	for _, key := range []string{"system type", "Hardware", "cpu model"} {
+		for _, l := range strings.Split(info, "\n") {
+			if k, v, ok := strings.Cut(l, ":"); ok && strings.TrimSpace(k) == key && strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v)
+			}
+		}
+	}
+	return ""
 }
 
 // 读网卡和硬盘的累计值，测试时换成假数据。
@@ -781,9 +802,7 @@ func Hello(version string) protocol.Hello {
 		h.Virtualization = hi.VirtualizationSystem
 		h.MachineID = hi.HostID
 	}
-	if infos, err := cpu.Info(); err == nil && len(infos) > 0 {
-		h.CPUModel = strings.TrimSpace(infos[0].ModelName)
-	}
+	h.CPUModel = cpuModel()
 	h.CPUCores, _ = cpu.Counts(true)
 	h.IPv4, h.IPv6 = outboundIP("udp4", "1.1.1.1:53"), outboundIP("udp6", "[2606:4700:4700::1111]:53")
 	return h

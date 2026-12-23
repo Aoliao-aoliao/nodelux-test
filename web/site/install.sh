@@ -212,7 +212,7 @@ if ! docker image inspect "$REPO:$VER" >/dev/null 2>&1; then
   info "下载镜像 $VER（$ARCH）…"
   curl -fSL --progress-bar -o "$TMP/$FILE" "$SITE/releases/$VER/$FILE" || die "下载失败"
   curl -fsSL -o "$TMP/$FILE.sha256" "$SITE/releases/$VER/$FILE.sha256" || die "下载校验文件失败"
-  ( cd "$TMP" && echo "$(cut -d' ' -f1 "$FILE.sha256")  $FILE" | sha256sum -c --quiet - ) || die "文件校验不通过，可能下载不完整，请重试"
+  ( cd "$TMP" && echo "$(cut -d' ' -f1 "$FILE.sha256")  $FILE" | sha256sum -c - >/dev/null 2>&1 ) || die "文件校验不通过，可能下载不完整，请重试"   # 不用 --quiet：Alpine 自带的 sha256sum 不认
   gunzip -c "$TMP/$FILE" | docker load >/dev/null || die "导入镜像失败"
   rm -rf "$TMP"; trap - EXIT
   docker image inspect "$REPO:$VER" >/dev/null 2>&1 || die "镜像内容不对"

@@ -134,7 +134,7 @@ trap 'if [ "$SWAP" = 1 ]; then red "中途出错，换回原来的版本"; back;
 info "下载 $VER（$ARCH）…"
 curl -fSL --progress-bar -o "$TMP/$FILE" "$SITE/releases/$VER/$FILE" || die "下载失败（网络不通，或者磁盘空间不足）"
 curl -fsSL -o "$TMP/$FILE.sha256" "$SITE/releases/$VER/$FILE.sha256" || die "下载校验文件失败"
-( cd "$TMP" && echo "$(cut -d' ' -f1 "$FILE.sha256")  $FILE" | sha256sum -c --quiet - ) || die "文件校验不通过，可能下载不完整，请重试"
+( cd "$TMP" && echo "$(cut -d' ' -f1 "$FILE.sha256")  $FILE" | sha256sum -c - >/dev/null 2>&1 ) || die "文件校验不通过，可能下载不完整，请重试"
 tar xzf "$TMP/$FILE" -C "$TMP" || die "解压失败，可能是磁盘空间不足"
 [ -x "$TMP/nodelux-panel" ] || die "安装包内容不对"
 rm -f "$TMP/$FILE"

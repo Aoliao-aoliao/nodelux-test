@@ -38,7 +38,7 @@ for p in /mnt/lvm /mnt/md /mnt/btrfs /mnt/sub /tank/a /tank/b /mnt/big; do dd if
 check "建好各种硬盘并各写 150MB" '[[ $R == *好了* ]]' "$R"; G 'df -h | grep -E "mnt|tank"; cat /proc/mdstat | sed -n 2,3p' | sed 's/^/    /'
 sleep 36; cmp_ "硬盘总量、已用和 df 对得上" "$MAIN,$N1,$N2,$N3"
 check "大于 2TB 的盘按 5TB 算" '[[ $(val "any(x[\"mount\"]==\"/mnt/big\" and x[\"total\"]>4.9*2**40 for x in d[\"disks\"])") == True ]]' "$(val "[(x['mount'],x['total']) for x in d['disks']]")"
-check "重复挂载、子卷只算一次" '[[ $(val "sum(1 for x in d[\"disks\"] if x[\"mount\"] in (\"/mnt/big\",\"/mnt/again\")), sum(1 for x in d[\"disks\"] if x[\"mount\"] in (\"/mnt/btrfs\",\"/mnt/sub\"))") == "(1, 1)" ]]' "$(val "[x['mount'] for x in d['disks']]")"
+check "重复挂载、子卷只算一次" '[[ $(val "sum(1 for x in d[\"disks\"] if x[\"mount\"] in (\"/mnt/big\",\"/mnt/again\")), sum(1 for x in d[\"disks\"] if x[\"mount\"] in (\"/mnt/btrfs\",\"/mnt/sub\"))") == "1 1" ]]' "$(val "[x['mount'] for x in d['disks']]")"
 check "读写只算物理盘（不含 md、dm、zd）" '[[ $(val "[k for k in d[\"diskio\"][\"devices\"] if not k.startswith((\"vd\",\"sr\",\"fd\"))]") == "[]" ]]' "$(val "list(d['diskio']['devices'])")"
 
 echo "== 2 读写速度"
