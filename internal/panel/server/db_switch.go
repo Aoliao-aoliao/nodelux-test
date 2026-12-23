@@ -123,6 +123,10 @@ func (s *Server) dbSwitchRoutes(a func(string, http.HandlerFunc)) {
 			p.Port = 5432
 		}
 		if p.Password == "" { // 留空沿用已保存的密码
+			if old := cfg.PG; old.Password != "" && p.Host != "" && (!strings.EqualFold(p.Host, old.Host) || p.Port != old.Port) {
+				legacyFail(w, 400, "PASSWORD_REQUIRED", "更换 PostgreSQL 的主机或端口后，请重新填写密码") // 不然保存的密码会发到新地址去
+				return
+			}
 			p.Password = cfg.PG.Password
 		}
 		if b.TestOnly {
@@ -158,7 +162,7 @@ func (s *Server) dbSwitchRoutes(a func(string, http.HandlerFunc)) {
 		changed := cfg.PG.Host != p.Host || cfg.PG.Port != p.Port || cfg.PG.Database != p.Database || cfg.PG.Username != p.Username || cfg.PG.Password != p.Password
 		cfg.PG = p
 		if err := store.SaveDBConfig(s.cfg.DataDir, cfg); err != nil {
-			legacyFail(w, 500, "SAVE_FAILED", "保存失败："+err.Error())
+			legacyFail(w, 500, "SAVE_FAILED", "保存失败："+whyText(err))
 			return
 		}
 		s.audit(r, "database_pg_config_saved", map[string]any{"host": p.Host, "port": p.Port, "database": p.Database, "enabled": p.Enabled})

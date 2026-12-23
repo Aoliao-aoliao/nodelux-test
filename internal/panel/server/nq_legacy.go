@@ -49,6 +49,9 @@ func legacyMeta(rng, want string, detail bool) (nq.Gran, map[string]any) {
 	}
 }
 
+// legacyPoints 按节点概览一次最多给多少个点。200 台 × 20 个目标、每条 300 个点有 36MB，小机器内存装不下，超了就把每条曲线合并得粗一点。
+var legacyPoints = 150_000
+
 type legacySeries struct {
 	times           []string
 	lat, minL, maxL []any
@@ -248,6 +251,19 @@ func (s *Server) legacyOverview(w http.ResponseWriter, r *http.Request, admin bo
 	}
 	sort.SliceStable(nodes, func(i, j int) bool { return nodes[i].Online && !nodes[j].Online })
 
+	curves := 0
+	for _, n := range nodes {
+		for _, t := range targets {
+			if s.nq.Applies(t, n.SID) {
+				curves++
+			}
+		}
+	}
+	over := curves*maxPoints > legacyPoints
+	if over {
+		maxPoints = max(1, legacyPoints/curves)
+	}
+
 	outNodes := []map[string]any{}
 	var latSum, availSum float64
 	var latN, availN, relations int
@@ -260,13 +276,20 @@ func (s *Server) legacyOverview(w http.ResponseWriter, r *http.Request, admin bo
 		ts := []map[string]any{}
 		var nLat, nAvail []float64
 		active := 0
+		byTarget := map[string][]nq.Row{}
+		if len(targets) > 0 {
+			rows, _ := s.nq.Fetch(g, n.SID, "", from, now)
+			for _, r := range rows {
+				byTarget[r.TID] = append(byTarget[r.TID], r)
+			}
+		}
 		for _, t := range targets {
 			if !s.nq.Applies(t, n.SID) {
 				continue
 			}
 			relations++
-			rows, _ := s.nq.Fetch(g, n.SID, t.ID, from, now)
-			ls := legacyBuild(rows, g, from, now, maxPoints)
+			ls := legacyBuild(byTarget[t.ID], g, from, now, maxPoints)
+			ls.sampling["budgetExceeded"] = over
 			cd := map[string]any{"times": ls.times, "latencies": ls.lat, "packetLoss": []any{}, "lossSummary": ls.lossSummary, "sampling": ls.sampling}
 			if withLoss {
 				cd["packetLoss"] = ls.loss
@@ -391,7 +414,7 @@ func (s *Server) apiLegacyTarget(w http.ResponseWriter, r *http.Request) {
 	t := s.nq.Target(r.PathValue("id"))
 	sid := q.Get("sid")
 	v, okV := s.statVisible(r, sid)
-	if t == nil || !okV || (v.Status == 2 && !admin) {
+	if t == nil || !okV || !admin && (v.Status == 2 || !s.nq.Applies(t, sid) || !guestTarget(t)) { // 访客只看得到这台自己在测的、公开的目标
 		writeJSON(w, 404, map[string]any{"success": false, "message": "目标不存在"})
 		return
 	}

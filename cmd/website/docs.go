@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"mime"
 	"net/http"
+	"net/url"
 	"path"
 	"regexp"
 	"strings"
@@ -90,7 +91,7 @@ func (d *docsServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if t == "/index" {
 			t = "/"
 		}
-		http.Redirect(w, r, t, http.StatusMovedPermanently)
+		http.Redirect(w, r, (&url.URL{Path: t}).String(), http.StatusMovedPermanently) // 转义后再跳：浏览器会忽略制表符，"/<Tab>/别的网站" 等于 "//别的网站"
 		return
 	}
 	name := strings.TrimPrefix(path.Clean(p), "/")

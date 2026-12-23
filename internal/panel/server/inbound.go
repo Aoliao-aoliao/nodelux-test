@@ -628,9 +628,12 @@ func (s *Server) inboundRoutes(a func(string, http.HandlerFunc), base string) {
 			fail(w, 404, "NOT_FOUND", "入口不存在")
 			return
 		}
-		_, _ = s.store.DB.Exec(`DELETE FROM inbound_messages WHERE endpoint_id=?`, e.ID)
-		_, _ = s.store.DB.Exec(`DELETE FROM inbound_incidents WHERE endpoint_id=?`, e.ID)
-		_, _ = s.store.DB.Exec(`DELETE FROM inbound_endpoints WHERE id=?`, e.ID)
+		for _, q := range []string{`DELETE FROM inbound_messages WHERE endpoint_id=?`, `DELETE FROM inbound_incidents WHERE endpoint_id=?`,
+			`DELETE FROM inbound_endpoints WHERE id=?`} {
+			if _, err := s.store.DB.Exec(q, e.ID); saveFailed(w, err) {
+				return
+			}
+		}
 		s.audit(r, "notification_inbound_endpoint_deleted", map[string]any{"id": e.ID, "name": e.Name})
 		okMsg(w, "入口已删除", nil)
 	})
@@ -768,6 +771,8 @@ func (s *Server) handleInbound(w http.ResponseWriter, r *http.Request) {
 var contentAliases = []string{"content", "message", "msg", "text", "body", "description"}
 
 var baotaWarn = regexp.MustCompile(`失败|异常|告警|到期|警告|错误|宕机|离线|不足|过高`)
+
+var inboundMsgMu sync.Mutex
 
 func (s *Server) inboundWebhook(e *inboundEP, r *http.Request, body []byte, now time.Time) (int, string, string) {
 	sample := cutUTF8(string(body), 8<<10)

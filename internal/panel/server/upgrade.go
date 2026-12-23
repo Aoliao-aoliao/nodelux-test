@@ -174,6 +174,7 @@ func (s *Server) upgradeResult(sid string, raw json.RawMessage) {
 	if json.Unmarshal(raw, &res) != nil {
 		return
 	}
+	res.From, res.To, res.Error = cutUTF8(res.From, 64), cutUTF8(res.To, 64), cutUTF8(res.Error, 1000) // 日志会留在内存里，不能多长都收
 	s.log.Info("探针升级结果", "sid", sid, "from", res.From, "to", res.To, "ok", res.OK, "err", res.Error, "source", "agent")
 	upMu.Lock()
 	ch := upWait[res.ReqID]

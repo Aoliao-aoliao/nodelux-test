@@ -2,12 +2,14 @@
 package collector
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
 	"math"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -76,9 +78,7 @@ func (c *Collector) SetDevices(devs []string) {
 
 func New() *Collector {
 	c := &Collector{netSrc: "auto"}
-	if infos, err := cpu.Info(); err == nil && len(infos) > 0 {
-		c.cpuModel = strings.TrimSpace(infos[0].ModelName)
-	}
+	c.cpuModel = cpuModel()
 	c.cores, _ = cpu.Counts(false)
 	c.coresLog, _ = cpu.Counts(true)
 	if c.cores == 0 {
@@ -86,6 +86,29 @@ func New() *Collector {
 	}
 	_, _ = cpu.Percent(0, true) // 预热，下次调用才有差值
 	return c
+}
+
+// cpuModel CPU 型号。MIPS 路由器的 /proc/cpuinfo 里没有「model name」，用芯片名（system type）。
+func cpuModel() string {
+	if infos, err := cpu.Info(); err == nil && len(infos) > 0 {
+		if m := strings.TrimSpace(infos[0].ModelName); m != "" {
+			return m
+		}
+	}
+	b, _ := os.ReadFile("/proc/cpuinfo")
+	return chipName(string(b))
+}
+
+// chipName 从 /proc/cpuinfo 里找芯片名，按有用程度依次看这几项。
+func chipName(info string) string {
+	for _, key := range []string{"system type", "Hardware", "cpu model"} {
+		for _, l := range strings.Split(info, "\n") {
+			if k, v, ok := strings.Cut(l, ":"); ok && strings.TrimSpace(k) == key && strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v)
+			}
+		}
+	}
+	return ""
 }
 
 // 读网卡和硬盘的累计值，测试时换成假数据。
@@ -113,12 +136,30 @@ func (c *Collector) autoIfaces(list []gnet.IOCountersStat, now time.Time) map[st
 			names = append(names, n.Name)
 		}
 	}
+	if runtime.GOOS == "darwin" || runtime.GOOS == "freebsd" {
+		names = dropStacked(names)
+	}
 	sort.Strings(names)
 	key := strings.Join(names, ",")
 	if c.uplinks == nil || key != c.uplinkOf || now.Sub(c.uplinkAt) > 30*time.Second {
 		c.uplinks, c.uplinkOf, c.uplinkAt = pickIfaces("/sys/class/net", names), key, now
 	}
 	return c.uplinks
+}
+
+// dropStacked macOS 和 FreeBSD 没有 /sys 能看网卡之间的关系，按名字去掉叠在物理网卡上面的（网桥、聚合、VLAN、虚拟机用的），
+// 不然同一份流量会算两遍。全是这类网卡时（FreeBSD 的 jail 里只有 epair）不去掉。
+func dropStacked(names []string) []string {
+	out := slices.DeleteFunc(slices.Clone(names), func(n string) bool {
+		if strings.Contains(n, ".") { // em0.100 这样的 VLAN
+			return true
+		}
+		return slices.ContainsFunc([]string{"bridge", "lagg", "bond", "vlan", "epair", "vmenet", "feth"}, func(p string) bool { return strings.HasPrefix(n, p) })
+	})
+	if len(out) == 0 {
+		return names
+	}
+	return out
 }
 
 // pickIfaces 去掉叠在别的网卡上面的网卡（网桥、绑定、VLAN 等），同一份流量只算一次。
@@ -310,6 +351,10 @@ func (c *Collector) connections(now time.Time) protocol.Connections {
 		return c.conns
 	}
 	c.connsAt = now
+	if r, ok := netstatConns(); ok {
+		c.conns = r
+		return r
+	}
 	var r protocol.Connections
 	if tcp, err := gnet.Connections("tcp"); err == nil {
 		r.TCPTotal = len(tcp)
@@ -329,9 +374,47 @@ func (c *Collector) connections(now time.Time) protocol.Connections {
 	return r
 }
 
-// 虚拟文件系统、光盘和只读镜像不算硬盘（它们一直显示 100%）。
+// netstatConns macOS 和 FreeBSD 用系统自带的 netstat 数连接：lsof 只列得出查得到进程的（普通用户只有自己的），FreeBSD 还不自带。
+func netstatConns() (r protocol.Connections, ok bool) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "freebsd" {
+		return r, false
+	}
+	list := func(proto string) (string, bool) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, "netstat", "-an", "-p", proto).Output()
+		return string(out), err == nil
+	}
+	tcp, ok1 := list("tcp")
+	udp, ok2 := list("udp")
+	if !ok1 || !ok2 {
+		return r, false
+	}
+	r.TCPTotal, r.TCPEstablished, r.TCPListen = countNetstat(tcp, "tcp")
+	r.UDPTotal, _, _ = countNetstat(udp, "udp")
+	return r, true
+}
+
+// countNetstat 数 netstat -an 输出里某种协议的连接：总数、已建立、监听。
+func countNetstat(out, proto string) (total, established, listen int) {
+	for _, l := range strings.Split(out, "\n") {
+		f := strings.Fields(l) // tcp4  0  0  本机地址  对方地址  状态
+		if len(f) < 5 || !strings.HasPrefix(f[0], proto) {
+			continue
+		}
+		total++
+		if slices.Contains(f[5:], "ESTABLISHED") {
+			established++
+		} else if slices.Contains(f[5:], "LISTEN") {
+			listen++
+		}
+	}
+	return
+}
+
+// 虚拟文件系统、光盘和只读镜像不算硬盘（它们一直显示 100%）；nullfs 是 FreeBSD 上把已有目录再挂一次（jail 常用），算进来就重复了。
 var skipFS = map[string]bool{"tmpfs": true, "devtmpfs": true, "overlay": true, "squashfs": true, "iso9660": true, "nsfs": true, "autofs": true,
-	"devfs": true, "fdescfs": true, "procfs": true, "linprocfs": true, "linsysfs": true, "cdfs": true, "cd9660": true, "udf": true, "erofs": true}
+	"devfs": true, "fdescfs": true, "procfs": true, "linprocfs": true, "linsysfs": true, "cdfs": true, "cd9660": true, "udf": true, "erofs": true, "nullfs": true, "unionfs": true}
 
 // skipPart 不算硬盘的挂载点。macOS 上除系统盘外的只读卷是安装镜像之类的，也不算。
 func skipPart(goos string, p disk.PartitionStat) bool {
@@ -367,7 +450,7 @@ func (c *Collector) disks(now time.Time) (*protocol.DiskSummary, *protocol.Fulle
 		return c.disk, c.fullest
 	}
 	c.diskAt = now
-	parts, err := disk.Partitions(false)
+	parts, err := partitions()
 	if err != nil {
 		return c.disk, c.fullest
 	}
@@ -733,9 +816,7 @@ func Hello(version string) protocol.Hello {
 		h.Virtualization = hi.VirtualizationSystem
 		h.MachineID = hi.HostID
 	}
-	if infos, err := cpu.Info(); err == nil && len(infos) > 0 {
-		h.CPUModel = strings.TrimSpace(infos[0].ModelName)
-	}
+	h.CPUModel = cpuModel()
 	h.CPUCores, _ = cpu.Counts(true)
 	h.IPv4, h.IPv6 = outboundIP("udp4", "1.1.1.1:53"), outboundIP("udp6", "[2606:4700:4700::1111]:53")
 	return h

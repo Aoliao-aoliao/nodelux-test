@@ -1,13 +1,79 @@
-# 手动运行：大量节点和异常环境
+# 手动运行：大量节点、大量历史数据、一起掉线重连、长时间运行和各种坏环境。
+# what 留空跑平时发版前该跑的几项（约 45 分钟）；还可以写：
+#   table   整理「多少节点配什么机器」用的一组，每项最后有一行「表格」
+#   all     平时的几项加上其余全部（最长的一项约 100 分钟）
+#   或者自己列，一项写成「脚本名:参数1:参数2…」，空格分开，每项一台机器，参数见各脚本开头，例如
+#     scale:1G:200:20      内存 1G，200 台节点，每台 20 个监控目标（scripts/check/load/scale.sh 1G 200 20）
+#     soak:75:200:10:1G:browser   连续跑 75 分钟，同时开着浏览器页面
 name: check-load
 on:
   workflow_dispatch:
     inputs:
-      what: { description: "只跑哪几项（留空全部）", required: false, default: "" }
+      what: { description: "只跑哪几项（留空跑平时的几项；table 机器配置表；all 全部）", required: false, default: "" }
 concurrency: { group: "check-load-${{ github.ref }}-${{ inputs.what }}", cancel-in-progress: true }
 jobs:
-  todo:
+  build:
     continue-on-error: true
     runs-on: ubuntu-latest
+    outputs: { jobs: "${{ steps.plan.outputs.jobs }}" }
     steps:
-      - run: echo todo
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.27", check-latest: true }
+      - name: 编译（面板多带一个本机调试口，只用来看内存和协程）
+        run: |
+          mkdir -p out; printf '{"Replace":{"%s/cmd/panel/zz_pprof.go":"%s/scripts/check/load/debug/pprof.go.txt"}}' "$PWD" "$PWD" > overlay.json
+          export CGO_ENABLED=0
+          go build -trimpath -overlay overlay.json -o out/nodelux-panel ./cmd/panel
+          go build -trimpath -o out/nodelux-agent ./cmd/agent & go build -trimpath -o out/load ./scripts/check/load/tool; wait
+          # 只有版本号不同的两个面板和官网程序：测一键脚本升级用
+          for v in old:1.0.1 new:1.0.2; do
+            sed "s/^const AppVersion = .*/const AppVersion = \"${v#*:}\"/" internal/panel/server/server.go > "$RUNNER_TEMP/${v%%:*}.go"
+            printf '{"Replace":{"%s/internal/panel/server/server.go":"%s/%s.go"}}' "$PWD" "$RUNNER_TEMP" "${v%%:*}" > "${v%%:*}.json"
+            go build -trimpath -overlay "${v%%:*}.json" -o "out/nodelux-panel-${v%%:*}" ./cmd/panel
+          done
+          go build -trimpath -o out/website ./cmd/website; ls -la out
+      - uses: actions/upload-artifact@v4
+        with: { name: load-bin, path: out, retention-days: 3 }
+      - id: plan # 放在最后：没编过就没有输出，下面的任务跳过
+        env: { WHAT: "${{ inputs.what }}" }
+        run: |
+          USUAL="scale:512M:50:20 scale:1G:200:20 big storm:restart storm:alerts:100:10 bad:disk bad:kill upgrade:native"
+          TABLE="scale:512M:50:20 scale:512M:200:20 scale:512M:500:10 scale:1G:100:20:long scale:1G:200:20 scale:1G:200:20:default:40% scale:1G:500:20:short scale:2G:500:20"
+          REST="storm:flaky bad:power bad:env bad:clock agentside:offline agentside:cert agentside:targets agentside:dead upgrade:docker race pages:1G:200:10 leak soak:75:200:10:1G:browser"
+          case "$WHAT" in "") W="$USUAL" ;; table) W="$TABLE" ;; all) W="$USUAL $REST" ;; *) W="$WHAT" ;; esac
+          echo "jobs=$(printf '%s\n' $W | python3 -c 'import sys,json; print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))')" >> "$GITHUB_OUTPUT"
+  run:
+    needs: build
+    if: needs.build.outputs.jobs != ''
+    name: ${{ matrix.j }}
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 130
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix: { j: "${{ fromJSON(needs.build.outputs.jobs) }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.27", check-latest: true, cache: false }
+      - uses: actions/download-artifact@v4
+        with: { name: load-bin, path: bin }
+      - name: 准备
+        run: |
+          sudo install -d /opt/load && sudo install -m755 bin/* /opt/load/
+          sudo apt-get update -qq > /dev/null; sudo apt-get install -y -qq sqlite3 xfsprogs > /dev/null
+          npm i -s --no-save playwright-core@1.49 > /dev/null
+      - name: ${{ matrix.j }}
+        env: { J: "${{ matrix.j }}" }
+        run: |
+          set -o pipefail; IFS=: read -r -a A <<< "$J"
+          sudo env "PATH=$PATH" "NODE_PATH=$PWD/node_modules" HOME=/root bash "scripts/check/load/${A[0]}.sh" "${A[@]:1}" 2>&1 | tee out.log
+      - if: always()
+        run: |
+          mkdir -p keep; for f in csv json log pb png; do sudo cp /tmp/nlx-load/*.$f keep/ 2>/dev/null || true; done
+          sudo rm -f keep/nodes.json; sudo chown -R "$USER" keep; echo "NAME=$(echo '${{ matrix.j }}' | tr ':/ ' '---')" >> "$GITHUB_ENV"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "load-${{ env.NAME }}", path: keep, retention-days: 3, if-no-files-found: ignore }

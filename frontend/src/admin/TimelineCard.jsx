@@ -382,6 +382,14 @@ function durationLevel(dur) {
   }
   return "short";
 }
+// 单看某一天：那天没掉线的，后台不返回这台，只留整段数据里落在这一天的（不能拿整段的当成这一天的）
+function clipLane(lane, { from, to }) {
+  return {
+    ...lane,
+    events: [],
+    offlineSegments: (lane.offlineSegments || []).filter((x) => x.to > from && x.from < to),
+  };
+}
 function laneOutages(lane) {
   const n = Array.isArray(lane?.offlineSegments) ? lane.offlineSegments : [];
   if (n.length > 0) {
@@ -1275,6 +1283,12 @@ export function TimelineCard({ refreshToken }) {
     [A, H, f, de, W, s],
   );
   useEffect(() => {
+    // 直接写 onWheel 拦不住浏览器自己的缩放，整个网页会一起变大变小
+    const el = a.current;
+    el?.addEventListener("wheel", onWheel, { passive: false });
+    return () => el?.removeEventListener("wheel", onWheel);
+  });
+  useEffect(() => {
     const a_current = a.current;
     if (!a_current || !A || !f) {
       return;
@@ -1607,7 +1621,7 @@ export function TimelineCard({ refreshToken }) {
     ? T.fetch
       ? loading
         ? null
-        : (Ke.data?.lanes || []).find((t) => t.sid === T.lane.sid) || T.lane
+        : (Ke.data?.lanes || []).find((t) => t.sid === T.lane.sid) || clipLane(T.lane, T.fetch)
       : T.lane
     : null;
   return (
@@ -1773,7 +1787,6 @@ export function TimelineCard({ refreshToken }) {
                       H();
                     }
                   }}
-                  onWheel={onWheel}
                 >
                   <div className="dash-tl-matrix" data-resolution={me ? "day" : "event"}>
                     <div className="dash-tl-head-row">

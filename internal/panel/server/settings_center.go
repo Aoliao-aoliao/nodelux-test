@@ -101,6 +101,13 @@ func validHTTPURL(raw string) bool {
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && u.User == nil
 }
 
+// sameServer 两个网址是不是同一台服务器（主机和端口都一样）。
+func sameServer(a, b string) bool {
+	x, err1 := url.Parse(a)
+	y, err2 := url.Parse(b)
+	return err1 == nil && err2 == nil && strings.EqualFold(x.Host, y.Host)
+}
+
 func cleanDavRoot(p string) (string, bool) {
 	p = strings.ReplaceAll(strings.TrimSpace(p), "\\", "/")
 	var parts []string
@@ -159,7 +166,7 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	saved := func(k string, err error) bool { // 没存进去就直接告诉用户
 		if err != nil {
 			s.log.Error("保存设置失败", "key", k, "err", err, "source", "system")
-			legacyFail(w, 500, "SAVE_FAILED", "保存失败："+err.Error())
+			legacyFail(w, 500, "SAVE_FAILED", "保存失败："+whyText(err))
 		}
 		return err == nil
 	}
@@ -243,12 +250,17 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	if v, okk := str(dp + "username"); okk {
 		dav.Username, davChanged = v, true
 	}
+	newPass := false
 	if raw, okk := body[dp+"password"]; okk {
 		var p string
 		_ = json.Unmarshal(raw, &p)
 		if p != "" {
-			dav.Password, davChanged = p, true
+			dav.Password, davChanged, newPass = p, true, true
 		}
+	}
+	if dav.BaseURL != "" && dav.Password != "" && !newPass && !sameServer(dav.BaseURL, oldDav.BaseURL) { // 不然保存的密码会发到新地址去
+		legacyFail(w, 400, "PASSWORD_REQUIRED", "更换 WebDAV 服务器后，请重新填写密码")
+		return
 	}
 	if v, okk := str(dp + "root_path"); okk {
 		root, good := cleanDavRoot(v)
@@ -261,6 +273,10 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	if davChanged {
 		if davOn && dav.Enabled && dav.BaseURL == "" {
 			legacyFail(w, 400, "INVALID_URL", "启用 WebDAV 需要填写地址")
+			return
+		}
+		// 备份里有密码和密钥：换一个地方存，和下载备份一样要再验证身份
+		if dav.BaseURL != "" && (!sameServer(dav.BaseURL, oldDav.BaseURL) || dav.Username != oldDav.Username) && s.needReauth(w, r) {
 			return
 		}
 		if !dav.samePlace(oldDav) && !saved("backup.webdav_synced", s.forgetSynced()) {
@@ -300,7 +316,7 @@ func (s *Server) settingsCenterRoutes(a func(string, http.HandlerFunc)) {
 			return
 		}
 		if err := s.setMisc(func(m *miscSettings) { m.PerfMode = body.Mode }); err != nil {
-			legacyFail(w, 500, "SAVE_FAILED", "保存失败："+err.Error())
+			legacyFail(w, 500, "SAVE_FAILED", "保存失败："+whyText(err))
 			return
 		}
 		s.applyPerf()

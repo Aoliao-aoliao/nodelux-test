@@ -113,7 +113,9 @@ import {
   SETTINGS_DOMAINS,
   SETTINGS_INDEX,
   SETTINGS_DOMAIN_LABELS,
+  Badge,
 } from "./admin-core";
+import { zoneNote } from "../app/business-time";
 import "../app/format";
 import "../app/traffic-libs";
 import "../app/shared-utils";
@@ -755,7 +757,7 @@ function NotFoundPage(a) {
       <S_2
         kind="empty"
         title="未找到该后台页面"
-        reason="该路径尚未接入新后台或不存在，可返回控制台继续操作。"
+        reason="页面不存在或已改名，可以返回控制台继续操作。"
         action={{
           label: "返回控制台",
           onClick: () => navigate("/admin/dashboard"),
@@ -1332,7 +1334,7 @@ const ONBOARDING_STEPS = {
   billing: {
     eyebrow: "可选配置",
     title: "填写到期时间与价格",
-    detail: "填入每期价格和到期时间并保存后，控制台会自动生成续费日历与持有成本。",
+    detail: "填入每期价格和到期时间并保存后，控制台会自动算出每月费用和续费日历。",
     actionLabel: "前往服务器管理",
     targetPath: "/admin/servers",
     ctaLabel: "知道了",
@@ -2812,6 +2814,7 @@ function Topbar({
   onOpenMobileSidebar,
   onOpenCommandPalette,
 }) {
+  const zone = zoneNote();
   return (
     <header className="admin-topbar">
       <div className="admin-topbar-left">
@@ -2859,6 +2862,7 @@ function Topbar({
           ) : (
             <span className="admin-topbar-current">{pageTitle}</span>
           )}
+          {zone ? <Badge tooltip={zone}>北京时间</Badge> : null}
         </div>
       </div>
       <div className="admin-topbar-right">

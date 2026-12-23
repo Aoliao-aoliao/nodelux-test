@@ -102,7 +102,8 @@ func DemoSeed(st *store.Store, replace bool) ([]DemoSimNode, error) {
 	}
 	keep := map[string]bool{}
 	var out []DemoSimNode
-	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
+	y, m, d0 := now.In(cst).Date()
+	day := time.Date(y, m, d0, 0, 0, 0, 0, cst) // 到期日按北京时间的那一天算
 	for i, d := range demoDefs {
 		n := d.n
 		keep[n.SID] = true

@@ -29,7 +29,6 @@ import (
 const (
 	uploadChunk   = 8 << 20
 	uploadMax     = 2 << 30 // 上传文件最大 2GB
-	unpackMax     = 4 << 30 // 解压后最大 4GB
 	sqliteMagic   = "SQLite format 3\x00"
 	stageTTL      = time.Hour
 	uploadTTL     = 24 * time.Hour
@@ -114,6 +113,15 @@ func (p *progressWriter) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
+// unpackRoom 准备文件最多能有多大：不能把硬盘写满，给正在用的数据库留 200MB。读不到剩余空间时按 4GB 算。
+// 不能写死一个大小：几百台节点的数据库有好几 GB，面板自己做的备份会恢复不了。
+var unpackRoom = func(dir string) int64 {
+	if free, okF := diskFree(dir); okF {
+		return max(free-200<<20, 0)
+	}
+	return 4 << 30
+}
+
 // stageCopy 把源文件复制（gzip 的就解压）到 dst，并检查是 SQLite 文件。
 func stageCopy(src, dst string, j *prepJob) error {
 	in, err := os.Open(src)
@@ -151,16 +159,16 @@ func stageCopy(src, dst string, j *prepJob) error {
 	if err != nil {
 		return err
 	}
-	pw := &progressWriter{j: j}
-	written, err := io.Copy(io.MultiWriter(out, pw), io.LimitReader(rd, unpackMax+1))
+	pw, room := &progressWriter{j: j}, unpackRoom(filepath.Dir(dst))
+	written, err := io.Copy(io.MultiWriter(out, pw), io.LimitReader(rd, room+1))
 	if cerr := out.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
-		return errors.New("读取备份失败：" + err.Error())
+		return errors.New("读取备份失败：" + whyText(err))
 	}
-	if written > unpackMax {
-		return errors.New("解压后超过 4GB，已拒绝")
+	if written > room {
+		return fmt.Errorf("硬盘剩余空间不够：解压出来超过了 %s，先清理一些空间再恢复", mb(room))
 	}
 	f, err := os.Open(dst)
 	if err != nil {
@@ -346,19 +354,20 @@ func ApplyPendingRestorePG(st *store.Store) (restoreID string, err error) {
 			_ = os.Remove(src + suf)
 		}
 	}()
+	const kept = "，原数据库没有改动"
 	sdb, err := store.OpenSQLiteRaw(src, false)
 	if err != nil {
-		writeRestoreStatus(dir, p, false, err.Error())
+		writeRestoreStatus(dir, p, false, "备份里的数据库打不开："+err.Error()+kept)
 		return p.RestoreID, err
 	}
 	defer sdb.Close()
 	// 备份来自旧版本时先补齐表结构
 	if err := store.InitSchema(sdb); err != nil {
-		writeRestoreStatus(dir, p, false, err.Error())
+		writeRestoreStatus(dir, p, false, "备份里的数据库打不开："+err.Error()+kept)
 		return p.RestoreID, err
 	}
 	if _, err := store.CopyAll(context.Background(), sdb, store.KindSQLite, st.DB, store.KindPG, nil); err != nil {
-		writeRestoreStatus(dir, p, false, "导入 PostgreSQL 失败："+err.Error())
+		writeRestoreStatus(dir, p, false, "导入 PostgreSQL 失败："+err.Error()+kept)
 		return p.RestoreID, err
 	}
 	writeRestoreStatus(dir, p, true, "")
@@ -401,7 +410,7 @@ func (s *Server) restoreRoutes(a func(string, http.HandlerFunc), m *http.ServeMu
 			return
 		}
 		if err := os.MkdirAll(s.restoreDir(), 0o700); err != nil {
-			writeJSON(w, 200, map[string]any{"success": false, "error": "创建目录失败"})
+			writeJSON(w, 200, map[string]any{"success": false, "error": saveText("创建目录失败", err)})
 			return
 		}
 		u := &uploadSess{ID: randHex(12), Name: name, Size: body.Size, UpdatedAt: time.Now(),
@@ -459,7 +468,7 @@ func (s *Server) restoreRoutes(a func(string, http.HandlerFunc), m *http.ServeMu
 			}
 		}
 		if err != nil {
-			writeJSON(w, 500, map[string]any{"success": false, "error": "写入失败"})
+			writeJSON(w, 500, map[string]any{"success": false, "error": saveText("写入失败", err)})
 			return
 		}
 		rsMu.Lock()
@@ -491,7 +500,7 @@ func (s *Server) restoreRoutes(a func(string, http.HandlerFunc), m *http.ServeMu
 		}
 		_ = readJSON(r, &body)
 		if err := os.MkdirAll(s.restoreDir(), 0o700); err != nil {
-			writeJSON(w, 200, map[string]any{"success": false, "error": "创建目录失败"})
+			writeJSON(w, 200, map[string]any{"success": false, "error": saveText("创建目录失败", err)})
 			return
 		}
 		var src, name string
@@ -615,7 +624,7 @@ func (s *Server) restoreRoutes(a func(string, http.HandlerFunc), m *http.ServeMu
 			p := pendingRestore{RestoreID: rid, File: filepath.Base(job.Path), PreOpBackup: true, At: time.Now().Unix()}
 			b, _ := json.Marshal(p)
 			if err := os.WriteFile(filepath.Join(s.restoreDir(), restorePend), b, 0o600); err != nil {
-				set("failed", "", "写入恢复标记失败")
+				set("failed", "", saveText("写入恢复标记失败", err))
 				return
 			}
 			set("done", "数据库已准备好，服务正在重启", "") // 准备文件留给启动时换库

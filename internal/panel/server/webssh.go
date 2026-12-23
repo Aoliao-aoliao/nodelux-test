@@ -339,7 +339,7 @@ func (s *Server) websshWS(w http.ResponseWriter, r *http.Request) {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				if s.currentSession(r) != nil && !s.misc().WebSSHOff {
+				if sess, err := s.session(r); (sess != nil || err != nil) && !s.misc().WebSSHOff { // 数据库暂时读不到，不算登录失效
 					continue
 				}
 				_ = c.Write(ctx, websocket.MessageText, []byte("\r\n\x1b[31m登录已失效或网页终端已关闭，连接断开\x1b[0m\r\n"))

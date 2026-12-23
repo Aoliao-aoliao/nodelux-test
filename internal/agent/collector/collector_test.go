@@ -2,6 +2,7 @@ package collector
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,6 +26,7 @@ func TestSkipPart(t *testing.T) {
 		{"windows", "UDF", "E:", "ro", true},
 		{"freebsd", "zfs", "/", "rw", false},
 		{"freebsd", "devfs", "/dev", "rw", true},
+		{"freebsd", "nullfs", "/jails/www/usr/ports", "rw", true},
 		{"darwin", "devfs", "/dev", "rw", true},
 		{"darwin", "apfs", "/", "ro", false},
 		{"darwin", "apfs", "/System/Volumes/Data", "rw", false},
@@ -141,6 +143,54 @@ func TestWithRoot(t *testing.T) {
 		out := withRoot(c.goos, c.in)
 		if got := len(out) == len(c.in)+1 && out[len(out)-1].Mountpoint == "/"; got != c.root || !c.root && len(out) != len(c.in) {
 			t.Errorf("%s %v：%v", c.goos, c.in, out)
+		}
+	}
+}
+
+func TestCountNetstat(t *testing.T) {
+	mac := `Active Internet connections (including servers)
+Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)
+tcp4       0      0  192.168.64.5.49301     20.85.130.105.443      ESTABLISHED
+tcp6       0      0  *.22                   *.*                    LISTEN
+tcp4       0      0  *.22                   *.*                    LISTEN
+tcp4       0      0  127.0.0.1.49320        127.0.0.1.18160        TIME_WAIT
+`
+	if a, b, c := countNetstat(mac, "tcp"); a != 4 || b != 1 || c != 2 {
+		t.Errorf("TCP 应为 4/1/2，得到 %d/%d/%d", a, b, c)
+	}
+	udp := `Active Internet connections (including servers)
+Proto Recv-Q Send-Q Local Address          Foreign Address        (state)
+udp4       0      0 *.514                  *.*
+udp6       0      0 *.514                  *.*
+udp46      0      0 *.5353                 *.*
+`
+	if a, _, _ := countNetstat(udp, "udp"); a != 3 {
+		t.Errorf("UDP 应为 3，得到 %d", a)
+	}
+	if a, _, _ := countNetstat("", "tcp"); a != 0 {
+		t.Errorf("没有输出应为 0，得到 %d", a)
+	}
+}
+
+func TestChipName(t *testing.T) {
+	mips := "system type\t\t: MediaTek MT7621 ver:1 eco:3\nmachine\t\t\t: Router\nprocessor\t\t: 0\ncpu model\t\t: MIPS 1004Kc V2.15\n"
+	arm := "processor\t: 0\nBogoMIPS\t: 48.00\n\nHardware\t: BCM2835\n"
+	for in, want := range map[string]string{mips: "MediaTek MT7621 ver:1 eco:3", arm: "BCM2835", "cpu model : MIPS 24Kc V0.0\n": "MIPS 24Kc V0.0", "": ""} {
+		if got := chipName(in); got != want {
+			t.Errorf("应为 %q，得到 %q", want, got)
+		}
+	}
+}
+
+func TestDropStacked(t *testing.T) {
+	for in, want := range map[string]string{
+		"en0 en1 bridge100 vmenet0 gif0": "en0 en1 gif0", // 苹果电脑开着虚拟机
+		"igb0 igb1 lagg0 lagg0.10 vlan5": "igb0 igb1",    // FreeBSD 双网卡聚合 + VLAN
+		"epair0b":                        "epair0b",      // jail 里只有它
+		"vtnet0":                         "vtnet0",
+	} {
+		if got := strings.Join(dropStacked(strings.Fields(in)), " "); got != want {
+			t.Errorf("%s：算了 %s，应该是 %s", in, got, want)
 		}
 	}
 }

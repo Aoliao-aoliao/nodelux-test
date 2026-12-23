@@ -1,0 +1,18 @@
+{
+  "format": 1, "type": "plugin", "id": "nlx-sdkt", "name": "返回各种结果的插件", "description": "工具分别返回列表、一句话、空值和对象，看客户端收不收",
+  "version": "1.0.0", "protocol": 2, "main": "index.js", "defaults": { "fresh": true, "upgrade": true },
+  "permissions": ["tools"],
+  "group": "测试", "icon": "extension",
+  "contributes": {
+    "tools": [
+      { "name": "sdkt_list", "title": "返回列表", "category": "read", "description": "返回一个列表", "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false } },
+      { "name": "sdkt_text", "title": "返回一句话", "category": "read", "description": "返回一句话", "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false } },
+      { "name": "sdkt_none", "title": "不返回", "category": "read", "description": "什么也不返回", "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false } },
+      { "name": "sdkt_echo", "title": "原样返回", "category": "read", "description": "把收到的参数原样返回",
+        "inputSchema": { "type": "object", "properties": {
+          "note": { "type": "string", "nullable": true, "maxLength": 20, "description": "可以传 null" },
+          "level": { "type": "string", "nullable": true, "enum": ["low", "high"] },
+          "color": { "type": "string", "format": "color" } }, "additionalProperties": false } }
+    ]
+  }
+}

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -58,8 +59,12 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 		}
 		_ = readJSON(r, &req)
 		deleted, failed := 0, 0
+		had := map[string]bool{} // 删双栈目标时，它的 IPv6 那条已经跟着删了，再轮到时不算失败
+		for _, t := range s.nq.Targets() {
+			had[t.ID] = true
+		}
 		for _, id := range req.IDs {
-			if s.nq.Target(id) == nil || s.dropTarget(id) != nil {
+			if !had[id] || s.nq.Target(id) != nil && s.dropTarget(id) != nil {
 				failed++
 			} else {
 				deleted++
@@ -306,7 +311,8 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 			fail(w, 404, "NOT_FOUND", "节点不存在")
 			return
 		}
-		ok(w, s.nodeISPJSON(v.SID, v.Name))
+		cfg := s.ispConfig()
+		ok(w, s.nodeISPJSON(&cfg, v.SID, v.Name))
 	})
 	a("PUT /api/admin/servers/{sid}/isp-targets", func(w http.ResponseWriter, r *http.Request) {
 		v, err := s.store.Server(r.PathValue("sid"))
@@ -337,7 +343,8 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 			fail(w, 500, "INTERNAL", "保存节点三网配置失败")
 			return
 		}
-		ok(w, s.nodeISPJSON(v.SID, v.Name))
+		cfg = s.ispConfig()
+		ok(w, s.nodeISPJSON(&cfg, v.SID, v.Name))
 	})
 
 	a("GET /api/admin/v1/monitor/health/overview", s.apiNQHealth)
@@ -602,6 +609,7 @@ type targetForm struct {
 	GroupID       string         `json:"group_id"` // 批量新建：把这个分组的节点都加为目标
 	ProbeConfig   map[string]any `json:"probe_config"`
 	ClearBody     bool           `json:"clearBody"`
+	CopyFrom      string         `json:"copy_from"` // 复制自哪条 HTTP 监控：没改的请求头、请求体从那条带过来
 	AlertEnabled  *bool          `json:"alert_enabled"`
 	Items         []targetForm   `json:"items"`
 	Targets       []targetForm   `json:"targets"`
@@ -748,6 +756,8 @@ func (s *Server) buildTarget(f targetForm, base targetForm, old *nq.Target) (*nq
 		var oldPC map[string]any
 		if old != nil {
 			oldPC = old.ProbeConfig
+		} else if src := s.nq.Target(cmp.Or(f.CopyFrom, base.CopyFrom)); src != nil {
+			oldPC = src.ProbeConfig
 		}
 		npc, msg := normalizeHTTP(pc, oldPC, f.ClearBody || base.ClearBody)
 		if msg != "" {
@@ -1052,7 +1062,7 @@ func (s *Server) apiTargetBatch(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if err := s.saveWithDual(t, nodes); err != nil {
-			failed = append(failed, map[string]any{"name": t.Name, "host": t.Host, "error": "保存失败"})
+			failed = append(failed, map[string]any{"name": t.Name, "host": t.Host, "error": saveText("保存失败")})
 			continue
 		}
 		existing[t.IdentityKey()] = true
@@ -1363,7 +1373,7 @@ func (s *Server) apiNQHealth(w http.ResponseWriter, r *http.Request) {
 		set("unknown", "还没有监控目标", "添加监控目标后，这里会显示探测是否正常。")
 	case want == 0:
 		set("attention", "没有可执行的节点", "当前没有在线节点可以执行探测任务。")
-	case got == 0 && now.Sub(s.nt().started) < time.Duration(s.nq.FreshSec()+60)*time.Second:
+	case got == 0 && now.Sub(s.nt().since()) < time.Duration(s.nq.FreshSec()+60)*time.Second:
 		set("attention", "等待首轮结果", "面板刚启动，等待节点上报结果。")
 	case got == 0:
 		set("critical", "没有收到探测结果", "在线节点都没有上报探测结果。")

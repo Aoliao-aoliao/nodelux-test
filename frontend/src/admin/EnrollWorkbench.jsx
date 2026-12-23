@@ -975,7 +975,8 @@ function EnrollWorkbench({
               reportServerUrl: _,
             }
           : {}),
-        validityMinutes,
+        validityMinutes: validityMinutes ?? 0, // 0 = 永久；不填会按 30 分钟算
+        replace: e.forceNew === true, // 点的是「重新生成」：以前的命令作废
       });
       if (!c.current) {
         return N;

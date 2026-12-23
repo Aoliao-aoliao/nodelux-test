@@ -238,6 +238,7 @@ func (s *Server) ingestMTR(t *taskRow, raw json.RawMessage) {
 	if json.Unmarshal(raw, &res) != nil || json.Unmarshal(t.Params, &p) != nil {
 		return
 	}
+	protocol.Clean(&res)
 	ips := hopIPs(res.Hops)
 	geo, need := geoCached(ips) // 先用查过的，不等联网：这里占着探针的连接
 	hops := decorateHops(res.Hops, geo)
@@ -339,7 +340,7 @@ func (s *Server) mtrSchedules(sid string) []*mtrSchedule {
 	return all[sid]
 }
 
-func (s *Server) saveMTRSchedules(sid string, list []*mtrSchedule) {
+func (s *Server) saveMTRSchedules(sid string, list []*mtrSchedule) error {
 	var all map[string][]*mtrSchedule
 	_, _ = s.store.GetSetting("mtr.schedules", &all)
 	if all == nil {
@@ -350,7 +351,7 @@ func (s *Server) saveMTRSchedules(sid string, list []*mtrSchedule) {
 	} else {
 		all[sid] = list
 	}
-	_ = s.store.SetSetting("mtr.schedules", all)
+	return s.store.SetSetting("mtr.schedules", all)
 }
 
 var hostRe = regexp.MustCompile(`^[A-Za-z0-9.-]{1,253}$`)
@@ -740,6 +741,24 @@ func (s *Server) boardTarget(sid, key string, masked bool) map[string]any {
 	} else {
 		_ = s.store.DB.QueryRow(`SELECT MIN(created_at),COUNT(*) FROM mtr_snapshots WHERE sid=? AND target_key=?`, sid, key).Scan(&stable, &run)
 	}
+	var ghost any // 变更前走的路径，地图上用虚线对比
+	if len(events) > 0 {
+		at := events[0]["startedAt"].(int64)
+		evHops, _ := events[0]["hops"].([]map[string]any)
+		cur, changed := strings.Join(asPath(m.Hops), ">"), strings.Join(asPath(evHops), ">")
+		for _, o := range s.snaps(`sid=? AND target_key=? AND created_at<? ORDER BY created_at DESC LIMIT 10`, sid, key, at) {
+			if p := strings.Join(asPath(o.Hops), ">"); p == "" || p == cur || p == changed { // 连着两次才算变更，前一次已经是新路由了
+				continue
+			}
+			h := o.Hops
+			if masked {
+				h = maskHops(h)
+			}
+			ghost = map[string]any{"id": "old:" + o.ID, "startedAt": o.CreatedAt, "endedAt": at, "durationSec": max(0, at-o.CreatedAt), "sampleCount": 1,
+				"carrierTag": lineTag(carrier, o.Hops), "endpointAvgMs": o.EndpointAvg, "endpointLossPct": o.EndpointLoss, "hops": h}
+			break
+		}
+	}
 	var stops []map[string]any
 	var bottleneck any
 	worst := 0.0
@@ -777,7 +796,7 @@ func (s *Server) boardTarget(sid, key string, masked bool) map[string]any {
 		"addressFamily": m.Family, "createdAt": m.CreatedAt, "snapshotId": m.ID, "endpointAvgMs": m.EndpointAvg,
 		"endpointLossPct": m.EndpointLoss, "destinationReached": m.Reached, "hops": hops, "summaryStops": stops,
 		"changeCount30d": changes, "stableSinceAt": stable, "probeCountInRun": run, "bottleneck": bottleneck,
-		"anomalySinceAt": anomaly, "events": events, "hopTrends": trends,
+		"anomalySinceAt": anomaly, "events": events, "ghost": ghost, "hopTrends": trends,
 		"endpoint": map[string]any{"resolvedAddress": map[bool]string{true: "", false: m.Address}[masked]}}
 }
 
@@ -1055,7 +1074,9 @@ func (s *Server) mtrRoutes(a func(string, http.HandlerFunc), m *http.ServeMux) {
 		}
 		sc := &mtrSchedule{ID: randHex(6), TargetHost: b.TargetHost, AddressFamily: b.AddressFamily, IntervalType: b.IntervalType,
 			MtrCount: b.MtrCount, Enabled: b.Enabled == nil || *b.Enabled, ConfigVersion: 1, CreatedAt: time.Now().Unix()}
-		s.saveMTRSchedules(v.SID, append(list, sc))
+		if saveFailed(w, s.saveMTRSchedules(v.SID, append(list, sc))) {
+			return
+		}
 		s.audit(r, "mtr_schedule_created", map[string]any{"sid": v.SID, "host": sc.TargetHost})
 		if sc.Enabled { // 新计划马上测一次
 			if s.runSchedule(v, sc, "schedule") == nil { // 节点离线时不算测过，上线后马上补测
@@ -1117,7 +1138,9 @@ func (s *Server) mtrRoutes(a func(string, http.HandlerFunc), m *http.ServeMux) {
 				}
 			}
 			sc.ConfigVersion++
-			s.saveMTRSchedules(v.SID, list)
+			if saveFailed(w, s.saveMTRSchedules(v.SID, list)) {
+				return
+			}
 			ok(w, s.scheduleView(v.SID, sc))
 			return
 		}
@@ -1138,7 +1161,9 @@ func (s *Server) mtrRoutes(a func(string, http.HandlerFunc), m *http.ServeMux) {
 			fail(w, 404, "NOT_FOUND", "计划不存在")
 			return
 		}
-		s.saveMTRSchedules(sid, out)
+		if saveFailed(w, s.saveMTRSchedules(sid, out)) {
+			return
+		}
 		for _, x := range s.scheduleRules(r.PathValue("id")) {
 			_, _ = s.store.DB.Exec(`DELETE FROM notify_rules WHERE id=?`, x["id"])
 			s.resetRuleState(fmt.Sprint(x["id"]))
@@ -1176,7 +1201,9 @@ func (s *Server) mtrRoutes(a func(string, http.HandlerFunc), m *http.ServeMux) {
 			fail(w, 400, "INVALID_TARGET", "目标不正确")
 			return
 		}
-		_ = s.store.SetSetting("mtr.default."+r.PathValue("sid"), b.TargetHost)
+		if saveFailed(w, s.store.SetSetting("mtr.default."+r.PathValue("sid"), b.TargetHost)) {
+			return
+		}
 		okMsg(w, "已设为默认展示", nil)
 	})
 	board := func(admin bool) http.HandlerFunc {
@@ -1203,7 +1230,11 @@ func (s *Server) mtrRoutes(a func(string, http.HandlerFunc), m *http.ServeMux) {
 	a("GET /api/admin/v1/servers/{sid}/mtr/snapshots/board", board(true))
 	m.HandleFunc("GET /api/servers/{sid}/mtr/snapshots/board", board(false))
 	a("DELETE /api/admin/v1/servers/{sid}/mtr/snapshots/{id}", func(w http.ResponseWriter, r *http.Request) {
-		res, _ := s.store.DB.Exec(`DELETE FROM mtr_snapshots WHERE sid=? AND id=?`, r.PathValue("sid"), r.PathValue("id"))
+		res, err := s.store.DB.Exec(`DELETE FROM mtr_snapshots WHERE sid=? AND id=?`, r.PathValue("sid"), r.PathValue("id"))
+		if err != nil {
+			fail(w, 500, "INTERNAL", "删除失败，请稍后再试")
+			return
+		}
 		if n, _ := res.RowsAffected(); n == 0 {
 			fail(w, 404, "NOT_FOUND", "快照不存在")
 			return
@@ -1211,7 +1242,11 @@ func (s *Server) mtrRoutes(a func(string, http.HandlerFunc), m *http.ServeMux) {
 		okMsg(w, "已删除快照", nil)
 	})
 	a("DELETE /api/admin/v1/servers/{sid}/mtr/snapshots", func(w http.ResponseWriter, r *http.Request) {
-		res, _ := s.store.DB.Exec(`DELETE FROM mtr_snapshots WHERE sid=? AND trigger_type='manual'`, r.PathValue("sid"))
+		res, err := s.store.DB.Exec(`DELETE FROM mtr_snapshots WHERE sid=? AND trigger_type='manual'`, r.PathValue("sid"))
+		if err != nil {
+			fail(w, 500, "INTERNAL", "清理失败，请稍后再试")
+			return
+		}
 		n, _ := res.RowsAffected()
 		okMsg(w, "已清理手动快照", map[string]any{"deleted": n})
 	})

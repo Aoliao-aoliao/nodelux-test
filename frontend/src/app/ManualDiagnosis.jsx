@@ -640,6 +640,7 @@ function TargetPicker({
         aria-expanded={g}
         aria-controls={`${id}-choices`}
         disabled={disabled}
+        onMouseDown={keepFocus}
         onClick={() => f((c) => !c)}
       >
         <Icon name={g ? "collapse" : "expand"} />
@@ -652,6 +653,7 @@ function TargetPicker({
             aria-label="预设与历史目标"
             id={`${id}-choices`}
             className="md-target-menu"
+            onMouseDown={keepFocus}
             onBlur={onBlur}
             onKeyDown={k}
           >
@@ -689,6 +691,8 @@ function TargetPicker({
     </div>
   );
 }
+// Safari 里点按钮，焦点不会到按钮上，输入框先失去焦点，菜单没等点到就关了；让焦点留在输入框
+const keepFocus = (c) => c.preventDefault();
 const IperfChart = lazy(() => import("./IperfChart"));
 function MetricRow({ values }) {
   return (
@@ -1005,7 +1009,7 @@ function TcpingTool({ sid, active }) {
       host: a.trim(),
       port: Number(o),
     };
-    if (!inRange(o, 1, 65535) && d.port !== null) {
+    if (d.port !== null) {
       x.host = d.host;
       x.port = d.port;
       s(x.host);
@@ -1340,7 +1344,7 @@ function IperfTool({ sid, active }) {
             max={65535}
           />
           <NumberField
-            label="次数（默认 10）"
+            label="时长（秒，默认 10）"
             value={g}
             onChange={(i) => {
               f(i);
@@ -1382,7 +1386,7 @@ function IperfTool({ sid, active }) {
                 checked={C}
                 onChange={(i) => R(i.target.checked)}
               />
-              {"确认进行大次数测试（> 60 次）"}
+              确认进行长时间测试（超过 60 秒）
             </label>
           )}
         </div>
@@ -1424,9 +1428,6 @@ function IperfTool({ sid, active }) {
             <button type="button" aria-pressed={D} onClick={() => F(true)}>
               Raw
             </button>
-          </span>
-          <span className="text-xs text-theme-secondary">
-            次数 = 总区间秒数（默认 10）
           </span>
         </div>
         {D ? (

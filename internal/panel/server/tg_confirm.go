@@ -80,7 +80,7 @@ func (s *Server) sendLoginTelegram(p *pending2FA, code string) bool {
 		ua = "未知"
 	}
 	text := "🔐 " + site + " 后台登录确认\n\n" +
-		"IP：" + ip + "\n浏览器：" + cutUTF8(ua, 90) + "\n时间：" + time.Now().In(cst).Format("2006-01-02 15:04:05") + "\n\n" +
+		"IP：" + ip + "\n浏览器：" + cutUTF8(ua, 90) + "\n时间：" + time.Now().In(cst).Format("2006-01-02 15:04:05") + "（北京时间）\n\n" +
 		"是你本人在登录吗？点「是我」直接登录，或在登录页输入验证码：" + code + "（5 分钟内有效）。\n" +
 		"不是你本人请点「不是我」，并尽快修改后台密码。"
 	refs, _ := s.tgAsk(c, text, nonce)

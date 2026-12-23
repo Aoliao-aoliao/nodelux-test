@@ -238,8 +238,13 @@ func (s *Server) savedAuth(v *store.Server) (sshAuth, bool) {
 var errSSHPasswordRequired = errors.New("SSH 地址、端口或用户名改过了，请重新输入密码；不再用密码登录的话，先点「清除」")
 
 // retargetCred 节点地址由探针上报自动更新时，已存的密码跟着换到新地址。
+// 记住的主机指纹也带过去：换了地址还是同一台机器；报来的地址指到别的机器时，连接会提示指纹不一致，不会把密码发过去。
 func (s *Server) retargetCred(v *store.Server) {
 	t := sshTarget(v)
+	var fp string
+	if s.store.DB.QueryRow(`SELECT key FROM ssh_host_keys WHERE sid=? ORDER BY seen_at DESC LIMIT 1`, v.SID).Scan(&fp) == nil {
+		_, _ = s.store.DB.Exec(`INSERT INTO ssh_host_keys(sid,addr,key,seen_at) VALUES(?,?,?,?) ON CONFLICT(sid,addr) DO NOTHING`, v.SID, t.addr(), fp, time.Now().Unix())
+	}
 	_, _ = s.store.DB.Exec(`UPDATE ssh_credentials SET target=? WHERE sid=?`, targetKey(t.Host, t.Port, t.Username), v.SID)
 	dropSFTPNode(v.SID)
 }
@@ -582,8 +587,11 @@ func (s *Server) sshCredRoutes(a func(string, http.HandlerFunc)) {
 	})
 	a("DELETE /api/admin/v1/servers/{sid}/ssh-credentials", func(w http.ResponseWriter, r *http.Request) {
 		sid := r.PathValue("sid")
-		_, _ = s.store.DB.Exec(`DELETE FROM ssh_credentials WHERE sid=?`, sid)
-		_, _ = s.store.DB.Exec(`DELETE FROM ssh_host_keys WHERE sid=?`, sid)
+		_, err1 := s.store.DB.Exec(`DELETE FROM ssh_credentials WHERE sid=?`, sid)
+		_, err2 := s.store.DB.Exec(`DELETE FROM ssh_host_keys WHERE sid=?`, sid)
+		if saveFailed(w, errors.Join(err1, err2)) {
+			return
+		}
 		dropSFTPNode(sid)
 		s.audit(r, "ssh_credentials_cleared", map[string]any{"sid": sid})
 		okMsg(w, "已清除服务器保存的 SSH 认证", nil)

@@ -1,3 +1,4 @@
+import { BusinessTime } from "./business-time";
 const STATUS_LABELS = {
   unlocked: "可用",
   restricted: "受限",
@@ -94,25 +95,7 @@ function formatQueriedAt(e, t = false) {
   if (!Number.isFinite(r) || r <= 0) {
     return "—";
   }
-  return new Date(r).toLocaleString(
-    "zh-CN",
-    t
-      ? {
-          month: "2-digit",
-          day: "2-digit",
-          hour: "2-digit",
-          minute: "2-digit",
-          hour12: false,
-        }
-      : {
-          year: "numeric",
-          month: "2-digit",
-          day: "2-digit",
-          hour: "2-digit",
-          minute: "2-digit",
-          hour12: false,
-        },
-  );
+  return BusinessTime.format(r, t ? { year: undefined } : {});
 }
 export { formatQueriedAt };
 function riskScore(e) {

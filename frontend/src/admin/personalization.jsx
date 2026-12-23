@@ -42,14 +42,6 @@ import "../app/format";
 import "../app/shared-utils";
 import "../app/traffic-libs";
 import "../app/shared-libs";
-const WALLPAPER_TEST_ERRORS = {
-  "private-dns": "测试失败：域名解析到内网地址，保存壁纸设置后再试",
-  "upstream-cert": "测试失败：壁纸源证书未通过校验（自签、过期或与地址不符）",
-  "private-redirect": "测试失败：地址跳转到了内网地址",
-  "private-reserved": "测试失败：不能访问链路本地、云元数据等保留地址",
-  "lan-demo": "测试失败：公开演示环境不能访问内网地址",
-  "lan-not-verified": "测试失败：无法确认请求来自本站后台，刷新页面后重试",
-};
 async function fetchPersonalization(t) {
   const a = await apiGet("/api/admin/personalization", {
     signal: t,
@@ -139,7 +131,6 @@ async function testWallpaperUrl(url, sourceMode, csrfToken) {
         "Cache-Control": "no-cache",
       }
     : {
-        Range: "bytes=0-1",
         "Cache-Control": "no-cache",
         ...(csrfToken
           ? {
@@ -151,23 +142,11 @@ async function testWallpaperUrl(url, sourceMode, csrfToken) {
     method: "HEAD",
     headers,
   });
-  if (r.status === 413) {
+  if (r.status === 424) {
     return {
       ok: false,
-      message: "测试失败：文件超过上限（图片 8 MB，视频 30 MB）",
-    };
-  }
-  if (r.status === 415) {
-    return {
-      ok: false,
-      message: "测试失败：不是图片或视频",
-    };
-  }
-  const m = r.headers.get("X-Wallpaper-Proxy-Error") || "";
-  if (m && WALLPAPER_TEST_ERRORS[m]) {
-    return {
-      ok: false,
-      message: WALLPAPER_TEST_ERRORS[m],
+      message:
+        "测试失败：面板没能取到这张图。请确认地址能直接打开图片或视频；不支持 SVG、内网地址和超过 60 MB 的文件",
     };
   }
   if (r.status === 403) {
@@ -211,8 +190,9 @@ async function fetchPublicFiles(t) {
 async function uploadPublicFile(t, a, signal) {
   const formData = new FormData();
   formData.append("file", t);
-  if (a && a.trim()) {
-    formData.append("filename", a.trim());
+  const name = a?.trim();
+  if (name) {
+    formData.append("filename", /\.[a-z0-9]{3,4}$/i.test(name) ? name : name + (t.name.match(/\.[^.]+$/)?.[0] || "")); // 没写扩展名时用原文件的
   }
   return (
     (await apiPost("/api/admin/public-files/upload", formData, {
@@ -1811,7 +1791,7 @@ const WALLPAPER_FIT_OPTIONS = [
   },
   {
     value: "contain",
-    label: "拉伸填充",
+    label: "完整显示",
   },
   {
     value: "repeat",
@@ -2235,9 +2215,9 @@ function WallpaperDrawer({
         return H;
       });
       n_2(S ? "日夜壁纸已配对" : "壁纸已选择", "success");
-    } catch (error) {
+    } catch {
       if (C.current && k === u.current) {
-        n_2(error?.message || "壁纸加载失败", "error");
+        n_2("壁纸加载失败，没有更换，请检查网络或图片地址后重试", "error");
       }
     }
   };
@@ -2622,7 +2602,7 @@ function ScreenDrawer({
       <Drawer
         open={open}
         title="大屏主题"
-        description="同一时间只启用一个；都不启用时大屏页显示默认首页"
+        description="同一时间只启用一个；都不启用时，访客打不开大屏页"
         size="wide"
         onClose={onClose}
       >

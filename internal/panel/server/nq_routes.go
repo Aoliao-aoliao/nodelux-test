@@ -40,7 +40,7 @@ func readBody(r *http.Request) ([]byte, error) {
 
 func (s *Server) nqPublicRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/network-quality/nodes-overview", s.cached(s.apiNQOverview))
-	m.HandleFunc("POST /api/monitor/batch-network-summary", s.apiBatchNetworkSummary)
+	m.HandleFunc("POST /api/monitor/batch-network-summary", s.cached(s.apiBatchNetworkSummary))
 	m.HandleFunc("GET /api/monitor/targets", s.apiMonitorTargets)
 	m.HandleFunc("GET /api/monitor/data", s.cached(s.apiMonitorData))
 	m.HandleFunc("GET /api/monitor/nodes", s.apiMonitorNodes)
@@ -427,6 +427,10 @@ func (s *Server) apiBatchTraffic(w http.ResponseWriter, r *http.Request) {
 	}
 	body.ServerIDs = uniqIDs(body.ServerIDs, 1000)
 	frame := s.buildFrame(s.currentSession(r) != nil, false)
+	if frame == nil {
+		fail(w, 503, "DB_READ_FAILED", dbDownText)
+		return
+	}
 	nodes, _ := frame["data"].(map[string]any)
 	out := map[string]any{}
 	invalid := 0

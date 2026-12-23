@@ -261,6 +261,12 @@
     "currentMenuId": "settings-center",
     "currentMenuContext": null
   },
+  "ssh_scripts": {
+    "title": "SSH 脚本",
+    "page": "ssh-scripts",
+    "currentMenuId": "ssh-scripts",
+    "currentMenuContext": null
+  },
   "stats-share-tokens": {
     "title": "节点分享链接",
     "page": "security-settings",

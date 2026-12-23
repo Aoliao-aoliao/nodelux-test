@@ -179,6 +179,10 @@ export function ServiceDetailPage({ route }) {
   useEffect(() => {
     if (!s || normalizeRange(s.range) !== r) {
       g(r);
+    } else {
+      // 上一次切换还没加载完或失败了，又切回来：数据还在，直接恢复
+      f(false);
+      l(false);
     }
     return () => {
       o.current?.abort();

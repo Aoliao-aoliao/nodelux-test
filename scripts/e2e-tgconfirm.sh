@@ -79,6 +79,7 @@ check "输入密码后要求两步验证，方式含 Telegram" '[[ $R == *requir
 sleep 1; L=$(grep SEND $D/tg.log | tail -1)
 check "消息带「是我 / 不是我」按钮和验证码" '[[ $L == *"✅ 是我"* && $L == *"❌ 不是我"* && $L == *nlx2fa:ok:* && $L == *验证码* ]]' "${L:0:300}"
 check "消息里显示登录 IP 和浏览器" '[[ $L == *127.0.0.1* && $L == *TestBrowser/1.0* ]]' "${L:0:300}"
+check "消息里的时间是北京时间，也写明了" '[[ $L == *"时间：$(TZ=Asia/Shanghai date +%Y-%m-%d) "*"（北京时间）"* ]]' "${L:0:300}"
 check "登录页轮询：等待中，已发送" '[[ $(status $TT) == *pending* && $(status $TT) == *"\"sent\":true"* ]]' "$(status $TT)"
 check "登录页是新版（会轮询等待「是我」确认）" '[[ $(curl -s $B/login) == *'"'"'"page":"login"'"'"'* && $(grep -rl "verify-2fa/status" /opt/nodelux-src/web/dist/_nlx/next/) ]]' ""
 

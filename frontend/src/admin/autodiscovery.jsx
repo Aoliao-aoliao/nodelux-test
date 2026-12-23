@@ -32,6 +32,7 @@ import {
   PageHeader,
 } from "./admin-core";
 import "../app/runtime";
+import { BusinessTime } from "../app/business-time";
 import "../app/format";
 import "../app/traffic-libs";
 import "../app/shared-utils";
@@ -91,11 +92,7 @@ function formatLastCheck(n, a = Date.now()) {
   if (o < 604800) {
     return `${Math.floor(o / 86400)} 天前`;
   }
-  const h = String(i.getMonth() + 1).padStart(2, "0");
-  const g = String(i.getDate()).padStart(2, "0");
-  const v = String(i.getHours()).padStart(2, "0");
-  const p = String(i.getMinutes()).padStart(2, "0");
-  return `${h}-${g} ${v}:${p}`;
+  return BusinessTime.dateTimeKey(i.getTime()).slice(5).replace("T", " ");
 }
 function formatDiscoveredAt(n) {
   if (!n) {
@@ -105,25 +102,14 @@ function formatDiscoveredAt(n) {
   if (Number.isNaN(a.getTime())) {
     return "未知";
   }
-  const i = a.getFullYear();
-  const o = String(a.getMonth() + 1).padStart(2, "0");
-  const h = String(a.getDate()).padStart(2, "0");
-  const g = String(a.getHours()).padStart(2, "0");
-  const v = String(a.getMinutes()).padStart(2, "0");
-  return `${i}-${o}-${h} ${g}:${v}`;
+  return BusinessTime.dateTimeKey(a.getTime()).replace("T", " ");
 }
 function formatClock(n) {
   if (!n || !Number.isFinite(n)) {
     return "";
   }
-  const a = new Date(n);
-  if (Number.isNaN(a.getTime())) {
-    return "";
-  }
-  const i = String(a.getHours()).padStart(2, "0");
-  const o = String(a.getMinutes()).padStart(2, "0");
-  const h = String(a.getSeconds()).padStart(2, "0");
-  return `${i}:${o}:${h}`;
+  const a = BusinessTime.parts(n);
+  return [a.hour, a.minute, a.second].map((i) => String(i).padStart(2, "0")).join(":");
 }
 function mergePendingRows(n, a, i, o = {}) {
   const h = o.clearDone === true;
@@ -1326,7 +1312,7 @@ function ServerDetailDrawer({
         <div className="aud-detail-stack">
           <dl className="aud-detail-grid">
             <div className="aud-detail-item">
-              <dt>主机名</dt>
+              <dt>节点名称</dt>
               <dd>{serverName(server)}</dd>
             </div>
             <div className="aud-detail-item">
@@ -1884,11 +1870,10 @@ function AutodiscoveryPage(n) {
         });
         return true;
       } catch (error) {
-        if (
-          d_1(error, "批准节点", {
-            method: "POST",
-          }).kind === "unknown"
-        ) {
+        const why = d_1(error, "批准节点", {
+          method: "POST",
+        });
+        if (why.kind === "unknown") {
           const c = await checkApprovedElsewhere(t);
           if (c === true) {
             const ue = F.current.find((me) => serverId(me) === t);
@@ -1909,7 +1894,7 @@ function AutodiscoveryPage(n) {
         }
         I(t, {
           kind: "failed",
-          message: error instanceof Error && error.message ? error.message : "批准失败",
+          message: why.message || "批准节点失败",
         });
         return false;
       } finally {
@@ -1972,9 +1957,7 @@ function AutodiscoveryPage(n) {
           message:
             s.kind === "unknown"
               ? "未收到拒绝结果，节点可能已拒绝，刷新列表确认"
-              : error instanceof Error && error.message
-                ? error.message
-                : "拒绝失败",
+              : s.message || "拒绝节点失败",
         });
         return false;
       }

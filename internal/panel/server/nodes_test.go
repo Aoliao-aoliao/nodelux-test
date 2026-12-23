@@ -188,6 +188,62 @@ func TestEnrollMode(t *testing.T) {
 	}
 }
 
+// 一键安装授权：刷新页面后还能找到最近一条；重新生成、撤销时，以前复制过的命令一起作废；给单台节点生成的不受影响。
+func TestEnrollRevoke(t *testing.T) {
+	s := testServer(t)
+	revoke := func(d map[string]any) map[string]any {
+		return do(func(w http.ResponseWriter, r *http.Request) {
+			r.SetPathValue("id", fmtStr(d["id"]))
+			s.apiEnrollRevoke(w, r)
+		}, "DELETE", "/", "")
+	}
+	make1 := func(body string) map[string]any {
+		t.Helper()
+		return mm(do(s.apiEnrollCreate, "POST", "/", body)["data"])
+	}
+	id := func(d map[string]any) string { return fmtStr(d["id"]) }
+	usable := func(d map[string]any) bool {
+		e, err := s.store.EnrollmentByID(id(d))
+		return err == nil && s.enrollUsable(e)
+	}
+	current := func() string {
+		return fmtStr(s.discoveryConfigView(httptest.NewRequest("GET", "/", nil))["currentEnrollmentGrantId"])
+	}
+	if current() != "" {
+		t.Error("还没生成过时应为空")
+	}
+	forever := make1(`{"validityMinutes":0}`)
+	if forever["permanent"] != true || forever["expiresAt"] != nil {
+		t.Errorf("0 分钟应是永久：%v", forever)
+	}
+	saveNode(t, s, &store.Server{SID: "a", Status: 1, TrafficReset: 1})
+	one := make1(`{"targetSid":"a"}`)
+	if current() != id(forever) {
+		t.Errorf("给单台节点生成的不算一键接入：%q", current())
+	}
+	if _, err := s.store.DB.Exec(`UPDATE enrollments SET created_at=created_at-5`); err != nil {
+		t.Fatal(err)
+	}
+	other := make1(`{"validityMinutes":30}`) // 换了设置再复制：两条命令都要能用
+	if !usable(forever) || !usable(other) || current() != id(other) {
+		t.Error("没点重新生成时，以前的命令应还能用")
+	}
+	again := make1(`{"validityMinutes":30,"replace":true}`)
+	if usable(forever) || usable(other) || !usable(again) || !usable(one) || current() != id(again) {
+		t.Error("重新生成后，以前的一键命令应作废，单台节点的不变")
+	}
+	extra := make1(`{"validityMinutes":0}`)
+	if d := revoke(again); d["success"] != true {
+		t.Errorf("撤销：%v", d)
+	}
+	if usable(again) || usable(extra) || !usable(one) || current() != "" {
+		t.Error("撤销后，所有一键命令都应作废，单台节点的不变")
+	}
+	if revoke(one); usable(one) {
+		t.Error("单台节点的也要能撤销")
+	}
+}
+
 // 注册：授权里的分组被删了回到默认分组；关了公网 IP 上报的不记来源地址。
 func TestRegisterNode(t *testing.T) {
 	s := testServer(t)

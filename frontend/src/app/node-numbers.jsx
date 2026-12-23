@@ -58,6 +58,7 @@ const TrafficBase_ = TrafficBase;
 const CYCLES = {
   monthly: "monthly",
   quarterly: "quarterly",
+  semiannual: "semiannual",
   yearly: "yearly",
   two_yearly: "two-yearly",
   three_yearly: "three-yearly",
