@@ -3,7 +3,7 @@ name: check-systems
 on:
   workflow_dispatch:
     inputs:
-      what: { description: "只跑哪几项（留空全部）：vm、avm、系统名（debian12 openwrt24 …，见 plan.py）、mac、arm、armsuite、emu、data", required: false, default: "" }
+      what: { description: "只跑哪几项（留空全部）：vm、avm、系统名（debian12 openwrt24 …，见 plan.py）、mac、arm、armsuite、emu、data、shell", required: false, default: "" }
       reuse: { description: "用哪次运行编好的程序（填 run id，省去编译；留空重新编）", required: false, default: "" }
 concurrency: { group: "check-systems-${{ github.ref }}-${{ inputs.what }}", cancel-in-progress: false }
 permissions: { contents: read, actions: read }
@@ -11,7 +11,7 @@ jobs:
   plan:
     continue-on-error: true
     runs-on: ubuntu-latest
-    outputs: { build: "${{ steps.p.outputs.build }}", vm: "${{ steps.p.outputs.vm }}", avm: "${{ steps.p.outputs.avm }}", mac: "${{ steps.p.outputs.mac }}", arm: "${{ steps.p.outputs.arm }}", armsuite: "${{ steps.p.outputs.armsuite }}", emu: "${{ steps.p.outputs.emu }}", data: "${{ steps.p.outputs.data }}" }
+    outputs: { build: "${{ steps.p.outputs.build }}", vm: "${{ steps.p.outputs.vm }}", avm: "${{ steps.p.outputs.avm }}", mac: "${{ steps.p.outputs.mac }}", arm: "${{ steps.p.outputs.arm }}", armsuite: "${{ steps.p.outputs.armsuite }}", emu: "${{ steps.p.outputs.emu }}", data: "${{ steps.p.outputs.data }}", shell: "${{ steps.p.outputs.shell }}" }
     steps:
       - uses: actions/checkout@v4
       - id: p
@@ -75,6 +75,18 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: pkg, path: "${{ runner.temp }}/pkg", run-id: "${{ inputs.reuse || github.run_id }}", github-token: "${{ github.token }}" }
       - run: bash scripts/check/systems/data.sh "$RUNNER_TEMP/pkg"
+
+  shell: # 安装脚本在精简系统、老 shell 上走不走得通
+    needs: [plan, build]
+    if: ${{ !cancelled() && (inputs.reuse != '' || needs.build.outputs.ok == 'yes') && needs.plan.outputs.shell == 'yes' }}
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: pkg, path: "${{ runner.temp }}/pkg", run-id: "${{ inputs.reuse || github.run_id }}", github-token: "${{ github.token }}" }
+      - run: chmod +x "$RUNNER_TEMP"/pkg/site-*; bash scripts/check/systems/shells.sh "$RUNNER_TEMP/pkg"
 
   emu: # 别的 CPU 架构：armv7、armv6、386
     needs: [plan, build]
