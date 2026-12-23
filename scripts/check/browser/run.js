@@ -8,5 +8,5 @@ Promise.all(tasks.map((t, i) => new Promise((done) => {
   p.stdout.pipe(log, { end: false }); p.stderr.pipe(log, { end: false });
   p.on('close', (c) => { log.end(() => done({ t, c })); });
 }))).then((all) => {
-  for (const { t, c } of all) { console.log(`::group::${t.name}（退出码 ${c}）`); process.stdout.write(fs.readFileSync(`${W}/out/${t.name}/log.txt`, 'utf8')); console.log('::endgroup::'); }
+  for (const { t, c } of all) { console.log(`::group::${t.name}（退出码 ${c}）`); process.stdout.write(fs.readFileSync(`${W}/out/${t.name}/log.txt`, 'utf8')); if (c) console.log(`FOUND [脚本] 盒子没跑完，退出码 ${c}`); console.log('::endgroup::'); }
 });

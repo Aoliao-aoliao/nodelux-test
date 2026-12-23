@@ -6,7 +6,7 @@
 //                     后面还能接 @时区，例如 save:chromium@America/Chicago
 //   feat              拖动排序、复制、上传下载、前进后退、断线重连等，三种浏览器各做一遍；feat:webkit 只跑一种
 //   notch             模拟 iPhone 的刘海和底部横条，看每一页有没有东西被挡住
-//   old               旧版浏览器打开关键页面：能用的不报错，太旧的要看到「请升级」
+//   old               旧版浏览器打开关键页面：能用的不报错，太旧的要看到「请升级」；old:1.32.3-focal 只跑一种（Playwright 镜像的版本）
 //   safari            三台 mac：真 Safari、iPhone 模拟器里的 Safari、mac 版 WebKit；safari:ios 只跑一种（safari / ios / kit）
 //   留空 = 发版前那一套：open tz feat notch old safari func:webkit func:firefox；all = 再加上全部逐页点击
 // ONLY 只跑某一页；PER 一台机器同时开几个（默认 4）
@@ -29,7 +29,7 @@ for (const w of (W === 'all' ? ALL : W).split(/\s+/)) {
   } else if (k === 'notch') {
     task('notch', { KIND: 'notch', ONLY: O }, { weight: 2 });
   } else if (k === 'old') {
-    for (const pw of ['1.12.3-focal', '1.14.1-focal', '1.16.3-focal', '1.25.2-focal', '1.32.3-focal']) task('old ' + pw, { KIND: 'old' }, { pw });
+    for (const pw of b ? [b] : ['1.12.3-focal', '1.14.1-focal', '1.16.3-focal', '1.25.2-focal', '1.32.3-focal']) task('old ' + pw, { KIND: 'old' }, { pw });
   } else if (k === 'safari') {
     macs.push(...(b ? [b] : ['safari', 'ios', 'kit']));
   } else if (['click', 'save', 'danger', 'mobile', 'front', 'data', 'func'].includes(k)) {

@@ -27,6 +27,13 @@
     this.rect(x, y, w, h);
   });
 
+  // iPhone 点进字号小于 16 像素的输入框会把整个页面放大，填完还得自己缩回来。加上这一句就不放大，两根手指照样能缩放；
+  // 安卓上会连手动缩放一起关掉，所以只给 iPhone、iPad 加
+  var view = document.querySelector('meta[name="viewport"]');
+  if (view && (/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1))) {
+    view.setAttribute("content", view.getAttribute("content") + ", maximum-scale=1");
+  }
+
   var KEY = "nlx-old-browser";
   if (window.CSS && CSS.supports && CSS.supports("color", "color-mix(in srgb, red, red)")) {
     return;
