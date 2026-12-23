@@ -12,7 +12,7 @@ const ADMIN = JSON.parse(execFileSync(process.execPath, [__dirname + '/../../ui-
 const FRONT = ['/login', '/', ...['status', 'ip-info', 'network-quality', 'mtr-monitor', 'terminal', 'manual-diagnosis/tcping', 'manual-diagnosis/iperf3'].map((x) => `/stats/@sid/#${x}`), '/network-quality', '/service-status', '/theme/orbit'];
 const POPS = ['/|菜单', '/admin/dashboard|打开导航菜单', '/admin/servers|速览', '/admin/groups|新增分组', '/admin/merchants|新增商家', '/admin/monitor#monitor-targets|新建监控', '/admin/notification#tasks|通知设置', '/admin/scheduled-tasks|新建任务', '/admin/stats-share-tokens|创建分享链接', '/admin/ssh_scripts|新增脚本'];
 const old16 = /^16\./.test(VER), PAGES = process.env.ONLY ? process.env.ONLY.split(/[\s,]+/) : [...FRONT, ...ADMIN, ...POPS];
-let old = false, cur = null, k = 0, bad = 0; const T0 = Date.now(), LIMIT = 32 * 60000;
+let old = false, cur = null, k = 0, bad = 0; const T0 = Date.now(), LIMIT = 24 * 60000;
 (async () => {
   await require('./hook-proxy').open(BASE, 18150, {
     cookie, css: (s) => old ? s.replace(/color-mix\(in srgb, ?var\(--text-color\)/g, 'color-mix(in srgb,currentColor') : s,
@@ -35,7 +35,7 @@ let old = false, cur = null, k = 0, bad = 0; const T0 = Date.now(), LIMIT = 32 *
     }
     console.log(`  ${seen} 页里 ${crash} 页崩溃`);
   }
-  let log = ''; try { log = sim('spawn', ID, 'log', 'show', '--last', '40m', '--style', 'compact', '--predicate', 'subsystem == "com.apple.WebKit" AND (eventMessage CONTAINS[c] "reason=crash" OR eventMessage CONTAINS[c] "crashed")'); } catch {}
+  let log = ''; try { log = sim('spawn', ID, 'log', 'show', '--last', '30m', '--style', 'compact', '--predicate', 'subsystem == "com.apple.WebKit" AND (eventMessage CONTAINS[c] "reason=crash" OR eventMessage CONTAINS[c] "crashed")'); } catch {}
   const lines = log.split('\n').filter((x) => /crash/i.test(x) && !/predicate/.test(x)); console.log(`系统日志里的崩溃记录 ${lines.length} 条`); for (const x of lines.slice(0, 6)) console.log('  ' + x.slice(0, 260));
   console.log(`结果：看了 ${PAGES.length} 页，发现 ${bad} 条`); process.exit(0);
 })().catch((e) => { console.log('FOUND [脚本] ' + e.stack); process.exit(1); });
