@@ -38,7 +38,9 @@ export async function docs() {
     ok('docs 「复制端点」：就是后台地址加 /mcp', await clip() === U, await clip());
 
     // Token 备用连接
-    await p.locator('summary', { hasText: 'Token 备用连接' }).click();
+    /** 折叠的那一块没展开就点开（已经有 Token 时本来就是展开的） */
+    const unfold = async (title, inside) => { if (!(await inside.isVisible())) await p.locator('summary', { hasText: title }).click(); };
+    await unfold('Token 备用连接', p.getByLabel('MCP Token 名称'));
     await p.getByLabel('MCP Token 名称').fill('文档测试');
     await btn('生成 Token').click(); await sure();
     const token = await p.getByLabel('新生成的 MCP Token').inputValue();
@@ -69,7 +71,7 @@ export async function docs() {
     ok('docs 「调用记录」：有刚才的命令和「已拦截」', rec.includes('echo 1') && rec.includes('已拦截') && rec.includes('成功'), rec.slice(-400));
 
     await btn('撤销', row('文档测试')).click();
-    await p.locator('[role=dialog], [role=alertdialog]').last().getByRole('button', { name: '撤销', exact: true }).click();
+    await btn('撤销', p.locator('.admin-dialog-actions').last()).click();
     await row('文档测试').waitFor({ state: 'detached' });
     r = await call('status');
     ok('docs 「撤销」Token：客户端马上用不了', r.isError, r);
@@ -83,7 +85,7 @@ export async function docs() {
     note('列表里写的是', (await row(st.name).innerText()).replace(/\s+/g, ' '));
 
     // 限额与失效
-    await p.locator('summary', { hasText: '限额与失效' }).click();
+    await unfold('限额与失效', p.locator('#sec-mcp-read-rate'));
     const seen = await p.locator('#sec-mcp-read-rate').inputValue();
     await p.locator('#sec-mcp-read-rate').fill('150'); await btn('保存配额').click(); await sure();
     for (let i = 0; i < 20 && (await settings()).readRatePerMinute !== 150; i++) await p.waitForTimeout(250);
