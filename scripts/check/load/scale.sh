@@ -12,7 +12,7 @@ seed_nodes "$N" "$T"
 # 面板里的保留天数也改成一样的，不然一启动就清掉了
 sqlite3 "$D/nodelux.db" "INSERT OR REPLACE INTO settings(k,v) VALUES('storage.retention','{\"tcping\":{\"minute_days\":${KD[0]},\"minute_5m_days\":${KD[1]},\"hour_days\":${KD[2]},\"day_days\":${KD[3]}},\"load\":{\"load_minute_days\":${KD[4]},\"load_hour_days\":${KD[5]}}}')"
 [[ $K != 0 ]] && { t0=$(ms); bash "$HERE/history.sh" "$D/nodelux.db" "$K"; echo "造数据用了 $((($(ms) - t0) / 1000)) 秒"; }
-start_panel "$MEM" "$CPU"; echo "启动到能访问：$(wait_up 120) 毫秒"; machine; login || exit 1
+start_panel "$MEM" "$CPU"; UPMS=$(wait_up 1200); echo "第一次启动到能访问：$UPMS 毫秒（库里没有版本记录，按升级处理，先备份整个库）"; machine; login || exit 1
 api /api/admin/v1/auth/second-factor/reminder/actions/snooze '{}' > /dev/null; api /api/admin/personalization '{"personalization":{"themeSettings":{"themes":{"orbit":{"enabled":true}}}}}' > /dev/null
 $LOAD watch --unit "$UNIT" --data "$D" --dur 20s --label "空闲（没有探针）"
 
@@ -44,9 +44,9 @@ sleep $((325 - $(date +%s) % 300)); NEXT=$(curl -s -o /dev/null -w "%{time_total
 
 say "日志里的问题"; problems; RS=$(systemctl show "$UNIT" -p NRestarts --value)
 want "面板没有重启过" '[[ $RS == 0 ]]' "$(tail -5 "$W/panel.log")"
-stop_panel; python3 - "$W" "$MEM" "$CPU" "$N" "$T" "$KEPT" "$NEXT" "$(du -m "$D/nodelux.db" | cut -f1)" "$RS" <<'PY'
+stop_panel; python3 - "$W" "$MEM" "$CPU" "$N" "$T" "$KEPT" "$NEXT" "$(du -m "$D/nodelux.db" | cut -f1)" "$RS" "$UPMS" <<'PY'
 import csv,json,sys,os
-w,mem,cpu,n,t,kept,nxt,db,rs=sys.argv[1:]
+w,mem,cpu,n,t,kept,nxt,db,rs,up=sys.argv[1:]
 def col(f,k,skip=0):
     p=f'{w}/{f}.csv'; r=list(csv.DictReader(open(p)))[skip:] if os.path.exists(p) else []
     return [float(x[k]) for x in r]
@@ -57,7 +57,7 @@ q=lambda k:f"{b[k]['first']:.0f}/{b[k]['p50']:.0f}" if k in b else '-'
 main=['首页网页','首页全部节点','首页网络小结(100台)','首页流量(100台)','网络质量 24h','详情网页','详情最新数据','详情图表 24h','详情网络 24h','后台服务器列表页','后台服务器总览','仪表盘网页']
 over=[f"{x['name']} {x['p95']:.0f}" for x in sorted(b.values(),key=lambda x:-x['p95']) if x['p95']>1000]
 wrote=col('idle','wrote_mb'); worst=max([(b[k]['max'],k) for k in main if k in b] or [(0,'-')])
-print(f"表格 | {mem} 内存、CPU {cpu} | {n} 台 × {t} 个目标 | 保留 {kept} | 库 {float(db)/1000:.2f} GB | 只有探针：CPU {avg(col('idle','cpu_pct')):.1f}%（最高 {top(col('idle','cpu_pct')):.0f}%）、内存 {avg(col('idle','rss_mb')):.0f} MB、写盘每天 {(wrote[-1]/150*86400/1000 if wrote else 0):.1f} GB"
+print(f"表格 | {mem} 内存、CPU {cpu} | {n} 台 × {t} 个目标 | 保留 {kept} | 库 {float(db)/1000:.2f} GB，升级后第一次启动 {float(up)/1000 if up.isdigit() else 0:.0f} 秒 | 只有探针：CPU {avg(col('idle','cpu_pct')):.1f}%（最高 {top(col('idle','cpu_pct')):.0f}%）、内存 {avg(col('idle','rss_mb')):.0f} MB、写盘每天 {(wrote[-1]/150*86400/1000 if wrote else 0):.1f} GB"
       f" | 打开各页面：内存最高 {top(col('bench','rss_mb')):.0f} MB | 第一次/之后（毫秒）：首页小结 {q('首页网络小结(100台)')}，网络质量 1h {q('网络质量 1h')}、24h {q('网络质量 24h')}、7d {q('网络质量 7d')}、30d {q('网络质量 30d')}，详情 30 天 {q('详情网络 30d')}，后台列表 {q('后台服务器列表页')}"
       f" | 常用页面最慢的一次 {worst[1]} {worst[0]:.0f} 毫秒 | p95 超过 1 秒的：{'、'.join(over) or '没有'} | 走一格后第一个打开 24h：{float(nxt or 0)*1000:.0f} 毫秒"
       f" | 100 访客：CPU 平均 {avg(col('visit','cpu_pct',2)):.0f}% 最高 {top(col('visit','cpu_pct',2)):.0f}%、内存最高 {top(col('visit','rss_mb')):.0f} MB | 重启 {rs} 次")
