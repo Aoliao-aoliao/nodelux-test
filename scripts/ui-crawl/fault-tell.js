@@ -58,6 +58,7 @@ module.exports = {
     });
     await step('SSH 凭据迁移到本地保险箱：没读到时说中文原因；面板上的那份没清掉时说清楚停在哪一步', async (p) => {
       await api('POST', `/admin/servers/${sid}/edit`, { data: { ssh: { host: '127.0.0.1', port: 22, username: 'root', password: 'x' } } }); await api('PUT', '/api/admin/plugins/local-vault', { enabled: true });
+      await t.q.post(BASE + '/api/admin/v1/auth/reauth', { headers: { 'X-CSRF-Token': t.csrf }, data: { secret: t.PASS } }); // 导出凭据要先验证身份
       await p.goto(`${BASE}/admin/servers/${sid}`, { waitUntil: 'load' }); const U = (u) => u.pathname.includes('/ssh-credentials'), dlg = p.getByRole('dialog').last(), go = () => dlg.getByRole('button', { name: '确认', exact: true }).click(), toasts = async () => (await p.locator('.ds-toast').allInnerTexts()).join('；').replace(/\s+/g, ' ');
       await btn(p, /^从服务器迁移到本地$/).click(); await p.locator('#srv-vault-passphrase').fill('Vault-Pass-1'); await p.locator('#srv-vault-passphrase-confirm').fill('Vault-Pass-1');
       await p.route(U, (r) => r.abort()); await go(); await wait(toasts, '没读到时没有提示'); await sleep(500); const a = await toasts(); must(!/Failed to fetch/.test(a) && /凭据/.test(a) && /未加载|失败|无法/.test(a), '没读到时提示是「' + a + '」');

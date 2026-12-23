@@ -102,6 +102,7 @@ module.exports = {
     { u: P, path: [re(/^安装$/), ready(/^批准并安装$/)], only: /^批准并安装$/, pass: /\/approve$/ },
     { u: P, path: [re(/^已安装/)], only: /^重新加载$/ },
     { u: P, path: [re(/^已安装/)], only: /^打开/ },
+    { u: P, path: [re(/^已安装/)], only: /^打开/, nth: 1 },
     { u: P, path: [re(/^已安装/), re(/^安装开发包$/), re(/^指定主控目录路径/), set('#pm-dev-dir-input', DEV)], only: /安装|确认|继续/ },
     { u: P, path: [re(/^已安装/), re(/^安装开发包$/), re(/^上传 .zip 包/)], depth: 0 },
     { u: B, path: [re(/^备份管理/)], only: /^同步到 WebDAV$/ },
@@ -192,7 +193,7 @@ module.exports = {
       ok(await api('PUT', '/api/admin/frontend-theme', { id: 'demo-one' }), '启用主题'); ok(await api('PUT', '/api/admin/frontend-theme/demo-one/settings', { settings: { note: '你好' }, expectedRevision: 0 }), '主题设置');
       put(DEV + '/manifest.json', { format: 1, type: 'plugin', id: 'nlx-demo', name: '演示插件', description: '测试', version: '1.0.0', protocol: 2, main: 'index.js', defaults: { fresh: true, upgrade: true }, permissions: ['pages', 'storage'], ui: { assets: 'ui' }, group: '测试', icon: 'extension', contributes: { pages: [{ id: 'main', title: '测试页面', entry: 'ui/index.html', display: 'drawer' }] } });
       put(DEV + '/index.js', 'module.exports={async start(){},async stop(){}}'); put(DEV + '/ui/index.html', '<!doctype html><html><body>演示页面</body></html>');
-      ok(await api('POST', '/api/admin/packages/dev-install', { dir: DEV, acceptPermissions: true }), '开发包');
+      ok(await api('POST', '/api/admin/packages/dev-install', { dir: DEV, acceptPermissions: true }), '开发包'); ok(await api('PUT', '/api/admin/plugins/nlx-demo/approve', { grants: ['pages', 'storage'] }), '批准开发包'); ok(await api('PUT', '/api/admin/plugins/nlx-demo', { enabled: true }), '启用开发包');
     }
   },
   async guest(api) { await api('POST', '/api/site-access/validate-passphrase', { passphrase: WORD }); }, // 每次重新登录前清掉「尝试次数过多」的计数
