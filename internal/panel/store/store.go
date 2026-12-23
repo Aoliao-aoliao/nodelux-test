@@ -291,7 +291,7 @@ type Group struct {
 }
 
 func (s *Store) Groups() ([]Group, error) {
-	rows, err := s.DB.Query(`SELECT id,name,top,is_default FROM groups ORDER BY is_default DESC, top DESC, created_at ASC, rowid ASC`)
+	rows, err := s.DB.Query(`SELECT id,name,top,is_default FROM groups ORDER BY is_default DESC, top DESC, created_at ASC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -374,9 +374,9 @@ func scanServer(sc interface{ Scan(...any) error }) (*Server, error) {
 	return &v, nil
 }
 
-// Servers 按前台默认顺序：置顶值大的在前，然后按添加时间。
+// Servers 按前台默认顺序：置顶值大的在前，然后按添加时间；同一时刻添加的按 sid（PostgreSQL 没有固定的行号，更新一次就变）。
 func (s *Store) Servers() ([]*Server, error) {
-	rows, err := s.DB.Query(`SELECT ` + serverCols + ` FROM servers ORDER BY top DESC, created_at ASC, rowid ASC`)
+	rows, err := s.DB.Query(`SELECT ` + serverCols + ` FROM servers ORDER BY top DESC, created_at ASC, sid ASC`)
 	if err != nil {
 		return nil, err
 	}

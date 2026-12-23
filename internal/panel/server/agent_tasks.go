@@ -80,9 +80,10 @@ func (s *Server) getTask(id string) (*taskRow, error) {
 	return scanTask(s.store.DB.QueryRow(`SELECT `+taskCols+` FROM agent_tasks WHERE id=?`, id))
 }
 
-// latestTasks 每个节点某类任务最近一条（可按参数里的 family 区分）。
+// latestTask 节点某类任务最近一条。IPv4、IPv6 会在同一秒各下发一条，还没跑完的优先：
+// 都跑完才算完，页面才不会提前停止刷新，也不会在还有一条没跑完时又下发一次。
 func (s *Server) latestTask(sid, kind string) *taskRow {
-	t, err := scanTask(s.store.DB.QueryRow(`SELECT `+taskCols+` FROM agent_tasks WHERE sid=? AND kind=? ORDER BY created_at DESC, rowid DESC LIMIT 1`, sid, kind))
+	t, err := scanTask(s.store.DB.QueryRow(`SELECT `+taskCols+` FROM agent_tasks WHERE sid=? AND kind=? ORDER BY created_at DESC, (finished_at=0) DESC, rowid DESC LIMIT 1`, sid, kind))
 	if err != nil {
 		return nil
 	}

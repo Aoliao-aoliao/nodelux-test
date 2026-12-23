@@ -346,19 +346,20 @@ func ApplyPendingRestorePG(st *store.Store) (restoreID string, err error) {
 			_ = os.Remove(src + suf)
 		}
 	}()
+	const kept = "，原数据库没有改动"
 	sdb, err := store.OpenSQLiteRaw(src, false)
 	if err != nil {
-		writeRestoreStatus(dir, p, false, err.Error())
+		writeRestoreStatus(dir, p, false, "备份里的数据库打不开："+err.Error()+kept)
 		return p.RestoreID, err
 	}
 	defer sdb.Close()
 	// 备份来自旧版本时先补齐表结构
 	if err := store.InitSchema(sdb); err != nil {
-		writeRestoreStatus(dir, p, false, err.Error())
+		writeRestoreStatus(dir, p, false, "备份里的数据库打不开："+err.Error()+kept)
 		return p.RestoreID, err
 	}
 	if _, err := store.CopyAll(context.Background(), sdb, store.KindSQLite, st.DB, store.KindPG, nil); err != nil {
-		writeRestoreStatus(dir, p, false, "导入 PostgreSQL 失败："+err.Error())
+		writeRestoreStatus(dir, p, false, "导入 PostgreSQL 失败："+err.Error()+kept)
 		return p.RestoreID, err
 	}
 	writeRestoreStatus(dir, p, true, "")

@@ -174,7 +174,7 @@ c = sqlite3.connect(d + "/stage-bad.db"); c.execute("CREATE VIEW settings AS SEL
 json.dump({"restoreId": "badbadbad0", "file": "stage-bad.db", "preOpBackup": True, "at": 0}, open(d + "/pending.json", "w"))
 PY
 start
-R=$(curl -s "$B/api/db/restore-status?restoreId=badbadbad0"); check "打不开就换回原数据库，并给出原因" '[[ $R == *'"'"'"restarted":false'"'"'* && $R == *已换回原数据库* ]]' "$R"
+R=$(curl -s "$B/api/db/restore-status?restoreId=badbadbad0"); check "打不开就换回原数据库，并给出原因" '[[ $R == *'"'"'"restarted":false'"'"'* && ( $R == *已换回原数据库* || $R == *原数据库没有改动* ) ]]' "$R"
 R=$(curl -s -b $J $B/api/admin/settings/overview); check "原来的数据还在" '[[ $R == *备份前* ]]' "$(echo $R | head -c 200)"
 
 pkill -f "listen :18085"
