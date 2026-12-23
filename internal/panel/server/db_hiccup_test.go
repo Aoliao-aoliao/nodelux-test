@@ -153,8 +153,8 @@ func TestReadFailNotCached(t *testing.T) {
 	}
 	reset()
 	t.Cleanup(reset)
-	if _, m := s.savePers(map[string]any{"nodeDetail": map[string]any{"guestVisible": false}}, false); m != "" {
-		t.Fatal(m)
+	if err := s.store.SetSetting("personalization", map[string]any{"nodeDetail": map[string]any{"guestVisible": false}}); err != nil {
+		t.Fatal(err)
 	}
 	if err := s.saveSplit(domainSplit{Enabled: true, PublicDomain: "a.example.com", AdminDomain: "b.example.com"}); err != nil {
 		t.Fatal(err)

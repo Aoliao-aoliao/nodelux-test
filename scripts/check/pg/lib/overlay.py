@@ -50,7 +50,6 @@ func (c *wrapConn) Ping""", """	t0 := time.Now()
 }
 
 func (c *wrapConn) Ping""", 1),
-    ('	"sync/atomic"\n', '	"sync/atomic"\n	"time"\n', 1),
 ], "driver.go")
 patch(os.path.join(st, "engine.go"), [
     ("""func LoadDBConfig(dir string) DBConfig {
