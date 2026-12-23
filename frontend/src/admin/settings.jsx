@@ -2674,9 +2674,19 @@ function BackupDrawer({
       action: "清理备份",
     });
     if (W.ok) {
-      n_2(`已删除 ${W.value.deleted.length} 份备份，释放 ${formatSize(W.value.freedBytes)}`, "success");
-      if (W.value.failed.length) {
-        n_2(`${W.value.failed.length} 份备份删除失败`, "warning");
+      const deleted = W.value.deleted.length;
+      const failed = W.value.failed.length;
+      if (deleted) {
+        n_2(`已删除 ${deleted} 份备份，释放 ${formatSize(W.value.freedBytes)}`, "success");
+      }
+      if (failed) {
+        n_2(
+          deleted ? `${failed} 份备份删除失败` : `清理失败：${failed} 份备份都没有删掉`,
+          deleted ? "warning" : "error",
+        );
+      }
+      if (!deleted && !failed) {
+        n_2("没有需要删除的备份", "info");
       }
       await onRefreshBackups();
     }

@@ -2127,7 +2127,7 @@ function OnboardingSection({
   );
 }
 const PULSE_LABELS = ["在线", "离线", "异常", "总数"];
-function PulseCard({ pulse, loading = false, hideEmpty = false, onRefreshAll, refreshing = false }) {
+function PulseCard({ pulse, loading = false, hideEmpty = false, onRefreshAll, refreshing = false, error, onRetry }) {
   const r = !pulse && loading;
   const l = useEmerge(r);
   if (r) {
@@ -2172,6 +2172,14 @@ function PulseCard({ pulse, loading = false, hideEmpty = false, onRefreshAll, re
             </div>
           ))}
         </div>
+      </section>
+    );
+  }
+  // 没读到就说没读到，不能说成「暂无服务器」
+  if (!pulse && error && !hideEmpty) {
+    return (
+      <section className="glass-card p-4" aria-label="节点状态" data-pulse-error="true">
+        <R error={error} fallbackTitle="节点状态读取失败" onRetry={onRetry} size="compact" />
       </section>
     );
   }
@@ -3361,6 +3369,7 @@ function useBriefQuery(e, t, { enabled = true, label }) {
       loading: enabled && r.loading && r.data === undefined,
       data: r.data ?? null,
       error: r.error ? readErrorMessage(r.error, label) : null,
+      reload: r.reload,
     },
     reload: r.reload,
     loading: enabled && r.loading,
@@ -3526,6 +3535,8 @@ function DashboardPage(e) {
         hideEmpty={serverTotal === 0 && E}
         onRefreshAll={onRefreshAll}
         refreshing={refreshing}
+        error={w.error}
+        onRetry={() => void w.reload()}
       />
       <BriefCards
         {...ge}

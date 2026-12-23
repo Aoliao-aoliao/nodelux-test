@@ -131,7 +131,9 @@ func (s *Server) bootstrapPrefs(admin bool) map[string]any {
 				acc[k] = v
 			}
 		}
-		out["account"] = acc
+		if !s.store.ReadFailed(settingAccountPrefs) { // 没读出来时留空（null）：说成「没存过」的话，浏览器会把本机的旧排序存上来，盖掉账号里的
+			out["account"] = acc
+		}
 	}
 	return out
 }

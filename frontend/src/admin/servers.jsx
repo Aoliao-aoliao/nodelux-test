@@ -20105,6 +20105,7 @@ function ServersListPage() {
   const S = h && !c;
   const M = useEmerge(S);
   const [B, R] = useState(null);
+  const [staleError, setStaleError] = useState(null); // 自动刷新没读到，列表里还是上一次的
   const [D, ne] = useState("");
   const [U, j] = useState(false);
   const [A, J] = useState([]);
@@ -20344,6 +20345,7 @@ function ServersListPage() {
       }
       if (!p) {
         N(true);
+        setStaleError(null);
       }
       try {
         const G = await fetchServersOverview();
@@ -20351,6 +20353,7 @@ function ServersListPage() {
           return null;
         }
         const Ne = za(G, An_current);
+        setStaleError(null);
         b((old) => ({ ...old, ...Ne })); // 刷新只返回节点和分组，面板地址这些留着
         Rt.current = Ne.servers ?? [];
         return Ne;
@@ -20366,6 +20369,10 @@ function ServersListPage() {
               "error",
             );
           }
+        }
+        // 每 15 秒的自动刷新没读到：不弹窗，在列表上面写一行，别让人把旧数据当成现在的
+        if (p && Mt.current && _ === an.current) {
+          setStaleError(error);
         }
         return null;
       } finally {
@@ -23368,6 +23375,23 @@ function ServersListPage() {
               {Dt && Jt ? (
                 <Banner tone="info">
                   当前处于筛选状态：可直接修改全局序号调序；如需拖动排序，请先清空筛选条件。
+                </Banner>
+              ) : null}
+              {staleError && c && !S ? (
+                <Banner
+                  tone="warning"
+                  actions={
+                    <Button size="sm" icon="retry" onClick={() => void mn(true)}>
+                      重试
+                    </Button>
+                  }
+                >
+                  {`刷新失败，当前显示上次结果：${
+                    d_2(staleError, "刷新服务器列表", {
+                      read: true,
+                      object: "服务器列表",
+                    }).message || "请稍后重试"
+                  }`}
                 </Banner>
               ) : null}
             </div>
