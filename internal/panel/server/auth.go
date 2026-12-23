@@ -4,7 +4,6 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
@@ -141,10 +140,6 @@ func ResetAdmin(st *store.Store) error {
 }
 
 // ---------- 会话 ----------
-
-type viewer struct {
-	session *store.Session
-}
 
 func (s *Server) currentSession(r *http.Request) *store.Session {
 	if mc := mcpCallerOf(r); mc != nil {
@@ -734,8 +729,6 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{"status": 1, "code": 1, "success": true, "message": msg, "data": map[string]any{"changed": true}})
 }
-
-var errNoAuth = errors.New("unauthorized")
 
 // checkTOTP 校验动态码（允许前后 30 秒误差），同一时间片的码只能用一次。
 func (s *Server) checkTOTP(a *AdminAuth, code string) bool {

@@ -24,9 +24,6 @@ var paused atomic.Bool
 // PauseWrites 暂停 / 恢复所有写入（读不受影响）。
 func PauseWrites(on bool) { paused.Store(on) }
 
-// WritesPaused 当前是否暂停写入。
-func WritesPaused() bool { return paused.Load() }
-
 const (
 	drvSQLite       = "nlx-sqlite"
 	drvPG           = "nlx-pg"

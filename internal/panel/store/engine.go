@@ -247,6 +247,3 @@ func friendlyPGErr(err error) error {
 	}
 	return err
 }
-
-// FriendlyPGErr 给网页看的错误。
-func FriendlyPGErr(err error) error { return friendlyPGErr(err) }

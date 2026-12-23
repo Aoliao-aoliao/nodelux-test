@@ -538,48 +538,6 @@ func (s *Server) passkeyGetOptions(r *http.Request, purpose, sessID string, allo
 	return o
 }
 
-// passkeyLoginHTML 经典登录页上的"使用通行密钥登录"按钮：只有这个域名添加过通行密钥时才显示
-func (s *Server) passkeyLoginHTML(r *http.Request) string {
-	_, org := rpOf(r)
-	found := false
-	for _, c := range s.passkeys().Creds {
-		if strings.EqualFold(c.Origin, org) {
-			found = true
-		}
-	}
-	if !found || passkeyUsable(r) != nil {
-		return ""
-	}
-	return passkeyLoginSnippet
-}
-
-const passkeyLoginSnippet = `<div class="mt-4 space-y-3" id="passkey-login-box" hidden>
-                <div class="flex items-center gap-3 text-xs text-theme-secondary"><span class="flex-1 border-t border-theme-light"></span><span>或</span><span class="flex-1 border-t border-theme-light"></span></div>
-                <button type="button" id="passkey-login" class="flex items-center justify-center w-full px-4 py-2 rounded-md border border-theme-light text-theme-main hover:bg-theme-inner transition-colors">
-                    <i class="ti ti-fingerprint mr-2"></i><span>使用通行密钥登录</span>
-                </button>
-            </div>
-<script>(function(){
-if(!window.isSecureContext||!window.PublicKeyCredential||!navigator.credentials)return;
-var box=document.getElementById("passkey-login-box"),btn=document.getElementById("passkey-login");box.hidden=false;
-function ub(s){s=s.replace(/-/g,"+").replace(/_/g,"/");while(s.length%4)s+="=";var b=atob(s),u=new Uint8Array(b.length);for(var i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return u.buffer}
-function eb(a){var s="",u=new Uint8Array(a);for(var i=0;i<u.length;i++)s+=String.fromCharCode(u[i]);return btoa(s).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"")}
-function say(m,t){if(typeof notice==="function")notice(m,t);else alert(m)}
-function post(u,b){return fetch(u,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)}).then(function(r){return r.json()})}
-var busy=false;
-btn.addEventListener("click",function(){if(busy)return;busy=true;btn.disabled=true;
-post("/api/admin/v1/auth/passkey-login/options",{}).then(function(r){
- if(!r.success||!r.data||!r.data.options)throw new Error(r.message||"暂时无法使用通行密钥登录，请用密码登录");
- var o=r.data.options;return navigator.credentials.get({publicKey:{challenge:ub(o.challenge),timeout:o.timeout,rpId:o.rpId,userVerification:o.userVerification||"required"}})
-}).then(function(c){if(!c)throw new Error("未完成通行密钥验证");var p=c.response,rem=document.getElementById("rememberDevice");
- var resp={id:c.id,rawId:eb(c.rawId),type:c.type,response:{clientDataJSON:eb(p.clientDataJSON),authenticatorData:eb(p.authenticatorData),signature:eb(p.signature)}};
- if(p.userHandle)resp.response.userHandle=eb(p.userHandle);
- return post("/api/admin/v1/auth/passkey-login/verify",{response:resp,rememberDevice:!!(rem&&rem.checked)})
-}).then(function(r){if(!r.success)throw new Error(r.message||"通行密钥登录失败");say("登录成功，正在进入后台","success");
- var q=new URLSearchParams(location.search).get("redirect")||"";location.href=(q.charAt(0)==="/"&&q.charAt(1)!=="/"&&q.charAt(1)!=="\\")?q:"/admin/dashboard"
-}).catch(function(e){say(e&&e.name==="NotAllowedError"?"已取消或超时，可重试":(e&&e.message)||"通行密钥登录失败","warning")}).then(function(){busy=false;btn.disabled=false})});
-})();</script>`
-
 func readPkResponse(r *http.Request) (pkResponse, bool, error) {
 	var b struct {
 		Response json.RawMessage `json:"response"`

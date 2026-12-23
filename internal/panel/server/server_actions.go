@@ -258,6 +258,9 @@ func num(v any) (float64, bool) {
 
 // applyBulkPatch 批量编辑支持的字段。
 func (s *Server) applyBulkPatch(v *store.Server, p map[string]any) string {
+	if f, okP := num(p["sshPort"]); okP && (f < 1 || f > 65535 || f != math.Trunc(f)) {
+		return "SSH 端口需为 1–65535 的整数"
+	}
 	if raw, okG := p["groupIds"].([]any); okG {
 		ids := []string{}
 		for _, x := range raw {

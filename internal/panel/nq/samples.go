@@ -258,8 +258,6 @@ func KeepDays(g Gran) int {
 	return g.Keep
 }
 
-var cst = time.FixedZone("UTC+8", 8*3600)
-
 // bucketStart 桶起点；按天的桶以北京时间零点为界。
 func bucketStart(ts, b int64) int64 {
 	if b >= 86400 {

@@ -22,9 +22,8 @@ import (
 )
 
 var (
-	targetCatalog   = mustTemplate("target-catalog.json")
-	mtrPresets      = mustTemplate("mtr-presets.json")
-	streamingGroups = mustTemplate("streaming-groups.json")
+	targetCatalog = mustTemplate("target-catalog.json")
+	mtrPresets    = mustTemplate("mtr-presets.json")
 )
 
 func mustTemplate(name string) []byte {

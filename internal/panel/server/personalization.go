@@ -226,21 +226,6 @@ func partOf(v, whole any) bool {
 	return false
 }
 
-// persScript 前台模板里的外观数据块（json.Marshal 会转义 < > &，可安全放进 <script>）。
-// themeDefault 前台默认主题（light/dark/system）与是否强制使用默认主题。
-func (s *Server) themeDefault() (string, string) {
-	th, _ := s.personalization()["theme"].(map[string]any)
-	mode, _ := th["defaultMode"].(string)
-	if mode != "light" && mode != "dark" && mode != "system" {
-		mode = "system"
-	}
-	enforce := "false"
-	if b, _ := th["enforceDefault"].(bool); b {
-		enforce = "true"
-	}
-	return mode, enforce
-}
-
 // ---------- 公开素材 ----------
 
 var mediaExt = map[string]string{".jpg": "image", ".jpeg": "image", ".png": "image", ".webp": "image", ".gif": "image", ".svg": "image",

@@ -259,6 +259,8 @@ func cutTelegram(s string) string {
 
 var headerSafe = regexp.MustCompile(`[\r\n]`)
 
+var ehloRe = regexp.MustCompile(`^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$`) // 能拿来自报家门的域名（中文域名不行）
+
 func (s *Server) sendEmail(c emailConfig, to []string, subject, text string) error {
 	if c.Host == "" || c.FromAddress == "" || len(to) == 0 {
 		return &sendErr{code: "EMAIL_NOT_CONFIGURED", text: "邮件未配置"}
@@ -302,6 +304,11 @@ func (s *Server) sendEmail(c emailConfig, to []string, subject, text string) err
 		return classify(err)
 	}
 	defer cl.Close()
+	if ehloRe.MatchString(dom) { // 默认自称 localhost，有的邮件服务器会直接拒收
+		if err := cl.Hello(dom); err != nil {
+			return classify(err)
+		}
+	}
 	if !c.Secure {
 		if okTLS, _ := cl.Extension("STARTTLS"); okTLS {
 			if err := cl.StartTLS(&tls.Config{ServerName: c.Host}); err != nil {

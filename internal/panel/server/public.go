@@ -570,8 +570,6 @@ func (s *Server) RunPusher(ctx context.Context) {
 	}
 }
 
-func trimURL(u string) string { return strings.TrimRight(strings.TrimSpace(u), "/") }
-
 func (s *Server) wsAcquire(ip string) bool {
 	ip = limitKey(ip) // IPv6 按 /64 计
 	s.wsMu.Lock()

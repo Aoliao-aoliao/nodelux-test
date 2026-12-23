@@ -584,6 +584,8 @@ func (s *Server) evalStat(r map[string]any, v *store.Server, l *hub.Live, key st
 		body := detail
 		if phase == "recovered" && metric != "combo" {
 			body = fmt.Sprintf("%s 已降到 %s%s，持续 %s", lbl, fmtNum(val), metricUnit[metric], lasted)
+		} else if force != nil && metric == "combo" {
+			body = detail + "，已持续 " + lasted
 		} else if force != nil {
 			body = fmt.Sprintf("%s %s%s，已持续 %s", lbl, fmtNum(val), metricUnit[metric], lasted)
 		}
