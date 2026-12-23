@@ -4653,13 +4653,16 @@ function GithubLoginDrawer({ open, onClose, requestReauth, onUpdated }) {
                 onClick={() => {
                   // 先开窗口再问地址：等请求回来才开，Safari 会当成广告弹窗拦掉
                   const I = window.open("", "_blank", "width=480,height=620");
+                  if (!I || I.closed) {
+                    n_2("浏览器拦截了弹出的窗口，请允许本站弹出窗口后再试", "warning");
+                    return;
+                  }
                   void run(
                     async () => {
                       try {
                         const S = await testGithubLogin();
-                        if (!I || I.closed) {
-                          n_2("浏览器拦截了弹出的窗口，请允许本站弹出窗口后再试", "warning");
-                          return;
+                        if (I.closed) {
+                          return; // 等的时候自己关掉了
                         }
                         I.location.href = S;
                         n_2("已打开 GitHub 授权窗口", "success");

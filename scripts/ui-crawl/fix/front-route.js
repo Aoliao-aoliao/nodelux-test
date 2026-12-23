@@ -27,7 +27,9 @@ require('./lib')(async (t) => {
     const on = async () => (await tidy(g)).startsWith('对比历史路径'), x = await on(); await g.click(); await t.wait(async () => (await on()) !== x, '点了没有切换'); return `${chg.from_line} → ${chg.to_line}：${s}`;
   });
   await t.step('6 从异常时段「查看同期路由」，看到的是当时那次检测，不是现在的路由', async (open) => {
-    const p = await open(); await p.goto(t.BASE + '/network-quality?range=1h'); await p.locator(`tr[data-id="${S}"] .nqb-node-name`).click(); const d = p.getByRole('dialog'); await d.waitFor(); const b = d.locator('.nqd-incident-routes button[data-tooltip="上海电信回程"]').last(); await b.waitFor({ timeout: 40000 });
+    const p = await open(), d = p.getByRole('dialog'), b = d.locator('.nqd-incident-routes button[data-tooltip="上海电信回程"]').last();
+    // 线路刚加上几分钟，连着几轮不通才算一段异常：没出来就过一会儿重开一次
+    for (let i = 1; ; i++) { await p.goto(t.BASE + '/network-quality?range=1h'); await p.locator(`tr[data-id="${S}"] .nqb-node-name`).click(); await d.waitFor(); const e = await b.waitFor({ timeout: 40000 }).then(() => null, (x) => x); if (!e) break; if (i === 5) throw e; await p.goto('about:blank'); }
     const [q] = await Promise.all([p.waitForRequest(/mtr\/nearest/), b.click()]), at = Number(new URL(q.url()).searchParams.get('at')), want = [...snaps()].sort((x, y) => Math.abs(x.created_at - at) - Math.abs(y.created_at - at))[0]; t.must(want.id === first.id, `没测到点子上：离异常开始（${hm(at)}）最近的一次不是第一次检测`);
     const n = d.locator('.nqd-route-location'); await n.waitFor(); await d.locator('.rk-single-bottom').waitFor({ timeout: 40000 }); await p.waitForTimeout(1500); const note = await tidy(n), upd = await tidy(d.locator('.rk-single-bottom .rk-section-note').last()); t.must(note.includes(hm(want.created_at)), `提示写的是「${note}」，那次检测是 ${hm(want.created_at)}`);
     await press(d, /^逐跳 \(\d+\)$/); await d.locator('.rk-hops-table').waitFor(); const h = await hosts(d), w = want.hops.map((x) => x.host); t.must(h.join() === w.join(), `那次检测走的是 ${w.join(' > ')}，页面给的是 ${h.join(' > ')}（${upd}）`); t.must(upd.includes(hm(want.created_at)), `提示说的是 ${hm(want.created_at)} 那次，下面写的是「${upd}」`); return `${note.slice(0, 60)}；${h.join(' > ')}`;

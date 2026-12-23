@@ -31,7 +31,7 @@ const step = async (name, fn) => {
     const w = p.waitForEvent('popup', { timeout: 15000 }).catch(() => null); await t.click(); return [p, init ? null : await w]; // 弹窗被拦的那项不等窗口，提示几秒就没了
   };
   await step('测试 GitHub 登录：网络慢时窗口也能弹出来', async (keep) => { const [p, w] = await github(keep); const t = await text(p); must(w, `窗口没弹出来，页面却${/已打开 GitHub 授权窗口/.test(t) ? '提示「已打开 GitHub 授权窗口」' : '没有提示'}`); await until(async () => /^https:\/\/github\.com\/login\/oauth/.test(w.url()), 15000, '窗口停在 ' + w.url()); return '窗口打开了 github.com'; });
-  await step('测试 GitHub 登录：弹窗被拦时有提示', async (keep) => { const [p] = await github(keep, () => { window.open = () => null; }); await until(async () => /弹窗被拦截/.test(await text(p)), 15000, '弹窗被拦了，页面提示的是「' + ((await text(p)).match(/已打开 GitHub 授权窗口/) || ['什么都没有'])[0] + '」'); return '提示「授权弹窗被拦截」'; });
+  await step('测试 GitHub 登录：弹窗被拦时有提示', async (keep) => { const [p] = await github(keep, () => { window.open = () => null; }); await until(async () => /拦截了弹出的窗口/.test(await text(p)), 15000, '弹窗被拦了，页面提示的是「' + ((await text(p)).match(/已打开 GitHub 授权窗口/) || ['什么都没有'])[0] + '」'); return '提示「浏览器拦截了弹出的窗口」'; });
   await step('打开人机验证设置时不闪「加载失败」', async (keep) => {
     const p = keep(await open('', { init: () => { window.__flash = []; new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) { const t = (n.textContent || '').match(/.{0,12}加载失败/); if (t) window.__flash.push(t[0]); } }).observe(document, { childList: true, subtree: true }); } }));
     await p.route('**/api/admin/security/captcha-settings', async (r) => { await sleep(1500); await r.continue().catch(() => {}); }); await p.goto(BASE + '/admin/security-settings#captcha', { waitUntil: 'load' });
@@ -94,5 +94,5 @@ const step = async (name, fn) => {
   if (!OLD) await step('手机上底部弹窗滑到位', async (keep) => {
     const p = keep(await open('/admin/groups', { phone: true })); await p.locator('button:visible').filter({ hasText: '新增分组' }).first().click(); const t0 = Date.now(), log = []; await until(async () => { const r = await p.evaluate(() => { const q = [...document.querySelectorAll('[role=dialog],dialog[open]')].filter((x) => x.getClientRects().length).pop(); if (!q) return null; const r = q.getBoundingClientRect(); return [Math.round(r.top), Math.round(r.bottom), innerHeight]; }); if (r && String(r) !== String(log.length && log[log.length - 1].slice(1))) log.push([((Date.now() - t0) / 1000).toFixed(1) + ' 秒', ...r]); return r && r[0] >= 0 && r[1] <= r[2] + 2; }, 40000, '40 秒了还在屏幕外：' + JSON.stringify(log.slice(-3))).catch((e) => { throw new Error(e.message + JSON.stringify(log.slice(-3))); }); return `${log[0].join(' ')} → ${log[log.length - 1].join(' ')}（上、下、屏幕高）`;
   });
-  await b.close(); console.log(OLD ? `结果：旧版 ${ok + bad} 项里看出 ${bad} 处毛病` : `结果：${ok + bad} 项，${bad} 项不对`);
+  await b.close(); console.log(OLD ? `结果：旧版 ${ok + bad} 项里看出 ${bad} 处毛病` : `结果：${ok + bad} 项，${bad} 项不对`); process.exit(0); // 转发小程序还开着，不主动退出会一直等到超时
 })().catch((e) => { console.log('FOUND [脚本] ' + e.stack); process.exit(1); });
