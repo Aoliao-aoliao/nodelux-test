@@ -293,7 +293,9 @@ func (s *Server) doTask(t schedTask, run *schedRun) (map[string]any, error) {
 	case "agent_script":
 		var ar map[string]any
 		ar, err = s.runAgentScript(t.Params)
+		schedMu.Lock() // 「立即执行」和查进度的请求可能正在读这条记录
 		run.AgentRun = ar
+		schedMu.Unlock()
 		if code, okC := ar["exitCode"].(int); okC {
 			res["exitCode"] = code
 		}

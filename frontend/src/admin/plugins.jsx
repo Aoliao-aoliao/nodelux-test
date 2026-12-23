@@ -4438,7 +4438,7 @@ function PluginsManager(n) {
                                 icon="cloud-upload"
                                 title="上传自制主题"
                                 description="上传前台主题包（zip，含 manifest.json 与 dist/）。停用后恢复官方前端。"
-                                meta="自制主题未经审核"
+                                meta="自制主题未经审核，里面的代码能以你的身份操作后台，只装信得过的"
                                 actions={
                                   <>
                                     <input

@@ -125,13 +125,13 @@ void main();
 const page = (name) => ({ params, url }) => { app.textContent = name; window.__log.push(['in', name, params, url.pathname]); return () => window.__log.push(['out', name]); };
 n.router.start({ home: page('home'), node: page('node'), 'network-quality': page('network-quality'), 'service-status': page('service-status'), notFound: page('notFound') });
 window.wait = (store, ok, ms = 15000) => new Promise((done) => { let t; const off = store.subscribe((v, cancel) => { if (ok(v)) { cancel(); clearTimeout(t); done(v); } }); t = setTimeout(() => { off(); done(store.get()); }, ms); });
-window.res = (store, ms) => wait(store, (v) => v.phase === 'ready' && (v.data !== null || v.error !== null || v.availability !== 'ok'), ms).then((v) => (v.error ? { ...v, error: v.error.toJSON() } : v));
+window.res = (store, ms) => wait(store, (v) => v.phase === 'ready' && (v.data !== null || v.error !== null || v.availability !== 'ok'), ms).then((v) => (v.error ? { ...v, error: { code: v.error.code, message: v.error.message } } : v));
 n.ready(); window.__same = n === window.NodeluxTheme; window.__ready = true;`;
   const probe = zip('probe-theme', { 'manifest.json': manifest('probe-theme', PAGES), 'index.html': html('<script type="module" src="./app.js"></script>'), 'app.js': appjs });
   r = await upload(probe); check('上传第二个主题', /已安装主题/.test(r), r); check('直接换成第二个主题', await enable('主题 probe-theme'), '');
   const gc = await guest(), p = await open(gc, 'SDK'); const go = async (u) => { await p.goto(B + u); await p.waitForFunction(() => window.__ready, null, { timeout: 15000 }); };
 
-  const okay = (v) => v && v.phase === 'ready' && v.availability === 'ok' && v.error === null && v.data !== null;
+  const js = JSON.stringify, okay = (v) => v && v.phase === 'ready' && v.availability === 'ok' && v.error === null && v.data !== null;
   let H, list = [], me = {}, gc2, key; // 一段出错不影响后面的
   const part = async (name, run) => { try { await run(); } catch (e) { check(`${name}：跑到一半出错`, false, e.stack || String(e)); errs.length = 0; } };
   await part('首页数据', async () => {
@@ -232,7 +232,7 @@ n.ready(); window.__same = n === window.NodeluxTheme; window.__ready = true;`;
   }, SID);
   await p.reload(); await p.waitForFunction(() => window.__ready);
   const P2 = await p.evaluate((sid) => { const n = NodeluxTheme, o = {}; for (const k of ['homeView', 'homeSort', 'homeNetwork', 'homeRealtimeSort', 'homeMemory', 'homeGroupSelection', 'assetDisplay', 'nodeNetworkGranularity', 'nodeNetworkConnectNulls', 'networkQuality']) o[k] = n.preferences[k].get(); o.nodeTab = n.preferences.nodeTab(sid).get(); o.pinned = n.preferences.pinned.get().length; o.store = n.storage.get('盒子', null); o.dark = [n.colorMode.get(), document.documentElement.dataset.colorMode]; for (const k of ['homeView', 'homeSort', 'homeNetwork', 'homeRealtimeSort', 'homeMemory', 'homeGroupSelection', 'assetDisplay', 'nodeNetworkGranularity', 'nodeNetworkConnectNulls', 'networkQuality', 'pinned']) n.preferences[k].reset(); o.reset = Object.fromEntries(['homeView', 'homeSort', 'homeNetwork', 'homeRealtimeSort', 'homeMemory', 'homeGroupSelection', 'assetDisplay', 'nodeNetworkGranularity', 'nodeNetworkConnectNulls', 'networkQuality'].map((k) => [k, n.preferences[k].get()])); return o; }, SID);
-  const js = JSON.stringify, pk = Object.keys(P).filter((k) => P[k].want !== undefined), after = (k) => (['homeMemory', 'assetDisplay'].includes(k) ? P[k].before : k === 'networkQuality' ? { ...P[k].before, view: P[k].want.view, groupBy: P[k].want.groupBy } : P[k].want), lost = pk.filter((k) => js(P[k].after) !== js(P[k].want) || js(P2[k]) !== js(after(k)) || P[k].heard < 2); // 类型说明里写明只在当前页面有效的，刷新后回到默认 check(`${pk.length} 项访客偏好：设了就生效，刷新后该保留的都在`, !lost.length, lost.map((k) => [k, P[k], P2[k]]));
+  const pk = Object.keys(P).filter((k) => P[k].want !== undefined), after = (k) => (['homeMemory', 'assetDisplay'].includes(k) ? P[k].before : k === 'networkQuality' ? { ...P[k].before, view: P[k].want.view, groupBy: P[k].want.groupBy } : P[k].want), lost = pk.filter((k) => js(P[k].after) !== js(P[k].want) || js(P2[k]) !== js(after(k)) || P[k].heard < 2); // 类型说明里写明只在当前页面有效的，刷新后回到默认 check(`${pk.length} 项访客偏好：设了就生效，刷新后该保留的都在`, !lost.length, lost.map((k) => [k, P[k], P2[k]]));
   const noReset = Object.keys(P2.reset).filter((k) => js(P2.reset[k]) !== js(P[k].before)); check('偏好能恢复默认，置顶刷新后还在', !noReset.length && P2.pinned === 1, noReset.map((k) => [k, P2.reset[k], P[k].before]));
   check('主题自己的存储：能读回，刷新后还在，键名带主题编号', js(P.store) === '{"a":[1,2]}' && js(P2.store) === '{"a":[1,2]}' && P.storeNone === 7 && P.key.join() === 'ds-theme:probe-theme:盒子', [P.store, P2.store, P.key]);
   check('切到夜间：立刻生效，刷新后还在', P.dark[0].mode === 'dark' && P.dark[1] === 'dark' && P2.dark[0].preference === 'dark' && P2.dark[1] === 'dark', [P.dark, P2.dark]);

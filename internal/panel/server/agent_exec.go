@@ -298,6 +298,10 @@ func (s *Server) agentExecResult(sid string, raw json.RawMessage, ac *agentConn)
 		return
 	}
 	_ = ac.Send("exec_ack", map[string]any{"id": r.ID}) // 探针收到后就不再补送
+	r.Error = cutUTF8(r.Error, 1000)
+	if len(r.Output) > protocol.MaxExecOutput {
+		r.Output, r.Truncated = cutUTF8(r.Output, protocol.MaxExecOutput), true
+	}
 	execWaitMu.Lock()
 	defer execWaitMu.Unlock()
 	if x := execWait[r.ID]; x != nil && x.sid == sid {

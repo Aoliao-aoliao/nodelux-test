@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"nodelux/internal/panel/store"
 )
 
 // fakeDav 假的 WebDAV：put、del 不为 0 时按它返回失败状态。
@@ -64,6 +66,23 @@ func (d *fakeDav) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		delete(d.files, name)
 		w.WriteHeader(204)
+	}
+}
+
+// verified 让请求带上已登录、刚验证过身份的会话。
+func verified(t *testing.T, s *Server, h http.HandlerFunc) http.HandlerFunc {
+	t.Helper()
+	now := time.Now()
+	v := store.Session{ID: "verified", CSRF: "c", CreatedAt: now.Unix(), ExpiresAt: now.Add(time.Hour).Unix()}
+	if err := s.store.CreateSession(v, "127.0.0.1", ""); err != nil {
+		t.Fatal(err)
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		r.AddCookie(&http.Cookie{Name: sessionCookie, Value: v.ID})
+		reauthMu.Lock()
+		reauthMap[s.currentSession(r).ID] = now.Add(time.Hour)
+		reauthMu.Unlock()
+		h(w, r)
 	}
 }
 
@@ -297,7 +316,7 @@ func TestBackupBeforeWebdav(t *testing.T) {
 	if l := logged.String(); strings.Contains(l, "level=WARN") || strings.Contains(l, "level=ERROR") || s.davError() != "" {
 		t.Errorf("不该有报错：%s %s", l, s.davError())
 	}
-	if r := do(s.saveSettings, "POST", "/admin/setting", `{"database_backups_storage.webdav.base_url":"`+cfg.BaseURL+`"}`); r["_status"] != 200 || !s.webdavCfg().on() {
+	if r := do(verified(t, s, s.saveSettings), "POST", "/admin/setting", `{"database_backups_storage.webdav.base_url":"`+cfg.BaseURL+`"}`); r["_status"] != 200 || !s.webdavCfg().on() {
 		t.Fatalf("填好地址就该启用：%v", r)
 	}
 	if r := run("r2", true); r.Result["note"] != nil || !d.has(fmtStr(r.Result["backup"])) {
@@ -309,7 +328,8 @@ func TestBackupBeforeWebdav(t *testing.T) {
 func TestWebdavSwitch(t *testing.T) {
 	s, d, cfg := davServer(t)
 	const k = `"database_backups_storage.webdav.`
-	save := func(body string) map[string]any { return do(s.saveSettings, "POST", "/admin/setting", "{"+body+"}") }
+	h := verified(t, s, s.saveSettings)
+	save := func(body string) map[string]any { return do(h, "POST", "/admin/setting", "{"+body+"}") }
 	addr := k + `base_url":"` + cfg.BaseURL + `"`
 	if err := s.store.DeleteSetting("backup.webdav"); err != nil {
 		t.Fatal(err)

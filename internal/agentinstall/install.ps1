@@ -33,6 +33,8 @@ function Stop-NodeluxAgent {
 # 系统级探针以 SYSTEM 运行：程序目录只许 SYSTEM 和管理员读写，普通用户放不进文件，也读不到通信密钥。
 # $Installed：已经装过，正在用的程序要留着，这次没装成还要靠它继续跑
 function Protect-NodeluxDir($Dirs, [bool]$Installed) {
+    # 普通用户能提前在这里放一个指向别处的链接：那样改权限、清文件动的就是别的目录
+    if ((Get-Item -Force $Dirs.Base).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "$($Dirs.Base) 是指向别处的链接，先删掉它再安装" }
     & icacls.exe $Dirs.Base /setowner '*S-1-5-32-544' /T /C /Q | Out-Null
     & icacls.exe $Dirs.Base /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /Q | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "设置目录权限失败：$($Dirs.Base)" }

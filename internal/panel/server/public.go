@@ -703,8 +703,8 @@ func redact(n map[string]any, admin bool) map[string]any {
 			d.TopProcesses = nil
 			st.Diagnostics = &d
 		}
-		// 访客看不到主机名、网卡明细与磁盘设备名；统计用的网卡名只留开头两个字符，和页面上显示的一样
-		st.Host.Hostname = ""
+		// 访客看不到主机名、探针版本和开着的功能、网卡明细与磁盘设备名；统计用的网卡名只留开头两个字符，和页面上显示的一样
+		st.Host.Hostname, st.Version, st.Capabilities = "", "", nil
 		st.Net.Devices = nil
 		if sel := st.Net.DeviceSelection; sel != nil {
 			names := strings.FieldsFunc(sel.Selected, func(c rune) bool { return c == ',' || c == ' ' })

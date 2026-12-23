@@ -394,17 +394,17 @@ label{display:block;font-size:14px;margin:16px 0 8px}input[type=password]{width:
 			page(w, 400, `<h1>无法授权</h1><p>`+html.EscapeString(msg)+`</p>`)
 			return
 		}
+		sess := s.currentSession(r)
+		if sess == nil { // 任何人都能登记回调地址：没登录时一律先去登录，不替别人往外面的网站跳
+			http.Redirect(w, r, "/login?redirect="+url.QueryEscape(r.URL.RequestURI()), http.StatusFound)
+			return
+		}
 		if qv.Get("response_type") != "code" {
 			redirectWith(w, r, q, url.Values{"error": {"unsupported_response_type"}})
 			return
 		}
 		if q.method != "S256" || len(q.challenge) < 43 || len(q.challenge) > 128 {
 			redirectWith(w, r, q, url.Values{"error": {"invalid_request"}, "error_description": {"需要 PKCE（S256）"}})
-			return
-		}
-		sess := s.currentSession(r)
-		if sess == nil {
-			http.Redirect(w, r, "/login?redirect="+url.QueryEscape(r.URL.RequestURI()), http.StatusFound)
 			return
 		}
 		if sess.Demo {
