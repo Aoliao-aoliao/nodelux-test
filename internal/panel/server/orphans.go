@@ -81,6 +81,7 @@ func (s *Server) orphanRoutes(a func(string, http.HandlerFunc)) {
 			}
 		}
 		if req.IncludeBilling {
+			defer editing("billing.history")()
 			h := s.billingHistory()
 			keep := h[:0]
 			for _, it := range h {

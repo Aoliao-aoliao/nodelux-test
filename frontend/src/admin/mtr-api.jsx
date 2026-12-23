@@ -209,6 +209,8 @@ const loadMtrCatalog = async (t) => {
     tags: Array.from(set).sort((r, s) => r.localeCompare(s, "zh-CN")),
     countries: Array.from(map.values()).sort((r, s) => s.count - r.count),
     monitorTargets,
+    nodesUnread: e.status === "rejected",
+    targetsUnread: a.status === "rejected",
   };
 };
 export { loadMtrCatalog };

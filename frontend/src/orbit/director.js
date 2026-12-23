@@ -1,4 +1,5 @@
 // Orbit 大屏的镜头调度：有服务器掉线 / 恢复 / 异常持续 2 分钟时自动转过去看；也可以手动点选或依次查看。
+import { clockText } from "./views";
 
 const ATTENTION_DEFAULTS = Object.freeze({
   sustainMs: 120000, // 异常持续多久才值得自动转过去
@@ -96,7 +97,6 @@ const AUTO_REASONS = {
 };
 
 const pad2 = (n) => String(n).padStart(2, "0");
-const clockText = (d) => pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + ":" + pad2(d.getSeconds());
 
 export function createDirector({ scene, cardView, getModel, getCountries, onChange }) {
   const attention = createAttentionQueue();
@@ -193,7 +193,7 @@ export function createDirector({ scene, cardView, getModel, getCountries, onChan
     if (!item || !getModel().byId.has(item.id)) return endAuto();
     autoInRow += 1;
     mode = "auto";
-    focus({ type: "node", id: item.id, context: AUTO_REASONS[item.reason] + " · " + clockText(new Date(item.time)) }, DWELL_MS, nextAuto);
+    focus({ type: "node", id: item.id, context: AUTO_REASONS[item.reason] + " · " + clockText(item.time) }, DWELL_MS, nextAuto);
   }
 
   function nextPatrol() {

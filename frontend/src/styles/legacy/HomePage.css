@@ -30,7 +30,7 @@
   height: 26px;
   font-size: 18px;
   line-height: 1;
-  border: 1px solid color-mix(in srgb, currentColor 38%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent-color) 38%, transparent);
   border-radius: 6px;
 }
 .dashboard-card.dashboard-node-section {
@@ -4752,7 +4752,7 @@ a.ds-list-tag-chip {
   position: absolute;
   inset: 5% 4% 10%;
   background-image: radial-gradient(
-    color-mix(in srgb, currentColor 24%, transparent) 1.4px,
+    color-mix(in srgb, var(--text-color) 24%, transparent) 1.4px,
     transparent 1.9px
   );
   background-size: 8px 8px;

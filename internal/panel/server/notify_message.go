@@ -163,7 +163,7 @@ func checkMessage(act map[string]any) string {
 		c := mm(v)
 		for k, n := range map[string]int{"icon": 16, "title": 80, "body": 1000} {
 			if s, _ := c[k].(string); len([]rune(s)) > n {
-				return fmt.Sprintf("通知内容太长（图标 16 字、标题 80 字、正文 1000 字以内）")
+				return "通知内容太长（图标 16 字、标题 80 字、正文 1000 字以内）"
 			}
 		}
 	}

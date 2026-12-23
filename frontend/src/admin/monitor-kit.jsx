@@ -46,6 +46,7 @@ import {
 } from "./mtr-api";
 import { countryName as c_2 } from "../app/country-names";
 import { NetworkTargetIsp as i_2 } from "../app/network-target-isp";
+import { BusinessTime } from "../app/business-time";
 function unwrapGet(e, t = "请求失败") {
   return unwrapApi(e, "GET", t);
 }
@@ -181,7 +182,8 @@ const deleteMonitorTarget = async (e) => {
   });
 };
 export { deleteMonitorTarget };
-async function batchDeleteTargets(e) {
+// 有没删掉的就当失败抛出来；partial 时把个数交给调用的地方自己说
+async function batchDeleteTargets(e, { partial = false } = {}) {
   const t = await apiPost(
     "/api/admin/monitor/targets/batch-delete",
     {
@@ -195,9 +197,13 @@ async function batchDeleteTargets(e) {
   if (t.success !== true && t.status !== 1) {
     throw new H_1(t.message || "批量删除失败", 200, t);
   }
+  const failed = Number(t.failed) || 0;
+  if (failed > 0 && !partial) {
+    throw new H_1(`有 ${failed} 个没有删除，请刷新后重试`, 200, t);
+  }
   return {
     deleted: Number(t.deleted) || 0,
-    failed: Number(t.failed) || 0,
+    failed,
   };
 }
 const saveTargetOrder = (e) =>
@@ -823,7 +829,7 @@ function validateDualHost(e) {
           ok: true,
           ipv4Host: i.ipv4,
           ipv6Host: i.ipv6,
-          ipv6Family: "auto",
+          ipv6Family: "ipv6",
         };
       }
       return {
@@ -1645,7 +1651,7 @@ function formatDurationSec(e) {
   }
   return `${Math.floor(t / 3600)} 小时 ${Math.floor((t % 3600) / 60)} 分钟`;
 }
-function formatTimestamp(e, timeZone) {
+function formatTimestamp(e, timeZone = BusinessTime.ZONE) {
   if (e == null || e === "") {
     return "—";
   }
@@ -1653,7 +1659,6 @@ function formatTimestamp(e, timeZone) {
   if (!Number.isFinite(n)) {
     return "—";
   }
-  const s = new Date(n);
   try {
     return new Intl.DateTimeFormat("zh-CN", {
       month: "2-digit",
@@ -1661,14 +1666,10 @@ function formatTimestamp(e, timeZone) {
       hour: "2-digit",
       minute: "2-digit",
       hour12: false,
-      ...(timeZone
-        ? {
-            timeZone,
-          }
-        : {}),
-    }).format(s);
+      timeZone,
+    }).format(new Date(n));
   } catch {
-    return `${pad2(s.getMonth() + 1)}-${pad2(s.getDate())} ${pad2(s.getHours())}:${pad2(s.getMinutes())}`;
+    return BusinessTime.monthDayTime(n);
   }
 }
 const MAX_SUGGESTIONS = 160;
@@ -2225,6 +2226,17 @@ function dedupeTargets(e) {
 }
 const NO_NODES = [];
 const MAX_TARGETS = 20; // 一个方案最多几个检测目标，和后端一致
+// 节点、监控目标没读到时照实说，不写成「没有」
+function CatalogUnread({ what, query }) {
+  return (
+    <div className="flex items-center justify-between gap-2" role="alert">
+      <span className="mon-meta-text">{`${what}读取失败`}</span>
+      <Button size="sm" icon="retry" loading={query.loading} onClick={() => void query.reload()}>
+        重试
+      </Button>
+    </div>
+  );
+}
 function RoutePlanAssignDrawer({
   open,
   mode,
@@ -2906,7 +2918,7 @@ function RoutePlanAssignDrawer({
                   options={[
                     {
                       value: "existing",
-                      label: `加入已有方案 (${J.length})`,
+                      label: se.data ? `加入已有方案 (${J.length})` : "加入已有方案",
                     },
                     {
                       value: "new",
@@ -2946,6 +2958,8 @@ function RoutePlanAssignDrawer({
             />
             {se.loading && J.length === 0 ? (
               <CA_1 count={3} />
+            ) : se.error && !se.data ? (
+              <CatalogUnread what="路由监控方案" query={se} />
             ) : Et.length === 0 ? (
               <EmptyState
                 title={J.length === 0 ? "尚无路由监控方案" : "没有匹配的方案"}
@@ -3129,6 +3143,8 @@ function RoutePlanAssignDrawer({
                   />
                   {ot.loading && !ot_data ? (
                     <CA_1 count={2} />
+                  ) : ot_data?.targetsUnread ? (
+                    <CatalogUnread what="监控目标" query={ot} />
                   ) : Mt.length === 0 ? (
                     <span className="mon-meta-text">暂无可复用的 TCPing / Ping 监控目标</span>
                   ) : (
@@ -3514,6 +3530,8 @@ function RoutePlanAssignDrawer({
                     </div>
                     {ot.loading && !ot_data ? (
                       <CA_1 count={3} />
+                    ) : ot_data?.nodesUnread ? (
+                      <CatalogUnread what="节点列表" query={ot} />
                     ) : O.length === 0 ? (
                       <span className="mon-meta-text">没有匹配的节点</span>
                     ) : (

@@ -443,18 +443,28 @@ func skipSlots(vals []any, step, interval int64) []int {
 
 // ---------- /api/monitor/targets ----------
 
+// linesHidden 节点详情和「网络质量」页都不给访客看时，直接按节点编号要线路也不给；凭分享链接的照常。
+func (s *Server) linesHidden(r *http.Request, sid string) bool {
+	return s.currentSession(r) == nil && !s.guestVisible("nodeDetail") && s.adminOnly("/network-quality") && !s.sharedNode(r, sid)
+}
+
 func (s *Server) apiMonitorTargets(w http.ResponseWriter, r *http.Request) {
 	sid := r.URL.Query().Get("node_id")
 	ext := r.URL.Query().Get("include_external") == "1"
+	admin := s.currentSession(r) != nil
 	out := []map[string]any{}
 	if sid != "" {
+		if s.linesHidden(r, sid) {
+			fail(w, 403, "GUEST_DETAIL_HIDDEN", "节点详情不对访客开放")
+			return
+		}
 		if _, okV := s.statVisible(r, sid); !okV {
 			okMsg(w, "ok", out)
 			return
 		}
 	}
 	targets := s.nq.Targets()
-	if sid == "" && s.currentSession(r) == nil {
+	if sid == "" && !admin {
 		if s.adminOnly("/network-quality") { // 全站的线路清单和「网络质量」页一起收起来；单台的跟着节点详情的标签走
 			fail(w, 403, "NAV_ADMIN_ONLY", "这项内容只对管理员开放")
 			return
@@ -468,7 +478,7 @@ func (s *Server) apiMonitorTargets(w http.ResponseWriter, r *http.Request) {
 		if t.DualParentID != "" && (sid == "" || s.nq.NotApplicable(t.ID)[sid] != "") { // 没有 IPv6 的节点不列 IPv6 那条
 			continue
 		}
-		if !ext && t.TestType == "http" { // 经典页只展示延迟类目标（TCP / Ping）；HTTP 走服务状态
+		if !ext && t.TestType == "http" || !admin && !guestTarget(t) { // 经典页只展示延迟类目标（TCP / Ping）；HTTP 走服务状态
 			continue
 		}
 		m := map[string]any{"id": t.ID, "region_id": nilIfEmpty(t.RegionID), "name": safeText(targetName(t)), "description": safeText(t.Description),
@@ -508,6 +518,10 @@ func dataGran(rng, want string) (nq.Gran, int64) {
 func (s *Server) apiMonitorData(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	sid, tid := q.Get("node_id"), q.Get("target_id")
+	if s.linesHidden(r, sid) {
+		fail(w, 403, "GUEST_DETAIL_HIDDEN", "节点详情不对访客开放")
+		return
+	}
 	if _, okV := s.statVisible(r, sid); !okV {
 		fail(w, 404, "NOT_FOUND", "节点不存在")
 		return
@@ -535,9 +549,10 @@ func (s *Server) apiMonitorData(w http.ResponseWriter, r *http.Request) {
 	rows, _ := s.nq.Fetch(g, sid, tid, from, now+1)
 	names := map[string]string{}
 	allowed := map[string]bool{}
+	admin := s.currentSession(r) != nil
 	for _, t := range s.nq.Targets() {
 		names[t.ID] = targetName(t)
-		allowed[t.ID] = s.nq.Applies(t, sid) && (t.TestType != "http" || r.URL.Query().Get("include_external") == "1" || tid != "")
+		allowed[t.ID] = s.nq.Applies(t, sid) && (t.TestType != "http" || q.Get("include_external") == "1" || tid != "") && (admin || guestTarget(t))
 	}
 	data := []map[string]any{}
 	var latSum, srSum float64

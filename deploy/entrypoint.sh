@@ -2,8 +2,11 @@
 # 每次启动把镜像里的探针安装包同步到数据目录，升级镜像后探针"在线升级"就能拿到新版本。
 set -e
 DATA="${NODELUX_DATA:-/data}"
-mkdir -p "$DATA/agents"
-cp -f /app/agents/* "$DATA/agents/"
+if ! { mkdir -p "$DATA/agents" && cp -f /app/agents/* "$DATA/agents/"; }; then
+  echo "数据目录 $DATA 写不进去：没有写入权限，或者硬盘满了。" >&2
+  echo "没有权限的，在宿主机上执行 chown -R $(id -u):$(id -g) 挂载到 $DATA 的文件夹，再重启容器。" >&2
+  exit 1
+fi
 if [ "$1" = "serve" ]; then
   shift
   exec /app/nodelux-panel serve --listen "${NODELUX_LISTEN:-:8080}" --data "$DATA" "$@"

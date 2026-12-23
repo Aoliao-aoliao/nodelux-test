@@ -1183,9 +1183,11 @@ body {
   .orbit-page:after {
     display: none;
   }
+  /* 手机横着拿时让开两边的刘海 */
   .orbit-page {
     position: absolute;
     min-height: 100vh;
+    padding-inline: env(safe-area-inset-left, 0px) env(safe-area-inset-right, 0px);
     overflow: visible;
   }
   .orbit-page .orbit-nav {

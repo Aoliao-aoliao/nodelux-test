@@ -152,7 +152,7 @@ func (e *Engine) Ingest(sid string, rep protocol.ProbeReport, oldNoV6 bool) {
 	}()
 	for _, r := range rep.Results {
 		t := e.Target(r.ID)
-		if t == nil {
+		if t == nil || !e.Applies(t, sid) { // 没让这台测的不收：HTTP 监控的可用率是几台合在一起算的，不能被别的节点改掉
 			continue
 		}
 		if why := notApplicable(t, r, oldNoV6); why != "" {
@@ -270,8 +270,6 @@ func KeepDays(g Gran) int {
 	}
 	return g.Keep
 }
-
-var cst = time.FixedZone("UTC+8", 8*3600)
 
 // bucketStart 桶起点；按天的桶以北京时间零点为界。
 func bucketStart(ts, b int64) int64 {

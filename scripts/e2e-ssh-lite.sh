@@ -95,7 +95,7 @@ check "添加节点并保存私钥" '[[ -n $SA ]]' "$SA"
 R=$(curl -s -b $J $B/api/admin/v1/servers/$SA/detail); check "编辑页显示已保存私钥" '[[ $R == *'"'"'"hasSavedPrivateKey":true'"'"'* ]]' "$(echo $R | head -c 200)"
 check "接口不回传私钥" '[[ $R != *"PRIVATE KEY"* ]]' "leak"
 R=$(curl -s -b $J $B/admin/servers); check "列表不回传私钥" '[[ $R != *"PRIVATE KEY"* && $R == *hasSavedPrivateKey* ]]' "leak"
-DBV=$(python3 -c "import sqlite3,glob; c=sqlite3.connect(glob.glob('$D/data/*.db')[0]); print(c.execute('select private_key from ssh_credentials').fetchall())")
+DBV=$(python3 -c "import sqlite3; c=sqlite3.connect('$D/data/nodelux.db'); print(c.execute('select private_key from ssh_credentials').fetchall())")
 check "数据库里是密文" '[[ $DBV == *v1:* && $DBV != *PRIVATE* && -f $D/data/ssh.key ]]' "$(echo $DBV | head -c 100)"
 R=$(post -d "{\"name\":\"bad\",\"data\":{\"ssh\":{\"host\":\"127.0.0.1\",\"privateKey\":\"not a key\"}}}" $B/admin/servers/add); check "无效私钥被拒" '[[ $R == *SSH_CREDENTIAL_INVALID* ]]' "$R"
 R=$(post -d "{\"name\":\"enc\",\"data\":{\"ssh\":{\"host\":\"127.0.0.1\",\"privateKey\":$ENC}}}" $B/admin/servers/add); check "加密私钥缺口令被拒" '[[ $R == *口令* ]]' "$R"

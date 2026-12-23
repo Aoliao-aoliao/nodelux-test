@@ -124,8 +124,8 @@ html[data-skel] body {
 }
 .ds-skel-box {
   border-radius: 0.75rem;
-  background-color: color-mix(in srgb, currentColor 5%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 8%, transparent);
+  background-color: color-mix(in srgb, var(--text-color) 5%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-color) 8%, transparent);
 }
 .ds-skel-line {
   display: block;
@@ -133,18 +133,18 @@ html[data-skel] body {
   width: var(--w, 100%);
   height: var(--h, 8px);
   border-radius: 4px;
-  background-color: color-mix(in srgb, currentColor 11%, transparent);
+  background-color: color-mix(in srgb, var(--text-color) 11%, transparent);
 }
 .ds-skel-line--strong {
   height: var(--h, 10px);
-  background-color: color-mix(in srgb, currentColor 13%, transparent);
+  background-color: color-mix(in srgb, var(--text-color) 13%, transparent);
 }
 .ds-skel-track {
   display: block;
   width: var(--w, 100%);
   height: 6px;
   border-radius: 9999px;
-  background-color: color-mix(in srgb, currentColor 9%, transparent);
+  background-color: color-mix(in srgb, var(--text-color) 9%, transparent);
 }
 .ds-skel-icon {
   display: block;
@@ -152,7 +152,7 @@ html[data-skel] body {
   width: var(--w, 32px);
   height: var(--h, 32px);
   border-radius: 10px;
-  background-color: color-mix(in srgb, currentColor 8%, transparent);
+  background-color: color-mix(in srgb, var(--text-color) 8%, transparent);
 }
 .ds-skel-icon--round {
   border-radius: 9999px;
@@ -163,7 +163,7 @@ html[data-skel] body {
   width: var(--w, 44px);
   height: var(--h, 28px);
   border-radius: 8px;
-  background-color: color-mix(in srgb, currentColor 6%, transparent);
+  background-color: color-mix(in srgb, var(--text-color) 6%, transparent);
 }
 .ds-skel-grow {
   flex: 1;
@@ -191,7 +191,7 @@ html[data-skel] body {
   gap: 10px;
   min-height: 56px;
   padding: 0 16px;
-  border-bottom: 1px solid color-mix(in srgb, currentColor 7%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--text-color) 7%, transparent);
 }
 .ds-skel-head--plain {
   border-bottom: 0;
@@ -200,10 +200,10 @@ html[data-skel] body {
   position: relative;
   flex: 1;
   margin: 72px 20px 44px 64px;
-  border-bottom: 1px solid color-mix(in srgb, currentColor 9%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--text-color) 9%, transparent);
   background-image: linear-gradient(
     to bottom,
-    color-mix(in srgb, currentColor 9%, transparent) 1px,
+    color-mix(in srgb, var(--text-color) 9%, transparent) 1px,
     transparent 1px
   );
   background-size: 100% 25%;
@@ -218,7 +218,7 @@ html[data-skel] body {
   border-radius: 3px;
   background-image: linear-gradient(
     to bottom,
-    color-mix(in srgb, currentColor 10%, transparent) 6px,
+    color-mix(in srgb, var(--text-color) 10%, transparent) 6px,
     transparent 6px
   );
   background-size: 100% 25%;
@@ -241,14 +241,14 @@ html[data-skel] body {
   border-radius: 3px;
   background-image: linear-gradient(
     to right,
-    color-mix(in srgb, currentColor 9%, transparent) 8px,
+    color-mix(in srgb, var(--text-color) 9%, transparent) 8px,
     transparent 8px
   );
   background-size: 10.6px 100%;
 }
 .ds-skel-nav {
   padding-top: env(safe-area-inset-top);
-  background-color: color-mix(in srgb, currentColor 4%, transparent);
+  background-color: color-mix(in srgb, var(--text-color) 4%, transparent);
 }
 .ds-skel-nav-in {
   display: flex;
@@ -270,7 +270,7 @@ html[data-skel] body {
   width: 40px;
   height: 8px;
   border-radius: 4px;
-  background-color: color-mix(in srgb, currentColor 9%, transparent);
+  background-color: color-mix(in srgb, var(--text-color) 9%, transparent);
 }
 .ds-skel-links > .ds-skel-wide {
   display: none;
@@ -343,7 +343,7 @@ html[data-skel-nochrome] .ds-skel-nav {
 }
 .ds-skel-tiles > i {
   border-radius: 8px;
-  background-color: color-mix(in srgb, currentColor 5%, transparent);
+  background-color: color-mix(in srgb, var(--text-color) 5%, transparent);
 }
 .ds-skel-map {
   position: relative;
@@ -356,7 +356,7 @@ html[data-skel-nochrome] .ds-skel-nav {
   position: absolute;
   inset: 5% 4% 10%;
   background-image: radial-gradient(
-    color-mix(in srgb, currentColor 24%, transparent) 1.4px,
+    color-mix(in srgb, var(--text-color) 24%, transparent) 1.4px,
     transparent 1.9px
   );
   background-size: 8px 8px;
@@ -391,7 +391,7 @@ html[data-skel-nochrome] .ds-skel-nav {
   flex: 0 0 78px;
   height: 28px;
   border-radius: 9999px;
-  background-color: color-mix(in srgb, currentColor 6%, transparent);
+  background-color: color-mix(in srgb, var(--text-color) 6%, transparent);
 }
 @container skel-hero (max-width: 1099.98px) {
   .ds-skel-cards,
@@ -484,7 +484,7 @@ html[data-skel-nochrome] .ds-skel-nav {
   width: 110px;
   height: 18px;
   border-radius: 9999px;
-  background-color: color-mix(in srgb, currentColor 7%, transparent);
+  background-color: color-mix(in srgb, var(--text-color) 7%, transparent);
 }
 .ds-skel-toolbar-row > span {
   flex: 1;
@@ -498,11 +498,11 @@ html[data-skel-nochrome] .ds-skel-nav {
   gap: 10px;
   height: 51px;
   padding: 0 16px;
-  border-top: 1px solid color-mix(in srgb, currentColor 6%, transparent);
+  border-top: 1px solid color-mix(in srgb, var(--text-color) 6%, transparent);
 }
 .ds-skel-toolbar-panel > i {
   width: 64px;
-  background-color: color-mix(in srgb, currentColor 5%, transparent);
+  background-color: color-mix(in srgb, var(--text-color) 5%, transparent);
 }
 .ds-skel-toolbar--flat .ds-skel-toolbar-panel,
 html[data-skel-toolbar-flat] .ds-skel:not([data-live]) .ds-skel-toolbar-panel {
@@ -542,11 +542,11 @@ html[data-skel-toolbar-flat] .ds-skel:not([data-live]) .ds-skel-toolbar-panel {
   width: 40%;
   height: 8px;
   margin: 0 0 10px auto;
-  background-color: color-mix(in srgb, currentColor 9%, transparent);
+  background-color: color-mix(in srgb, var(--text-color) 9%, transparent);
 }
 .ds-skel-metrics > i:after {
   height: 6px;
-  background-color: color-mix(in srgb, currentColor 9%, transparent);
+  background-color: color-mix(in srgb, var(--text-color) 9%, transparent);
 }
 .ds-skel-rows {
   display: flex;
@@ -562,7 +562,7 @@ html[data-skel-toolbar-flat] .ds-skel:not([data-live]) .ds-skel-toolbar-panel {
 .ds-skel-rows > i:after {
   width: 28%;
   height: 8px;
-  background-color: color-mix(in srgb, currentColor 8%, transparent);
+  background-color: color-mix(in srgb, var(--text-color) 8%, transparent);
 }
 .ds-skel-list {
   display: flex;
@@ -581,7 +581,7 @@ html[data-skel-toolbar-flat] .ds-skel:not([data-live]) .ds-skel-toolbar-panel {
   align-items: center;
   height: 34px;
   padding: 0 16px;
-  border-bottom: 1px solid color-mix(in srgb, currentColor 7%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--text-color) 7%, transparent);
 }
 .ds-skel-list--split .ds-skel-list-head {
   border-bottom-color: transparent;
@@ -596,13 +596,13 @@ html[data-skel-toolbar-flat] .ds-skel:not([data-live]) .ds-skel-toolbar-panel {
 }
 .ds-skel-list--framed .ds-skel-row {
   border-radius: 0;
-  border-bottom: 1px solid color-mix(in srgb, currentColor 7%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--text-color) 7%, transparent);
 }
 .ds-skel-list--framed .ds-skel-row:last-child {
   border-bottom-color: transparent;
 }
 .ds-skel-list--framed .ds-skel-row:nth-child(2n) {
-  background-color: color-mix(in srgb, currentColor 2.5%, transparent);
+  background-color: color-mix(in srgb, var(--text-color) 2.5%, transparent);
 }
 @container skel-home-list (max-width: 56rem) {
   .ds-skel-list-head {
@@ -618,7 +618,7 @@ html[data-skel-toolbar-flat] .ds-skel:not([data-live]) .ds-skel-toolbar-panel {
   .ds-skel-list--framed .ds-skel-row {
     border-radius: 0;
     background-color: transparent;
-    border-bottom: 1px solid color-mix(in srgb, currentColor 8%, transparent);
+    border-bottom: 1px solid color-mix(in srgb, var(--text-color) 8%, transparent);
   }
   .ds-skel-list--framed .ds-skel-row:last-child {
     border-bottom-color: transparent;
@@ -709,8 +709,8 @@ html[data-skel-no-map] .ds-skel:not([data-live]) .ds-skel-map {
 .ds-skel-statbar {
   container: ds-skel-statbar / inline-size;
   padding-top: env(safe-area-inset-top);
-  border-bottom: 1px solid color-mix(in srgb, currentColor 8%, transparent);
-  background-color: color-mix(in srgb, currentColor 4%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--text-color) 8%, transparent);
+  background-color: color-mix(in srgb, var(--text-color) 4%, transparent);
 }
 .ds-skel-statbar-in {
   display: grid;
@@ -731,10 +731,10 @@ html[data-skel-no-map] .ds-skel:not([data-live]) .ds-skel-map {
   width: 84px;
   height: 36px;
   border-radius: 10px;
-  background-color: color-mix(in srgb, currentColor 5%, transparent);
+  background-color: color-mix(in srgb, var(--text-color) 5%, transparent);
 }
 .ds-skel-tabs > i:first-child {
-  background-color: color-mix(in srgb, currentColor 10%, transparent);
+  background-color: color-mix(in srgb, var(--text-color) 10%, transparent);
 }
 .ds-skel-stat {
   max-width: 96rem;
@@ -821,14 +821,14 @@ html[data-skel-tab="tool"]
   height: 84px;
   margin-right: 8px;
   border-radius: 9999px;
-  box-shadow: inset 0 0 0 8px color-mix(in srgb, currentColor 8%, transparent);
+  box-shadow: inset 0 0 0 8px color-mix(in srgb, var(--text-color) 8%, transparent);
 }
 .ds-skel-ovcard-foot {
   display: flex;
   flex-direction: column;
   gap: 14px;
   padding-top: 14px;
-  border-top: 1px solid color-mix(in srgb, currentColor 7%, transparent);
+  border-top: 1px solid color-mix(in srgb, var(--text-color) 7%, transparent);
 }
 .ds-skel-ovcard-foot > span {
   display: flex;
@@ -903,8 +903,8 @@ html[data-skel-tab="tool"]
 .ds-skel-devices-in > i {
   display: block;
   border-radius: 8px;
-  background-color: color-mix(in srgb, currentColor 4%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 6%, transparent);
+  background-color: color-mix(in srgb, var(--text-color) 4%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-color) 6%, transparent);
 }
 .ds-skel-devices-in > i:nth-child(3) {
   display: none;
@@ -948,7 +948,7 @@ html[data-skel-tab="tool"]
 }
 .ds-skel-ip-map {
   height: 188px;
-  background-color: color-mix(in srgb, currentColor 6%, transparent);
+  background-color: color-mix(in srgb, var(--text-color) 6%, transparent);
 }
 .ds-skel-ip-identity > .ds-skel-stack {
   padding: 16px;
@@ -996,7 +996,7 @@ html[data-skel-tab="tool"]
   display: block;
   height: 104px;
   border-radius: 12px;
-  background-color: color-mix(in srgb, currentColor 4%, transparent);
+  background-color: color-mix(in srgb, var(--text-color) 4%, transparent);
 }
 @container skel-ip (max-width: 900px) {
   .ds-skel-ip {
@@ -1045,7 +1045,7 @@ html[data-skel-tab="tool"]
 .ds-skel-nqt-list > i {
   display: block;
   border-radius: 8px;
-  background-color: color-mix(in srgb, currentColor 4%, transparent);
+  background-color: color-mix(in srgb, var(--text-color) 4%, transparent);
 }
 .ds-skel-nqt-main {
   display: grid;
@@ -1165,7 +1165,7 @@ html[data-skel-tab="tool"]
   width: 5px;
   height: 18px;
   border-radius: 2px;
-  background-color: color-mix(in srgb, currentColor 10%, transparent);
+  background-color: color-mix(in srgb, var(--text-color) 10%, transparent);
 }
 .ds-skel-nqlist {
   overflow: hidden;
@@ -1181,7 +1181,7 @@ html[data-skel-tab="tool"]
   gap: 10px;
   height: 53px;
   padding: 0 16px;
-  border-bottom: 1px solid color-mix(in srgb, currentColor 7%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--text-color) 7%, transparent);
 }
 @container skel-nqlist (max-width: 440px) {
   .ds-skel-nqtools {
@@ -1195,7 +1195,7 @@ html[data-skel-tab="tool"]
 }
 .ds-skel-nqhead {
   height: 56px;
-  border-bottom: 1px solid color-mix(in srgb, currentColor 7%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--text-color) 7%, transparent);
 }
 .ds-skel-nqrow {
   display: grid;
@@ -1204,7 +1204,7 @@ html[data-skel-tab="tool"]
   gap: 24px;
   height: 56px;
   padding: 0 16px;
-  border-bottom: 1px solid color-mix(in srgb, currentColor 5%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--text-color) 5%, transparent);
 }
 .ds-skel-blocks {
   display: block;
@@ -1212,7 +1212,7 @@ html[data-skel-tab="tool"]
   border-radius: 3px;
   background-image: linear-gradient(
     to right,
-    color-mix(in srgb, currentColor 10%, transparent) 7px,
+    color-mix(in srgb, var(--text-color) 10%, transparent) 7px,
     transparent 7px
   );
   background-size: 10px 100%;
@@ -1271,7 +1271,7 @@ html[data-skel-tab="tool"]
     padding: 12px;
     border: 0;
     border-radius: 8px;
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 7%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-color) 7%, transparent);
   }
   .ds-skel-nqrow > :first-child,
   .ds-skel-nqrow > .ds-skel-blocks {
@@ -1312,7 +1312,7 @@ html[data-skel-tab="tool"]
   gap: 16px;
   height: 98px;
   padding: 0 20px;
-  border-bottom: 1px solid color-mix(in srgb, currentColor 7%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--text-color) 7%, transparent);
 }
 .ds-skel-svc-row {
   display: grid;
@@ -1321,7 +1321,7 @@ html[data-skel-tab="tool"]
   gap: 24px;
   height: 72px;
   padding: 0 20px;
-  border-bottom: 1px solid color-mix(in srgb, currentColor 5%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--text-color) 5%, transparent);
 }
 .ds-skel-svc-row .ds-skel-stack {
   gap: 8px;
@@ -1345,7 +1345,7 @@ html[data-skel-tab="tool"]
   gap: 16px;
   height: 105px;
   padding: 0 20px;
-  border-bottom: 1px solid color-mix(in srgb, currentColor 7%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--text-color) 7%, transparent);
 }
 .ds-skel-svcd-summary {
   display: grid;
@@ -1353,7 +1353,7 @@ html[data-skel-tab="tool"]
   align-items: center;
   height: 80px;
   padding: 0 20px;
-  border-bottom: 1px solid color-mix(in srgb, currentColor 7%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--text-color) 7%, transparent);
 }
 .ds-skel-days--tall {
   flex: none;

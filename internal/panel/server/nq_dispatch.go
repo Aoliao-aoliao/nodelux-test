@@ -136,15 +136,17 @@ func (s *Server) probeRunResult(raw json.RawMessage) {
 func (s *Server) publicServices() []*nq.Target {
 	var out []*nq.Target
 	for _, t := range s.nq.Targets() {
-		if t.TestType != "http" || t.PublicStatusKey == "" {
-			continue
+		if t.TestType == "http" && t.PublicStatusKey != "" && guestTarget(t) {
+			out = append(out, t)
 		}
-		if p, _ := t.ProbeConfig["publicStatusEnabled"].(bool); !p {
-			continue
-		}
-		out = append(out, t)
 	}
 	return out
+}
+
+// guestTarget 访客能不能看到这个目标：HTTP 监控要打开了「在公开状态页展示」。
+func guestTarget(t *nq.Target) bool {
+	on, _ := t.ProbeConfig["publicStatusEnabled"].(bool)
+	return t.TestType != "http" || on
 }
 
 var stateLabels = map[string][2]string{

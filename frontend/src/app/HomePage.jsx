@@ -13,6 +13,7 @@ import {
 } from "react";
 import { createPortal, flushSync } from "react-dom";
 import {
+  nodeDetailOpen,
   useBootstrap,
   TagIcon,
   readHomeView,
@@ -733,21 +734,14 @@ const STATE_TEXT = {
   refresh_failed: "刷新失败",
 };
 const pad2 = (e) => String(e).padStart(2, "0");
-const hhmm = (e) => `${pad2(e.getHours())}:${pad2(e.getMinutes())}`;
-const monthDay = (e) => `${e.getMonth() + 1}月${e.getDate()}日`;
-function rangeLabel(e, n, a = new Date()) {
-  const s = new Date(e * 1000);
-  const r = new Date(n * 1000);
-  const l =
-    s.getFullYear() === r.getFullYear() &&
-    s.getMonth() === r.getMonth() &&
-    s.getDate() === r.getDate();
-  if (
-    l &&
-    s.getFullYear() === a.getFullYear() &&
-    s.getMonth() === a.getMonth() &&
-    s.getDate() === a.getDate()
-  ) {
+const hhmm = (e) => `${pad2(e.hour)}:${pad2(e.minute)}`;
+const monthDay = (e) => `${e.month0 + 1}月${e.day}日`;
+function rangeLabel(e, n, a = Date.now()) {
+  const s = BusinessTime.parts(e * 1000);
+  const r = BusinessTime.parts(n * 1000);
+  const day = BusinessTime.dateKey(e * 1000);
+  const l = day === BusinessTime.dateKey(n * 1000);
+  if (l && day === BusinessTime.dateKey(a)) {
     return `${hhmm(s)}–${hhmm(r)}`;
   }
   return `${monthDay(s)} ${hhmm(s)}–${l ? hhmm(r) : `${monthDay(r)} ${hhmm(r)}`}`;
@@ -1550,6 +1544,7 @@ function sensorText(node) {
 const CYCLE_NAMES = {
   monthly: "月度",
   quarterly: "季度",
+  semiannual: "半年",
   yearly: "年度",
   "two-yearly": "两年",
   "three-yearly": "三年",
@@ -1558,6 +1553,7 @@ const CYCLE_NAMES = {
 };
 const CYCLE_MONTHS = {
   quarterly: 3,
+  semiannual: 6,
   yearly: 12,
   "two-yearly": 24,
   "three-yearly": 36,
@@ -4362,6 +4358,7 @@ function ListRow({
 }) {
   const u = useHomeState();
   const c = useIsPhone();
+  const canOpen = nodeDetailOpen(useBootstrap());
   const {
     online,
     region,
@@ -4467,18 +4464,24 @@ function ListRow({
                       title=""
                     >
                       <span className="truncate">
-                        <a href={`/stats/${sid}/`} className="card-title-link">
+                        {/* 没有 href 就只是文字：访客打不开详情时不能让他点进去看到报错 */}
+                        <a
+                          href={canOpen ? `/stats/${sid}/` : undefined}
+                          className="card-title-link"
+                        >
                           {node.name}
                         </a>
                       </span>
-                      <a
-                        href={`/stats/${sid}/`}
-                        className="dashboard-card-details-link inline-flex items-center justify-center w-3.5 h-3.5 rounded-full hover-theme-inner text-theme-secondary hover:text-theme-accent theme-transition flex-shrink-0"
-                        data-tooltip="查看详情"
-                        aria-label="查看详情"
-                      >
-                        <Icon name="external-link" size="xs" />
-                      </a>
+                      {canOpen ? (
+                        <a
+                          href={`/stats/${sid}/`}
+                          className="dashboard-card-details-link inline-flex items-center justify-center w-3.5 h-3.5 rounded-full hover-theme-inner text-theme-secondary hover:text-theme-accent theme-transition flex-shrink-0"
+                          data-tooltip="查看详情"
+                          aria-label="查看详情"
+                        >
+                          <Icon name="external-link" size="xs" />
+                        </a>
+                      ) : null}
                       {D ? (
                         <span
                           data-protocol-badge
@@ -5026,6 +5029,7 @@ let sortSaver = null;
 let canSaveAccountSort = false;
 let savedSortJson = "";
 let pendingSort = null;
+let pendingQuiet = false; // 打开页面时自动补存的：没存成不打扰，下次打开再补
 let sortSaveTimer = null;
 function flushSortSave(keepalive) {
   if (sortSaveTimer) {
@@ -5033,6 +5037,7 @@ function flushSortSave(keepalive) {
   }
   sortSaveTimer = null;
   const n = pendingSort;
+  const quiet = pendingQuiet;
   pendingSort = null;
   if (!n || !sortSaver || !canSaveAccountSort) {
     return;
@@ -5048,12 +5053,17 @@ function flushSortSave(keepalive) {
     () => {
       savedSortJson = a;
     },
-    () => s.onAccountSaveError(),
+    () => {
+      if (!quiet) {
+        s.onAccountSaveError(!!savedSortJson);
+      }
+    },
   );
 }
-function queueSortSave(e) {
+function queueSortSave(e, quiet = false) {
   if (canSaveAccountSort) {
     pendingSort = e;
+    pendingQuiet = quiet;
     if (sortSaveTimer) {
       clearTimeout(sortSaveTimer);
     }
@@ -5066,8 +5076,8 @@ function initSortState(e, n) {
     SORT_PREF,
     e.preferences?.site?.[SORT_PREF],
   );
-  const s = e.admin ? (e.preferences?.account ?? null) : null;
-  canSaveAccountSort = !!s;
+  const s = e.admin ? (e.preferences?.account ?? null) : null; // 管理员这里是空的：账号里的没读出来，不代表没存过
+  canSaveAccountSort = !!e.admin;
   const account = s?.[SORT_PREF] ?? null;
   const l = Preferences.resolve(
     SORT_PREF,
@@ -5090,11 +5100,17 @@ function initSortState(e, n) {
     },
     admin: e.admin,
   };
-  if (e.admin) {
+  // 账号里存过的才抄一份到本机。正在用的是默认排序时不抄，不然下次打开会当成自己选过的存进账号，以后改站点默认排序就不管用了
+  if (l.source === "account") {
     saveDeviceSort(l.value);
   }
-  if (l.source === "device") {
-    queueSortSave(l.value);
+  // 本机选过别的、账号里还没有：补存到账号
+  if (
+    s &&
+    l.source === "device" &&
+    JSON.stringify(l.value) !== JSON.stringify(sortState.visitorDefault)
+  ) {
+    queueSortSave(l.value, true);
   }
   if (canSaveAccountSort && typeof window !== "undefined") {
     window.addEventListener("pagehide", () => flushSortSave(true));
@@ -6047,6 +6063,7 @@ function ListItem({
   tags,
 }) {
   const d = useHomeState();
+  const canOpen = nodeDetailOpen(useBootstrap());
   const i = trafficInfo(node.traffic);
   const N = protocolBadge(node.protocol);
   const network_1 = network ?? EMPTY_NETWORK;
@@ -6131,7 +6148,10 @@ function ListItem({
         <ListOsIcon platform={f} variant="stack" />
         <div className="ds-list-name">
           <div className="ds-list-title">
-            <a href={`/stats/${sid}/`} data-tooltip={node.name}>
+            <a
+              href={canOpen ? `/stats/${sid}/` : undefined}
+              data-tooltip={node.name}
+            >
               {node.name}
             </a>
             {N ? (
@@ -7080,6 +7100,7 @@ function AssetOverview() {
   const { home, viewer } = useBootstrap();
   const home_assetPreview = home.assetPreview;
   const [s, r] = useState(home_assetPreview.valueDisplayMode);
+  const [saving, setSaving] = useState(false);
   const data = useStore(homeSdk().assetPreview).data;
   const o = useMemo(() => overviewFrom(data), [data]);
   const u = o?.stats ?? null;
@@ -7168,6 +7189,7 @@ function AssetOverview() {
     const valueDisplayMode = s === "remaining" ? "created" : "remaining";
     r(valueDisplayMode);
     if (viewer.admin) {
+      setSaving(true);
       fetchJSON("/admin/personalization", {
         method: "POST",
         body: JSON.stringify({
@@ -7177,7 +7199,22 @@ function AssetOverview() {
             },
           },
         }),
-      }).catch(() => {});
+      })
+        .then((o) => {
+          if (o?.code !== 1) {
+            throw Object.assign(new Error(o?.msg || o?.message || ""), {
+              kind: "failed",
+            });
+          }
+        })
+        .catch((error) => {
+          r(s); // 没存上就退回原来的显示
+          const m = describeRequestError(error, "保存资产显示方式");
+          if (m.message) {
+            toast(m.message, m.kind === "unknown" ? "warning" : "error");
+          }
+        })
+        .finally(() => setSaving(false));
     }
   };
   const hidden = s === "created";
@@ -7251,6 +7288,8 @@ function AssetOverview() {
         type="button"
         className="ov-foot-chip"
         title={`切换显示${hidden ? "剩余价值" : "已创造价值"}（计费节点 ${u ? u.billingNodes : 0} 台）`}
+        disabled={saving}
+        aria-busy={saving || undefined}
         onClick={N}
       >
         {hidden ? "已创造" : "剩余"}
@@ -7415,7 +7454,15 @@ function RegionFilter({ regions }) {
       return;
     }
     const f = (k) => {
-      if (!k.target?.closest?.("[data-region], .ov-map")) {
+      // 有的图标点了就换样子，被点的线条这时已经不在页面上，所以按点下去那一刻的层级找
+      const inside = k
+        .composedPath()
+        .some((el) =>
+          el.matches?.(
+            "[data-region], .ov-map, #dashboard-toolbar, #dashboard-dropdown-host",
+          ),
+        );
+      if (!inside) {
         filterActions.toggleRegion(n.region);
       }
     };
@@ -8851,11 +8898,14 @@ const SORT_SAVER = {
       });
     }
   },
-  onAccountSaveError() {
+  // hasOld：账号里有以前存的排序，刷新后会按那个显示
+  onAccountSaveError(hasOld) {
     if (!sortSaveWarned) {
       sortSaveWarned = true;
       toast(
-        "排序未保存到账号，换设备时不会带上；本设备仍按新排序显示",
+        hasOld
+          ? "排序未保存到账号，刷新后会变回原来的排序，请稍后再选一次"
+          : "排序未保存到账号，换设备时不会带上；本设备仍按新排序显示",
         "warning",
       );
     }

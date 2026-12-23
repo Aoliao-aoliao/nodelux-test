@@ -590,6 +590,8 @@ func (s *Server) evalStat(r map[string]any, v *store.Server, l *hub.Live, key st
 		body := detail
 		if phase == "recovered" && metric != "combo" {
 			body = fmt.Sprintf("%s 已降到 %s%s，持续 %s", lbl, fmtNum(val), metricUnit[metric], lasted)
+		} else if force != nil && metric == "combo" {
+			body = detail + "，已持续 " + lasted
 		} else if force != nil {
 			body = fmt.Sprintf("%s %s%s，已持续 %s", lbl, fmtNum(val), metricUnit[metric], lasted)
 		}
@@ -694,6 +696,9 @@ func (s *Server) evalTraffic(rules []map[string]any, servers []*store.Server, no
 		return
 	}
 	period, recent := s.metrics.UsageAll(starts), s.metrics.UsageAll(ago)
+	if period == nil || recent == nil { // 没读出来就下一分钟再判断：按 0 算会退回没提醒过，下次又提醒一遍
+		return
+	}
 	marks, mute := map[string]trafficMark{}, s.mutedNodes(now)
 	_, _ = s.store.GetSetting("notify.traffic_marks", &marks)
 	changed := false

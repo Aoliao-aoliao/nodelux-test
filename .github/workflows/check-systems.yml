@@ -1,13 +1,166 @@
-# 手动运行：各种系统上的安装和探针
+# 手动运行：各种系统上真的装一遍面板和探针（虚拟机、ARM、苹果电脑），脚本在 scripts/check/systems/
 name: check-systems
 on:
   workflow_dispatch:
     inputs:
-      what: { description: "只跑哪几项（留空全部）", required: false, default: "" }
-concurrency: { group: "check-systems-${{ github.ref }}-${{ inputs.what }}", cancel-in-progress: true }
+      what: { description: "只跑哪几项（留空全部）：vm、avm、系统名（debian12 openwrt24 …，见 plan.py）、mac、arm、armsuite、emu、data、shell", required: false, default: "" }
+      reuse: { description: "用哪次运行编好的程序（填 run id，省去编译；留空重新编）", required: false, default: "" }
+concurrency: { group: "check-systems-${{ github.ref }}-${{ inputs.what }}", cancel-in-progress: false }
+permissions: { contents: read, actions: read }
 jobs:
-  todo:
+  plan:
     continue-on-error: true
     runs-on: ubuntu-latest
+    outputs: { build: "${{ steps.p.outputs.build }}", vm: "${{ steps.p.outputs.vm }}", avm: "${{ steps.p.outputs.avm }}", mac: "${{ steps.p.outputs.mac }}", arm: "${{ steps.p.outputs.arm }}", armsuite: "${{ steps.p.outputs.armsuite }}", emu: "${{ steps.p.outputs.emu }}", data: "${{ steps.p.outputs.data }}", shell: "${{ steps.p.outputs.shell }}" }
     steps:
-      - run: echo todo
+      - uses: actions/checkout@v4
+      - id: p
+        env: { WHAT: "${{ inputs.what }}" }
+        run: python3 scripts/check/systems/plan.py "$WHAT" > plan.txt; tee -a "$GITHUB_OUTPUT" < plan.txt
+
+  # 下面各项只看 plan 和 build 的输出：没过的任务在这个仓库里也可能显示成 success，输出是空的才靠得住
+  build:
+    needs: plan
+    if: inputs.reuse == '' && needs.plan.outputs.build == 'yes'
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs: { ok: "${{ steps.ok.outputs.ok }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.27", check-latest: true }
+      - run: bash scripts/check/systems/build.sh "$RUNNER_TEMP/pkg"
+      - uses: actions/upload-artifact@v4
+        with: { name: pkg, path: "${{ runner.temp }}/pkg", retention-days: 5, compression-level: 0 }
+      - id: ok
+        run: echo ok=yes >> "$GITHUB_OUTPUT"
+
+  vm: # 真虚拟机：面板和探针都装
+    needs: [plan, build]
+    if: ${{ !cancelled() && (inputs.reuse != '' || needs.build.outputs.ok == 'yes') && needs.plan.outputs.vm != '' && needs.plan.outputs.vm != '[]' }}
+    name: vm (${{ matrix.vms }})
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy: { fail-fast: false, max-parallel: 4, matrix: { vms: "${{ fromJson(needs.plan.outputs.vm) }}" } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: pkg, path: "${{ runner.temp }}/pkg", run-id: "${{ inputs.reuse || github.run_id }}", github-token: "${{ github.token }}" }
+      - run: chmod +x "$RUNNER_TEMP"/pkg/site-* "$RUNNER_TEMP"/pkg/panel-*; bash scripts/check/systems/many.sh ./distro.sh "$RUNNER_TEMP/pkg" ${{ matrix.vms }}
+
+  avm: # 真虚拟机：只装探针（Alpine、OpenWrt、FreeBSD、MIPS 路由器）
+    needs: [plan, build]
+    if: ${{ !cancelled() && (inputs.reuse != '' || needs.build.outputs.ok == 'yes') && needs.plan.outputs.avm != '' && needs.plan.outputs.avm != '[]' }}
+    name: avm (${{ matrix.vms }})
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy: { fail-fast: false, matrix: { vms: "${{ fromJson(needs.plan.outputs.avm) }}" } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: pkg, path: "${{ runner.temp }}/pkg", run-id: "${{ inputs.reuse || github.run_id }}", github-token: "${{ github.token }}" }
+      - run: chmod +x "$RUNNER_TEMP"/pkg/site-* "$RUNNER_TEMP"/pkg/panel-*; bash scripts/check/systems/many.sh ./agentvm.sh "$RUNNER_TEMP/pkg" ${{ matrix.vms }}
+
+  data: # 数据准不准：各种硬盘、网卡、容器
+    needs: [plan, build]
+    if: ${{ !cancelled() && (inputs.reuse != '' || needs.build.outputs.ok == 'yes') && needs.plan.outputs.data == 'yes' }}
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: pkg, path: "${{ runner.temp }}/pkg", run-id: "${{ inputs.reuse || github.run_id }}", github-token: "${{ github.token }}" }
+      - run: bash scripts/check/systems/data.sh "$RUNNER_TEMP/pkg"
+
+  shell: # 安装脚本在精简系统、老 shell 上走不走得通
+    needs: [plan, build]
+    if: ${{ !cancelled() && (inputs.reuse != '' || needs.build.outputs.ok == 'yes') && needs.plan.outputs.shell == 'yes' }}
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: pkg, path: "${{ runner.temp }}/pkg", run-id: "${{ inputs.reuse || github.run_id }}", github-token: "${{ github.token }}" }
+      - run: chmod +x "$RUNNER_TEMP"/pkg/site-*; bash scripts/check/systems/shells.sh "$RUNNER_TEMP/pkg"
+
+  emu: # 别的 CPU 架构：armv7、armv6、386
+    needs: [plan, build]
+    if: ${{ !cancelled() && (inputs.reuse != '' || needs.build.outputs.ok == 'yes') && needs.plan.outputs.emu == 'yes' }}
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: pkg, path: "${{ runner.temp }}/pkg", run-id: "${{ inputs.reuse || github.run_id }}", github-token: "${{ github.token }}" }
+      - run: bash scripts/check/systems/emu.sh "$RUNNER_TEMP/pkg"
+
+  mac:
+    needs: [plan, build]
+    if: ${{ !cancelled() && (inputs.reuse != '' || needs.build.outputs.ok == 'yes') && needs.plan.outputs.mac == 'yes' }}
+    name: mac (${{ matrix.os }})
+    continue-on-error: true
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy: { fail-fast: false, max-parallel: 2, matrix: { os: [macos-latest, macos-26-intel, macos-15] } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: pkg, path: "${{ runner.temp }}/pkg", run-id: "${{ inputs.reuse || github.run_id }}", github-token: "${{ github.token }}" }
+      - run: chmod +x "$RUNNER_TEMP"/pkg/panel-*; bash scripts/check/systems/mac.sh "$RUNNER_TEMP/pkg"
+
+  arm: # ARM 真机：直装版、探针、升级、Docker 版
+    needs: [plan, build]
+    if: ${{ !cancelled() && (inputs.reuse != '' || needs.build.outputs.ok == 'yes') && needs.plan.outputs.arm == 'yes' }}
+    continue-on-error: true
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: pkg, path: "${{ runner.temp }}/pkg", run-id: "${{ inputs.reuse || github.run_id }}", github-token: "${{ github.token }}" }
+      - run: chmod +x "$RUNNER_TEMP"/pkg/site-*; bash scripts/check/systems/distro.sh local "$RUNNER_TEMP/pkg"
+
+  armbuild:
+    needs: plan
+    if: needs.plan.outputs.armsuite == 'yes'
+    continue-on-error: true
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    outputs: { ok: "${{ steps.ok.outputs.ok }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.27", check-latest: true }
+      - run: |
+          PUB=$(go run ./cmd/agentsign -gen "$RUNNER_TEMP/agent.key" | tail -1); export NODELUX_AGENT_SIGN_KEY=$(cat "$RUNNER_TEMP/agent.key")
+          make -f Makefile -f website.mk all website AGENT_SIGN_PUB=$PUB; echo "$PUB" > bin/agent-sign.pub; tar czf build.tgz bin
+      - uses: actions/upload-artifact@v4
+        with: { name: armbuild, path: build.tgz, retention-days: 3 }
+      - id: ok
+        run: echo ok=yes >> "$GITHUB_OUTPUT"
+      - name: 单元测试
+        run: sudo env "PATH=$PATH" HOME=/root go test ./...
+
+  armsuite: # ARM 真机上跑核心几套 e2e
+    needs: armbuild
+    if: ${{ !cancelled() && needs.armbuild.outputs.ok == 'yes' }}
+    name: arm (${{ matrix.suite }})
+    continue-on-error: true
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    strategy: { fail-fast: false, max-parallel: 4, matrix: { suite: [e2e, e2e-nq, e2e-notify, e2e-maint, e2e-plugins, e2e-upgrade, e2e-ssh] } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.27", check-latest: true }
+      - uses: actions/setup-node@v4
+        with: { node-version: 26 }
+      - uses: actions/download-artifact@v4
+        with: { name: armbuild }
+      - run: bash scripts/check/systems/armsuite.sh ${{ matrix.suite }}

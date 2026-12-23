@@ -186,15 +186,6 @@ func (m *pmManifest) outboundHosts() []string {
 	return out
 }
 
-func (m *pmManifest) tool(name string) *pmTool {
-	for i := range m.Contributes.Tools {
-		if m.Contributes.Tools[i].Name == name {
-			return &m.Contributes.Tools[i]
-		}
-	}
-	return nil
-}
-
 func (m *pmManifest) page(id string) *pmPage {
 	for i := range m.Contributes.Pages {
 		if m.Contributes.Pages[i].ID == id {
@@ -310,14 +301,6 @@ func (m *pmManifest) grantGroups() map[string]any {
 
 // pkgFS 插件包内容（已去掉 zip 里的顶层目录）
 type pkgFS map[string][]byte
-
-func (p pkgFS) totalSize() int64 {
-	var n int64
-	for _, b := range p {
-		n += int64(len(b))
-	}
-	return n
-}
 
 func (p pkgFS) digest() string {
 	names := make([]string, 0, len(p))

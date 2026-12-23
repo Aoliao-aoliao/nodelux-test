@@ -38,7 +38,7 @@ jobs:
       - id: plan # 放在最后：没编过就没有输出，下面的任务跳过
         env: { WHAT: "${{ inputs.what }}" }
         run: |
-          USUAL="scale:512M:50:20 scale:1G:200:20 big storm:restart storm:alerts:100:10 bad:disk bad:kill upgrade:native"
+          USUAL="scale:512M:50:20 scale:1G:200:20 big storm:restart storm:alerts:100:10 bad:disk bad:kill upgrade:native rollback:docker rollback:native"
           TABLE="scale:512M:50:20 scale:512M:200:20 scale:512M:500:10 scale:1G:100:20:long scale:1G:200:20 scale:1G:200:20:default:40% scale:1G:500:20:short scale:2G:500:20"
           REST="storm:flaky bad:power bad:env bad:clock agentside:offline agentside:cert agentside:targets agentside:dead upgrade:docker race pages:1G:200:10 leak soak:75:200:10:1G:browser"
           case "$WHAT" in "") W="$USUAL" ;; table) W="$TABLE" ;; all) W="$USUAL $REST" ;; *) W="$WHAT" ;; esac

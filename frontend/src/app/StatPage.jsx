@@ -65,6 +65,8 @@ import {
   usageHistoryPoints,
   speedAxisFloor,
   niceAxis,
+  timeTicks,
+  timeAxisLabel,
   trafficHistory,
   speedMbps,
 } from "./chart-scale";
@@ -2631,8 +2633,6 @@ function timeAxis(t, n, s, width) {
     ...t.xAxis,
     type: "time",
     ...s,
-    splitNumber: Math.max(3, Math.floor(width / 110)),
-    minInterval: n.endsWith("d") ? 86400000 : n === "24h" ? 3600000 : 60000,
     axisPointer: {
       ...axisPointer,
       label: {
@@ -2648,8 +2648,12 @@ function timeAxis(t, n, s, width) {
     },
     axisLabel: {
       ...t.xAxis.axisLabel,
-      showMinLabel: false,
-      showMaxLabel: false,
+      customValues: timeTicks(
+        s.min,
+        s.max,
+        Math.max(3, Math.floor(width / 110)),
+        n.endsWith("d") ? 86400000 : n === "24h" ? 3600000 : 60000,
+      ),
       formatter: (r) => formatAxisLabel(r, n),
     },
   };
@@ -3652,7 +3656,7 @@ function sparkTooltip(points, bridges, title, key, i, r) {
           return (
             <ChartTooltip
               compact
-              title={new Date(points[h][0]).toLocaleString("zh-CN")}
+              title={BusinessTime.format(points[h][0], { second: "2-digit" })}
               rows={[
                 {
                   name: title,
@@ -3690,6 +3694,7 @@ function diskSeries(t, n, s) {
     }
     return [];
   });
+  const times = a.flatMap((l) => l.data.map((c) => c[0]));
   const i = Math.max(0, ...a.flatMap((l) => l.data.map((c) => c[1] ?? 0)));
   const r = i <= 25 ? 30 : i <= 45 ? 50 : i <= 55 ? 60 : i <= 75 ? 80 : 100;
   const o = !!s?.showLegend && a.length > 0;
@@ -3712,13 +3717,16 @@ function diskSeries(t, n, s) {
         grid: {
           top: o ? (l.mobile ? 36 : 32) : 8,
           left: 0,
-          right: 8,
+          right: 16, // 最后一个日期在图的右边线上，留半个字的宽度
           bottom: 0,
           containLabel: true,
         },
         xAxis: {
           ...c.xAxis,
-          splitNumber: 4,
+          axisLabel: {
+            ...c.xAxis.axisLabel,
+            ...timeAxisLabel(Math.min(...times), Math.max(...times), 4),
+          },
         },
         yAxis: {
           ...c.yAxis,
@@ -3835,7 +3843,7 @@ function zonedParts2(t, timeZone = "UTC") {
         hour: "2-digit",
         minute: "2-digit",
         hourCycle: "h23",
-        timeZoneName: "shortOffset",
+        timeZoneName: "short",
       }),
     );
   }
@@ -5304,7 +5312,7 @@ function ExtraChart({ title, icon, spec }) {
           status={extra.status}
           hasData={g}
           subject={`${title}历史`}
-          empty={`暂无${title}记录，主控升级后开始记录`}
+          empty={`暂无${title}记录，采集一段时间后显示`}
           retry={extra.retry}
           liveOnly={extra.data === null}
         />
@@ -5597,7 +5605,7 @@ function SparkCaption({ metric }) {
   const m = [
     description,
     l.length
-      ? `局部刻度：${Math.min(...l).toFixed(1)}%–${Math.max(...l).toFixed(1)}%；最后记录 ${new Date(c).toLocaleString("zh-CN")}`
+      ? `局部刻度：${Math.min(...l).toFixed(1)}%–${Math.max(...l).toFixed(1)}%；最后记录 ${BusinessTime.format(c, { second: "2-digit" })}`
       : "",
     offline ? "节点离线，保留已有历史记录" : "",
   ]
@@ -6189,7 +6197,7 @@ function NetworkList({ stat, isAdmin }) {
             <StateView
               kind="empty"
               size="compact"
-              title="暂无网络设备数据"
+              title={isAdmin ? "暂无网络设备数据" : "网络设备明细仅管理员可见"}
               className="col-span-full py-8"
             />
           )}
@@ -9351,7 +9359,12 @@ function StatView({ detail }) {
   const choose = (x) => {
     const k = d.includes(x) ? x : "status";
     if (k !== x) {
-      toast("这个标签未对访客开放", "error");
+      toast(
+        viewer.admin
+          ? "这个页签没有开启，可在后台设置里打开"
+          : "这个标签未对访客开放",
+        "error",
+      );
     }
     p(k);
     saveStatTab(k);
@@ -9596,7 +9609,13 @@ function StatLoader({ sid }) {
       })
       .catch((u) => {
         if (!d) {
-          r(u instanceof HttpError && u.status === 404 ? "missing" : "failed");
+          r(
+            u instanceof HttpError && u.status === 404
+              ? "missing"
+              : u?.payload?.errorCode === "GUEST_DETAIL_HIDDEN"
+                ? "denied"
+                : "failed",
+          );
         }
       })
       .finally(() => clearTimeout(m));
@@ -9608,6 +9627,9 @@ function StatLoader({ sid }) {
   }, [sid, s, o]);
   if (i === "missing") {
     return <NotFound />;
+  }
+  if (i === "denied") {
+    return <StateView kind="empty" title="节点详情不对访客开放" />;
   }
   if (i) {
     return (

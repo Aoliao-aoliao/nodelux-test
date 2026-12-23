@@ -698,7 +698,7 @@ tr:hover .nqb-pick,
 .nqb-dock {
   position: fixed;
   left: 50%;
-  bottom: 22px;
+  bottom: max(22px, var(--safe-area-bottom));
   z-index: var(--z-dock);
   display: flex;
   align-items: center;
@@ -2163,6 +2163,10 @@ tr:hover .nqb-pick,
   text-align: left;
 }
 @media (max-width: 760px) {
+  .nqb-fleet {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
   .nqb-when {
     width: auto;
     min-width: 0;

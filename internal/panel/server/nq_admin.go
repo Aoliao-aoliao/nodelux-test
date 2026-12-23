@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -58,12 +59,26 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 		}
 		_ = readJSON(r, &req)
 		deleted, failed := 0, 0
+		had := map[string]bool{} // 删双栈目标时，它的 IPv6 那条已经跟着删了，再轮到时不算失败
+		for _, t := range s.nq.Targets() {
+			had[t.ID] = true
+		}
+		var lost error
 		for _, id := range req.IDs {
-			if s.nq.Target(id) == nil || s.dropTarget(id) != nil {
+			if !had[id] {
 				failed++
+			} else if s.nq.Target(id) == nil {
+				deleted++
+			} else if err := s.dropTarget(id); err != nil {
+				failed++
+				lost = err
 			} else {
 				deleted++
 			}
+		}
+		if deleted == 0 && lost != nil {
+			fail(w, 500, "DELETE_FAILED", "删除失败")
+			return
 		}
 		writeJSON(w, 200, map[string]any{"success": true, "deleted": deleted, "failed": failed})
 	})
@@ -604,6 +619,7 @@ type targetForm struct {
 	GroupID       string         `json:"group_id"` // 批量新建：把这个分组的节点都加为目标
 	ProbeConfig   map[string]any `json:"probe_config"`
 	ClearBody     bool           `json:"clearBody"`
+	CopyFrom      string         `json:"copy_from"` // 复制自哪条 HTTP 监控：没改的请求头、请求体从那条带过来
 	AlertEnabled  *bool          `json:"alert_enabled"`
 	Items         []targetForm   `json:"items"`
 	Targets       []targetForm   `json:"targets"`
@@ -750,6 +766,8 @@ func (s *Server) buildTarget(f targetForm, base targetForm, old *nq.Target) (*nq
 		var oldPC map[string]any
 		if old != nil {
 			oldPC = old.ProbeConfig
+		} else if src := s.nq.Target(cmp.Or(f.CopyFrom, base.CopyFrom)); src != nil {
+			oldPC = src.ProbeConfig
 		}
 		npc, msg := normalizeHTTP(pc, oldPC, f.ClearBody || base.ClearBody)
 		if msg != "" {
@@ -1054,7 +1072,7 @@ func (s *Server) apiTargetBatch(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if err := s.saveWithDual(t, nodes); err != nil {
-			failed = append(failed, map[string]any{"name": t.Name, "host": t.Host, "error": "保存失败"})
+			failed = append(failed, map[string]any{"name": t.Name, "host": t.Host, "error": saveText("保存失败")})
 			continue
 		}
 		existing[t.IdentityKey()] = true

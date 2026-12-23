@@ -9,9 +9,21 @@ on:
       suites:
         description: "要跑的测试（空格分开，如 e2e e2e-docs）；填 all 跑全部；留空只跑核心 5 套"
         required: false
+      cover:
+        description: "填 1：用带记录的版本跑，跑完存下哪些代码跑到过（汇总用 scripts/check/cover/report.py）"
+        required: false
+        default: ""
+      race:
+        description: "填 1：用能发现「几处代码同时改一样东西」的版本跑（慢几倍，只看有没有发现，不看测试本身过没过）"
+        required: false
+        default: ""
+
+env:
+  COVER: ${{ github.event.inputs.cover }}
+  RACE: ${{ github.event.inputs.race }}
 
 concurrency:
-  group: test-${{ github.ref }}
+  group: test-${{ github.ref }}-${{ github.event.inputs.suites }}-${{ github.event.inputs.race }}   # 跑不同的测试时互不打断
   cancel-in-progress: true
 
 jobs:
@@ -29,14 +41,24 @@ jobs:
           go-version: "1.27"
           check-latest: true
       - name: 单元测试
-        run: go vet ./... && sudo env "PATH=$PATH" HOME=/root go test ./...
+        run: |
+          go vet ./...
+          if [ -n "$RACE" ]; then sudo env "PATH=$PATH" HOME=/root go test -race ./...
+          elif [ -z "$COVER" ]; then sudo env "PATH=$PATH" HOME=/root go test ./...
+          else mkdir -p cov && sudo env "PATH=$PATH" HOME=/root go test -covermode=atomic -coverpkg=./... ./... -args -test.gocoverdir="$PWD/cov" >/dev/null; sudo chmod -R a+rX cov; fi
+      - uses: actions/upload-artifact@v4
+        if: env.COVER != ''
+        with: { name: cov-unit, path: cov, retention-days: 3 }
       - name: 编译
         run: |
           # 测试用签名钥匙（每次新生成）：探针认这把公钥，安装包按它签名，在线升级才能验签通过
           PUB=$(go run ./cmd/agentsign -gen "$RUNNER_TEMP/agent.key" | tail -1)
           export NODELUX_AGENT_SIGN_KEY=$(cat "$RUNNER_TEMP/agent.key")
-          make -f Makefile -f website.mk all website AGENT_SIGN_PUB=$PUB
-          make release VERSION=$VER AGENT_SIGN_PUB=$PUB >/dev/null
+          G="CGO_ENABLED=0 GOFLAGS=-buildvcs=false go"
+          if [ -n "$COVER" ]; then for d in panel agent; do cp scripts/check/cover/flush.go.txt cmd/$d/zz_cover.go; done; G="CGO_ENABLED=0 GOFLAGS='-buildvcs=false -cover -covermode=atomic' go"; fi
+          if [ -n "$RACE" ]; then G="bash $PWD/scripts/check/cover/gorace.sh"; fi
+          make -f Makefile -f website.mk all website AGENT_SIGN_PUB=$PUB GO="$G"
+          make release VERSION=$VER AGENT_SIGN_PUB=$PUB GO="$G" >/dev/null
           echo "$PUB" > bin/agent-sign.pub
           tar czf build.tgz bin dist
       - uses: actions/upload-artifact@v4
@@ -53,11 +75,12 @@ jobs:
           if [ "${IN%% *}" = all ]; then S="$(cd scripts && ls e2e*.sh | sed 's/\.sh$//' | grep -vxE 'e2e-(route|upgrade)') ${IN#all}"
           elif [ -n "$IN" ]; then S="$IN"
           else S="e2e e2e-access e2e-demo e2e-docs e2e-site"; fi
+          if [ -n "$RACE" ]; then S=$(printf '%s\n' $S | grep -vxE 'e2e-(docker|dockerinstall|agentsys)'); fi   # 这几套在别的系统里跑，带 -race 的程序装不上
           echo "suites=$(printf '%s\n' $S | python3 -c 'import sys,json; print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))')" >> "$GITHUB_OUTPUT"
 
   test:
     needs: build
-    if: needs.build.outputs.suites != ''
+    if: needs.build.outputs.suites != ''   # 编译没过时输出是空的，跳过
     continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -76,11 +99,23 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: build
-      - name: 插件测试要 Node 26（自带权限隔离）
-        if: startsWith(matrix.suite, 'e2e-plug') || matrix.suite == 'e2e-official'
+      - name: 插件测试要 Node 26（自带权限隔离），远程 MCP 的客户端也要新版
+        if: startsWith(matrix.suite, 'e2e-plug') || matrix.suite == 'e2e-official' || startsWith(matrix.suite, 'e2e-mcpsdk')
         uses: actions/setup-node@v4
         with:
           node-version: 26
+      - name: 记录跑到过的代码
+        if: env.COVER != ''
+        run: |
+          sudo mkdir -p /var/covdata /etc/systemd/system.conf.d && sudo chmod 1777 /var/covdata
+          printf '%s\n' '[Manager]' 'DefaultEnvironment=GOCOVERDIR=/var/covdata' | sudo tee /etc/systemd/system.conf.d/cover.conf >/dev/null
+          sudo systemctl daemon-reexec
+      - name: 记录同时读写
+        if: env.RACE != ''
+        run: |
+          sudo mkdir -p /var/race /etc/systemd/system.conf.d && sudo chmod 1777 /var/race
+          printf '%s\n' '[Manager]' 'DefaultEnvironment="GORACE=log_path=/var/race/r exitcode=0"' | sudo tee /etc/systemd/system.conf.d/race.conf >/dev/null
+          sudo systemctl daemon-reexec
       - name: 摆好程序
         run: |
           tar xzf build.tgz
@@ -122,9 +157,23 @@ jobs:
       - name: 跑 ${{ matrix.suite }}
         run: |
           set -o pipefail
-          sudo env "PATH=$PATH" HOME=/root GOCACHE=/root/.cache/go-build bash scripts/${{ matrix.suite }}.sh 2>&1 | tee out.log || true
+          sudo env "PATH=$PATH" ${COVER:+GOCOVERDIR=/var/covdata} ${RACE:+"GORACE=log_path=/var/race/r exitcode=0"} HOME=/root GOCACHE=/root/.cache/go-build bash scripts/${{ matrix.suite }}.sh 2>&1 | tee out.log || true
           echo "----"
           grep -E "FAIL" out.log | head -40 || true
           R=$(grep -E "结果" out.log | tail -1)
           echo "$R"
+          [ -z "$RACE" ] || exit 0
           [[ "$R" == *"失败 0"* || "$R" == *"FAIL 0"* ]] || { echo "::error title=${{ matrix.suite }}::${R:-没有输出结果行}"; exit 1; }
+      - name: 有没有同时读写
+        if: always() && env.RACE != ''
+        run: |
+          sleep 2; sudo chmod -R a+rX /var/race; sudo journalctl --no-pager -o cat > journal.txt; ls /var/race | wc -l
+          python3 scripts/check/cover/race.py /var/race journal.txt
+      - name: 存下跑到过的代码
+        if: always() && env.COVER != ''
+        run: |
+          sleep 3; sudo rm -rf /var/covdata/tmp*; sudo chmod -R a+rX /var/covdata; mkdir -p cov
+          go tool covdata merge -pcombine -i=/var/covdata -o=cov; ls -la cov | tail -3
+      - uses: actions/upload-artifact@v4
+        if: always() && env.COVER != ''
+        with: { name: "cov-${{ matrix.suite }}", path: cov, retention-days: 3 }

@@ -10,7 +10,7 @@ import {
 import { Icon } from "./Icon";
 import { tooltip, toast, NodeTooltip } from "./ui-core";
 import { QUALITY_LABELS, hourTooltip } from "./network-quality";
-import { fetchJSON } from "./http";
+import { describeRequestError, fetchJSON } from "./http";
 import {
   normalizeGranularity,
   GRANULARITY_KEY,
@@ -50,7 +50,7 @@ import {
   textWidth,
   CHART_LINE_COLORS,
 } from "./nq-charts";
-import { niceAxis } from "./chart-scale";
+import { niceAxis, timeAxisLabel } from "./chart-scale";
 import { dateFormatter } from "./format";
 import { BusinessTime } from "./business-time";
 import { classifyLatency, classifyPacketLoss } from "./node-view";
@@ -211,7 +211,10 @@ function useNqData(
             ...loadFailed(
               c,
               x,
-              errorCause instanceof Error ? errorCause.message : "获取数据失败",
+              describeRequestError(errorCause, "读取网络质量数据", {
+                read: true,
+                object: "网络质量数据",
+              }).message || "获取数据失败",
             ),
             query,
             errorCause,
@@ -1021,6 +1024,7 @@ function buildChartOption(t) {
           color: o("--secondary-text-color"),
           fontSize: 11,
           hideOverlap: true,
+          ...timeAxisLabel(startValue, endValue),
         },
       },
     ],
@@ -1084,6 +1088,7 @@ function buildChartOption(t) {
           color: o("--secondary-text-color"),
           fontSize: 11,
         },
+        labelFormatter: (n) => formatTimeShort(n / 1000),
         ...z,
       },
     ],
@@ -1104,6 +1109,7 @@ function useNqChartInstance(input, onSelected) {
   const p = useRef({
     input: null,
     zoom: null,
+    range: [],
   });
   useEffect(() => {
     let u = false;
@@ -1129,7 +1135,18 @@ function useNqChartInstance(input, onSelected) {
                   startValue,
                   endValue,
                 };
+          const [min, max] = p.current.range;
+          const at = (percent) => min + ((max - min) * percent) / 100;
           A.setOption({
+            xAxis: [
+              {},
+              {
+                axisLabel: timeAxisLabel(
+                  startValue ?? at(start),
+                  endValue ?? at(end),
+                ),
+              },
+            ],
             dataZoom: [
               {},
               {
@@ -1167,11 +1184,13 @@ function useNqChartInstance(input, onSelected) {
         u.lines.every((I, w) => I === input.lines[w])
           ? p.current.zoom
           : null;
+      const option = buildChartOption(input);
       p.current = {
         input,
         zoom,
+        range: [option.xAxis[1].min, option.xAxis[1].max],
       };
-      i.current.setOption(buildChartOption(input), true);
+      i.current.setOption(option, true);
       if (zoom) {
         i.current.dispatchAction({
           type: "dataZoom",

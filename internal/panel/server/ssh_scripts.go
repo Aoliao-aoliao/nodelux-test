@@ -33,6 +33,7 @@ func scriptOK(w http.ResponseWriter, data any) {
 	writeJSON(w, 200, map[string]any{"status": true, "success": true, "data": data})
 }
 func scriptFail(w http.ResponseWriter, code int, msg string) {
+	msg = explain(code, msg)
 	writeJSON(w, code, map[string]any{"status": false, "success": false, "data": msg, "message": msg})
 }
 

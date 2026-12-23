@@ -99,7 +99,27 @@ function isStaleChunkError(e) {
   }
   return false;
 }
+// 正在离开这个页面时，没下完的脚本会被浏览器掐断，和「更新后旧脚本没了」分不出来；
+// 这时重新打开当前网址，会把人拉回刚点走的页面
+let leavingAt = 0;
+if (typeof window !== "undefined") {
+  window.addEventListener("beforeunload", () => {
+    leavingAt = Date.now();
+  });
+  window.addEventListener("pagehide", () => {
+    leavingAt = Infinity;
+  });
+  window.addEventListener("pageshow", () => {
+    leavingAt = 0;
+  });
+}
+function pageLeaving() {
+  return leavingAt > 0 && Date.now() - leavingAt < 15000; // 点的是下载链接时页面还在，过一会照常
+}
 function reloadForStaleChunk(e = {}) {
+  if (pageLeaving()) {
+    return false;
+  }
   if (typeof location === "undefined" && !e.targetUrl) {
     return false;
   }
@@ -1514,7 +1534,9 @@ function computeTheme(input, prefs, n, origin) {
     }
   }
   const customCss =
-    input.customCss && prefs.customCssOff !== true ? input.customCss : null;
+    input.customCss && !input.customCssOff && prefs.customCssOff !== true
+      ? input.customCss
+      : null;
   return {
     mode: r_preference,
     dark,
@@ -1912,9 +1934,10 @@ class ThemeStore {
     this.prefs = emptyAppearance(false);
     this.update();
   }
+  // 上一次还没存完时不再发，返回 false
   async saveSite(t, personalization, a) {
     if (this.saving.has(t)) {
-      return;
+      return false;
     }
     const input = this.input;
     this.input = a(input);
@@ -2013,10 +2036,11 @@ class ThemeStore {
             enabled: t,
           },
         },
-        (n) => n,
-      ).then(() => {
-        applyCustomCss(this.input.customCss, t);
-      });
+        (n) => ({
+          ...n,
+          customCssOff: !t,
+        }),
+      );
     }
     this.setGuest("customCssOff", !t);
     return Promise.resolve();
@@ -2135,7 +2159,7 @@ function swatchColors(e, dark) {
 }
 function saveWithToast(e, t, n) {
   return e.then(
-    () => n && toast(n, "success"),
+    (done) => n && done !== false && toast(n, "success"),
     (a) => {
       const r = describeRequestError(a, `保存${t}`);
       if (r.message) {
@@ -2159,6 +2183,7 @@ function ColorPresetMenu() {
           className="flex items-center gap-1.5 flex-wrap"
           role="radiogroup"
           aria-label="配色预设"
+          aria-busy={saving.has("branding") || undefined}
         >
           {COLOR_PRESETS.map((i) => (
             <button
@@ -2166,6 +2191,7 @@ function ColorPresetMenu() {
               role="radio"
               className="ds-swatch"
               aria-checked={o === i.id}
+              aria-disabled={saving.has("branding") || undefined}
               aria-label={i.label}
               title={i.label}
               onClick={() =>

@@ -243,7 +243,9 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 			fail(w, 400, "BUILTIN_RULE", "内置规则不能删除，可以停用")
 			return
 		}
-		_, _ = s.store.DB.Exec(`DELETE FROM notify_rules WHERE id=?`, rule["id"])
+		if _, err := s.store.DB.Exec(`DELETE FROM notify_rules WHERE id=?`, rule["id"]); saveFailed(w, err) {
+			return
+		}
 		s.rulesChanged()
 		s.resetRuleState(fmt.Sprint(rule["id"]))
 		okMsg(w, "规则已删除", nil)
@@ -304,6 +306,7 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 	// 通知设置（默认渠道、免打扰、来源行）
 	a("GET "+base+"/policy", func(w http.ResponseWriter, r *http.Request) { ok(w, s.policy()) })
 	a("POST "+base+"/policy", func(w http.ResponseWriter, r *http.Request) {
+		defer editing(keyPolicy)()
 		p := s.policy()
 		if readJSON(r, &p) != nil {
 			fail(w, 400, "BAD_REQUEST", "请求格式错误")
@@ -356,6 +359,7 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 			fail(w, 400, "BAD_REQUEST", "请求格式错误")
 			return
 		}
+		defer editing(keyTG)()
 		c := s.tgConf()
 		base := strings.TrimRight(strings.TrimSpace(req.BaseAPIURL), "/")
 		if base == "https://api.telegram.org" {
@@ -447,6 +451,7 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 			fail(w, 400, "BAD_REQUEST", "请求格式错误")
 			return
 		}
+		defer editing(keyEmail)()
 		old := s.emailConf()
 		req.Host = strings.TrimSpace(req.Host)
 		if req.AuthPass == "" && req.AuthUser != "" && req.AuthUser == old.AuthUser && old.AuthPass != "" { // 留空表示不修改密码
@@ -497,8 +502,13 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 	a("POST "+base+"/email/test", func(w http.ResponseWriter, r *http.Request) {
 		c := s.emailConf()
 		site, _ := s.site2()
-		if err := s.sendEmail(c, c.DefaultTo, "["+site+"] 测试邮件", "这是一封来自 "+site+" 的测试邮件。"); err != nil {
+		refused, err := mailOut(c, c.DefaultTo, "["+site+"] 测试邮件", "这是一封来自 "+site+" 的测试邮件。")
+		if err != nil {
 			fail(w, 424, "SEND_FAILED", "发送失败："+classify(err).text)
+			return
+		}
+		if refused != "" {
+			fail(w, 424, "SEND_FAILED", "其他人已发送，有收件人没收到："+refused)
 			return
 		}
 		okMsg(w, "测试邮件已发送", nil)
@@ -532,6 +542,7 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 			fail(w, 400, "INVALID_WEBHOOK", msg)
 			return
 		}
+		defer editing(keyWebhooks)()
 		list := s.webhooks()
 		now := time.Now().Unix()
 		found := false
@@ -557,6 +568,7 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 		okMsg(w, "Webhook 已保存", req)
 	})
 	a("DELETE "+base+"/webhook/config/{id}", func(w http.ResponseWriter, r *http.Request) {
+		defer editing(keyWebhooks)()
 		list := s.webhooks()
 		out := list[:0]
 		for _, h := range list {

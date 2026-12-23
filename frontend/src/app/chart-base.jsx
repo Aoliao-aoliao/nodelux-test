@@ -31,6 +31,8 @@ function LazyChart({
     let tryMount;
     const resizeObserver = new ResizeObserver(() => tryMount?.());
     resizeObserver.observe(f_current);
+    const onShow = () => tryMount?.(); // 图表程序下载完时标签页在后台，就等切回来再画
+    document.addEventListener("visibilitychange", onShow);
     setLoadFailed(false);
     import("./stat-chart-renderer")
       .then((renderer) => {
@@ -74,6 +76,7 @@ function LazyChart({
       });
     return () => {
       disposed = true;
+      document.removeEventListener("visibilitychange", onShow);
       resizeObserver.disconnect();
       chartRef.current?.dispose();
       chartRef.current = null;

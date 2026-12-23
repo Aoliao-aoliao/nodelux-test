@@ -52,7 +52,7 @@ func TestSlotsSameAsFetch(t *testing.T) {
 				w.slot[i] = &[7]float64{}
 			}
 			put(w.slot[i], r)
-			if time.Unix(r.TS, 0).In(cst).Hour() >= 20 {
+			if time.Unix(r.TS, 0).UTC().Add(8*time.Hour).Hour() >= 20 {
 				put(&w.peak, r)
 			}
 		}

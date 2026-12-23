@@ -5,6 +5,8 @@
 .ds-nav.stat-appbar[data-scroll="fixed"] {
   position: sticky;
   top: 0;
+  margin-inline: calc(-1 * var(--safe-area-left))
+    calc(-1 * var(--safe-area-right));
 }
 .stat-appbar-bg {
   position: absolute;
