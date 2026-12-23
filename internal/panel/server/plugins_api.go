@@ -1214,6 +1214,7 @@ func (s *Server) pluginExtRoutes(m *http.ServeMux, a func(string, http.HandlerFu
 			return
 		}
 		if x := builtin(id); x != nil {
+			defer editing(settingPlugins)()
 			mm := map[string]bool{}
 			_, _ = s.store.GetSetting(settingPlugins, &mm)
 			mm[id] = b.Enabled

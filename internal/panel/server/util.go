@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"nodelux/internal/panel/store"
@@ -23,6 +24,17 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+var editLocks sync.Map // 设置名 → *sync.Mutex
+
+// editing 同一项设置「读出来 → 改 → 存回去」要排队：两个请求同时改时，后存的会把先存的冲掉。
+// 用法：defer editing("billing.history")()
+func editing(key string) func() {
+	v, _ := editLocks.LoadOrStore(key, new(sync.Mutex))
+	mu := v.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
 }
 
 func ok(w http.ResponseWriter, data any) {
