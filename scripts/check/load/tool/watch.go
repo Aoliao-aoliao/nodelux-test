@@ -97,6 +97,9 @@ func take(unit, data, pprof string, gc bool) (s sample) {
 			}
 		}
 	}
+	if s.pid == 0 { // 没在运行：不能读，路径是空的会读到整台机器的
+		return s
+	}
 	if b, err := os.ReadFile(cg + "/cpu.stat"); err == nil {
 		for _, l := range strings.Split(string(b), "\n") {
 			if v, ok := strings.CutPrefix(l, "usage_usec "); ok {
@@ -157,7 +160,7 @@ func watch(args []string) {
 	}
 	first := take(*unit, *data, *pprof, *gc)
 	prev, last := first, first
-	var cpuMax, rssMax, anonMax, walMax, heapMax float64
+	var cpuMax, cpuSum, rssMax, anonMax, walMax, heapMax float64
 	goMax, fdMax := 0, 0
 	t := time.NewTicker(*every)
 	defer t.Stop()
@@ -167,10 +170,12 @@ func watch(args []string) {
 		case <-t.C:
 		}
 		s := take(*unit, *data, *pprof, *gc)
-		cpu := (s.cpu - prev.cpu) / s.at.Sub(prev.at).Seconds() * 100
-		if s.cpu < prev.cpu { // 重启过，累计从头算
-			cpu = 0
+		used := s.cpu - prev.cpu
+		if used < 0 { // 停下来了，或者重启过、累计从头算
+			used = s.cpu
 		}
+		cpuSum += used
+		cpu := used / s.at.Sub(prev.at).Seconds() * 100
 		cpuMax, rssMax, anonMax, walMax, heapMax = max(cpuMax, cpu), max(rssMax, s.rss), max(anonMax, s.anon), max(walMax, s.wal), max(heapMax, s.heap)
 		goMax, fdMax = max(goMax, s.goros), max(fdMax, s.fds)
 		line := fmt.Sprintf("%s,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%d,%d,%d,%.1f,%.1f,%.0f,%d", s.at.Format("15:04:05"), cpu, s.rss, s.anon, s.total, s.heap, s.sys, s.goros, s.fds, s.socks, s.db, s.wal, s.gcs, s.restarts)
@@ -184,6 +189,6 @@ func watch(args []string) {
 	}
 	sec := last.at.Sub(first.at).Seconds()
 	fmt.Printf("%s（%.0f 秒）：CPU 平均 %.1f%% 最高 %.1f%%；内存 RSS %.0f→%.0f MB 最高 %.0f（匿名最高 %.0f，堆最高 %.0f）；协程 %d→%d 最多 %d；句柄 %d→%d 最多 %d；数据库 %.1f→%.1f MB（每小时 %.1f MB），WAL 最大 %.1f MB；GC %.0f 次；重启 %d 次\n",
-		*label, sec, (last.cpu-first.cpu)/sec*100, cpuMax, first.rss, last.rss, rssMax, anonMax, heapMax, first.goros, last.goros, goMax, first.fds, last.fds, fdMax,
+		*label, sec, cpuSum/sec*100, cpuMax, first.rss, last.rss, rssMax, anonMax, heapMax, first.goros, last.goros, goMax, first.fds, last.fds, fdMax,
 		first.db, last.db, (last.db-first.db)/sec*3600, walMax, last.gcs-first.gcs, last.restarts-first.restarts)
 }

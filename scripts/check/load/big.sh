@@ -13,7 +13,7 @@ seed_nodes "$N" "$T"; t0=$(ms); LOGS=1 OVERDUE=1 bash "$HERE/history.sh" "$D/nod
 cp "$D/nodelux.db" "$W/seed.db"
 
 say "升级后第一次启动：先备份整个库，再改表结构"
-sqlite3 "$D/nodelux.db" "INSERT OR REPLACE INTO settings(k,v) VALUES('app.version','\"0.1.0\"'),('schema_version','28'); DROP INDEX IF EXISTS idx_mtr_snap_at; DROP INDEX IF EXISTS idx_mtr_changes_key; DROP TABLE IF EXISTS mtr_changes;"
+sqlite3 "$D/nodelux.db" "INSERT OR REPLACE INTO settings(k,v) VALUES('app.version','\"0.1.0\"'),('schema_version','24'); DROP INDEX IF EXISTS idx_mtr_snap_at; DROP INDEX IF EXISTS idx_mtr_changes_key; DROP TABLE IF EXISTS mtr_changes;"
 t0=$(ms); start_panel "$MEM" "$CPU"; up=$(wait_up 900); echo "升级启动到能访问：$up 毫秒（一键脚本最多等 300 秒，超过就换回旧版本）"; machine
 grep -aE "备份|升级|失败" "$W/panel.log" | cut -c1-200; ls -la "$D/backups/protection"
 want "升级启动不超过 300 秒" "(( ${up//[^0-9]/} < 300000 ))" "$up"
@@ -29,6 +29,12 @@ say "后台手动清理（会顺带压缩）"
 job() { local id st; id=$(api "$1" "$2" | js "(d.get('jobId') or d['data']['jobId'])"); while :; do st=$(api "/api/storage/jobs/$id" | js "(d.get('data') or d)['status']"); [[ $st == completed || $st == failed ]] && break; sleep 1; done; api "/api/storage/jobs/$id" | js "(d.get('data') or d)['status']+' '+((d.get('data') or d).get('errorOutput') or '')+(d.get('data') or d)['output'][-400:]"; }
 during "手动清理" job /api/storage/cleanup '{"dryRun":false}'; echo "数据库 $(dbmb)"; echo "探针：$(agents_status 1)"
 during "只压缩" job /api/storage/optimize '{}'; echo "数据库 $(dbmb)"; echo "探针：$(agents_status 1)"
+
+say "删一个监控目标、删一台节点"
+TID=$(sqlite3 "$D/nodelux.db" "SELECT id FROM nq_targets WHERE test_type='tcping' LIMIT 1")
+during "删目标" curl -s -m 300 -b "$J" -H "X-CSRF-Token: $CSRF" -X DELETE -w " HTTP %{http_code}\n" "$B/api/admin/monitor/targets/$TID"
+want "删掉的目标没留下历史" "[[ $(sqlite3 "$D/nodelux.db" "SELECT count(*) FROM nq_h WHERE tid='$TID'") == 0 ]]"
+during "删节点" curl -s -m 300 -b "$J" -H "X-CSRF-Token: $CSRF" -H "Content-Type: application/json" -d '{}' -w " HTTP %{http_code}\n" "$B/admin/servers/load000007/delete"
 
 say "备份、导出、恢复"
 bk() { local id s; id=$(api /api/admin/database-backups '{}' | js "d.get('jobId') or d['data'].get('jobId') or d['data'].get('id')"); while :; do s=$(api "/api/admin/database-backups/jobs/$id"); [[ $s == *'"completed"'* || $s == *'"failed"'* ]] && break; sleep 1; done; echo "${s:0:300}"; }

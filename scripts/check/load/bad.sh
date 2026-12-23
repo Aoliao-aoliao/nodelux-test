@@ -19,7 +19,10 @@ if [[ $WHAT == disk ]]; then
   echo "这时登录：$(rm -f "$W/j2"; curl -s -m 10 -c "$W/j2" -H 'Content-Type: application/json' -d "{\"originalPassword\":\"$PASS\"}" "$B/login" | cut -c1-200)"
   echo "这时保存节点：$(api /admin/servers/load000001/edit '{"name":"改名试试"}' | cut -c1-200)"
   echo "这时备份：$(id=$(api /api/admin/database-backups '{}' | js "d.get('jobId') or d['data'].get('jobId') or d['data'].get('id')"); sleep 3; api "/api/admin/database-backups/jobs/$id" | cut -c1-260)"
-  echo "日志里："; says "$m"; echo "通知："; cut -c1-200 "$W/hook.log" | tail -3
+  curl -s "$CTL/down?from=0&n=3" > /dev/null; sleep 150; echo "日志里："; says "$m"; echo "通知："; cut -c1-200 "$W/hook.log" | tail -8
+  want "写满期间掉线的节点照样发告警" "[[ $(grep -c '离线' "$W/hook.log") -ge 3 ]]" "收到 $(wc -l < "$W/hook.log") 条"
+  want "写满时管理员收到提醒" "grep -q '硬盘满' $W/hook.log"; want "登录、保存失败时说清楚是硬盘满了" "[[ '$(curl -s -m 10 -H 'Content-Type: application/json' -d "{\"originalPassword\":\"$PASS\"}" "$B/login")$(api /admin/servers/load000001/edit '{"name":"改名试试"}')' == *硬盘满*硬盘满* ]]"
+  curl -s "$CTL/up" > /dev/null
   say "写满时重启面板"; m=$(mark); systemctl restart "$UNIT"; r=$(wait_up 25); echo "重启后：$r"; says "$m" 8; tail -3 "$W/panel.log" | cut -c1-300
   say "腾出空间"; rm -f "$D/fill" "$D/fill2"; t0=$(ms); r=$(wait_up 60); want "腾出空间后面板能访问" '[[ "'"$r"'" != 没起来* ]]' "$r"
   echo "探针全部在线用了 $(wait_agents 120) 秒"; sleep 130; after=$(last_ts "$D/nodelux.db"); echo "腾出 2 分钟后：$after（现在 $(date +%s)）"
@@ -30,7 +33,7 @@ if [[ $WHAT == disk ]]; then
   stop_panel; want "数据库完好" '[[ $(integrity "$D/nodelux.db") == ok ]]' "$(integrity "$D/nodelux.db")"; umount "$D"
 
   say "升级时硬盘不够：升级前的备份做不出来"
-  fresh; dd if=/dev/zero of="$W/disk.img" bs=1M count=120 status=none; mkfs.ext4 -q -m 0 "$W/disk.img"; mount -o loop "$W/disk.img" "$D"
+  fresh; dd if=/dev/zero of="$W/disk.img" bs=1M count=400 status=none; mkfs.ext4 -q -m 0 "$W/disk.img"; mount -o loop "$W/disk.img" "$D"
   seed_nodes 30 5; bash "$HERE/history.sh" "$D/nodelux.db" 0.1; sqlite3 "$D/nodelux.db" "PRAGMA wal_checkpoint(TRUNCATE); INSERT OR REPLACE INTO settings(k,v) VALUES('app.version','\"0.1.0\"')" > /dev/null
   dd if=/dev/zero of="$D/fill" bs=1M count=$(($(df -BM --output=avail "$D" | tail -1 | tr -d 'M ') - 10)) status=none; df -h "$D" | tail -1; m=$(mark); start_panel 1G; echo "启动：$(wait_up 15)"; tail -c "+$m" "$W/panel.log" | sort | uniq -c | head -5 | cut -c1-300
   rm -f "$D/fill"; want "腾出空间后自动起来" '[[ $(wait_up 60) != 没起来* ]]'; ls "$D/backups/protection"; stop_panel; want "数据库完好" '[[ $(integrity "$D/nodelux.db") == ok ]]'; umount "$D"
@@ -42,7 +45,7 @@ elif [[ $WHAT == kill || $WHAT == power ]]; then
   bad=0; lost=(); ups=(); cfg=0
   for i in $(seq 1 "$R"); do
     sleep "$((RANDOM % 8)).$((RANDOM % 10))"; (($(date +%s) % 60 > 50)) && sleep $((60 - $(date +%s) % 60)) # 多数在整分钟附近下手：那时写得最多
-    api /admin/servers/load000002/edit "{\"notes\":\"第 $i 次\"}" > /dev/null; t=$(date +%s)
+    api /admin/servers/load000002/edit "{\"data\":{\"notes\":\"第 $i 次\"}}" > /dev/null; t=$(date +%s)
     if [[ $WHAT == kill ]]; then systemctl kill -s KILL "$UNIT"
     else xfs_io -x -c "shutdown" "$D"; systemctl kill -s KILL "$UNIT"; systemctl stop "$UNIT"; umount "$D" || { sleep 1; umount -l "$D"; }; mount -o loop "$W/disk.img" "$D" || { echo "第 $i 次：挂不上盘"; break; }; fi
     cp "$D/nodelux.db" "$W/x.db"; cp "$D/nodelux.db-wal" "$W/x.db-wal" 2>/dev/null

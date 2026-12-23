@@ -16,7 +16,7 @@ $LOAD stall --panel "$B" --cookie "$COOKIE" --every 1s --dur "$((MINS * 60))s" -
 ( while ((SECONDS < END - 240)); do curl -s "$CTL/flap?from=$((RANDOM % N))&n=20&sec=$((5 + RANDOM % 40))" > /dev/null; sleep 20; done ) &                          # 一批批探针闪断
 ( while ((SECONDS < END - 240)); do $LOAD visit --panel "$B" --nodes "$W/nodes.json" --n 40 --dur 45s > /dev/null; $LOAD visit --panel "$B" --nodes "$W/nodes.json" --n 20 --dur 30s --view node --pages=false > /dev/null; done ) &   # 访客来来去去
 ( while ((SECONDS < END - 240)); do $LOAD bench --panel "$B" --nodes "$W/nodes.json" --cookie "$COOKIE" --csrf "$CSRF" --rounds 1 --gap 300ms > "$W/bench-last.txt"; sleep 20; done ) &   # 各个接口轮着打开
-( i=0; while ((SECONDS < END - 240)); do i=$((i + 1)); rm -f "$W/j3"; curl -s -o /dev/null -c "$W/j3" -H 'Content-Type: application/json' -d "{\"originalPassword\":\"$PASS\"}" "$B/login"; api /admin/servers/load000003/edit "{\"notes\":\"$i\"}" > /dev/null
+( i=0; while ((SECONDS < END - 240)); do i=$((i + 1)); rm -f "$W/j3"; curl -s -o /dev/null -c "$W/j3" -H 'Content-Type: application/json' -d "{\"originalPassword\":\"$PASS\"}" "$B/login"; api /admin/servers/load000003/edit "{\"data\":{\"notes\":\"$i\"}}" > /dev/null
     ((i % 10 == 0)) && api /api/admin/database-backups '{}' > /dev/null; ((i % 7 == 0)) && api /api/storage/cleanup '{"dryRun":false}' > /dev/null; sleep 60; done ) &   # 登录、改设置、备份、清理
 wait $WP $SP
 say "每 5 分钟一行：时间 CPU 内存RSS 匿名 堆 协程 句柄 连接 数据库 WAL"; awk -F, 'NR==1||NR%10==2{printf "%s cpu %s%% rss %s anon %s heap %s goro %s fd %s sock %s db %s wal %s\n",$1,$2,$3,$4,$6,$8,$9,$10,$11,$12}' "$W/soak.csv"
