@@ -937,13 +937,13 @@ function SettingsTab({ active, regions, targets, onRegionsChange, onReloadRegion
     if (settingsCache !== null) {
       return;
     }
-    const N = {
+    settingsCache = {
       ...ae,
       ...g,
     };
-    settingsCache = N;
     notifySettings({});
-    const E = await runWithToast(() => saveStatusPageSettings(N), {
+    // 只提交改的这一项：另一项可能刚在别处改过，不能拿这里的旧值盖回去
+    const E = await runWithToast(() => saveStatusPageSettings(g), {
       action: "保存状态页设置",
       method: "PUT",
       successMessage: "状态页设置已保存",
@@ -1090,7 +1090,6 @@ function SettingsTab({ active, regions, targets, onRegionsChange, onReloadRegion
           probeIntervalMs: g.probeIntervalMs,
         }),
         saveConcurrencySettings({
-          max_concurrent_tests: g.max_concurrent_tests,
           max_concurrent_per_node: g.max_concurrent_per_node,
         }),
       ]);
@@ -1134,10 +1133,7 @@ function SettingsTab({ active, regions, targets, onRegionsChange, onReloadRegion
         "probeTimeoutSec",
         "probeIntervalMs",
       ]);
-      const concurrency = Qe(E, "保存并发保护参数", Ye.concurrency, [
-        "max_concurrent_tests",
-        "max_concurrent_per_node",
-      ]);
+      const concurrency = Qe(E, "保存并发保护参数", Ye.concurrency, ["max_concurrent_per_node"]);
       if (schedule.status === "saved" && concurrency.status === "saved") {
         Ve(false);
         n_2("探测调度与并发参数已保存", "success");
@@ -1428,6 +1424,8 @@ function SettingsTab({ active, regions, targets, onRegionsChange, onReloadRegion
       >
         {k.error && !k.data && !V ? (
           <R_3 error={k.error} fallbackTitle="状态页设置读取失败" onRetry={() => void k.reload()} />
+        ) : !k.data && !V ? (
+          <CA_2 count={3} />
         ) : (
           <div className="flex flex-col gap-3">
             <div
@@ -3409,7 +3407,7 @@ function SchemeEditorDrawer({
   const [N, E] = useState(true);
   const [ie, ce] = useState("");
   const [Ye, Qe] = useState("");
-  const [en, mn] = useState(null);
+  const [en, mn] = useState([]); // 流媒体：已经开始「马上检测」的节点
   const [jt, zt] = useState("all");
   const [tn, Yt] = useState([]);
   const [Ke, Gt] = useState([]);
@@ -3523,7 +3521,7 @@ function SchemeEditorDrawer({
     x(null);
     R.current = null;
     Qe("");
-    mn(null);
+    mn([]);
     t(null);
     xn("");
     sa(1);
@@ -4443,9 +4441,8 @@ function SchemeEditorDrawer({
             n_2("请至少选择一个检测平台范围", "warning");
             return;
           }
-          const _ = Tn; // 计划每次整份保存；只有「马上检测」失败的，再点保存时只补这几台
-          const retry = (en || []).filter((id) => Tn.includes(id));
-          const runIds = retry.length > 0 ? retry : Tn;
+          const _ = Tn; // 计划每次整份保存；「马上检测」已经开始了的，再点保存时不再重复
+          const runIds = Tn.filter((id) => !en.includes(id));
           if (_.length === 0) {
             n_2("没有可配置流媒体检测的节点", "warning");
             return;
@@ -4465,8 +4462,10 @@ function SchemeEditorDrawer({
               before.filter((id) => !_.includes(id)),
             );
             batchResultMessage(Oe, Pe);
-            if (s) {
+            if (s && runIds.length > 0) {
               const Et = await batchSubmitStreamingChecks(runIds);
+              const bad = new Set(Et.filter((x) => x?.success === false).map((x) => String(x.sid)));
+              mn([...en, ...runIds.filter((id) => !bad.has(id))]);
               batchResultMessage(Et, Pe);
             }
             const skipped = jt === "all" && streamAll.skipped ? `；${streamAll.skipped}，没有加入` : "";
@@ -4484,7 +4483,6 @@ function SchemeEditorDrawer({
             onClose();
           } catch (error) {
             if (error instanceof StreamingBatchPartialError) {
-              mn(error.failedIds);
               Qe(error.message);
               n_2(error.message, "warning");
             } else {
@@ -4627,10 +4625,6 @@ function SchemeEditorDrawer({
                         Hn.push(url);
                       }
                     }
-                    const oa = Nn.map((Mt) => String(Mt.id));
-                    if (oa.length > 0) {
-                      await batchDeleteTargets(oa);
-                    }
                     for (const Mt of ra) {
                       await updateMonitorTarget(Mt.existing.id, {
                         region_id: gn,
@@ -4653,6 +4647,12 @@ function SchemeEditorDrawer({
                         region_id: gn || undefined,
                         region_name: gn ? undefined : se.trim() || "HTTP 服务",
                         test_type: "http",
+                        copy_from: _t[0]?.id, // 弹窗里显示的是第一个网址的请求头、请求体，没改的从它带过来
+                        ...(Ne
+                          ? {
+                              clearBody: true,
+                            }
+                          : {}),
                         alert_enabled: c,
                         ...Z,
                         items: Hn.map((Sn) => ({
@@ -4665,6 +4665,11 @@ function SchemeEditorDrawer({
                         throw new Error(Mt.failed[0]?.error || "新增 HTTP 监控目标失败");
                       }
                       notAdded = Mt.summary.skipped + Mt.summary.failed;
+                    }
+                    // 去掉的放到最后删：新的没建成时，原来的还在
+                    const oa = Nn.map((Mt) => String(Mt.id));
+                    if (oa.length > 0) {
+                      await batchDeleteTargets(oa);
                     }
                   },
                   {
@@ -4805,7 +4810,10 @@ function SchemeEditorDrawer({
             }
           }
         }
-        const checked = m.filter((_) => G.current || !_.existingTargetId); // 已有的目标没改地址类型，就不用再检查
+        // 已有的目标，地址和地址类型都没改就不用再检查
+        const checked = m.filter(
+          (_) => G.current || !_.existingTargetId || (editingTarget && _.host.trim() !== editingTarget.host),
+        );
         if (We === "dual" && S === "tcping") {
           for (const _ of checked) {
             if (!validateDualHost(_.host).ok) {
@@ -5231,7 +5239,7 @@ function SchemeEditorDrawer({
                         }
                         Fn(false);
                         Qe("");
-                        mn(null);
+                        mn([]);
                         De();
                       }}
                       options={$a}
@@ -5972,7 +5980,7 @@ https://api.example.com/healthz`}
                 onChange={(s) => {
                   scopeTouched.current = true;
                   zt(s);
-                  mn(null);
+                  mn([]);
                   De();
                 }}
                 options={[

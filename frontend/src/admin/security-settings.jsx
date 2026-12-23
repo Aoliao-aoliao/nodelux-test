@@ -4381,7 +4381,6 @@ function LoginEntryDrawer({ open, onClose, onUpdated }) {
   );
 }
 function GithubLoginDrawer({ open, onClose, requestReauth, onUpdated }) {
-  const { confirm, dialog } = useConfirm();
   const { busy, run } = useAsyncAction();
   const [u, b] = useState("");
   const [k, p] = useState("");
@@ -4788,7 +4787,6 @@ function GithubLoginDrawer({ open, onClose, requestReauth, onUpdated }) {
           </div>
         )}
       </Drawer>
-      {dialog}
     </>
   );
 }

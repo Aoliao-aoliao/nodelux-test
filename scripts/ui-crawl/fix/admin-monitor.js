@@ -72,6 +72,15 @@ require('./lib')(async (t) => {
     await view('平铺目标'); const id = target("name='上海电信'")[0].id, d = await edit(p.locator(`tr[data-target-id="${id}"]`).first()); await d.locator('#mon-unified-host').fill('example.com:8443'); await d.locator('#mon-unified-host').press('Tab'); await k.btn(d, '保存修改').click(); await k.toast(p, '监控目标已更新'); await closed(d);
     const r = target(`id='${id}'`)[0]; t.must(r.host === 'example.com' && r.port === 8443, `存成了 ${r.host} 端口 ${r.port}`);
   });
+  await k.step('新 改单个目标的地址：和地址类型对不上时说明原因、不存；对得上的能存', async () => {
+    await view('平铺目标'); const row = target(`id='${a.id}'`)[0], d = await edit(p.locator(`tr[data-target-id="${a.id}"]`).first()), host = d.locator('#mon-unified-host'), save = async (h) => { await host.fill(h); await host.press('Tab'); await k.btn(d, '保存修改').click(); }; t.must(row.address_family === 'ipv4', '准备的目标不是仅 IPv4');
+    await save('2001:db8::1'); await k.toast(p, /当前填写的是 IPv6 地址，无法仅测 IPv4/); t.must(target(`id='${a.id}'`)[0].host === '127.0.0.1', '还是存进去了'); await save('127.0.0.2'); await k.toast(p, '监控目标已更新'); await closed(d); t.must(target(`id='${a.id}'`)[0].host === '127.0.0.2', '对得上的没存');
+  });
+  await k.step('新 给一组网页监控加网址：没改的请求头、请求体也带给新的，原来那条不变', async () => {
+    await view('按方案'); const old = target("name='表单提交二'")[0], d = await edit(rowOf('表单提交二')), box = d.locator('#mon-unified-http-urls'); await box.waitFor(); await box.fill('http://127.0.0.1:18150/second\nhttp://127.0.0.1:18150/third'); await k.btn(d, '保存修改').click(); await k.toast(p, /HTTP 监控方案已更新/, 40000); await closed(d);
+    const add = target("probe_config like '%18150/third%'"); t.must(add.length === 1, `新网址有 ${add.length} 条`); const c = JSON.parse(add[0].probe_config); t.must(c.body === '{"ping":true}' && (c.headers || {})['X-Key'] === 'abc123' && c.method === 'POST', '新网址存的是 ' + JSON.stringify(c).slice(0, 200));
+    const now = target(`id='${old.id}'`)[0]; t.must(now && JSON.parse(now.probe_config).headers['X-Key'] === 'abc123', '原来那条变了 ' + JSON.stringify(now || '没了').slice(0, 200));
+  });
   await k.step('22 填好三网预设后先选 IPv6 再选双栈：能保存，三条都有配对的 IPv6', async () => {
     const d = await create(); await d.locator('[data-drawer-preset=tri-isp-south]').click(); await d.locator('[data-unified-target-chips]').waitFor(); await family(d, 'IPv6'); await family(d, '双栈'); await k.btn(d, '保存监控').click(); await k.toast(p, /已创建|已保存|已添加 \d+ 个监控|个监控目标/, 15000); await closed(d);
     const l = target("host like 'gd-%-v4.ip.zstaticcdn.com'"), l6 = target("host like 'gd-%-v6.ip.zstaticcdn.com' and dual_parent_id is not null and dual_parent_id<>''"); t.must(l.length === 3 && l6.length === 3, `IPv4 ${l.length} 条，配对的 IPv6 ${l6.length} 条`);

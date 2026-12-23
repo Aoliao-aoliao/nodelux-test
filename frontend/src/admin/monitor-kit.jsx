@@ -2688,6 +2688,7 @@ function RoutePlanAssignDrawer({
   const Tt = useMemo(() => O.slice(he, he + me), [O, he]);
   const pickable = O.filter((a) => !a.windows); // Windows 探针测不了路由
   const windowsCount = (ot_data?.nodes ?? []).filter((a) => a.windows).length;
+  const nodesUnread = !!ot_data?.nodesUnread;
   const mn = () => {
     const a = xt
       .split(/[\r\n,，;；]+/)
@@ -2711,7 +2712,11 @@ function RoutePlanAssignDrawer({
       }
     }
     if (set.size === 0) {
-      v("未在节点列表中匹配到粘贴的名称或 SID");
+      v(
+        !ot_data || nodesUnread
+          ? "节点列表还没读到，先点「重试」再匹配"
+          : "未在节点列表中匹配到粘贴的名称或 SID",
+      );
       return;
     }
     v("");
@@ -3289,9 +3294,10 @@ function RoutePlanAssignDrawer({
                     onChange={(a) => He(a)}
                   />
                 </div>
+                {nodesUnread && ce !== "sids" ? <CatalogUnread what="节点、分组和标签" query={ot} /> : null}
                 {ce === "all" ? (
                   <div className="surface-block p-3 flex flex-col gap-2">
-                    <span className="text-13">{`自动覆盖当前及未来新增的所有节点${ot_data ? `（共 ${ot_data.nodes.length - windowsCount} 台${windowsCount > 0 ? `，不含 Windows ${windowsCount} 台：Windows 探针暂不支持路由检测` : ""}）` : ""}。`}</span>
+                    <span className="text-13">{`自动覆盖当前及未来新增的所有节点${ot_data && !nodesUnread ? `（共 ${ot_data.nodes.length - windowsCount} 台${windowsCount > 0 ? `，不含 Windows ${windowsCount} 台：Windows 探针暂不支持路由检测` : ""}）` : ""}。`}</span>
                     <div>
                       <Button size="sm" variant="ghost" onClick={() => Le((a) => !a)}>
                         {Ge ? "收起排除列表" : `排除特定节点${q.length ? ` (已排除 ${q.length})` : ""}`}
@@ -3317,7 +3323,7 @@ function RoutePlanAssignDrawer({
                             {a.name}
                           </Button>
                         ))}
-                        {(ot_data?.groups.length ?? 0) === 0 ? (
+                        {ot_data?.groups.length === 0 && !nodesUnread ? (
                           <span className="mon-meta-text">暂无分组</span>
                         ) : null}
                       </div>
@@ -3345,7 +3351,7 @@ function RoutePlanAssignDrawer({
                             {a}
                           </Button>
                         ))}
-                        {(ot_data?.tags.length ?? 0) === 0 ? (
+                        {ot_data?.tags.length === 0 && !nodesUnread ? (
                           <span className="mon-meta-text">尚未给节点设置标签</span>
                         ) : null}
                       </div>
@@ -3530,7 +3536,7 @@ function RoutePlanAssignDrawer({
                     </div>
                     {ot.loading && !ot_data ? (
                       <CA_1 count={3} />
-                    ) : ot_data?.nodesUnread ? (
+                    ) : nodesUnread ? (
                       <CatalogUnread what="节点列表" query={ot} />
                     ) : O.length === 0 ? (
                       <span className="mon-meta-text">没有匹配的节点</span>

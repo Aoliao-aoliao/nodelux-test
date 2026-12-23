@@ -2477,6 +2477,7 @@ function BackupDrawer({
   webdavRuntime,
   backupJobs,
   protection,
+  protectionLoading,
   protectionError,
   keepCount,
   backupTask,
@@ -2889,6 +2890,8 @@ function BackupDrawer({
           {fe ? <Banner tone="warning">{fe}</Banner> : null}
           {protectionError ? (
             <UnreadRow text={protectionError} onRetry={onRefreshBackups} />
+          ) : protectionLoading && he.length === 0 ? (
+            <CA_3 count={2} />
           ) : he.length === 0 ? (
             <EmptyState kind="empty" title="暂无保护副本" size="compact" />
           ) : (
@@ -3292,10 +3295,11 @@ function CleanupProgress({ state }) {
 }
 // 没读到时照实说，不写成「暂无」
 function UnreadRow({ text, onRetry }) {
+  const { busy, run } = useAsyncAction();
   return (
     <div className="flex items-center justify-between gap-2 text-xs text-theme-secondary" role="alert">
       <span>{text}</span>
-      <Button size="sm" onClick={() => void onRetry()}>
+      <Button size="sm" loading={busy} onClick={() => void run(onRetry, {})}>
         重试
       </Button>
     </div>
@@ -3306,6 +3310,7 @@ function MaintenanceDrawer({
   capabilities,
   status,
   history,
+  historyLoading,
   historyError,
   onAskConfirm,
   onRefresh,
@@ -3596,12 +3601,14 @@ function MaintenanceDrawer({
         </section>
         <Collapsible
           title="最近维护记录"
-          summaryRight={historyError ? "读取失败" : `${history.length} 条`}
+          summaryRight={historyError ? "读取失败" : historyLoading ? "读取中…" : `${history.length} 条`}
           defaultOpen={history.length > 0 || !!historyError}
           resetKey={resetKey}
         >
           {historyError ? (
             <UnreadRow text={historyError} onRetry={onRefresh} />
+          ) : historyLoading ? (
+            <CA_3 count={2} />
           ) : history.length === 0 ? (
             <div className="text-xs text-theme-secondary">暂无维护记录</div>
           ) : (
@@ -5930,7 +5937,13 @@ function SettingsPage({ route }) {
   const le = useCallback(async () => {
     D.current = 0;
     ce.current = null;
-    await Promise.all([X.reload(), C.reload(), F.reload()]);
+    await Promise.all([
+      X.reload(),
+      C.reload(),
+      F.reload({
+        keepError: true,
+      }),
+    ]);
   }, [X.reload, C.reload, F.reload]);
   const onRefreshBackups = useCallback(async () => {
     await Promise.all([
@@ -6895,6 +6908,7 @@ function SettingsPage({ route }) {
             webdavRuntime={webdavRuntime}
             backupJobs={backupJobs}
             protection={ie.data ?? null}
+            protectionLoading={ie.loading && !ie.data}
             protectionError={ie.error && !ie.data ? readErrorMessage(ie.error, "保护副本") : ""}
             keepCount={keepCount}
             backupTask={backupTask}
@@ -6930,6 +6944,7 @@ function SettingsPage({ route }) {
             capabilities={capabilities}
             status={X.data ?? null}
             history={F.data ?? []}
+            historyLoading={F.loading && !F.data}
             historyError={F.error && !F.data ? readErrorMessage(F.error, "维护记录") : ""}
             onAskConfirm={confirm}
             onRefresh={le}
