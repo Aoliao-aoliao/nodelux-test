@@ -50,7 +50,7 @@ require('./lib')(async (t) => {
   // 升级要官方签名的安装包，测试里没有，所以「升级」这一个请求由这里回答，其他都是真的
   await k.step('甲29 批量升级没等到结果：写「结果未知」，不说失败', async () => {
     await p.route('**/probe-upgrade', (r) => r.fulfill({ json: { success: false, status: 0, code: 0, method: 'agent', reasonCode: 'UPGRADE_TIMEOUT', message: '已下发升级，3 分钟内没有收到结果，请稍后刷新查看版本', msg: '', log: '', resultUnknown: true } })); await list(); await k.btn(p, '批量操作').click(); await k.check(row(real).locator('label.admin-checkbox'));
-    await k.btn(p.locator('[role=region][aria-label=批量操作栏]'), '批量升级 Agent').click(); const d = k.dlg(p, /批量升级 Agent/); await k.wait(() => k.btn(d, /确认升级（1 台）/).isEnabled(), 25000, async () => '不能升级：' + (await flat(d)).slice(0, 300)); await k.btn(d, /确认升级（1 台）/).click(); await t.reauth(p, 1500); const e = k.dlg(p, /批量升级 Agent/);
+    await k.btn(p.locator('[role=region][aria-label=批量操作栏]'), '批量升级 Agent').click(); const d = k.dlg(p, /批量升级 Agent/); await k.wait(() => k.btn(d, /确认升级（1 台）/).isEnabled(), 25000, async () => '不能升级：' + (await flat(d)).slice(0, 300)); await k.btn(d, /确认升级（1 台）/).click(); await t.reauth(p, 1500); const e = k.dlg(p, '批量升级');
     await k.wait(async () => /已下发升级，3 分钟内没有收到结果/.test(await e.innerText()), 20000, async () => '写的是 ' + (await flat(e)).slice(0, 300)); const s = await flat(e); await p.unroute('**/probe-upgrade'); t.must(/结果未知/.test(s) && !/失败 1|复制更新命令/.test(s), '写的是 ' + s.slice(0, 400));
   });
 

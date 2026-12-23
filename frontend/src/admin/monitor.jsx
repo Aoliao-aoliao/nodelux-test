@@ -8089,7 +8089,7 @@ function TargetsTab({
                         }}
                       >
                         <Checkbox
-                          aria-label="全选当前目标"
+                          ariaLabel="全选当前目标"
                           checked={z.length > 0 && z.every((n) => ke.has(n.id))}
                           onChange={(n) => {
                             Me(n ? new Set(z.map((l) => l.id)) : new Set());
@@ -8153,7 +8153,7 @@ function TargetsTab({
                         >
                           <td>
                             <Checkbox
-                              aria-label={`选择 ${n.name}`}
+                              ariaLabel={`选择 ${n.name}`}
                               checked={ke.has(n.id)}
                               onChange={(f) => {
                                 Me((L) => {

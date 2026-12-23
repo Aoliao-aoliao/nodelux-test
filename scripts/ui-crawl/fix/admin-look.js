@@ -13,7 +13,7 @@ require('./lib')(async (t) => {
 
   await k.step('36 只填一个图片地址：保存后访客首页马上用这张图，不用重启面板', async () => {
     fs.mkdirSync(t.D + '/data/media', { recursive: true }); fs.writeFileSync(t.D + '/data/media/wall.png', png(320, 80, [200, 30, 30])); t.must(!wp().url, '一开始就有壁纸：' + JSON.stringify(wp()));
-    const d = await wall(); await d.locator('input[aria-label=壁纸地址]').fill('/media/wall.png'); await saved(); t.must(wp().url === '/media/wall.png', '数据库里是 ' + JSON.stringify(wp())); const x = await seen('--wallpaper-image'); t.must(x.includes('/media/wall.png'), '访客看到的还是 ' + x);
+    const d = await wall(); await d.locator('input[aria-label=壁纸地址]').fill('/media/wall.png'); await saved(); await k.wait(() => wp().url === '/media/wall.png', 5000, () => '数据库里是 ' + JSON.stringify(wp())); const x = await seen('--wallpaper-image'); t.must(x.includes('/media/wall.png'), '访客看到的还是 ' + x);
   });
 
   await k.step('38 上传素材时起了名字但没写扩展名：用原文件的扩展名，直接能用', async () => {
@@ -28,7 +28,7 @@ require('./lib')(async (t) => {
   });
 
   await k.step('39 填充方式：不裁剪、四周留边的那一项叫「完整显示」', async () => {
-    const d = await wall(); await d.locator('button[role=combobox][aria-label=填充方式]').click(); const o = p.locator('[role=option]:visible').nth(1), name = (await o.innerText()).trim(); await o.click(); await saved(); t.must(wp().size === 'contain' && await seen('--wallpaper-size') === 'contain', '存的是 ' + wp().size); t.must(name === '完整显示', `图片完整显示、四周留边，名称却是「${name}」`);
+    const d = await wall(); await d.locator('button[role=combobox][aria-label=填充方式]').click(); const o = p.locator('[role=option]:visible').nth(1), name = (await o.innerText()).trim(); await o.click(); await saved(); await k.wait(() => wp().size === 'contain', 5000, () => '存的是 ' + wp().size); t.must(await seen('--wallpaper-size') === 'contain', '访客看到的是 ' + await seen('--wallpaper-size')); t.must(name === '完整显示', `图片完整显示、四周留边，名称却是「${name}」`);
   });
 
   await k.step('39 大屏主题都不启用时：页面上的说明和访客实际看到的一样', async () => {
