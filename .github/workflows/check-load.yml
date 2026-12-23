@@ -1,0 +1,12 @@
+# 手动运行：大量节点和异常环境
+name: check-load
+on:
+  workflow_dispatch:
+    inputs:
+      what: { description: "只跑哪几项（留空全部）", required: false, default: "" }
+concurrency: { group: "check-load-${{ github.ref }}-${{ inputs.what }}", cancel-in-progress: true }
+jobs:
+  todo:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo todo
