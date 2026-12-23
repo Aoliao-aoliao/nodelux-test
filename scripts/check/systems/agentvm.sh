@@ -62,7 +62,7 @@ esac
 check "装好 bash 和 curl" '[[ $(G "command -v bash && command -v curl" | wc -l) -eq 2 ]]' "$R"
 USID=""
 if [[ $D == alpine || $D == freebsd* ]]; then # 先用普通账号装（没有 systemd，靠 cron 开机自启），后面 root 装时应该自动停用它
-  if [[ $D == freebsd* ]]; then G 'pw useradd tester -m -s /bin/sh; id tester'; U(){ G "su -l tester -c $(printf %q "$*")"; }; fi
+  if [[ $D == freebsd* ]]; then G 'pw useradd tester -m -s /bin/sh; id tester'; U(){ G "cd /; su tester -c $(printf %q "$*")"; }; fi   # 不用 su -l：登录时系统会打印一段小贴士
   R=$(U "$CMD"); echo "$R" | sed 's/^/    | /'; check "普通账号安装完成，写明功能受限" '[[ $R == *安装完成* && $R == *不是\ root* ]]' "$R"
   USID=$(U 'cat ~/.nodelux/agent.json' | J1 "d['sid']" 2>/dev/null); check "普通账号的探针上线" 'wait_online "$USID" 60' "$(U 'tail -5 ~/.nodelux/agent.log')"
   vm_reboot
