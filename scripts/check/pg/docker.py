@@ -53,7 +53,11 @@ def lockout(q):
     def go(base, pw=PW, src="", fwd="", ns=True):
         cmd = [*(["ip", "netns", "exec", "v6c"] if ns else []), "curl", "-s", "-m", "8", *(["--interface", src] if src else []), *(["-H", "X-Forwarded-For: " + fwd] if fwd else []),
                "-H", "Content-Type: application/json", "-d", json.dumps({"originalPassword": pw}), base + "/login"]
-        r = json.loads(sh(cmd) or "{}"); return "能登录" if r.get("success") else str(r.get("errorCode") or r)
+        o = sh(cmd)
+        try:
+            r = json.loads(o); return "能登录" if r.get("success") else str(r.get("errorCode") or r)
+        except ValueError:
+            return "不是正常的回答：" + o[:200]
     LOCK = "TOO_MANY_ATTEMPTS"
     sh("docker restart nodelux"); wait(lambda: "ok" in sh("curl -s http://127.0.0.1:5601/health"), 60, 1)  # 次数记在内存里，从零开始
     check("平时从域名、IPv4、IPv6 都能登录", (go(DOM), go(V4), go(V6)) == ("能登录",) * 3, (go(DOM), go(V4), go(V6)))
@@ -117,6 +121,10 @@ if "install" in WHICH:
     codes = [json.loads(bad("http://[2001:db8:9::1]:5601", f"X-Forwarded-For: 9.9.{i // 250}.{i % 250 + 1}") or "{}").get("errorCode") for i in range(115)]
     check("IPv6 访客每次换一个假来源猜密码：100 次以后被拦住", codes[5] == "INVALID_PASSWORD" and set(codes[-10:]) == {"TOO_MANY_ATTEMPTS"}, codes[-12:])
     lockout(q)
+    # database.json 写错：容器里日志写的要是服务器上的位置，照着提示做就能好
+    f = I + "/data/database.json"; open(f, "w").write('{\n  "type": "postgresql"\n  "postgresql": {"host": "127.0.0.1"}\n}\n'); sh(f"chown 10001:10001 {f}; docker restart nodelux"); time.sleep(8); lg = q.tail(); note("database.json 写错时 docker logs：", lg[-600:])
+    check("database.json 写错：面板不启动，日志说清楚文件在哪、第几行、怎么改", "ok" not in sh("curl -s -m 3 http://127.0.0.1:5601/health") and all(x in lg for x in ("/opt/nodelux/data/database.json", "第 3 行", "nlx restart")), lg)
+    os.rename(f, f + ".bak"); o = sh("nlx restart", 200); check("照提示改名、再 nlx restart：能用，原来的数据都在", wait(lambda: "ok" in sh("curl -s http://127.0.0.1:5601/health"), 60, 1) and (q.token() or q.login()) and sid in json.dumps(q.get("/api/admin/v1/servers/overview")), o[-300:] + q.tail())
     # 从已发布的旧版本升级（旧数据是直装版攒的，拷过来属于 root）
     old = "0.1.1"; sh(f"mkdir -p {W}/old; curl -fsSL https://github.com/Aoliao-aoliao/nodelux/releases/download/v{old}/nodelux-{old}-linux-amd64.tar.gz | tar xz -C {W}/old", 300); ox = (glob.glob(W + "/old/**/nodelux-panel", recursive=True) + [""])[0]
     if check("下载已发布的旧版本", ox):

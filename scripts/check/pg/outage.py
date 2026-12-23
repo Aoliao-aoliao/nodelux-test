@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """PostgreSQL 出状况时面板怎么表现、恢复后能不能自己好：
-重启、停掉几分钟、停着时面板重启、改密码、连接数占满、网络不通、空闲断开、表被锁、磁盘写满、切换数据库到一半数据库没了。
+重启、停掉几分钟、停着时面板重启、改密码、连接数占满、网络不通、空闲断开、表被锁、磁盘写满（lite 是 SQLite 的）、切换数据库到一半数据库没了；
+oldver 是已发布的旧版自己切换过数据库的，换成新版能不能照常启动。
 用法（root）：outage.py <PostgreSQL 版本> [只跑哪几节，逗号分开]"""
-import json, os, re, signal, sqlite3, subprocess, sys, threading, time
+import glob, json, os, re, signal, sqlite3, subprocess, sys, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)) + "/lib")
 import pgdb, websocket
 from ws import Term
@@ -240,7 +241,7 @@ if on("disk"):
     sh("rm -f /mnt/pgsmall/zero"); time.sleep(3)
     if "online" not in sh("pg_lsclusters | grep small"):
         note("数据库自己停了，启动：", sh(f"pg_ctlcluster {V} small start"))
-    ok = wait(lambda: q.raw("GET", "/api/admin/v1/servers/overview", timeout=8)[0] == 200, 60, 1); check("腾出空间后面板自己恢复", ok, q.tail(500))
+    ok = wait(lambda: q.raw("GET", "/api/admin/v1/servers/overview", timeout=8)[0] == 200, 60, 1); check("腾出空间后面板自己恢复", ok, q.tail(500)); q.token()
     r = q.post("/admin/merchants/add", {"name": "好了", "admin_url": "", "aff_url": ""}); check("腾出空间后能保存", (r.get("data") or r).get("id"), r)
     q.stop()
 
@@ -249,7 +250,7 @@ if on("lite"):
     sh(f"umount {W}/lt; mkdir -p {W}/lt; fallocate -l 60M {W}/limg; mkfs.ext4 -q {W}/limg; mount -o loop {W}/limg {W}/lt")
     q = Panel(18503, W + "/lt/d"); q.log = W + "/lt.log"; check("小硬盘上面板启动", q.start(loop=True) and q.first(), q.tail()); q.reauth(); sid = q.add("写满前的节点")
     sh(f"dd if=/dev/zero of={W}/lt/zero bs=64K; dd if=/dev/zero of={W}/lt/zero2 bs=1K; sync"); note(sh(f"df -h {W}/lt | tail -1")); errs = []
-    for i in range(60):
+    for i in range(300):  # 日志文件（WAL）里可能还有几 MB 早就占好的空间，要写够
         r = q.post("/admin/ssh_scripts/add", {"id": "", "name": "写满%d" % i, "category": "x", "tags": "", "content": os.urandom(20000).hex(), "variables": [], "examples": []}, timeout=20)
         if r.get("success") is not True:
             errs.append(json.dumps(r, ensure_ascii=False)[:200])
@@ -260,9 +261,34 @@ if on("lite"):
     r = q.post("/login", {"originalPassword": PW}, headers={"Cookie": ""}); note("登录返回：", json.dumps(r, ensure_ascii=False)[:200])
     d, name = q.backup(); note("备份返回：", json.dumps(d, ensure_ascii=False)[:300]); check("写满时备份失败，说硬盘满了", not name and "硬盘" in json.dumps(d, ensure_ascii=False), d)
     c, t, h = q.raw("GET", "/api/admin/v1/servers/overview"); check("写满时已登录的还能看", c == 200 and sid.encode() in t, (c, t[:200]))
-    sh(f"rm -f {W}/lt/zero {W}/lt/zero2"); time.sleep(4)
+    sh(f"rm -f {W}/lt/zero {W}/lt/zero2"); time.sleep(4); q.token()
     r = q.post("/admin/merchants/add", {"name": "好了", "admin_url": "", "aff_url": ""}); check("腾出空间后能保存", (r.get("data") or r).get("id"), r)
     d, name = q.backup(); check("腾出空间后能备份", name, d); q.stop(); sh(f"umount {W}/lt")
+
+if on("oldver"):
+    print("== 8c 已发布的旧版自己切换过数据库的，换成新版照常启动", flush=True)
+    for ver in ("0.1.0", "0.1.1", "0.1.2"):
+        d = f"{W}/old-{ver}"; os.makedirs(d); sh(f"curl -fsSL --retry 3 https://github.com/Aoliao-aoliao/nodelux/releases/download/v{ver}/nodelux-{ver}-linux-amd64.tar.gz | tar xz -C {d}", 300)
+        ox = (glob.glob(d + "/**/nodelux-panel", recursive=True) + [""])[0]
+        if not check(f"{ver}：下载已发布的旧版本", ox):
+            continue
+        db = "old" + ver.replace(".", ""); pgdb.newdb(db); q = Panel(18504, d + "/data", exe=ox); check(f"{ver}：旧版启动、登录", q.start() and q.first(), q.tail()); sid = q.add("旧版的节点")
+        mode = lambda x: (lambda v: (v.get("data") or v).get("currentMode"))(x.get("/admin/postgresql-status"))
+        for to, keep in (("postgresql", "pg"), ("sqlite", "lite")):
+            q.reauth()
+            if keep == "pg":
+                q.post("/admin/postgresql-config", pgdb.conf(db)); q.reauth()
+            r = q.post("/admin/database-switch", {"targetMode": to})
+            try:
+                q.p.wait(120)  # 切换完自己退出，等着被重新拉起
+            except subprocess.TimeoutExpired:
+                check(f"{ver}：旧版切换到 {to}", False, (r, q.tail())); q.stop()
+            sh(["cp", "-a", d + "/data", d + "/" + keep]); ok = q.start() and (q.token() or q.login()); check(f"{ver}：旧版自己切换到了 {to}", ok and mode(q) == to, (r, q.tail()))
+        q.stop()
+        for keep, want in (("pg", "postgresql"), ("lite", "sqlite")):
+            f = f"{d}/{keep}/database.json"; was = open(f).read(); note(f"{ver} 写的 database.json：", re.sub(r'"password": *"[^"]*"', '"password": "…"', re.sub(r"\s+", " ", was))[:420])
+            x = Panel(18504, f"{d}/{keep}"); ok = x.start() and x.login(); check(f"{ver} → 新版（在用 {want}）：照常启动、能登录、数据库没换、节点还在", ok and mode(x) == want and sid in json.dumps(x.get("/api/admin/v1/servers/overview")), (mode(x) if ok else "", x.tail()))
+            check(f"{ver} → 新版（在用 {want}）：没有改动 database.json", open(f).read() == was); x.stop()
 
 if on("switch"):
     print("== 9 切换数据库到一半，数据库没了", flush=True)
