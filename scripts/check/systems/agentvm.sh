@@ -65,11 +65,12 @@ if [[ $D == alpine || $D == freebsd* ]]; then # 先用普通账号装（没有 s
   if [[ $D == freebsd* ]]; then G 'pw useradd tester -m -s /bin/sh; id tester'; U(){ G "cd /; su tester -c $(printf %q "$*")"; }; fi   # 不用 su -l：登录时系统会打印一段小贴士
   R=$(U "$CMD"); echo "$R" | sed 's/^/    | /'; check "普通账号安装完成，写明功能受限" '[[ $R == *安装完成* && $R == *不是\ root* ]]' "$R"
   USID=$(U 'cat ~/.nodelux/agent.json' | J1 "d['sid']" 2>/dev/null); check "普通账号的探针上线" 'wait_online "$USID" 60' "$(U 'tail -5 ~/.nodelux/agent.log')"
-  vm_reboot
-  if [[ $R == *cron\ 没有运行* ]]; then
-    check "cron 没开：写明重启后不会自己起来，怎么打开" '[[ $R == *rc-update\ add\ crond* && $R != *开机由\ cron* ]]' "$R"; U 'sh ~/.nodelux/service.sh start' >/dev/null; wait_online "$USID" 40
-    G 'rc-update add crond; rc-service crond start' >/dev/null; vm_reboot
+  if [[ $D == alpine ]]; then # 云镜像里 cron 默认没开
+    check "cron 没开：写明重启后不会自己起来，怎么打开" '[[ $R == *没看到系统的定时服务* && $R == *rc-update\ add\ crond* && $R != *开机由\ cron* ]]' "$R"
+    G 'rc-update add crond; rc-service crond start' >/dev/null; R=$(U "$CMD")
   fi
+  check "cron 开着：写明开机由 cron 拉起，不多出提醒" '[[ $R == *开机由\ cron\ 拉起* && $R != *没看到* && $(procs | wc -w) -eq 1 ]]' "$(procs) $R"
+  vm_reboot
   check "重启后普通账号的探针自己起来" 'wait_online "$USID" 120' "$(U 'crontab -l; tail -5 ~/.nodelux/agent.log') $(G 'ps aux | grep -i cron')"
 fi
 R=$(G "$CMD"); echo "$R" | sed 's/^/    | /'; check "安装完成" '[[ $R == *安装完成* ]]' "$R"
