@@ -9,9 +9,9 @@ require('./lib')(async (t) => {
   const editTask = async (n) => { await row(n).locator('button[aria-label$="更多操作"]').click(); await p.locator('[role=menuitem]:visible', { hasText: '编辑' }).first().click(); const d = k.dlg(p, '编辑定时任务'); await d.waitFor(); return d; };
 
   await k.step('4 已有备份任务时再新建：打开的是空白新任务，原来的备份任务一点不变', async () => {
-    let d = await newTask(); await type(d, '数据库备份').click(); await d.locator('#st-task-name-input').fill('每天备份'); await d.locator('#st-cron-expr-input').fill('15 4 * * *'); await save(d, '已保存定时任务'); const old = JSON.stringify(byName('每天备份'));
-    d = await newTask(); const title = (await d.locator('h2').first().innerText()).trim(), name = await d.locator('#st-task-name-input').inputValue(); t.must(title === '新建定时任务' && name !== '每天备份', `打开的是「${title}」，名称是「${name}」`);
-    t.must(await type(d, '节点脚本').getAttribute('aria-pressed') === 'true', '默认不是节点脚本'); await d.locator('#st-task-name-input').fill('第二个脚本'); await d.locator('#st-agent-script-input').fill('echo ok'); await save(d, '已保存节点脚本任务');
+    let d = await newTask(); await type(d, '数据库备份').click(); await d.locator('#st-task-name-input').fill('每天备份'); await d.locator('#st-cron-expr-input').fill('15 4 * * *'); await save(d, '已保存定时任务'); t.must(byName('每天备份'), '备份任务没存进数据库'); const old = JSON.stringify(byName('每天备份')); await row('每天备份').waitFor();
+    d = await newTask(); await row('每天备份').waitFor(); const title = (await d.locator('h2').first().innerText()).trim(), name = await d.locator('#st-task-name-input').inputValue(); t.must(title === '新建定时任务' && name !== '每天备份', `打开的是「${title}」，名称是「${name}」`);
+    t.must(await type(d, '节点脚本').getAttribute('aria-pressed') === 'true', `已经有备份任务了，新建还是默认「数据库备份」，名称是「${name}」；列表里有 ${(await p.locator('tr.st-row').allInnerTexts()).map((x) => x.split('\n')[0]).join('、')}`); await d.locator('#st-task-name-input').fill('第二个脚本'); await d.locator('#st-agent-script-input').fill('echo ok'); await save(d, '已保存节点脚本任务');
     t.must(JSON.stringify(byName('每天备份')) === old, '备份任务变成了 ' + JSON.stringify(byName('每天备份'))); t.must(byName('第二个脚本') && tasks().filter((x) => x.type === 'database_backup').length === 1, '任务数不对'); await row('每天备份').waitFor();
   });
 

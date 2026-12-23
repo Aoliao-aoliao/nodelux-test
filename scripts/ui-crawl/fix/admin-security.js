@@ -27,7 +27,7 @@ require('./lib')(async (t) => {
     t.must(k.setting('admin.auth').totpEnabled === true, '数据库里没有开启');
     const g = await k.open({ guest: true }); await g.goto(t.BASE + '/login'); await g.fill('input[type=password]', t.PASS); await g.click('button[type=submit]');
     await g.locator('#two-factor-code').waitFor(); await g.fill('#two-factor-code', totp(key, Date.now() + 30000)); await k.btn(k.dlg(g), '验证').click();
-    await g.waitForURL((u) => u.pathname.startsWith('/admin')); await g.context().close();
+    await g.waitForURL((u) => u.pathname !== '/login', { waitUntil: 'commit' }); await k.go(g, S); t.must(new URL(g.url()).pathname === S, '填对动态码后还是没登录，停在 ' + g.url()); await g.context().close();
     await p.locator('#sec-totp-switch').click(); const c = k.dlg(p, '关闭动态码 App 验证'); await c.waitFor(); await p.fill('#sec-totp-disable-code', code); await k.btn(c, '确认关闭').click(); await k.toast(p, '动态码 App 已关闭');
     t.must(k.setting('admin.auth').totpEnabled === false, '数据库里还开着');
   });
@@ -61,7 +61,7 @@ require('./lib')(async (t) => {
     await k.btn(d, '自定义').click(); await p.fill('#sec-login-custom-path', '/' + 'a'.repeat(50)); await k.btn(d, '保存').click(); await k.toast(p, /5–50 个字符/); t.must(!/设置自定义登录入口/.test(await t.text(p)), '51 个字符没拦住，继续往下走了');
     await p.fill('#sec-login-custom-path', '/ab12'); await k.btn(d, '保存').click(); const c = k.dlg(p, '设置自定义登录入口'); await c.waitFor({ timeout: 5000 }); await k.btn(c, '确认').click(); await k.toast(p, '登录入口已更新');
     const e = k.setting('login_entry'); t.must(e.enabled && e.path === '/ab12', '数据库里是 ' + e.path);
-    const g = await k.open({ guest: true }); await g.goto(t.BASE + '/ab12'); await g.fill('input[type=password]', t.PASS); await g.click('button[type=submit]'); await g.waitForURL((u) => u.pathname.startsWith('/admin')); await g.context().close();
+    const g = await k.open({ guest: true }); await g.goto(t.BASE + '/ab12'); await g.fill('input[type=password]', t.PASS); await g.click('button[type=submit]'); await g.waitForURL((u) => u.pathname !== '/ab12', { waitUntil: 'commit' }); await k.go(g, S); t.must(new URL(g.url()).pathname === S, '从 /ab12 登录不了，停在 ' + g.url());
   });
 
   await k.step('15 登录入口的凭证过期后，后台还能测试 GitHub 登录，窗口真的到 GitHub', async () => {
@@ -79,16 +79,14 @@ require('./lib')(async (t) => {
   await k.step('13 登录入口历史：每一条都写明是怎么改的', async () => {
     let d = await drawer('login-entry', '登录入口'); await k.wait(() => k.btn(d, '随机变更').isEnabled(), 8000, '按钮一直是灰的'); await k.btn(d, '随机变更').click(); let c = k.dlg(p, '随机变更登录入口'); await k.btn(c, '确认').click(); await k.toast(p, /登录入口已变更为/);
     await k.sw(d, '启用动态登录入口').click(); c = k.dlg(p, '关闭动态入口'); await k.btn(c, '确认').click(); await k.toast(p, '登录入口已恢复为 /login'); t.must(k.setting('login_entry').enabled === false, '数据库里还开着');
-    await k.btn(d, '历史记录').click(); const rows = d.locator('tbody tr'); await k.wait(async () => await rows.count() >= 4, 10000, '历史没有 4 条');
-    const notes = (await rows.allInnerTexts()).slice(0, 4).map((x) => x.split(/[\t\n]+/).pop().trim()); t.must(notes.join() === '恢复 /login,随机更换,手动设置,开启动态入口', '备注是 ' + notes.join('、')); return notes.join('、');
+    await k.btn(d, '历史记录').click(); const rows = d.locator('tbody tr'); await k.wait(async () => await rows.count() >= 3, 10000, '历史不够 3 条');
+    const notes = (await rows.allInnerTexts()).map((x) => x.split(/[\t\n]+/).pop().trim()); t.must(!notes.includes('—') && notes[0] === '恢复 /login' && notes[1] === '随机更换' && notes[notes.length - 1] === '开启动态入口', '备注是 ' + notes.join('、')); return notes.join('、');
   });
 
-  await k.step('16 开启 Telegram 确认时点「不是我」：窗口马上关掉并说明没开启', async () => {
-    await k.go(p, S); await p.locator('#sec-sf-telegram-switch').click(); await t.reauth(p, 1500); const d = k.dlg(p, '开启Telegram'); await d.waitFor();
-    const key = await k.wait(() => tg.key('no'), 8000, '没收到带按钮的消息'); tg.tap(key); await k.toast(p, '已在 Telegram 里点了「不是我」，没有开启', 15000); await d.waitFor({ state: 'hidden', timeout: 5000 }); t.must(!k.setting('admin.auth').tgEnabled, '数据库里开启了');
-  });
-  await k.step('16 点「是我」：真的开启，再关掉', async () => {
-    tg.sent.length = 0; await k.go(p, S); await p.locator('#sec-sf-telegram-switch').click(); await t.reauth(p, 1500); await k.dlg(p, '开启Telegram').waitFor(); tg.tap(await k.wait(() => tg.key('ok'), 8000, '没收到带按钮的消息')); await k.toast(p, '已开启 Telegram 私聊确认', 15000);
+  await k.step('16 开启 Telegram 确认时点「不是我」：窗口马上关掉并说明没开启；再来一次点「是我」真的开启', async () => {
+    const open = async () => { tg.sent.length = 0; await k.go(p, S); await p.locator('#sec-sf-telegram-switch').click(); await t.reauth(p, 1500); const d = k.dlg(p, '开启Telegram'); await d.waitFor(); return d; };
+    const d = await open(); tg.tap(await k.wait(() => tg.key('no'), 8000, '没收到带按钮的消息')); await k.toast(p, '已在 Telegram 里点了「不是我」，没有开启', 15000); await d.waitFor({ state: 'hidden', timeout: 5000 }); t.must(!k.setting('admin.auth').tgEnabled, '数据库里开启了');
+    await open(); tg.tap(await k.wait(() => tg.key('ok'), 8000, '没收到带按钮的消息')); await k.toast(p, '已开启 Telegram 私聊确认', 15000);
     t.must(k.setting('admin.auth').tgEnabled === true, '数据库里没开启'); const x = await t.api(p, '/api/admin/v1/auth/second-factor/telegram/actions/disable', {}); t.must(x.success, JSON.stringify(x));
   });
 

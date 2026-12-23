@@ -15,8 +15,9 @@ module.exports = (t) => {
       document.documentElement ? go() : document.addEventListener('DOMContentLoaded', go);
     });
     p.on('dialog', (d) => d.accept().catch(() => {}));
-    if (!o.guest) await t.login(p, o.pass);
-    k.pages.push(p); return p;
+    k.pages.push(p);
+    if (!o.guest) { await t.login(p, o.pass); await p.goto('about:blank'); } // 登录后停在前台首页，首页的立体地图一直占着处理器，先离开
+    return p;
   };
   // 只有 # 后面不同时浏览器不会重新加载，所以先回空白页再进
   k.go = async (p, path) => { await p.goto('about:blank'); await p.goto(t.BASE + path); };
@@ -46,15 +47,17 @@ module.exports = (t) => {
   k.wait = async (fn, ms = 15000, why = '等不到') => { const t0 = Date.now(); let v; for (;;) { try { v = await fn(); } catch (e) { v = null; if (Date.now() - t0 > ms) throw e; } if (v) return v; if (Date.now() - t0 > ms) throw new Error(typeof why === 'function' ? await why() : why); await sleep(400); } };
   k.setting = (key) => { const r = t.rows(`select v from settings where k='${key}'`)[0]; return r ? JSON.parse(r.v) : null; };
   k.expect = (...re) => t.expect(/REAUTH_REQUIRED/, ...re);
-  // 一步：开头清掉旧提示；失败时把当时的提示、对话框一起写出来
+  // 一步：开头清掉旧提示；失败时把当时的提示、对话框一起写出来；这一步里新开的窗口最后都关掉
   k.step = (name, fn) => t.step(name, async () => {
     k.expect(); for (const p of k.pages) if (!p.isClosed()) await k.clear(p);
-    try { return await fn(); } catch (e) {
+    const before = k.pages.length, tidy = async () => { for (const p of k.pages.splice(before)) await p.context().close().catch(() => {}); };
+    try { const r = await fn(); await tidy(); return r; } catch (e) {
       const [a, ...rest] = String(e.message || e).split('\nCall log'); let more = '';
       for (const p of k.pages.filter((x) => !x.isClosed()).slice(-2)) {
         const l = await k.toasts(p), d = await p.evaluate(() => [...document.querySelectorAll('[role=dialog],[role=alertdialog]')].map((x) => x.innerText.replace(/\s+/g, ' ').slice(0, 260)).join(' ‖ ')).catch(() => '');
         more += `；${p.url().replace(t.BASE, '')} 提示：${l.slice(-4).join(' / ') || '无'}；对话框：${d || '无'}`;
       }
+      await tidy();
       throw new Error(a.slice(0, 480) + '【现场】' + more.slice(0, 600) + (rest.length ? '\nCall log' + rest.join('\nCall log') : ''));
     }
   });
