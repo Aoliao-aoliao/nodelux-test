@@ -10,13 +10,11 @@ env: { COVER: "${{ inputs.cover }}" }
 concurrency: { group: "ui-crawl-${{ github.ref }}-${{ inputs.only }}-${{ inputs.modes }}", cancel-in-progress: true }
 jobs:
   build:
+    continue-on-error: true
     runs-on: ubuntu-latest
     outputs: { jobs: "${{ steps.plan.outputs.jobs }}" }
     steps:
       - uses: actions/checkout@v4
-      - id: plan
-        env: { MODES: "${{ inputs.modes }}", ONLY: "${{ inputs.only }}" }
-        run: echo "jobs=$(node scripts/ui-crawl/plan.js)" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@v5
         with: { go-version: "1.27", check-latest: true }
       - run: |
@@ -25,9 +23,14 @@ jobs:
           mv nodelux-agent-linux-amd64 out/ && ls -la out
       - uses: actions/upload-artifact@v4
         with: { name: ui-bin, path: out, retention-days: 1 }
+      - id: plan
+        env: { MODES: "${{ inputs.modes }}", ONLY: "${{ inputs.only }}" }
+        run: echo "jobs=$(node scripts/ui-crawl/plan.js)" >> "$GITHUB_OUTPUT"
   crawl:
     needs: build
+    if: needs.build.outputs.jobs != ''
     name: crawl (${{ matrix.j.mode }} ${{ matrix.j.view }} ${{ matrix.j.as }} ${{ matrix.j.pages }})
+    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:

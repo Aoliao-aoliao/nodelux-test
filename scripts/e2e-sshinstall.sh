@@ -2,8 +2,9 @@
 # 面板通过 SSH 真的装、重装、卸载探针：本机 systemd + 临时 sshd（127.0.0.1:2240）+ 独立面板（端口 18240）。
 #   root 密钥登录、有免密 sudo 的普通用户、没有 sudo 的普通用户、一次性密码、密码错误，各走一遍。测完全部卸掉。
 set -u
-D=/tmp/nlx-sshinst
-if [ -e /etc/nodelux/agent.json ] || [ -e /etc/systemd/system/nodelux-agent.service ]; then echo "这台机器已经装了探针，不能在这里测"; echo "结果：通过 0，失败 1"; exit 1; fi
+D=/tmp/nlx-sshinst; U=/etc/systemd/system/nodelux-agent.service
+if grep -qs "sleep infinity" $U; then systemctl disable --now nodelux-agent 2>/dev/null; rm -f $U; systemctl daemon-reload; fi   # 测试流程放的占位服务，不是真的探针
+if [ -e /etc/nodelux/agent.json ] || [ -e $U ]; then echo "这台机器已经装了探针，不能在这里测"; echo "结果：通过 0，失败 1"; exit 1; fi
 pkill -f "listen :18240" 2>/dev/null; [ -f $D/sshd/pid ] && kill "$(cat $D/sshd/pid)" 2>/dev/null; sleep 1
 rm -rf $D; mkdir -p $D/data/agents $D/sshd; chmod 700 $D
 cp /opt/nodelux/data/agents/* $D/data/agents/

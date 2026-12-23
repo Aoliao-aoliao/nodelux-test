@@ -73,7 +73,7 @@ x = d[A]; st = x["stat"]
 check("节点字段都在", not miss(x, "name", "status", "group_id", "group_ids", "group_name", "groups", "last_online", "sampleUpdatedAt", "expire_time", "expire", "days_until_expiry", "protocolBadge", "data", "stat", "traffic_stats"), miss(x, "name", "status", "group_id", "group_ids", "group_name", "groups", "last_online", "sampleUpdatedAt", "expire_time", "expire", "days_until_expiry", "protocolBadge", "data", "stat", "traffic_stats"))
 check("状态、时间、到期的口径", x["status"] == 1 and abs(x["last_online"] - now) < 30 and abs(x["sampleUpdatedAt"] - now * 1000) < 30000 and x["expire_time"] == 0 and x["expire"] == "" and x["days_until_expiry"] is None and x["protocolBadge"] in ("ipv4", "ipv6", "dual", "none"), {k: x.get(k) for k in ("status", "last_online", "sampleUpdatedAt", "expire_time", "expire", "days_until_expiry", "protocolBadge")})
 mem = {l.split(":")[0]: int(l.split()[1]) * 1024 for l in open("/proc/meminfo")}; du = shutil.disk_usage("/")
-check("CPU 是 0–1，核数和本机一致", 0 <= st["cpu"]["multi"] <= 1 and st["cpu"]["cores"] == os.cpu_count(), st["cpu"])
+check("CPU 是 0–1，核数和本机一致", 0 <= st["cpu"]["multi"] <= 1 and st["cpu"]["cores_logical"] == os.cpu_count() and 1 <= st["cpu"]["cores"] <= os.cpu_count(), st["cpu"])
 v = st["mem"]["virtual"]; check("内存是字节，和本机一致", near(v["total"], mem["MemTotal"], .02) and near(v["used"] + v["available"], v["total"], .02) and near(v["usedPercent"], v["used"] / v["total"] * 100, .02), v)
 f = st["fullestDisk"]; check("最满的硬盘：字段和范围", has(f, "mount", "percent", "used", "total", "free") and 0 <= f["percent"] <= 100 and f["used"] <= f["total"], f)
 f = st["diskSummary"]; check("硬盘合计：不小于系统盘，百分比对得上", f["total"] >= du.total * .98 and 0 <= f["usedPercent"] <= 100 and f["used"] + f["free"] <= f["total"] * 1.02, (f, du))
@@ -122,7 +122,7 @@ check("没填节点返回 404，不支持的范围返回 400", pub(f"/api/networ
 
 print("== 5 公开服务状态", flush=True)
 c, r = pub("/api/service-status"); d = r.get("data") or {}
-check("总览：字段都在", c == 200 and d["overall"] in ("operational", "degraded", "outage", "unknown") and has(d["summary"], "active_incidents", "availability_90d") and has(d, "services", "current_incident", "recent_incidents", "recent_incident_total"), r)
+check("总览：字段都在", c == 200 and d["overall"]["state"] in ("operational", "degraded", "outage", "unknown") and has(d["summary"], "active_incidents", "availability_90d") and has(d, "services", "current_incident", "recent_incidents", "recent_incident_total"), r)
 w = (d.get("services") or [{}])[0]; check("服务：名称、90 天日轨", w.get("name") == "本机网页" and len(w["history"]) == 90 and not miss(w, "public_key", "state", "latency_ms", "availability_90d") and not miss(w["history"][-1], "start_at", "state", "availability", "avg_latency_ms", "quality"), w if len(S(w)) < 900 else {k: w[k] for k in w if k != "history"})
 check("公开状态里没有真实网址", "18250" not in S(r) and "127.0.0.1" not in S(r), S(r)[:400])
 for g, k in (("24h", 24), ("7d", 168), ("30d", 30), ("90d", 90)):
@@ -140,7 +140,7 @@ c, x = pub(f"/api/servers/{A}/ip-info"); y = x.get("data") or x; check("访客�
 r = req("POST", "/api/admin/streaming-unlock/runs", {"ids": [A, OFF]}); d = {v["sid"]: v for v in r.get("data") or []}; check("流媒体立即检测：在线的下发，离线的说原因", d.get(A, {}).get("success") is True and d.get(OFF, {}).get("success") is False and d[OFF].get("error"), r)
 req("POST", f"/admin/servers/{OFF}/edit", {"expire_time": int(time.time()) + 86400 * 30, "data": {"billing": {"price": 9.5, "currency": "USD", "cycle": "monthly"}}})
 r = req("GET", "/api/admin/v1/dashboard/cost"); d = r.get("data") or {}; check("到期和费用：价格按分、币种、续费日历", any(v["sid"] == OFF and v["totalFeeCents"] == 950 and v["currency"] == "USD" for v in d.get("nodes") or []) and "9.5" in S(d), S(d)[:600])
-req("POST", f"/admin/servers/{OFF}/del", {}); rep = req("GET", "/api/admin/billing-report/history"); check("删掉的节点留在账单历史里", "没上线过的" in S(rep), S(rep)[:400])
+req("POST", f"/admin/servers/{OFF}/del", {"retainBillingHistory": True}); rep = req("GET", "/api/admin/billing-report/history"); check("删掉的节点留在账单历史里", "没上线过的" in S(rep), S(rep)[:400])
 r = req("POST", "/api/admin/billing-report/history/clear-deleted", {}); rep = req("GET", "/api/admin/billing-report/history"); check("清空后就没有了", (r.get("success") or r.get("status") == 1) and "没上线过的" not in S(rep), (r, S(rep)[:400]))
 r = req("POST", "/api/admin/monitor/isp-display-targets/clear-overrides", {}); check("清除三网锁定", r.get("success") and (r.get("data") or {}).get("cleared") == 0, r)
 c, t = raw("POST", "/api/auth/refresh", {}); check("登录还有效时续得上，没登录返回 401", c == 200 and pub("/api/auth/refresh", {})[0] == 401, (c, t))
