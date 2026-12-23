@@ -71,6 +71,7 @@ func legacyBuild(rows []nq.Row, g nq.Gran, from, to int64, maxPoints int) legacy
 		}
 	}
 	type acc struct {
+		at          int64 // 这一段里最早一行的时间，曲线就标这个：按天的数据标到当天，不会错到前一天
 		lat, mn, mx []float64
 		lossSum     float64
 		lossN       int
@@ -87,10 +88,10 @@ func legacyBuild(rows []nq.Row, g nq.Gran, from, to int64, maxPoints int) legacy
 		if r.TS < from || r.TS > to {
 			continue
 		}
-		k := r.TS - (r.TS-from)%bucket
+		k := (r.TS - from) / bucket
 		a := buckets[k]
 		if a == nil {
-			a = &acc{}
+			a = &acc{at: r.TS}
 			buckets[k] = a
 			keys = append(keys, k)
 		}
@@ -145,7 +146,7 @@ func legacyBuild(rows []nq.Row, g nq.Gran, from, to int64, maxPoints int) legacy
 	}
 	for _, k := range keys {
 		a := buckets[k]
-		out.times = append(out.times, time.Unix(k, 0).UTC().Format("2006-01-02T15:04:05.000Z"))
+		out.times = append(out.times, time.Unix(a.at, 0).UTC().Format("2006-01-02T15:04:05.000Z"))
 		out.lat = append(out.lat, mean(a.lat))
 		out.minL = append(out.minL, ext(a.mn, math.Min))
 		out.maxL = append(out.maxL, ext(a.mx, math.Max))
@@ -275,21 +276,24 @@ func (s *Server) legacyOverview(w http.ResponseWriter, r *http.Request, admin bo
 			}
 			if ls.hasData {
 				active++
-				nLat = append(nLat, ls.avg)
 				nAvail = append(nAvail, ls.avail)
+				if ls.metrics["avgLatency"] != nil { // 全丢包的目标没有延迟，不能当成 0 拉低平均值
+					nLat = append(nLat, ls.avg)
+				}
 			}
 			ts = append(ts, map[string]any{"targetId": t.ID, "targetName": safeText(t.Name), "region": safeText(s.nq.RegionName(t.RegionID)), "testType": t.TestType,
 				"metrics": ls.metrics, "chartData": cd, "dataPoints": ls.samples})
 		}
 		nm := map[string]any{"avgLatency": nil, "avgAvailability": nil, "totalTargets": len(ts), "activeTargets": active, "healthScore": nil}
-		if len(nLat) > 0 {
-			l := *avgOf(nLat)
-			a := *avgOf(nAvail)
-			nm["avgLatency"], nm["avgAvailability"], nm["healthScore"] = math.Round(l), math.Round(a), math.Round(a)
-			latSum += l
-			latN++
-			availSum += a
+		if a := avgOf(nAvail); a != nil {
+			nm["avgAvailability"], nm["healthScore"] = math.Round(*a), math.Round(*a)
+			availSum += *a
 			availN++
+		}
+		if l := avgOf(nLat); l != nil {
+			nm["avgLatency"] = math.Round(*l)
+			latSum += *l
+			latN++
 		}
 		cc := n.Country
 		loc := map[string]any{"country": nil, "region": cc}
@@ -316,6 +320,8 @@ func (s *Server) legacyOverview(w http.ResponseWriter, r *http.Request, admin bo
 		sm := map[string]any{"totalNodes": len(nodes), "totalTargets": relations, "avgLatency": nil, "avgAvailability": nil, "healthScore": nil}
 		if latN > 0 {
 			sm["avgLatency"] = math.Round(latSum / float64(latN))
+		}
+		if availN > 0 {
 			sm["avgAvailability"] = math.Round(availSum / float64(availN))
 			sm["healthScore"] = sm["avgAvailability"]
 		}

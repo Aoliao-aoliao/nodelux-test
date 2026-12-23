@@ -225,8 +225,11 @@ for bad in (0, 70000, 22.5):
     check(f"批量改 SSH 端口：不接受 {bad}", str(port(SSH)) == "2230" and "端口" in S(r), (r, port(SSH)))
 r = req("POST", f"/admin/servers/{A}/stats", {}); check("删除前统计：列出会一起删掉的数据", isinstance((r.get("data") or {}).get("impact"), list), r)
 r = req("GET", "/api/admin/v1/dashboard/versions"); check("探针版本分布", (r.get("data") or {}).get("buckets"), r)
-for g in ("range=7d", "range=30d", "range=90d", f"from={int(time.time()) - 20 * 86400}"):
-    r = req("GET", "/api/admin/v1/dashboard/timeline?" + g); d = r.get("data") or {}; check(f"在线时间线：{g}", d.get("lanes") and len(d["lanes"]) == 3, S(r)[:300])
+for g, res in (("range=7d", "event"), ("range=30d", "day"), ("range=90d", "day")):
+    r = req("GET", "/api/admin/v1/dashboard/timeline?" + g); d = r.get("data") or {}; m = d.get("summary") or {}
+    check(f"在线时间线：{g}，没掉过线的节点不列出来", d.get("lanes") == [] and d["resolution"] == res and m["totalHosts"] == 3 and m["abnormalHosts"] == 0 and m["currentOnlineHosts"] == 1, S(r)[:700])
+r = req("GET", f"/api/admin/v1/dashboard/timeline?from={int(time.time()) - 20 * 86400}"); d = r.get("data") or {}
+check("在线时间线：放大看某一段，没数据的节点也列出来", len(d.get("lanes") or []) == 3 and all(20 <= len(x["days"]) <= 21 for x in d["lanes"]), S(r)[:700])
 r = req("GET", f"/api/admin/v1/notification/alert-events?sid={A}&from={int(time.time() * 1000) - 86400000}"); check("网络质量弹框里的告警标记", r.get("success") and isinstance(r.get("data"), list), r)
 
 print("== 8 图片素材", flush=True)
