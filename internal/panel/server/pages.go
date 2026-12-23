@@ -81,7 +81,7 @@ func (s *Server) deniedPages(admin bool) []string {
 	return out
 }
 
-// publicBootstrap 前台启动配置（#ds-bootstrap），与演示站结构相同。
+// publicBootstrap 前台启动配置（#ds-bootstrap）。
 func (s *Server) publicBootstrap(r *http.Request) map[string]any {
 	b := clone(s.bootPublic)
 	site := s.site()

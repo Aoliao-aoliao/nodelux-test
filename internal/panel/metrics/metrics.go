@@ -160,7 +160,7 @@ CREATE TABLE IF NOT EXISTS node_events (
   PRIMARY KEY (sid, kind, at)) WITHOUT ROWID;
 `
 
-// Location 流量按北京时间切日、切月（与演示站一致）。
+// Location 流量按北京时间切日、切月。
 func Location() *time.Location {
 	if l, err := time.LoadLocation("Asia/Shanghai"); err == nil {
 		return l
@@ -257,6 +257,9 @@ func (r *Recorder) Add(sid string, st *protocol.Stat, at time.Time) {
 		n.ring = append(n.ring, point{n.a15.start, n.a15.avg()})
 		if len(n.ring) > ringMax {
 			n.ring = append(n.ring[:0], n.ring[len(n.ring)-ringMax:]...)
+		}
+		for len(n.ring) > 0 && n.ring[len(n.ring)-1].ts >= b15 { // 系统时间往回改过：记到将来去的点不要了，留着的话实时图只看得到它
+			n.ring = n.ring[:len(n.ring)-1]
 		}
 		n.a15 = nil
 	}

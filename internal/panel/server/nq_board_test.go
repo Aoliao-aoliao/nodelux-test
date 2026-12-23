@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
@@ -87,6 +88,49 @@ func TestBoard(t *testing.T) {
 	n := get("board", true)["nodes"].([]any)
 	if priv := mm(n[1]); priv["h"] != "------------------------" || len(priv["c"].([]any)[0].([]any)) != 9 {
 		t.Errorf("没有数据的节点：%v", priv)
+	}
+}
+
+// 停用的节点重新启用：以前的数据马上看得到，不用等窗口往前走。
+func TestBoardReenabled(t *testing.T) {
+	s := fullServer(t)
+	v := &store.Server{SID: "a", Status: 0}
+	saveNode(t, s, v)
+	tg := &nq.Target{Name: "电信", Host: "192.0.2.1", Port: 80, TestType: "tcping", Mode: "all"}
+	mustDo(t, s.nq.SaveTarget(tg, nil))
+	spec, _ := specFor("7d", time.Now().Unix()-7200)
+	if _, err := s.store.DB.Exec(`INSERT INTO nq_h(sid,tid,ts,avg,loss,sent,recv) VALUES('a',?,?,50,0,20,20)`, tg.ID, spec.start); err != nil {
+		t.Fatal(err)
+	}
+	mustDo(t, s.nq.SetKV("wm.h", spec.end))
+	nodes := func() []any {
+		w := httptest.NewRecorder()
+		s.nqBoard(w, true, "7d", spec)
+		var out struct{ Data struct{ Nodes []any } }
+		mustDo(t, json.Unmarshal(w.Body.Bytes(), &out))
+		return out.Data.Nodes
+	}
+	if n := nodes(); len(n) != 0 {
+		t.Fatalf("停用的节点不该显示：%v", n)
+	}
+	v.Status = 1
+	saveNode(t, s, v)
+	n := nodes()
+	if len(n) != 1 || mm(n[0])["h"].(string)[0] != '0' {
+		t.Errorf("启用后应该看得到以前的数据：%v", n)
+	}
+}
+
+// 刚过整点时，页面上还是上一个小时的总览：回看要的每格数据，窗口要和它对得上，不然页面不用。
+func TestSlotsWindow(t *testing.T) {
+	s := fullServer(t)
+	now := time.Now().Unix()
+	for rng, ago := range map[string]int64{"1h": 60, "6h": 300, "24h": 300, "7d": 3600, "30d": 3600} {
+		board, _ := specFor(rng, now-ago)
+		d := mm(do(s.apiNQOverview, "GET", "/api/network-quality/nodes-overview?view=slots&timeRange="+rng+"&end="+strconv.FormatInt(board.end, 10), "")["data"])
+		if fnum(d["start"], 0) != float64(board.start) || fnum(d["end"], 0) != float64(board.end) {
+			t.Errorf("%s：总览是 %d～%d，回看是 %v～%v", rng, board.start, board.end, d["start"], d["end"])
+		}
 	}
 }
 

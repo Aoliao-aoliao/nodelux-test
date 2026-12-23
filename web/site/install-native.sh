@@ -34,7 +34,6 @@ for a in "$@"; do
     --image-tag=*)   TAG="${a#*=}" ;;
     --port=*)        PORT="${a#*=}"; ARG_PORT="$PORT" ;;
     --install-dir=*) DIR="${a#*=}"; DIRSET=1 ;;
-    --license-key=*) ;;  # 已全部免费，不再需要许可证；兼容老命令
     --update)        MODE=update ;;
     --uninstall)     MODE=uninstall ;;
     --ip)            IPACCESS=1 ;;

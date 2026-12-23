@@ -47,7 +47,7 @@ C=$(curl -s $B/login | grep -c '"mode":"form"'); check "未开启时 /login 显�
 C=$(curl -s -b $J -o /dev/null -w %{http_code} $B/theme/orbit); check "Orbit 大屏没启用：管理员能预览" '[[ $C == 200 ]]' "$C"
 R=$(post -H "X-CSRF-Token: $CSRF" -d '{"personalization":{"themeSettings":{"themes":{"orbit":{"enabled":false,"settings":{"globe":{"material":"obsidian"},"appearance":{"accentColor":"#12ab34"}}}}}}}' $B/api/admin/personalization)
 R2=$(curl -s -b $J $B/theme/orbit); check "Orbit 球体材质、强调色按后台设置生效" '[[ $R == *已保存* && $R2 == *'"'"'"material":"obsidian"'"'"'* && $R2 == *"#12ab34"* ]]' "${R:0:160}"
-R=$(curl -s -b $J $B/admin/dashboard); check "后台菜单没有「授权管理」（全部免费）" '[[ $R != *'"'"'"id":"license-management"'"'"'* ]]' "${#R}"
+R=$(curl -s -b $J $B/admin/dashboard); check "后台菜单里没有已经下线的页面" '[[ $R != *'"'"'"id":"license-management"'"'"'* ]]' "${#R}"
 R=$(post -H "X-CSRF-Token: $CSRF" -d '{"personalization":{"glassmorphism":{"enabled":true}}}' $B/admin/personalization); check "右上角主题菜单开关能保存（毛玻璃）" '[[ $R == *'"'"'"code":1'"'"'* ]]' "${R:0:160}"
 R=$(curl -s -b $J $B/admin/dashboard); check "后台也按个性化显示（毛玻璃开着）" 'grep -qE "\"glass\":\{[^}]*\"enabled\":true" <<<"$R"' "$(grep -oE '"glass":\{[^}]*' <<<"$R" | head -c 200)"
 R=$(curl -s -b $J --max-time 20 $B/api/version/check-update); check "检查新版本：返回当前版本和官网公布的最新版本，未登录查不了" '[[ $R == *'"'"'"currentVersion":"'"'"'* && $R == *'"'"'"latestStable":"'"'"'[0-9]* && $(curl -s -o /dev/null -w "%{http_code}" $B/api/version/check-update) != 200 ]]' "${R:0:200}"

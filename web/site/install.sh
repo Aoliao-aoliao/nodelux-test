@@ -50,7 +50,6 @@ for a in "$@"; do
     --keep-version)  KEEP=1 ;;
     --port=*)        PORT="${a#*=}" ;;
     --install-dir=*) DIR="${a#*=}"; DIRSET=1 ;;
-    --license-key=*) ;;  # 已全部免费，不再需要许可证；兼容老命令
     --update)        MODE=update ;;
     --uninstall)     MODE=uninstall ;;
     --purge-data)    PURGE=1 ;;

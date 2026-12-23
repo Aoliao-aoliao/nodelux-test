@@ -45,6 +45,7 @@ func (s *Server) netPrefRoutes(a func(string, http.HandlerFunc)) {
 				return
 			}
 		}
+		defer editing("nq.nodePref")()
 		m := s.netPrefs()
 		if id == "" {
 			delete(m, v.SID)

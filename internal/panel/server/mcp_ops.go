@@ -1228,14 +1228,20 @@ func (s *Server) mcpCallOp(ctx context.Context, mc *mcpCaller, name string, a ma
 	pid := func(k string) string { return url.PathEscape(argStr(a, k)) }
 	srv := func(sid string) (*store.Server, error) {
 		v, err := s.store.Server(sid)
-		if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
 			return nil, mcpError("找不到节点 " + sid + "，先用 servers 工具查看节点 ID")
+		}
+		if err != nil {
+			return nil, mcpError(dbDownText)
 		}
 		return v, nil
 	}
 	switch name {
 	case "load_ranking":
-		views, lives, order := s.mcpNodes()
+		views, lives, order, err := s.mcpNodes()
+		if err != nil {
+			return nil, err
+		}
 		by := firstNonEmpty(argStr(a, "by"), "cpu")
 		key := map[string]string{"cpu": "cpuPct", "memory": "memPct", "disk": "diskPct", "netIn": "netInBps", "netOut": "netOutBps"}[by]
 		if key == "" {

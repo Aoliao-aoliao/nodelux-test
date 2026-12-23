@@ -1,4 +1,4 @@
-/* Nodelux 插件页面设计套件 v1：只消费父页面经桥下发到 :root 的稳定 token（主题系统「稳定 Token 门禁」那组名字），
+/* Nodelux 插件页面设计套件 v1：只消费父页面经桥下发到 :root 的稳定 token（名单在 tokens.json），
  * 不写任何实色，亮暗与毛玻璃由 token 值本身决定（color-scheme 由 SDK 按父页面设置）。类名前缀 ds-，与后台自身的样式互不影响（页面在独立 iframe 里）。 */
 *, *::before, *::after { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; background: transparent; }
@@ -37,7 +37,7 @@ a:hover { color: var(--accent-hover-color); }
 .ds-btn--primary { background: var(--accent-color); border-color: var(--accent-color); color: var(--surface-bg); }
 .ds-btn--primary:hover { background: var(--accent-hover-color); border-color: var(--accent-hover-color); background-image: none; }
 .ds-btn--danger { background: var(--error-color); border-color: var(--error-color); color: var(--surface-bg); }
-html.dark :is(.ds-btn--primary, .ds-btn--danger) { color: var(--text-color); } /* style-allow: 暗色下强调与危险按钮使用高对比浅文字 token，避免玻璃/暗色下 --card-surface-bg 不可读 */
+html.dark :is(.ds-btn--primary, .ds-btn--danger) { color: var(--text-color); } /* 暗色下强调与危险按钮使用高对比浅文字，避免玻璃/暗色下 --card-surface-bg 不可读 */
 .ds-btn--ghost { background: transparent; border-color: transparent; }
 .ds-btn--sm { min-height: 28px; padding: 0 10px; font-size: 12px; }
 

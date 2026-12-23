@@ -95,6 +95,16 @@ func TestDBDownAnswers(t *testing.T) {
 	if s.buildFrame(false, true) != nil {
 		t.Error("读不到节点时不应推送空的列表")
 	}
+	mc := &mcpCaller{Groups: map[string]bool{}}
+	for _, g := range mcpToolGroup {
+		mc.Groups[g] = true
+	}
+	for name, a := range map[string]map[string]any{"status": nil, "servers": nil, "server": {"sid": "a"}, "groups": nil, "load_ranking": nil,
+		"run_command": {"sid": "a", "command": "id"}} { // 不能告诉 AI 一台都没有、这台不存在
+		if out, err := s.mcpCallOp(t.Context(), mc, name, a); err == nil || err.Error() != dbDownText {
+			t.Errorf("远程 MCP 的 %s：%v %v", name, out, err)
+		}
+	}
 	full := s.Handler()
 	for _, c := range [][3]string{
 		{"GET", "/admin/servers", "后台页面"},
@@ -515,5 +525,45 @@ func TestAccountPrefsUnread(t *testing.T) {
 	_ = s.store.DB.Close()
 	if acc := s.bootstrapPrefs(true)["account"]; acc != nil {
 		t.Fatalf("没读出来时应该是 null，实际是 %v", acc)
+	}
+}
+
+// 数据库暂时读不到时，每个页面都要说清楚是数据库的问题：不能断开连接，也不能说成没开启、节点不存在。
+func TestDBDownSaysSo(t *testing.T) {
+	s := fullServer(t)
+	m := http.NewServeMux()
+	a := func(p string, h http.HandlerFunc) { m.HandleFunc(p, h) }
+	s.twoFactorRoutes(a)
+	s.oauthRoutes(m, a)
+	a("GET /stats/{sid}/latest", s.statsLatest)
+	a("GET /stats/{sid}/traffic", s.statsTraffic)
+	a("GET /stats/{sid}/disk-history", s.statsDiskHistory)
+	a("GET /api/stats/{sid}/bandwidth/history", s.apiStatHistory)
+	a("GET /api/stats/{sid}/events", s.apiChartEvents)
+	a("GET /api/stats/{sid}/ip", s.apiIPInfo)
+	_ = s.store.DB.Close()
+	for _, x := range [][3]string{
+		{"GET", "/api/admin/2fa/status"},
+		{"POST", "/api/admin/2fa/enable", `{"secret":"x","token":"1"}`},
+		{"POST", "/api/admin/2fa/disable", `{"token":"1"}`},
+		{"GET", "/api/admin/v1/auth/second-factor"},
+		{"PUT", "/api/admin/v1/auth/second-factor", `{"loginPolicy":"every"}`},
+		{"PUT", "/api/admin/v1/auth/second-factor/preferred-method", `{}`},
+		{"DELETE", "/api/admin/v1/auth/second-factor/trusted-devices"},
+		{"POST", "/api/admin/v1/auth/second-factor/backup-codes/actions/regenerate"},
+		{"GET", "/oauth/authorize"},
+		{"POST", "/oauth/register", `{}`},
+		{"GET", "/stats/a/latest"},
+		{"GET", "/stats/a/traffic"},
+		{"GET", "/stats/a/disk-history"},
+		{"GET", "/api/stats/a/bandwidth/history"},
+		{"GET", "/api/stats/a/events"},
+		{"GET", "/api/stats/a/ip"},
+	} {
+		w := httptest.NewRecorder()
+		m.ServeHTTP(w, httptest.NewRequest(x[0], x[1], strings.NewReader(x[2])))
+		if w.Code != 503 || !strings.Contains(w.Body.String(), dbDownText) {
+			t.Errorf("%s %s：%d %.200s", x[0], x[1], w.Code, w.Body)
+		}
 	}
 }

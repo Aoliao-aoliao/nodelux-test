@@ -275,6 +275,7 @@ if req("GET", "/api/system/capabilities")["data"]["database"]["type"] == "postgr
     print("== 10 切换数据库中途失败：不适用", flush=True)
 else:
     print("== 10 切换数据库中途失败：继续用原来的库", flush=True)
+    req("POST", "/api/admin/v1/auth/reauth", {"secret": PW})
     r = req("POST", "/admin/postgresql-config", {"enabled": True, "host": "127.0.0.1", "port": 5432, "database": "nlxrare", "username": "nlxrare", "password": "e2e-Pass-9"}); check("存 PostgreSQL 连接", r.get("status") in (1, True), r)
     r = req("POST", "/admin/database-switch", {"targetMode": "postgresql"})
     if "已开始" in S(r):

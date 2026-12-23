@@ -47,7 +47,7 @@ func deepMerge(dst, patch map[string]any) {
 	}
 }
 
-// persMeta 默认外观（演示站同款）+ 当前前台模板里的外观，作为"恢复默认"的基准。
+// persMeta 默认外观 + 当前前台模板里的外观，作为"恢复默认"的基准。
 func (s *Server) persMeta() map[string]any {
 	var meta map[string]any
 	_ = json.Unmarshal(s.persDefaultsRaw, &meta)
@@ -415,7 +415,7 @@ func (s *Server) mediaRoutes(m *http.ServeMux, a func(string, http.HandlerFunc))
 		if t, okT := s.themeLoad(s.activeTheme()); okT { // 用着自制主题时，提示下面哪些设置不起作用
 			meta["activeFrontendTheme"] = map[string]any{"id": t.ID, "name": t.Name, "version": t.Version, "hasSettingsSchema": t.SettingsSchema != ""}
 		}
-		// 前台导航「大屏」一项：按大屏主题实际是否开启显示（之前模板里写死未开启）
+		// 前台导航「大屏」一项：按大屏主题实际是否开启显示
 		if nm, _ := meta["navigationModel"].(map[string]any); nm != nil {
 			sc := map[string]any{"enabled": false, "label": nil}
 			if s.screenTheme() == "orbit" {
@@ -740,7 +740,7 @@ func (s *Server) applyBootHome(home, site map[string]any, admin bool) {
 	home["fields"] = map[string]any{"latency": on(fv, "latency"), "packetLoss": on(fv, "packetLoss"), "expireTime": on(fv, "expireTime"),
 		"uptime": on(fv, "uptime"), "resourceValues": is(fv, "resourceValues")}
 
-	// 页脚：按后台「页脚」设置；Nodelux / GitHub 链接默认显示（和后台默认一致），不再有致谢行
+	// 页脚：按后台「页脚」设置；Nodelux / GitHub 链接默认显示（和后台默认一致）
 	ft := sub(site, "footer")
 	// 后台「页脚」存在 footer 里（老数据可能在 footerView）
 	fw := sec("footer")

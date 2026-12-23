@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -299,6 +301,8 @@ func (s *Store) ReadFailed(keys ...string) bool {
 	return false
 }
 
+const setSetting = `INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`
+
 func (s *Store) SetSetting(k string, v any) error {
 	if err := s.unread.Check(k); err != nil {
 		return err
@@ -307,8 +311,34 @@ func (s *Store) SetSetting(k string, v any) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.DB.Exec(`INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, string(b))
+	_, err = s.DB.Exec(setSetting, k, string(b))
 	return err
+}
+
+// SetSettings 一次存几项：要么都存上，要么都不变。
+func (s *Store) SetSettings(kv map[string]any) error {
+	text := map[string]string{}
+	for k, v := range kv {
+		b, err := json.Marshal(v)
+		if err == nil {
+			err = s.unread.Check(k)
+		}
+		if err != nil {
+			return err
+		}
+		text[k] = string(b)
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, k := range slices.Sorted(maps.Keys(text)) { // 顺序固定，PostgreSQL 上两边同时存也不会互相等
+		if _, err := tx.Exec(setSetting, k, text[k]); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) DeleteSetting(k string) error {

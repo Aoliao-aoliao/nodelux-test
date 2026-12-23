@@ -89,3 +89,31 @@ func TestScheduleReadFail(t *testing.T) {
 		t.Errorf("探测间隔应是 300 秒，得到 %d", n)
 	}
 }
+
+// 汇总进度刚才没读出来（数据库断开了一下）：这次先不汇总，不能从头再来，用只剩一部分的分钟数据盖掉早就汇总好的那一天。
+func TestRollupReadFail(t *testing.T) {
+	e, now := hourlyEngine(t, 1, 1)
+	day := bucketStart(now-2*86400, 86400)
+	run := func(q string, args ...any) {
+		t.Helper()
+		if _, err := e.db.Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(`INSERT INTO nq_d(sid,tid,ts,avg,loss,sent,recv) VALUES('sa','ta',?,50,0,9999,9999)`, day)
+	for i := int64(0); i < 60; i++ { // 那天的分钟数据只剩最后一小时
+		run(`INSERT INTO nq_m(sid,tid,ts,avg,loss,sent,recv) VALUES('sa','ta',?,300,0,8,8)`, day+86400-3600+i*60)
+	}
+	for _, g := range []Gran{Gran5m, GranH, GranD} {
+		if err := e.SetKV("wm."+g.Name, bucketStart(now-90, g.Bucket)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(`ALTER TABLE nq_kv RENAME TO nq_kv2`)
+	e.Rollup()
+	run(`ALTER TABLE nq_kv2 RENAME TO nq_kv`)
+	var sent int
+	if err := e.db.QueryRow(`SELECT sent FROM nq_d WHERE sid='sa' AND tid='ta' AND ts=?`, day).Scan(&sent); err != nil || sent != 9999 {
+		t.Errorf("汇总好的那一天被改成了发包 %d，应为 9999（%v）", sent, err)
+	}
+}

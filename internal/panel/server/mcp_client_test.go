@@ -86,6 +86,7 @@ func TestMCPArgError(t *testing.T) {
 		{"write_file", `{"sid":"a","path":"/x","content":""}`, ""},
 		{"run_command", `{"sids":["a","b"],"command":"id","timeoutMs":5000}`, ""},
 		{"run_command", `{"sid":"a","command":["id"]}`, "command 要是文字"},
+		{"run_command", `{"sid":"a","command":"id","timeoutMs":9000000}`, "timeoutMs 不能大于 3600000"},
 		{"set_alert_rule", `{"id":"a","enabled":"true"}`, "enabled 要是布尔值"},
 	} {
 		var a map[string]any

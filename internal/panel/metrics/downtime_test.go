@@ -1,6 +1,9 @@
 package metrics
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestPanelDown(t *testing.T) {
 	r, db := testRecorder(t)
@@ -83,5 +86,32 @@ func TestClockJumpBack(t *testing.T) {
 	r.beat(now + 30*min) // 真的停过
 	if d := r.panelDown(now, now+day); len(d) != 1 || d[0] != (Span{From: now + 4*min, To: now + 30*min}) {
 		t.Errorf("之后的停机照常记：%v", d)
+	}
+}
+
+// 系统时间快了几小时、又改回来：实时图里不能还留着将来的点，页面按最新的一点往回取 10 分钟，只会看到它。
+func TestRealtimeAfterClockJump(t *testing.T) {
+	r, _ := testRecorder(t)
+	now := time.Now()
+	add := func(at time.Time) { r.Add("a", netStat(time.Hour, 1000), at) }
+	for i := 0; i < 4; i++ {
+		add(now.Add(8*time.Hour + time.Duration(i)*15*time.Second))
+	}
+	for i := 8; i >= 0; i-- {
+		add(now.Add(-time.Duration(i) * 15 * time.Second))
+	}
+	h, err := r.History("a", "10min", []string{"cpu"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := h["timestamps"].([]int64)
+	if len(ts) < 7 {
+		t.Fatalf("改回来以后的点应该都在：%v", ts)
+	}
+	for i, x := range ts {
+		if x > now.UnixMilli() || i > 0 && x <= ts[i-1] {
+			t.Errorf("第 %d 个点不对：离现在 %d 秒，%v", i, (x-now.UnixMilli())/1000, ts)
+			break
+		}
 	}
 }

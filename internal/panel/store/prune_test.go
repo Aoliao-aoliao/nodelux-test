@@ -51,3 +51,29 @@ func TestPrune(t *testing.T) {
 		t.Error("表不存在时应该报错")
 	}
 }
+
+// 一台节点换过几万个挂载点（容器平台上常见）：照样能清掉，排在它后面的节点也一样。
+func TestPruneManyKeys(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.DB.Close()
+	run := func(q string, args ...any) {
+		t.Helper()
+		if _, err := st.DB.Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const n = 33000
+	run(`CREATE TABLE IF NOT EXISTS disk_h (sid TEXT, mount TEXT, ts INTEGER, PRIMARY KEY (sid,mount,ts)) WITHOUT ROWID`)
+	run(`WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<?) INSERT INTO disk_h SELECT 'a','/mnt/'||i,1 FROM c`, n)
+	run(`INSERT INTO disk_h VALUES('a','/',1),('a','/',9),('b','/',1),('b','/',9)`)
+	if got, err := Prune(st.DB, "disk_h", "ts", 7); err != nil || got != n+2 {
+		t.Errorf("删了 %d 行，应为 %d（%v）", got, n+2, err)
+	}
+	var left int
+	if err := st.DB.QueryRow(`SELECT count(*) FROM disk_h WHERE ts=9`).Scan(&left); err != nil || left != 2 {
+		t.Errorf("没到期的应该留着：剩 %d 行（%v）", left, err)
+	}
+}

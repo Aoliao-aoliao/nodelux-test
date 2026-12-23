@@ -1,6 +1,6 @@
 "use strict";
 
-// 域名解析（DDNS）插件入口（TASK-897 S4：完整跑在插件包里，只经协议 2 与 ctx）。清单见 manifest.json，业务规则见 docs/开发/DDNS.md。
+// 域名解析（DDNS）插件入口：完整跑在插件包里，只经协议 2 与 ctx 访问主控。清单见 manifest.json。
 // 组装：凭据（ctx.secrets）→ Cloudflare 适配层（ctx.net.fetch）→ 仓储（ctx.storage）→ 节点目录（ctx.nodes）→ 引擎（ctx.timers）→ 服务层 → 接口与工具。
 // 关闭不删任何数据：绑定与 Token 保留，Cloudflare 上的记录不动；重新开启先读远端再按需写。
 const { createCredentialStore } = require("./credentials");

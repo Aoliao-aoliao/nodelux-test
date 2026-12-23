@@ -3819,7 +3819,7 @@ const readyResource = (e, t = Date.now() / 1000) => ({
   receivedAt: t,
 });
 function featureAvailability(code) {
-  if (code === "FEATURE_NOT_IN_PLAN" || code === "UNSUPPORTED") {
+  if (code === "FEATURE_LOCKED" || code === "UNSUPPORTED") {
     return "unsupported";
   }
   if (
@@ -12025,9 +12025,9 @@ function createNodeStore(node_id, config) {
         return flattenTests(f, false);
       } catch (error) {
         let h = toSdkError(error);
-        if (["NOT_FOUND", "DENIED", "NAV_ADMIN_ONLY", "FEATURE_NOT_IN_PLAN"].includes(h.code)) {
+        if (["NOT_FOUND", "DENIED", "NAV_ADMIN_ONLY", "FEATURE_LOCKED"].includes(h.code)) {
           o.set({
-            availability: h.code === "FEATURE_NOT_IN_PLAN" ? "unsupported" : "denied",
+            availability: h.code === "FEATURE_LOCKED" ? "unsupported" : "denied",
             code: h.code,
           });
         }
@@ -13168,9 +13168,9 @@ function createNetworkQuality(config) {
         ...n.get(),
         [L]: _.code,
       });
-    } else if (["NAV_ADMIN_ONLY", "DENIED", "FEATURE_NOT_IN_PLAN"].includes(_.code)) {
+    } else if (["NAV_ADMIN_ONLY", "DENIED", "FEATURE_LOCKED"].includes(_.code)) {
       o.set({
-        availability: _.code === "FEATURE_NOT_IN_PLAN" ? "unsupported" : "denied",
+        availability: _.code === "FEATURE_LOCKED" ? "unsupported" : "denied",
         reason: _.code,
       });
     }
@@ -14870,7 +14870,7 @@ function createFormat(get) {
     availability: (i, a) => {
       let l = {
         NAV_ADMIN_ONLY: "仅管理员可见",
-        FEATURE_NOT_IN_PLAN: "当前版本未开放此功能",
+        FEATURE_LOCKED: "当前版本未开放此功能",
         BOARD_WINDOW_UNSUPPORTED: "该历史窗口暂不可用",
         PEAK_UNSUPPORTED: "当前档位暂不支持峰值视图",
       };
@@ -14882,7 +14882,7 @@ function createFormat(get) {
           ok: "可用",
           disabled: "已关闭",
           denied: "无权查看",
-          locked: "当前权益不可用",
+          locked: "暂未开放",
           unsupported: "当前主控不支持",
         }[i],
       );

@@ -3980,9 +3980,9 @@ const SETTINGS_INDEX = [
     id: "footer",
     domain: "appearance",
     title: "页脚与版权声明",
-    description: "配置页脚推广码、内建项、自定义外链与备案文字",
+    description: "配置页脚内建项、自定义外链与备案文字",
     href: "/admin/personalization#footer",
-    keywords: "页脚 版权 备案 链接 推广码",
+    keywords: "页脚 版权 备案 链接",
   },
   {
     id: "custom-css",

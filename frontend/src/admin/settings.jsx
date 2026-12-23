@@ -1738,7 +1738,15 @@ const EMPTY_PG_FORM = {
   username: "",
   password: "",
 };
-function DatabaseDrawer({ open, capabilities, postgresQuery, onAskConfirm, onRefresh, onClose }) {
+function DatabaseDrawer({
+  open,
+  capabilities,
+  postgresQuery,
+  onAskConfirm,
+  onWithReauth,
+  onRefresh,
+  onClose,
+}) {
   const postgresQuery_data = postgresQuery.data;
   const [c, m] = useState(false);
   const [p, b] = useState(false);
@@ -2084,22 +2092,26 @@ function DatabaseDrawer({ open, capabilities, postgresQuery, onAskConfirm, onRef
     const port_1 = parseInt(port, 10) || 5432;
     const database_1 = database.trim();
     const username_1 = username.trim();
+    // 换连接信息要再验证身份；取消验证就当没点
     const k = await runWithToast(
       () =>
-        savePostgresConfig({
-          enabled,
-          host: host_1,
-          port: port_1,
-          database: database_1,
-          username: username_1,
-          password,
-        }),
+        onWithReauth("更换数据库连接", () =>
+          savePostgresConfig({
+            enabled,
+            host: host_1,
+            port: port_1,
+            database: database_1,
+            username: username_1,
+            password,
+          }),
+        ),
       {
         action: "保存连接信息",
       },
     );
-    if (k.ok) {
-      n_2(k.value.message, k.value.needRestart ? "warning" : "success");
+    if (k.ok && k.value.ok) {
+      const saved = k.value.value;
+      n_2(saved.message, saved.needRestart ? "warning" : "success");
       f.reset({
         enabled,
         connStr: "",
@@ -2121,7 +2133,7 @@ function DatabaseDrawer({ open, capabilities, postgresQuery, onAskConfirm, onRef
     if (
       !(await onAskConfirm({
         title: "开始切换数据库",
-        message: `将把数据从 ${le} 复制到 ${X} 并改用 ${X}。切换前自动备份当前数据库；期间暂停写入，完成后面板自动重启。AI 对话记录会保留，正在进行的对话会中断。`,
+        message: `将把数据从 ${le} 复制到 ${X} 并改用 ${X}。切换前自动备份当前数据库；期间暂停写入，完成后面板自动重启。`,
         confirmLabel: "开始切换",
         tone: "danger",
       }))
@@ -2137,12 +2149,12 @@ function DatabaseDrawer({ open, capabilities, postgresQuery, onAskConfirm, onRef
       done: false,
       error: "",
     });
-    const W = await runWithToast(() => switchDatabase(K), {
+    const W = await runWithToast(() => onWithReauth("切换数据库", () => switchDatabase(K)), {
       action: "开始切换数据库",
     });
-    if (W.ok) {
+    if (W.ok && W.value.ok) {
       P.current = true;
-      n_2(W.value.message, "success");
+      n_2(W.value.value.message, "success");
       G(K);
     } else {
       v(null);
@@ -6880,6 +6892,7 @@ function SettingsPage({ route }) {
             capabilities={capabilities}
             postgresQuery={postgresQuery}
             onAskConfirm={confirm}
+            onWithReauth={withReauth}
             onRefresh={onRefresh}
             onClose={() => w(false)}
           />

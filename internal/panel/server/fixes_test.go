@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -226,6 +227,123 @@ func TestRespCache(t *testing.T) {
 	defer func() { accCache = nil }()
 	if a, b := post(`{"a":1}`), post(`{"a":1}`); a != "7" || b != "8" {
 		t.Errorf("还没输口令的访客不能用缓存：%s %s", a, b)
+	}
+}
+
+type stuckWriter struct {
+	*httptest.ResponseRecorder
+	in, stop chan struct{}
+}
+
+func (w stuckWriter) Write(p []byte) (int, error) {
+	close(w.in)
+	<-w.stop
+	return w.ResponseRecorder.Write(p)
+}
+
+// 网速慢的访客收得慢，不能占着名额和锁，让别人打不开。
+func TestRespCacheSlowClient(t *testing.T) {
+	s := fullServer(t)
+	h := s.cached(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "ok") })
+	stop, done := make(chan struct{}), make(chan struct{})
+	var wg sync.WaitGroup
+	slow := func(p string, share bool) {
+		r := httptest.NewRequest("GET", p, nil)
+		if share {
+			r.AddCookie(&http.Cookie{Name: shareCookieName("x"), Value: "t"})
+		}
+		w := stuckWriter{httptest.NewRecorder(), make(chan struct{}), stop}
+		wg.Go(func() { h(w, r) })
+		<-w.in
+	}
+	slow("/a", false)
+	slow("/b", true)
+	slow("/b", true)
+	go func() {
+		defer close(done)
+		for _, p := range []string{"/a", "/c"} {
+			w := httptest.NewRecorder()
+			if h(w, httptest.NewRequest("GET", p, nil)); w.Body.String() != "ok" {
+				t.Errorf("%s：%d %s", p, w.Code, w.Body.String())
+			}
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Error("有人收得慢，别的访客就打不开了")
+	}
+	close(stop)
+	wg.Wait()
+	<-done
+}
+
+// 数据库断开时的错误只留一会儿，恢复后马上能看到数据；没轮到算的（访客自己关了网页）不影响别人。
+func TestRespCacheErrors(t *testing.T) {
+	s := fullServer(t)
+	n, down := 0, true
+	h := s.cached(func(w http.ResponseWriter, r *http.Request) {
+		if n++; down && r.URL.Path == "/lack" { // 没读出来，也没当成出错：回的是缺数据的结果
+			_, _ = s.store.DB.Query(`SELECT x FROM nosuch`)
+		} else if down {
+			fail(w, 503, "DB_READ_FAILED", dbDownText)
+			return
+		}
+		ok(w, nil)
+	})
+	ask := func(ctx context.Context, p string) int {
+		w := httptest.NewRecorder()
+		h(w, httptest.NewRequest("GET", p, nil).WithContext(ctx))
+		return w.Code
+	}
+	get := func(ctx context.Context) int { return ask(ctx, "/x") }
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	for range cap(respSlots) {
+		respSlots <- struct{}{}
+	}
+	if c := get(gone); c != 503 || n != 0 {
+		t.Errorf("没轮到算：%d，算了 %d 次", c, n)
+	}
+	for range cap(respSlots) {
+		<-respSlots
+	}
+	if a, b := get(t.Context()), get(t.Context()); a != 503 || b != 503 || n != 1 {
+		t.Errorf("数据库断开时：%d %d，排队的人不用挨个去试，算了 %d 次", a, b, n)
+	}
+	if ask(t.Context(), "/lack"); n != 2 {
+		t.Errorf("算了 %d 次", n)
+	}
+	down = false
+	time.Sleep(2100 * time.Millisecond)
+	if a, b := get(t.Context()), get(t.Context()); a != 200 || b != 200 || n != 3 {
+		t.Errorf("恢复后：%d %d，算了 %d 次", a, b, n)
+	}
+	if ask(t.Context(), "/lack"); n != 4 {
+		t.Error("缺数据的结果恢复后要重新算")
+	}
+}
+
+// 脚本库自带的几条只放一遍：几个页面同时第一次打开、刚好没读出记录时，都不能重复放。
+func TestSeedScriptsOnce(t *testing.T) {
+	s := fullServer(t)
+	have := func() int { return count(t, s, `SELECT COUNT(*) FROM ssh_scripts`) }
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(s.seedScripts)
+	}
+	wg.Wait()
+	if n := have(); n != len(builtinScripts) {
+		t.Errorf("同时打开：放了 %d 条，应该是 %d 条", n, len(builtinScripts))
+	}
+	for _, q := range []string{`DELETE FROM ssh_scripts`, `ALTER TABLE settings RENAME TO settings2`} {
+		if _, err := s.store.DB.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.seedScripts()
+	if n := have(); n != 0 {
+		t.Errorf("站长删掉了，只是记录没读出来，又放了 %d 条", n)
 	}
 }
 

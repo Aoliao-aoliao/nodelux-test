@@ -116,7 +116,7 @@ export function checkPage(e, t, c, s) {
       !h.some((u) => u.url?.origin === r.origin && u.url.pathname.startsWith(r.pathname) && isVisible(u.a))
     ) {
       o.push(
-        `\u7AD9\u957F\u7684\u5957\u9910\u8981\u6C42\u663E\u793A Nodelux \u94FE\u63A5\uFF08${t.branding.href}\uFF09\uFF0C\u9875\u9762\u4E0A\u6CA1\u6709\u627E\u5230`,
+        `\u7AD9\u957F\u6253\u5F00\u4E86 Nodelux \u94FE\u63A5\uFF08${t.branding.href}\uFF09\uFF0C\u9875\u9762\u4E0A\u6CA1\u6709\u627E\u5230`,
       );
     }
   }

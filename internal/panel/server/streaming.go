@@ -271,7 +271,7 @@ func (s *Server) unlockDue(now time.Time) []string {
 			continue
 		}
 		from := max(last[sid], p.SavedAt)
-		if from == 0 {
+		if from == 0 || from > now.Unix()+60 { // 记在将来的，是系统时间跳过以后又改回来了：照它算要等到那一天才会再测
 			from = now.Add(-time.Minute).Unix()
 		}
 		if n := c.next(time.Unix(from, 0)); !n.IsZero() && !n.After(now) {
@@ -491,9 +491,9 @@ func (s *Server) streamingRoutes(a func(string, http.HandlerFunc), m *http.Serve
 	})
 	// 公开：节点详情里的 IP 档案
 	m.HandleFunc("GET /api/servers/{sid}/streaming-unlock", func(w http.ResponseWriter, r *http.Request) {
-		v, okV := s.statVisible(r, r.PathValue("sid"))
-		if !okV {
-			fail(w, 404, "NOT_FOUND", "节点不存在")
+		v, err := s.visibleNode(r, r.PathValue("sid"))
+		if err != nil {
+			nodeErr(w, err)
 			return
 		}
 		hist := s.unlockReports(v.SID, "ipv4", 7)

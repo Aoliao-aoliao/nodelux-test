@@ -22,7 +22,7 @@ import (
 	"nodelux/internal/protocol"
 )
 
-// 网络质量：后台接口（与演示站格式一致）。
+// 网络质量：后台接口。
 
 func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 	a("GET /api/admin/monitor/targets", func(w http.ResponseWriter, r *http.Request) {
@@ -281,6 +281,7 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 			fail(w, 400, "INVALID_INPUT", "请求格式不对")
 			return
 		}
+		defer editing("nq.isp")()
 		cfg := s.ispConfig()
 		if req.Global != nil {
 			cfg.Global = cleanISP(req.Global)
@@ -296,6 +297,7 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 		s.apiISPDisplay(w, r)
 	})
 	a("POST /api/admin/monitor/isp-display-targets/clear-overrides", func(w http.ResponseWriter, r *http.Request) {
+		defer editing("nq.isp")()
 		cfg := s.ispConfig()
 		n := 0
 		for sid, v := range cfg.Nodes { // 只清三网目标的锁定，手填的回程线路名留着
@@ -339,6 +341,7 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 			fail(w, 400, "INVALID_INPUT", "请求格式不对")
 			return
 		}
+		defer editing("nq.isp")()
 		cfg := s.ispConfig()
 		n := cfg.Nodes[v.SID]
 		if req.Overrides != nil {
@@ -886,6 +889,8 @@ func (s *Server) dropTarget(id string) error {
 		return err
 	}
 	gone := func(x string) bool { return s.nq.Target(x) == nil } // 双栈的 IPv6 那条也一起删了
+	defer editing("nq.isp")()
+	defer editing("nq.nodePref")()
 	cfg, changed := s.ispConfig(), false
 	clean := func(m map[string][]string) {
 		for k, ids := range m {

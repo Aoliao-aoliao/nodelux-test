@@ -449,6 +449,9 @@ func (e *Engine) Rollup() {
 	for _, g := range []Gran{Gran5m, GranH, GranD} {
 		wm := e.watermark(g)
 		if wm == 0 {
+			if e.unread.Check("wm."+g.Name) != nil { // 是没读出来，不是从没汇总过：从头再来的话，剩半天的分钟数据会盖掉早就汇总好的那一天
+				continue
+			}
 			var first sql.NullInt64
 			_ = e.db.QueryRow(`SELECT MIN(ts) FROM nq_m`).Scan(&first)
 			if !first.Valid {

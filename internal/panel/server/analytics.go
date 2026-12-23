@@ -29,9 +29,12 @@ func avgCol(h map[string]any, f string) any {
 	return r1(sum / float64(n))
 }
 
-func (s *Server) analyticsSnapshot() map[string]any {
+func (s *Server) analyticsSnapshot() (map[string]any, error) {
 	now := time.Now()
-	views, lives, order := s.mcpNodes()
+	views, lives, order, err := s.mcpNodes()
+	if err != nil {
+		return nil, err
+	}
 	targets := s.latencyTargets()
 	th := analyticsThresholds
 	totals := map[string]any{}
@@ -213,9 +216,16 @@ func (s *Server) analyticsSnapshot() map[string]any {
 	return map[string]any{"version": 1, "generatedAt": now.UnixMilli(), "window": map[string]any{"start": now.Add(-24 * time.Hour).Unix(), "end": now.Unix()},
 		"thresholds": th, "totals": totals, "nodes": nodes,
 		"events": map[string]any{"status": statusEv, "statusReadable": true, "statusTruncated": false,
-			"alerts": map[string]any{"counts": counts, "items": items}, "alertsReadable": true, "alertsTruncated": len(evs) > 50}}
+			"alerts": map[string]any{"counts": counts, "items": items}, "alertsReadable": true, "alertsTruncated": len(evs) > 50}}, nil
 }
 
 func (s *Server) analyticsRoutes(a func(string, http.HandlerFunc)) {
-	a("GET /api/analytics/snapshot", func(w http.ResponseWriter, r *http.Request) { ok(w, s.analyticsSnapshot()) })
+	a("GET /api/analytics/snapshot", func(w http.ResponseWriter, r *http.Request) {
+		out, err := s.analyticsSnapshot()
+		if err != nil {
+			fail(w, 503, "DB_READ_FAILED", err.Error())
+			return
+		}
+		ok(w, out)
+	})
 }

@@ -313,7 +313,7 @@ function buildContext(e, u, dark, matches, origin) {
     },
     networkQuality: {
       availability: e.networkQuality.locked ? "unsupported" : "ok",
-      reason: e.networkQuality.locked ? "FEATURE_NOT_IN_PLAN" : null,
+      reason: e.networkQuality.locked ? "FEATURE_LOCKED" : null,
       defaultNodeScope: e.networkQuality.defaultNodeScope,
       maxCurves: e.networkQuality.maxCurves ?? 0,
       tooltipLimit: e.networkQuality.tooltipLimit ?? 6,
