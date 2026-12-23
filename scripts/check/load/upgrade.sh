@@ -15,14 +15,14 @@ alive() { local i; for ((i = 0; i < ${1:-60}; i++)); do curl -fs -m 2 "$H" > /de
 ver() { curl -s "$H" | grep -oE '"version" *: *"[^"]+"' | cut -d'"' -f4; }
 fresh; clean; mkdir -p "$REL"
 
-say "准备三个版本的安装包（$V1 原来的，$V2 新的，$V3 启动后一直没反应）"
-pack() { # 版本 面板程序
+say "装上原来的版本 $V1"
+pack() { # 版本 面板程序：做一个版本的安装包（Docker 版直接做成镜像；安装脚本会清掉别的版本，所以每次升级前才做）
   mkdir -p "$W/pkg/agents" "$REL/$1"; cp "$2" "$W/pkg/nodelux-panel"; chmod 755 "$W/pkg/nodelux-panel"; cp "$BIN/nodelux-agent" "$W/pkg/agents/nodelux-agent-linux-amd64"
   if [[ $WHAT == native ]]; then local f=nodelux-$1-linux-amd64.tar.gz; tar czf "$REL/$1/$f" -C "$W/pkg" nodelux-panel agents; (cd "$REL/$1" && sha256sum "$f" > "$f.sha256")
-  else cp "$SRC/Dockerfile.release" "$W/pkg/Dockerfile"; cp "$SRC/deploy/entrypoint.sh" "$W/pkg/"; mkdir -p "$W/pkg/data"; docker build -q -t "nodelux/nodelux:$1" "$W/pkg"; fi
+  else cp "$SRC/Dockerfile.release" "$W/pkg/Dockerfile"; cp "$SRC/deploy/entrypoint.sh" "$W/pkg/"; mkdir -p "$W/pkg/data"; docker build -q -t "nodelux/nodelux:$1" "$W/pkg" > /dev/null; fi
 }
 printf '#!/bin/sh\necho "正在启动…"\nexec sleep 100000\n' > "$W/stuck"
-pack $V1 "$BIN/nodelux-panel-old"; pack $V2 "$BIN/nodelux-panel-new"; pack $V3 "$W/stuck"; echo "{\"stable\":\"$V1\",\"dev\":\"$V1\"}" > "$REL/manifest.json"
+pack $V1 "$BIN/nodelux-panel-old"; echo "{\"stable\":\"$V1\",\"dev\":\"$V1\"}" > "$REL/manifest.json"
 "$BIN/website" serve --listen 127.0.0.1:18131 --site-url $S --releases "$REL" > "$W/site.log" 2>&1 & sleep 1
 SH=$S/install.sh; [[ $WHAT == native ]] && SH=$S/install-native.sh
 OUT=$(curl -fsSL $SH | bash -s -- --port=$P --install-dir=$I 2>&1); want "装好原来的版本" '[[ $OUT == *安装完成* ]] && alive 30' "$(info "$OUT")"
@@ -31,18 +31,18 @@ say "停下来造 $N 台 × $T 个目标的历史数据，再让面板只能用 
 if [[ $WHAT == native ]]; then systemctl stop nodelux; else docker stop nodelux > /dev/null; fi
 "$BIN/load" seed --data "$I/data" --nodes "$N" --targets "$T" --http 0 --out "$W/nodes.json"; bash "$HERE/history.sh" "$I/data/nodelux.db" 1
 if [[ $WHAT == native ]]; then mkdir -p /etc/systemd/system/nodelux.service.d; printf '[Service]\nCPUQuota=%s%%\n' "$SLOW" > /etc/systemd/system/nodelux.service.d/slow.conf; systemctl daemon-reload; systemctl start nodelux
-else chown -R 10001:10001 "$I/data"; printf 'services:\n  nodelux:\n    cpus: %s\n' "$(awk "BEGIN{print $SLOW/100}")" > "$I/docker-compose.override.yml"; (cd "$I" && docker compose up -d > /dev/null 2>&1); fi
+else chown -R 10001:10001 "$I/data"; printf 'services:\n  nodelux:\n    cpus: %s\n' "$(awk "BEGIN{print $SLOW/100}")" > "$I/docker-compose.override.yml"; docker compose -p nodelux --project-directory "$I" up -d 2>&1 | tail -2; fi
 want "原来的版本带着大数据库能起来" 'alive 120'; echo "版本 $(ver)"
 MB=$(du -m "$I/data/nodelux.db" | cut -f1); echo "数据库 $MB MB，脚本应该最多等 $((300 + MB / 4)) 秒"
 
-say "升级：启动时要先备份整个库"
+say "升级到 $V2：启动时要先备份整个库"; pack $V2 "$BIN/nodelux-panel-new"
 t0=$(ms); OUT=$(nlx update --image-tag=$V2 2>&1); took=$(secs "$t0"); info "$OUT"; echo "升级一共用了 $took 秒"
 want "升级成功，没有被提前换回旧版本" '[[ $OUT == *"已升级到 $V2"* && $(ver) == "$V2" ]]' "$(info "$OUT" 30)"
 want "升级前说明了要等多久" '[[ $OUT == *"数据库有"*"MB"*"不要关掉窗口"* ]]'
 want "等的时间确实超过了以前的上限（直装版 30 秒、Docker 版 60 秒）" "(( ${took%.*} > 60 ))" "$took 秒"
 ls -la "$I/data/backups/protection" | tail -2
 
-say "升级到一个一直没反应的版本"
+say "升级到 $V3：程序在运行，但一直没反应"; pack $V3 "$W/stuck"
 t0=$(ms); OUT=$(nlx update --image-tag=$V3 2>&1); took=$(secs "$t0"); info "$OUT" 30; echo "从开始到换回一共 $took 秒"
 MB=$(du -m "$I/data/nodelux.db" | cut -f1); lim=$((300 + MB / 4))
 want "等满了才换回（按库的大小是 $lim 秒左右）" "(( ${took%.*} >= lim - 5 && ${took%.*} <= lim * 2 + 120 ))" "$took 秒"
