@@ -53,7 +53,7 @@ const inpage = () => {
   const find = (it, any) => items().filter((x) => x.role === it.role && x.name === it.name && (any || !x.off))[it.nth]?.el;
   const look = () => {
     const l = layer(), t = l.m.at(-1) || l.d.at(-1);
-    return { dialogs: l.d.length, pops: l.m.length, title: t ? clean(t.getAttribute('aria-label') || document.getElementById(t.getAttribute('aria-labelledby') || '')?.innerText || '') : '', url: location.pathname, items: items().map(({ el, ...x }) => x) };
+    return { dialogs: l.d.length, pops: l.m.length, title: t ? clean(t.getAttribute('aria-label') || document.getElementById(t.getAttribute('aria-labelledby') || '')?.innerText || '') : '', url: location.pathname, items: items().map(({ el, ...x }) => x), order: [...l.root.querySelectorAll('[draggable=true]')].filter(vis).map((e) => clean(e.innerText).slice(0, 24)) };
   };
   const lab = (e) => clean(e.getAttribute('aria-label') || (e.id && document.querySelector(`label[for="${CSS.escape(e.id)}"]`)?.innerText) || e.closest('label')?.innerText || e.closest('.admin-form-field')?.querySelector('label')?.innerText || e.placeholder || e.name).slice(0, 50);
   const fields = () => {
@@ -118,6 +118,7 @@ const judge = (kind, act, b, a, reqs, more) => {
   if (act.f && CONTROL.test(act.f.kind)) { const now = a.fields.find((f) => f.k === act.f.k); if (now && now.value !== act.f.value) bad.push(['开关没退回', `「${act.f.k}」原来 ${act.f.value}，失败后是 ${now.value}`]); }
   if (!toLogin && a.me && (a.me.busy || (a.me.off && !act.x?.off))) bad.push(['按钮一直点不了', a.me.busy ? '还在转圈' : '还是灰的']);
   else if (!toLogin && a.spin > b.spin) bad.push(['一直转圈', `点之前 ${b.spin} 处，现在 ${a.spin} 处`]);
+  if (act.d && a.look.order.join('|') !== b.look.order.join('|')) bad.push(['顺序没退回', `原来 ${b.look.order.slice(0, 3).join('、')}；失败后 ${a.look.order.slice(0, 3).join('、')}`]);
   const typed = b.fields.filter((f) => /^(text|number|password|date|time|datetime-local)$/.test(f.kind) && f.value);
   if (!toLogin && a.look.dialogs < b.look.dialogs && b.look.dialogs && typed.length && more.filled) bad.push(['弹窗自己关了', `填好的 ${typed.length} 项没了`]);
   else if (!toLogin && act.x && more.filled) { const lost = typed.filter((f) => { const n = a.fields.find((y) => y.k === f.k); return n && n.value !== f.value; }); if (lost.length) bad.push(['填的内容变了', lost.slice(0, 3).map((f) => `「${f.k}」${f.value} → ${a.fields.find((y) => y.k === f.k).value}`).join('；')]); }
@@ -170,7 +171,7 @@ class Win { // 一个窗口：记着正在发的请求，出故障时拦请求
     while (Date.now() - t < max && idle < 250) { idle = this.fly.size ? 0 : idle + 50; await sleep(50); }
   }
   run(fn, arg) { return this.p.evaluate(fn, arg); }
-  look() { return this.run(() => window.__f.look()).catch(() => ({ dialogs: 0, pops: 0, title: '', url: '', items: [] })); }
+  look() { return this.run(() => window.__f.look()).catch(() => ({ dialogs: 0, pops: 0, title: '', url: '', items: [], order: [] })); }
   async open(u) {
     await this.disarm(); this.fly.clear();
     if (!u.startsWith('/admin')) await this.run(() => { try { sessionStorage.clear(); localStorage.clear(); } catch {} }).catch(() => {});
@@ -232,9 +233,11 @@ async function once(w, act, kind, more = {}) {
   const b = await w.run(() => window.__f.begin()).catch(() => null); if (!b) return { gone: true };
   w.reqs = []; await w.arm(kind); clicks++;
   try {
-    if (act.x) { if (!(await w.run((it) => window.__f.click(it), act.x))) return { gone: true }; } else await w.change(act.f);
+    if (act.x) { if (!(await w.run((it) => window.__f.click(it), act.x))) return { gone: true }; }
+    else if (act.d) { const r = w.p.locator('[draggable=true]:visible'); await r.nth(0).dragTo(r.nth(1), { timeout: 4000 }).catch(() => {}); }
+    else await w.change(act.f);
     if (kind === 'slow') { await sleep(150); if (act.x) more.again = await w.run(() => window.__f.again()).catch(() => ''); await sleep(700); more.pending = await w.run(() => window.__f.pending()).catch(() => null); }
-    const lazy = act.f || TOGGLE.test(act.x.role) ? 1100 : 450; let t = Date.now(), idle = 0; // 有些设置等一会儿才发；有些按钮先读再写
+    const lazy = !act.x || TOGGLE.test(act.x.role) ? 1100 : 450; let t = Date.now(), idle = 0; // 有些设置等一会儿才发；有些按钮先读再写
     while (!w.reqs.length && Date.now() - t < 4000 && !(Date.now() - t > lazy && idle >= 200)) { await sleep(50); idle = w.fly.size ? 0 : idle + 50; }
     if (!w.reqs.length) { const a = await w.run((it) => window.__f.end(it), act.x || null).catch(() => null); return { none: true, b, a }; }
     t = Date.now(); while (w.reqs.some((r) => !r.done) && Date.now() - t < (kind === 'slow' ? SLOW + 2500 : 4000)) await sleep(50);
@@ -252,7 +255,7 @@ const same = (r) => r && r.a && !r.toLogin && sigOf(r.a.look) === sigOf(r.b.look
 
 // 已经知道 act 会发请求：把其余几种故障都试一遍
 async function runOp(w, u, path, act, first, more) {
-  const op = { page: u, path: label([...path, act.x || { name: `改「${act.f.k}」` }]), api: first.reqs[0], body: first.body, res: {} };
+  const op = { page: u, path: label([...path, act.x || { name: act.d ? '拖动排序' : `改「${act.f.k}」` }]), api: first.reqs[0], body: first.body, res: {} };
   const put = (kind, r) => { op.res[kind] = { said: r.said, again: r.again, reqs: r.reqs.length, closed: r.a ? r.a.look.dialogs < r.b.look.dialogs : undefined, login: r.toLogin || undefined, bad: r.bad, shot: r.shot }; for (const [k, d] of r.bad) found.push({ page: u, path: op.path, kind: k, fault: kind, detail: d, api: op.api, shot: r.shot }); };
   put(PROBE, first); let last = first;
   for (const kind of KINDS) {
@@ -324,6 +327,11 @@ async function visit(w, { u, path }) {
     w.at = [u, label([...path, x])]; const r = await once(w, { x }, PROBE); if (r.gone) { dirty = true; continue; }
     if (r.none) { if (!r.a) { dirty = true; continue; } push([...path, x], r.a.look); dirty = !same(r); if (dirty && r.a.look.url === s.url && (r.a.look.dialogs > s.dialogs || r.a.look.pops > s.pops)) { await w.p.keyboard.press('Escape').catch(() => {}); await sleep(250); if (sigOf(await w.look()) === sigOf(s)) dirty = false; } }
     else { const last = await runOp(w, u, path, { x }, r, {}); dirty = !same(last); }
+  }
+  // 四、能拖动排序的，把第一行拖到第二行
+  if (s.order.length > 1 && !doneKeys.has(area + '|拖动') && left() > 45000) {
+    doneKeys.add(area + '|拖动'); if (dirty && !(await reset())) return; w.at = [u, label([...path, { name: '拖动排序' }])];
+    const r = await once(w, { d: true }, PROBE); if (!r.gone && !r.none) await runOp(w, u, path, { d: true }, r, {}); else notes.push(`${u}：「${label(path)}」拖了第一行，没有发出保存顺序的请求`);
   }
 }
 

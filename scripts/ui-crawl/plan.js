@@ -44,7 +44,7 @@ const FAULT = [
   "/admin/dashboard,/admin/autodiscovery,/admin/groups,/admin/merchants,/admin/log-management,/admin/audit,/admin/analytics,/admin/billing-report,/admin/ssh_scripts",
   "/,/stats/@sid/,/network-quality,/service-status"
 ];
-if (M.includes('fault')) { add('fault', O ? some : FAULT); if (!O) add('fault', [[...FAULT].join(',')], 'read'); }
+if (M.includes('fault')) { add('fault', O ? some.map((x) => FAULT[x.match(/^g(\d+)$/)?.[1] - 1] || x) : FAULT); if (!O) add('fault', [FAULT.join(',')], 'read'); } // ONLY 写 g3 就是第 3 组
 // fix：fix/ 目录里每个文件一组，各用一个新面板；ONLY 填文件名的开头只跑那几组
 if (M.includes('fix')) for (const f of require('fs').readdirSync(__dirname + '/fix').filter((x) => x.endsWith('.js') && x !== 'lib.js').sort()) if (!O || f.startsWith(O)) out.push({ mode: 'fix', pages: f.slice(0, -3), view: '', as: '' });
 console.log(JSON.stringify(out));
