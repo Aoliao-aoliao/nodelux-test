@@ -71,7 +71,7 @@ R=$(set_brand '{"cover":"javascript:alert(1)"}'); check "不正常的地址存�
 set_brand '{"cover":"/media/big.png"}' >/dev/null
 W="草地探针|服务器状态监控|$B/media/big.png|summary_large_image|image/png"
 for p in / /network-quality /service-status /login /nosuchpage; do R=$(card $p); check "聊天软件读 $p：有标题、说明和大图，图片打得开" '[[ $R == "$W" ]]' "$R"; done
-R=$(curl -s -b $J $B/admin/servers); check "后台页面不带" '[[ $R == *ds-bootstrap* && $R != *og:image* ]]' "${#R}"
+R=$(curl -s -b $J $B/admin/servers); check "后台页面不带" '[[ $R == *ds-admin-bootstrap* && $R != *og:image* ]]' "${#R}"
 post -d '{"passphrase":"open-sesame-1","enable":true}' $B/api/admin/v1/access-control/passphrase >/dev/null
 R=$(card /); check "开了站点口令：分享出去照样有封面" '[[ $R == "$W" ]]' "$R"
 post -d '{"mode":"private"}' $B/api/admin/v1/access-control/mode >/dev/null

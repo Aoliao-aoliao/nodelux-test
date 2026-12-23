@@ -5,10 +5,10 @@
 //                                                 | storage                    看「数据与存储」页怎么写
 const { chromium } = require('playwright-core');
 const [B, PASS, MODE, ...ARG] = process.argv.slice(2);
-let bad = 0; const must = (ok, name, got) => { if (!ok) bad++; console.log(`  ${ok ? '对' : '不对'} ${name}${ok || got === undefined ? '' : '：' + String(got).replace(/\s+/g, ' ').slice(0, 300)}`); };
+let bad = 0, page; const must = (ok, name, got) => { if (!ok) bad++; console.log(`  ${ok ? '对' : '不对'} ${name}${ok || got === undefined ? '' : '：' + String(got).replace(/\s+/g, ' ').slice(0, 300)}`); };
 (async () => {
   const b = await chromium.launch({ executablePath: process.env.CHROME || '/usr/bin/google-chrome' });
-  const p = await (await b.newContext({ viewport: { width: 1440, height: 1000 }, locale: 'zh-CN' })).newPage(); p.setDefaultTimeout(15000);
+  const p = await (await b.newContext({ viewport: { width: 1440, height: 1000 }, locale: 'zh-CN' })).newPage(); p.setDefaultTimeout(15000); page = p;
   const errs = []; p.on('pageerror', (e) => errs.push(e.message));
   await p.goto(B + '/login'); await p.fill('input[type=password]', PASS); await p.click('button[type=submit]'); await p.waitForURL((u) => !u.pathname.startsWith('/login'));
   const seen = async (t, ms = 15000) => p.getByText(t).first().waitFor({ timeout: ms }).then(() => true, () => false);
@@ -40,4 +40,8 @@ let bad = 0; const must = (ok, name, got) => { if (!ok) bad++; console.log(`  ${
   }
   must(!errs.length, '页面没有报错', errs.join('；'));
   await b.close(); console.log(bad ? `有 ${bad} 项不对` : '全部正常');
-})().catch((e) => { console.log('没跑完：' + e.message.split('\n')[0]); process.exit(1); });
+})().catch(async (e) => {
+  console.log('没跑完：' + e.message.replace(/\s+/g, ' ').slice(0, 1200));
+  if (page) console.log(`当时的页面：${page.url()} ` + (await page.locator('body').innerText().catch(() => '')).replace(/\s+/g, ' ').slice(0, 1500));
+  process.exit(1);
+});
