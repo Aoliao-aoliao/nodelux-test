@@ -35,7 +35,7 @@ const openers = () => [...([...document.querySelectorAll('[role=dialog],[aria-mo
 const state = (e) => ({ open: e.getAttribute('aria-expanded') === 'true' || !!document.querySelector('[role=listbox],[role=menu],[role=dialog],dialog[open],.ds-popover,[aria-modal=true]'), name: (e.getAttribute('aria-label') || e.innerText || '').trim().slice(0, 24) });
 (async () => {
   fs.mkdirSync(OUT, { recursive: true }); await require('./hook-proxy').open(BASE, PORT);
-  const caps = { browserName: 'Safari', ...(IOS ? { platformName: 'iOS', 'safari:useSimulator': true, 'safari:deviceType': 'iPhone' } : {}) };
+  const caps = { browserName: 'Safari', ...(IOS ? { platformName: 'iOS', 'safari:useSimulator': true, 'safari:deviceUDID': process.env.UDID } : {}) };
   let s; for (let i = 0; !s; i++) try { s = await wd('POST', '/session', { capabilities: { alwaysMatch: caps } }); } catch (e) { if (i > 4) throw e; console.log('  还没开起来：' + e.message); await sleep(15000); }
   S = s.sessionId; console.log(`${ME} ${s.capabilities.browserVersion}，${s.capabilities.platformName} ${s.capabilities['safari:platformVersion'] || ''} ${s.capabilities['safari:deviceName'] || ''}`);
   if (!IOS) await cmd('POST', '/window/rect', { x: 0, y: 0, width: 1440, height: 900 }).catch(() => {});
@@ -46,13 +46,12 @@ const state = (e) => ({ open: e.getAttribute('aria-expanded') === 'true' || !!do
   const svc = (JSON.stringify(await js(() => fetch('/api/service-status').then((r) => r.json())).catch(() => ({}))).match(/"public_key":"([^"]+)"/) || [])[1];
   const admin = JSON.parse(execFileSync(process.execPath, [__dirname + '/../../ui-crawl/plan.js'], { env: { ...process.env, MODES: 'click', ONLY: '' }, encoding: 'utf8' })).flatMap((x) => x.pages.split(','));
   const pages = (process.env.PAGES ? process.env.PAGES.split(',') : ['/', ...['status', 'ip-info', 'network-quality', 'mtr-monitor', 'terminal', 'manual-diagnosis/tcping', 'manual-diagnosis/iperf3'].map((x) => `/stats/@sid/#${x}`), '/network-quality', '/service-status', ...(svc ? ['/service-status/services/' + svc] : []), '/theme/orbit', ...admin]).map((x) => x.replace('@sid', SID));
-  // 模拟器很慢，先做关键操作再看页面；到点了就停，不等机器被收走
   const lookAll = async () => { for (const u of pages) {
     if (Date.now() - T0 > 45 * 60000) { console.log(`  时间到，还有 ${pages.length - seen} 页没看`); break; } seen++;
     const at = u.replace(SID, '@sid').replace(svc, '@svc'); try {
       await go('about:blank', 100); await go(u, u.includes('orbit') ? 9000 : 3500); let r = await js(look); if (r.st.length) { await sleep(3000); r = await js(look); if (r.st.length) note('动画没播完', at, `${r.st.length} 处 ${[...new Set(r.st)].slice(0, 5)}`); }
       for (const [k, d] of r.out) note(k, at, d); for (const e of new Set(r.e)) note('报错', at, e); await shot(at);
-      let done = 0; for (let i = 0; i < (IOS ? 3 : 6); i++) {
+      let done = 0; for (let i = 0; i < 6; i++) {
         const e = (await js(openers))[i]; if (!e) break; const { name } = await js(state, e); if (/退出|断开|连接|全屏/.test(name)) continue;
         try { await click(e); await sleep(500); const a = await js(state, e).catch(() => ({ open: true })); if (!a.open) note('点不开', at, name); else { await sleep(500); const b = await js(state, e).catch(() => ({ open: true })); if (!b.open) note('自己又关上了', at, name); done++; } } catch (x) { note('点不动', at, `${name}：${x.message}`); }
         const e2 = await js(() => window.__e.splice(0)).catch(() => []); for (const x of new Set(e2)) if (!r.e.includes(x)) note('报错', at + ' 点「' + name + '」', x);
@@ -62,13 +61,23 @@ const state = (e) => ({ open: e.getAttribute('aria-expanded') === 'true' || !!do
     } catch (e) { note('打不开', at, e.message); }
   } };
 
-  if (!ONLY && !IOS) await lookAll();
+  if (!ONLY && !IOS) await lookAll(); // iPhone 上每一页由 ios.js 去看
   console.log('== 关键操作');
   await step('打开主要页面不崩溃', async () => {
     const had = new Set(crashes()), bad = [], main = ['/', `/stats/${SID}/#status`, `/stats/${SID}/#network-quality`, `/stats/${SID}/#terminal`, '/network-quality', '/service-status', '/theme/orbit', '/admin/dashboard', '/admin/servers', `/admin/servers/${SID}`, '/admin/monitor', '/admin/notification', '/admin/personalization', '/admin/settings', '/admin/security-settings', '/admin/log-management'];
     for (const u of main) { const t = await go(u, 5000).then(body).catch((e) => '读不到页面：' + e.message), c = crashes().filter((f) => !had.has(f)); c.forEach((f) => had.add(f)); await shot('打开 ' + u.replace(SID, 'sid')).catch(() => {}); if (c.length || t.length < 40 || /读不到页面|problem repeatedly occurred|重复出现问题/.test(t)) bad.push(`${u.replace(SID, '@sid')} 崩溃报告 ${c.length} 份，页面上是「${t.slice(0, 80)}」`); }
     await sleep(15000); const c = crashes().filter((f) => !had.has(f)); if (c.length) bad.push(`后来又多了 ${c.length} 份崩溃报告`); must(!bad.length, bad.join('；')); return `${main.length} 页`;
   });
+  if (IOS) {
+    await step('点输入框时页面不会自己放大', async () => {
+      // 字号小于 16px 的输入框，iPhone 一点进去就把整个页面放大。真的点一下，看页面放大了没有
+      const small = () => [...document.querySelectorAll('input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]):not([type=color]),textarea')].filter((x) => { const r = x.getBoundingClientRect(); return r.width > 30 && r.height > 10 && !x.disabled && !x.readOnly && parseFloat(getComputedStyle(x).fontSize) < 16; })[0] || null;
+      const tap = async () => { const e = await js(small); if (!e) return null; const n = await js((x) => (x.getAttribute('aria-label') || x.placeholder || x.id || x.type) + ' ' + getComputedStyle(x).fontSize, e); await click(e); await sleep(1500); const z = await js(() => Math.round(visualViewport.scale * 100) / 100); await js(() => document.activeElement && document.activeElement.blur()); return [n, z]; };
+      const out = []; for (const u of ['/login', '/admin/servers', `/admin/servers/${SID}`, `/stats/${SID}/#manual-diagnosis/tcping`, '/admin/log-management']) { await go('about:blank', 100); await go(u, 4000); const r = await tap(); if (r) out.push([u.replace(SID, '@sid'), ...r]); }
+      await js(() => { const v = document.querySelector('meta[name=viewport]'); v.content = v.content.replace(/,\s*maximum-scale=1/, ''); }); await sleep(500); const old = await tap(); // 对照：去掉那句设置再点一次
+      const d = `${out.map((x) => x.join(' 放大到 ')).join('；')}；去掉设置以后 ${old && old.join(' 放大到 ')}`; must(out.every((x) => x[2] <= 1.01), d); return d;
+    });
+  }
   await step('TCPing 的预设目标', async () => { await go(`/stats/${SID}/#manual-diagnosis/tcping`); await click(await el('input[aria-label="目标域名或 IP"]')); await sleep(500); const x = await el('.md-target-choice'), w = (await js((e) => e.innerText, x)).split(':')[0].trim(); await click(x); await sleep(500); const v = await js(() => document.querySelector('input[aria-label="目标域名或 IP"]').value); must(v === w, `点了「${w}」，输入框里是「${v}」`); return v; });
   await step('复制按钮', async () => { await go('/network-quality'); if (IOS) await go('/network-quality?node=' + SID); else await click(await el('tr[data-id] .nqb-node-name')); await sleep(2500); await click(await el('button[aria-label="复制链接"]')); await sleep(600); const t = await body(); must(/链接已复制/.test(t), '没有提示复制成功：' + (t.match(/https?:\S+/) || [''])[0]); const b = IOS ? '' : execSync('pbpaste').toString(); must(IOS || /network-quality\?/.test(b), '剪贴板里是 ' + JSON.stringify(b.slice(0, 100))); return b; });
   await step('复制要先问服务器拿的命令', async () => { await go('/admin/servers', 3500); await click(await js((s) => document.querySelector(`tr.srv-row[data-server-sid="${s}"] button[aria-label$="更多操作"]`), SID)); await sleep(1800); await click(await el('button', 'Linux/macOS')); await sleep(2500); const t = await body(); must(/已复制安装/.test(t), '没有提示复制成功：' + t.slice(-200)); const b = IOS ? '' : execSync('pbpaste').toString(); must(IOS || /install/.test(b), '剪贴板里是 ' + b.slice(0, 80)); return '复制成功'; });
@@ -84,16 +93,7 @@ const state = (e) => ({ open: e.getAttribute('aria-expanded') === 'true' || !!do
   await step('日期选择：点日历里的一天', async () => { await go('about:blank', 100); await go(`/admin/servers/${SID}#billing`, 4000); await click(await js(() => [...document.querySelectorAll('.admin-datetime-field')].find((x) => x.querySelector('#srv-billing-expire-date')).querySelector('.admin-datetime-trigger'))); await sleep(600); const d = await js(() => [...document.querySelectorAll('.admin-datepicker-day[data-date$="-15"]')].find((x) => x.getClientRects().length) || null); must(d, '日历没打开'); await click(d); await sleep(400); const v = await js(() => [...document.querySelectorAll('input')].map((x) => x.value).filter((x) => /^\d{4}-\d{2}-15$/.test(x))[0] || ''); must(v, '点了 15 号，输入框没变'); return v; });
   await step('首页 → 后台 → 后退，页面还在更新', async () => { await go('/', 4000); await until(() => js(() => window.__f > 0), 15000, '首页没有实时数据'); await go('/admin/servers', 3000); await cmd('POST', '/back'); await sleep(1500); await until(() => js(() => /节点情况/.test(document.body.innerText)), 10000, '没回到首页'); const a = await js(() => ({ f: window.__f, b: window.__back })); await until(async () => (await js(() => window.__f)) > a.f + 1, 25000, '后退以后不更新了，' + JSON.stringify(a)); return a.b ? '整页缓存恢复的，还在更新' : '重新加载的，还在更新'; });
   if (IOS) {
-    await step('点输入框时页面不会自己放大', async () => {
-      // 字号小于 16px 的输入框，iPhone 一点进去就把整个页面放大。真的点一下，看页面放大了没有
-      const small = () => [...document.querySelectorAll('input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]):not([type=color]),textarea')].filter((x) => { const r = x.getBoundingClientRect(); return r.width > 30 && r.height > 10 && !x.disabled && !x.readOnly && parseFloat(getComputedStyle(x).fontSize) < 16; })[0] || null;
-      const tap = async () => { const e = await js(small); if (!e) return null; const n = await js((x) => (x.getAttribute('aria-label') || x.placeholder || x.id || x.type) + ' ' + getComputedStyle(x).fontSize, e); await click(e); await sleep(1500); const z = await js(() => Math.round(visualViewport.scale * 100) / 100); await js(() => document.activeElement && document.activeElement.blur()); return [n, z]; };
-      const out = []; for (const u of ['/login', '/admin/servers', `/admin/servers/${SID}`, `/stats/${SID}/#manual-diagnosis/tcping`, '/admin/log-management']) { await go('about:blank', 100); await go(u, 4000); const r = await tap(); if (r) out.push([u.replace(SID, '@sid'), ...r]); }
-      await js(() => { const v = document.querySelector('meta[name=viewport]'); v.content = v.content.replace(/,\s*maximum-scale=1/, ''); }); await sleep(500); const old = await tap(); // 对照：去掉那句设置再点一次
-      const d = `${out.map((x) => x.join(' 放大到 ')).join('；')}；去掉设置以后 ${old && old.join(' 放大到 ')}`; must(out.every((x) => x[2] <= 1.01), d); return d;
-    });
     await step('刘海和底部横条', async () => { await go('/', 3000); const r = await js(() => { const d = document.createElement('div'); d.style.cssText = 'position:fixed;top:0;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)'; document.body.append(d); const c = getComputedStyle(d), v = [c.paddingTop, c.paddingRight, c.paddingBottom, c.paddingLeft].join(' '); d.remove(); return `安全区 ${v}，窗口 ${innerWidth}×${innerHeight}，屏幕 ${screen.width}×${screen.height}`; }); return r; });
   }
-  if (!ONLY && IOS) await lookAll();
   console.log(`结果：看了 ${seen} 页，操作对 ${ok} 项，发现 ${found.size} 条`); await cmd('DELETE', '').catch(() => {}); process.exit(0);
 })().catch((e) => { console.log('FOUND [脚本] ' + e.stack); process.exit(1); });
