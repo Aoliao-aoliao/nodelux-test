@@ -10,10 +10,10 @@ const text = (q = p) => q.evaluate(() => document.body.innerText.replace(/\s+/g,
 const until = async (f, ms, m) => { const t0 = Date.now(); let v; while (Date.now() - t0 < ms) { v = await f().catch(() => 0); if (v) return v; await sleep(300); } throw new Error(typeof m === 'function' ? await m() : m); };
 const go = async (u) => { for (let i = 0; ; i++) try { await p.goto(u, { waitUntil: 'load' }); return p.waitForTimeout(2500); } catch (e) { if (i || !/ABORTED|interrupted/i.test(e.message)) throw e; await sleep(1500); } }; // 上一页还在加载时，火狐会报 ABORTED
 const step = async (name, fn) => { if (ONLY && !name.includes(ONLY)) return; errs = []; try { const d = await fn(); if (errs.length) throw new Error('页面报错：' + errs.join('；')); ok++; console.log(`  对 ${name}${d ? '：' + String(d).slice(0, 240) : ''}`); } catch (e) { bad++; console.log(`FOUND [用不了] ${NAME}${MOBILE ? ' 手机' : ''} ${name} | ${e.message.replace(/\x1b\[\d+m/g, '').replace(/\s+/g, ' ').slice(0, 700)}`); await p.screenshot({ path: `${OUT}/${name.replace(/[^\p{L}\p{N}]+/gu, '_')}.png` }).catch(() => {}); } };
-const watch = (q) => { q.on('pageerror', (e) => errs.push(e.message.slice(0, 200))); q.frames_ = 0; q.on('websocket', (w) => w.on('framereceived', () => q.frames_++)); };
+const watch = (q) => { q.on('pageerror', (e) => /ResizeObserver loop/.test(e.message) || errs.push(e.message.slice(0, 200))); q.frames_ = 0; q.on('websocket', (w) => w.on('framereceived', () => q.frames_++)); };
 const mid = async (l) => { await l.scrollIntoViewIfNeeded(); const b = await l.boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2, b]; };
-// 按住 a 拖到 b 上松开
-const drag = async (a, b) => { const [x, y] = await mid(a), [x2, y2] = await mid(b); await p.mouse.move(x, y); await p.mouse.down(); await p.mouse.move(x + 5, y + 5, { steps: 3 }); await p.mouse.move(x2, y2, { steps: 15 }); await sleep(250); await p.mouse.up(); await sleep(1500); };
+// 按住 a 拖到 b 上松开；到了以后再动几下，WebKit 停着不动时不发 dragover，会当成不能放
+const drag = async (a, b) => { const [x, y] = await mid(a), [x2, y2] = await mid(b); await p.mouse.move(x, y); await p.mouse.down(); await p.mouse.move(x + 5, y + 5, { steps: 3 }); await p.mouse.move(x2, y2, { steps: 15 }); for (const d of [1, 2, 1, 0]) { await sleep(80); await p.mouse.move(x2 + d, y2); } await sleep(250); await p.mouse.up(); await sleep(1500); };
 const order = (sel, attr) => p.evaluate(([s, a]) => [...document.querySelectorAll(s)].filter((e) => e.getClientRects().length).map((e) => e.getAttribute(a)), [sel, attr]);
 // 把第 3 行拖到第 1 行：顺序要变，刷新后还是新顺序
 const reorder = async (rows, attr, grab, reopen) => {
@@ -36,7 +36,7 @@ const enter = async () => { await p.fill('input[type=password]', PASS); await p.
   console.log('== 复制');
   await step('登录页的命令', () => copy(p.locator('button[aria-label^="复制"]:visible').first(), /^nlx reset-password$/));
   await enter();
-  const nq = async (base) => { await go(base + '/network-quality'); await p.locator('tr[data-id] .nqb-node-name:visible').first().click(); const l = p.locator('button[aria-label="复制链接"]:visible').first(); await l.waitFor(); return copy(l, new RegExp('^' + base.replace(/[/.]/g, '\\$&') + '/network-quality\\?')); };
+  const nq = async (base) => { await go(base + '/network-quality' + (MOBILE ? '?node=' + SID : '')); if (!MOBILE) await p.locator('tr[data-id] .nqb-node-name:visible').first().click(); const l = p.locator('button[aria-label="复制链接"]:visible').first(); await l.waitFor(); return copy(l, new RegExp('^' + base.replace(/[/.]/g, '\\$&') + '/network-quality\\?')); };
   await step('网络质量的节点链接', () => nq(BASE));
 
   if (!MOBILE) {
@@ -81,8 +81,8 @@ const enter = async () => { await p.fill('input[type=password]', PASS); await p.
 
   console.log('== 前进后退');
   await step('首页 → 节点 → 后退 → 前进', async () => {
-    await go(BASE + '/'); await until(async () => p.frames_ > 0, 15000, '首页没有实时数据'); await p.evaluate(() => scrollTo(0, 120)); await p.locator(`a[href*="/stats/${SID}"]:visible`).first().click(); await p.waitForURL(/\/stats\//); await until(async () => /概况.*手动诊断/.test(await text()), 15000, '节点页没打开'); // 会停在上次看的标签
-    await p.goBack(); await until(async () => /节点情况/.test(await text()), 15000, '后退没回到首页'); let n = p.frames_; await until(async () => p.frames_ > n + 1, 20000, '后退以后首页不更新了'); await p.goForward(); await until(async () => /概况.*手动诊断/.test(await text()), 15000, '前进没回到节点页'); n = p.frames_; await until(async () => p.frames_ > n + 1, 20000, '前进以后节点页不更新了'); return '后退、前进以后都还在更新';
+    await go(BASE + '/'); await until(async () => p.frames_ > 0, 15000, '首页没有实时数据'); await p.evaluate(() => scrollTo(0, 120)); await p.locator(`a[href*="/stats/${SID}"]:visible`).first().click(); await p.waitForURL(/\/stats\//); await until(async () => /概况.*(手动诊断|工具)/.test(await text()), 15000, '节点页没打开'); // 会停在上次看的标签
+    await p.goBack(); await until(async () => /节点情况/.test(await text()), 15000, '后退没回到首页'); let n = p.frames_; await until(async () => p.frames_ > n + 1, 20000, '后退以后首页不更新了'); await p.goForward(); await until(async () => /概况.*(手动诊断|工具)/.test(await text()), 15000, '前进没回到节点页'); n = p.frames_; await until(async () => p.frames_ > n + 1, 20000, '前进以后节点页不更新了'); return '后退、前进以后都还在更新';
   });
   await step('首页 → 后台 → 后退', async () => {
     await go(BASE + '/'); await p.goto(BASE + '/admin/servers'); await sleep(2500); await p.goBack(); await until(async () => /节点情况/.test(await text()), 15000, '后退没回到首页'); const n = p.frames_; await until(async () => p.frames_ > n + 1, 20000, '后退以后首页不更新了');

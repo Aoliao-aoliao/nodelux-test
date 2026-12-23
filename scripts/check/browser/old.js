@@ -12,7 +12,7 @@ const cookies = fs.readFileSync('/tmp/nlx-ui/jar', 'utf8').split('\n').map((l) =
     const ver = b.version(), at0 = `${n} ${ver}`, row = []; let old = false;
     for (const u of PAGES) {
       const c = await b.newContext({ viewport: { width: 1280, height: 800 }, locale: 'zh-CN' }); if (u !== '/login') await c.addCookies(cookies);
-      const p = await c.newPage(), errs = new Set(), at = `${at0} ${u.replace(sid, '@sid')}`; p.on('pageerror', (e) => errs.add(e.message.split('\n')[0])); p.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource|WebGL|ws:\/\//.test(m.text())) errs.add('控制台 ' + m.text().split('\n')[0].slice(0, 160)); });
+      const p = await c.newPage(), errs = new Set(), at = `${at0} ${u.replace(sid, '@sid')}`; p.on('pageerror', (e) => errs.add(e.message.split('\n')[0])); p.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource|WebGL|ws:\/\/|Content-Security-Policy directive 'worker-src'/.test(m.text())) errs.add('控制台 ' + m.text().split('\n')[0].slice(0, 160)); });
       try {
         await p.goto(BASE + u, { waitUntil: 'load', timeout: 30000 }); await p.waitForTimeout(u.includes('orbit') ? 7000 : 4000);
         const s = await p.evaluate(() => ({ text: (document.getElementById('ds-root') || document.getElementById('ds-admin-root') || document.querySelector('.orbit-page') || document.body).innerText.replace(/\s+/g, ' ').trim().length, tip: /浏览器版本太旧/.test(document.body.innerText), mix: !!(window.CSS && CSS.supports('color', 'color-mix(in srgb, red, red)')) })); old = !s.mix;

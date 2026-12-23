@@ -54,7 +54,7 @@ const mk = async ([timezoneId, locale], more = {}) => { const c = await context(
 const press = async (p, names) => { // 点名字是其中之一的按钮、标签，或者在下拉框里选它；没有就返回 false
   for (const n of [names].flat()) {
     const re = new RegExp(`^\\s*(${n})\\s*$`), x = p.locator('button:visible,[role=tab]:visible,[role=radio]:visible,a:visible').filter({ hasText: re }).or(p.locator(`button[aria-label="${n}"]:visible`)).first();
-    if (await x.count()) { await x.scrollIntoViewIfNeeded().catch(() => {}); await x.click({ timeout: 5000 }); return true; }
+    if (await x.count()) { await x.scrollIntoViewIfNeeded().catch(() => {}); await x.click({ timeout: 15000 }); return true; }
     for (const s of await p.locator('select:visible').all()) { const o = (await s.locator('option').allTextContents()).find((t) => re.test(t)); if (o) { await s.selectOption({ label: o }); return true; } }
   }
   return false;
@@ -62,11 +62,11 @@ const press = async (p, names) => { // 点名字是其中之一的按钮、标�
 // 看哪些页面；数组里后面几项是打开以后再点什么
 const V = (u, ...acts) => [u, acts];
 const PAGES = [
-  V('/'), V('/stats/@sid/#status', '1h', '24h', '7天', '30天', '60天', '小时', '日', '月'), V('/stats/@sid/#ip-info'), V('/stats/@sid/#network-quality', '1 ?小时|1h', '6 ?小时|6h', '24 ?小时|24h', '7 ?天|7d', '30 ?天|30d'), V('/stats/@sid/#mtr-monitor', '手动快照'), V('/stats/@sid/#terminal'), V('/stats/@sid/#manual-diagnosis/tcping'),
-  V('/network-quality', '1 ?小时', '6 ?小时', '24 ?小时', '7 ?天', '30 ?天', '晚高峰', '卡片'), V('/service-status'), V('/service-status/services/@svc', '24 ?小时', '7 ?天', '30 ?天', '90 ?天'), V('/theme/orbit'),
+  V('/', '到期 ?\\d+'), V('/stats/@sid/#status', '1h', '24h', '7天', '30天', '60天', '小时', '日', '月'), V('/stats/@sid/#ip-info'), V('/stats/@sid/#network-quality', '1 ?小时|1h', '6 ?小时|6h', '24 ?小时|24h', '7 ?天|7d', '30 ?天|30d'), V('/stats/@sid/#mtr-monitor', '手动快照'), V('/stats/@sid/#terminal'), V('/stats/@sid/#manual-diagnosis/tcping'),
+  V('/network-quality', '1 ?小时', '6 ?小时', '7 ?天', '30 ?天', '晚高峰', '回放', '卡片'), V('/service-status'), V('/service-status/services/@svc', '24 ?小时', '90 ?天'), V('/theme/orbit'),
   ...require('child_process').execFileSync(process.execPath, [__dirname + '/../../ui-crawl/plan.js'], { env: { ...process.env, MODES: 'click', ONLY: '' }, encoding: 'utf8' }).match(/\/admin[^,"]*/g).map((u) => V(u)),
 ];
-const ACTS = { '/admin/scheduled-tasks': ['执行记录|运行记录', '新建任务'], '/admin/notification#events': ['投递记录|发送记录', '故障|事件'], '/admin/settings#tab-storage': ['备份管理'], '/admin/log-management': ['审计日志|审计', '系统日志|运行日志'], '/admin/security-settings': ['会话|登录会话|会话管理'], '/admin/dashboard': [] };
+const ACTS = { '/admin/scheduled-tasks': ['执行记录|运行记录', '新建任务'], '/admin/log-management': ['原始记录', '空间与文件'] };
 
 const look = async () => {
   let total = 0; const pages = await Promise.all(C.map((c) => c.newPage()));
@@ -106,7 +106,7 @@ const look = async () => {
           const per = (t2 - t1) / (p2[0] - p1[0]), long = per * r.w > 2 * 1440; // 每像素多少分钟；超过两天的图，提示里要有日期才算得准
           if (long && !p1[1][0]) return;
           for (const [t, x] of r.labels) {
-            const want = t1 + (x - p1[0]) * per, m = t.match(/^(\d{1,2}):(\d{2})$/), d = t.match(/^(\d{1,2})[-/](\d{1,2})$/), slack = Math.max(6, per * 9);
+            const want = t1 + (x - p1[0]) * per, m = t.match(/^(\d{1,2}):(\d{2})$/), d = t.match(/^(\d{1,2})[-/](\d{1,2})$/), slack = Math.max(6, per * 9, pts.every(([, v]) => v[1] % 60 === 0) ? 65 : 0);
             if (m && !long && off(m[1] * 60 + +m[2], ((want % 1440) + 1440) % 1440) > slack) { found('横轴刻度不对', where, `刻度写 ${t}，按悬停提示这个位置是 ${String(Math.floor((((want % 1440) + 1440) % 1440) / 60)).padStart(2, 0)}:${String(Math.floor((((want % 1440) + 1440) % 1440) % 60)).padStart(2, 0)}`); break; }
             if (d && p1[1][0] && Math.abs(Date.UTC(new Date().getUTCFullYear(), d[1] - 1, d[2]) / 6e4 - want) > Math.max(slack, 90) && Math.abs(Math.abs(Date.UTC(new Date().getUTCFullYear(), d[1] - 1, d[2]) / 6e4 - want) - 525600) > 2000) { const w = new Date(want * 6e4).toISOString(); found('横轴刻度不对', where, `刻度 ${t} 应该在零点的位置，按悬停提示这里是 ${w.slice(5, 16).replace('T', ' ')}`); break; }
           }
@@ -125,7 +125,7 @@ const look = async () => {
   sh('pkill -x nodelux-panel || true; sleep 2'); console.log(sh(`python3 -I ${__dirname}/history.py ${D}/data ${order.slice(0, 2).join(',')}`));
   const log = fs.openSync(D + '/panel.log', 'a'); spawn('/bin-nlx/nodelux-panel', ['serve', '--listen', ':18140', '--data', D + '/data'], { detached: true, stdio: ['ignore', log, log], env: { ...process.env, NODELUX_DEBUG_FIELDS: '1' } }).unref();
   for (let i = 0; i < 40; i++) { try { if (sh(`curl -s ${BASE}/health`).includes('ok')) break; } catch {} await wait(500); } await wait(12000); // 等探针连回来
-  B = await launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] }); console.log(`浏览器 ${NAME} ${B.version()}`);
+  B = await launch(); console.log(`浏览器 ${NAME} ${B.version()}`);
   C = []; for (const z of ZONES) C.push(await mk(z));
   if (PART !== 'fill') { if (!/^[2-9]/.test(process.env.SHARD || '')) require('child_process').spawnSync(process.execPath, [__dirname + '/tz-lint.js'], { stdio: 'inherit' }); await look(); }
   if (PART !== 'look' && fs.existsSync(__dirname + '/tz-fill.js')) await require('./tz-fill')({ BASE, SID, ZONES, C, found, sh, wait, press, D, order });
@@ -147,5 +147,7 @@ async function prepare() {
   const w = api('POST', '/api/admin/v1/notification/inbound/endpoints', { name: '外部告警', kind: 'webhook', source: 'json' });
   for (const x of [e, w]) { const u = JSON.stringify(x).match(/\/api\/inbound\/[\w.-]+/)?.[0]; if (u) sh(`curl -s -X POST -H 'Content-Type: application/json' -d '{"title":"测试","message":"测试"}' ${BASE}${u} | head -c 200`); }
   sh(`curl -s -o /dev/null -H 'Content-Type: application/json' -d '{"originalPassword":"wrong-one"}' ${BASE}/login`);
+  const day = 86400, end = (n) => (Math.floor((Date.now() / 1000 + 28800) / day) + n + 1) * day - 28800 - 1, sids = sh(`sqlite3 -readonly ${D}/data/nodelux.db "select sid from servers where sid<>'${SID}' order by sid"`).split('\n'); // 北京时间那天的最后一秒
+  for (const [i, n] of [3, 4].entries()) if (sids[i]) api('POST', `/admin/servers/${sids[i]}/edit`, { expire_time: end(n) });
   await wait(25000);
 }

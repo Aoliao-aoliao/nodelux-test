@@ -3843,7 +3843,7 @@ function zonedParts2(t, timeZone = "UTC") {
         hour: "2-digit",
         minute: "2-digit",
         hourCycle: "h23",
-        timeZoneName: "shortOffset",
+        timeZoneName: "short",
       }),
     );
   }
