@@ -107,7 +107,10 @@ USID=$(U 'cat ~/.nodelux/agent.json' | J1 "d['sid']" 2>/dev/null); UM=$(U 'sh ~/
 [[ $LOCAL == 1 ]] || vm_reboot; RB=$?; booted "机器真的重启了一次" '[[ $RB == 0 ]]' "$(console 1500)"
 booted "重启后面板自己起来" 'wait_http "$B/health" 60' "$(G 'systemctl status nodelux --no-pager; journalctl -b -u nodelux -n 20 --no-pager')"
 if [[ $UR == *没法开启开机自启* ]]; then echo "    安装时已写明：重启后要登录一次才会运行"; U 'systemctl --user start nodelux-agent' >/dev/null
-else booted "重启后普通账号的探针自己起来（没有登录过）" 'wait_online "$USID" 60' "$(G 'ps aux | grep [n]odelux-agent; loginctl list-users; systemctl status "user@$(id -u tester)" --no-pager | tail -15; crontab -l -u tester; journalctl -b --no-pager | grep -iE "nodelux|tester" | tail')"; fi
+elif [[ $UR == *重启后要手动运行* ]]; then   # openEuler 上普通账号用不了 systemd 和定时任务
+  grep '重启后要手动运行' <<<"$UR" | sed 's/^/    | /'; echo "    普通账号运行 crontab：$(U 'crontab -l 2>&1; ls -l /etc/cron.allow /etc/cron.deny 2>&1' | tr '\n' ' ')"
+  U "$(grep -o 'sh /[^ ]*service.sh start' <<<"$UR" | head -1)" >/dev/null; booted "没法自启：安装时写明了重启后要运行的命令，照着运行能上线" 'wait_online "$USID" 60' "$UR"
+else booted "重启后普通账号的探针自己起来（没有登录过）" 'wait_online "$USID" 60' "$UR $(G 'ps aux | grep [n]odelux-agent; loginctl list-users; systemctl status "user@$(id -u tester)" --no-pager | tail -15; crontab -l -u tester; journalctl -b --no-pager | grep -iE "nodelux|tester" | tail')"; fi
 
 echo "== 4 root 装探针"
 ACMD="curl -fsSL $BG/nodelux/install-nodelux-agent.sh | bash -s -- '$TOK' '$BG' active-report"
