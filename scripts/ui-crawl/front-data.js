@@ -35,6 +35,7 @@ const near = (a, b, pct) => Math.abs(a - b) <= Math.max(Math.abs(b) * pct / 100,
   const nic = () => (hard.length ? hard : cards)
     .flatMap((i) => ['rx', 'tx'].map((k) => Number(fs.readFileSync(`/sys/class/net/${i}/statistics/${k}_bytes`, 'utf8')))).reduce((x, y) => x + y, 0);
   const used = async () => { await p.reload(); await p.waitForTimeout(6000); return size(await T('monthly-used-overview')); };
+  for (let i = 0, last = -1; i < 10; i++) { const u = await used(); if (Math.abs(u - last) < U.M) break; last = u; } // 等别的下载（面板自己会下 IP 库）停下来再量
   const u0 = await used(), n0 = nic(); sh('curl -s -o /dev/null --max-time 90 "https://speed.cloudflare.com/__down?bytes=30000000" || true'); await p.waitForTimeout(5000);
   const u1 = await used(), real = nic() - n0, seen = u1 - u0;
   check('下载 30MB 后，本期已用流量跟着涨', real > 25e6 && Math.abs(seen - real) <= Math.max(real * 0.1, 3 * U.M), `页面多了 ${(seen / U.M).toFixed(1)}M 网卡多了 ${(real / U.M).toFixed(1)}M`);

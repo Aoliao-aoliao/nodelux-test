@@ -238,6 +238,7 @@ func (s *Server) ingestMTR(t *taskRow, raw json.RawMessage) {
 	if json.Unmarshal(raw, &res) != nil || json.Unmarshal(t.Params, &p) != nil {
 		return
 	}
+	protocol.Clean(&res)
 	ips := hopIPs(res.Hops)
 	geo, need := geoCached(ips) // 先用查过的，不等联网：这里占着探针的连接
 	hops := decorateHops(res.Hops, geo)

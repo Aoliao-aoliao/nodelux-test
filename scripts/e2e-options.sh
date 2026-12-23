@@ -34,7 +34,7 @@ TOK=$(post -d '{"validityMinutes":30}' $B/api/admin/v1/node-enrollments | grep -
 A=$D/data/agents/nodelux-agent-linux-amd64
 $A register --panel $B --key "$TOK" --config $D/agent.json >/dev/null 2>&1; SA=$(grep -oE '"sid": "[a-z0-9]+"' $D/agent.json | cut -d'"' -f4)
 # 切换上报地址后探针会退出，由服务管理器拉起；这里用循环代替
-(while :; do (exec -a nlx-opt-agent $A run --config $D/agent.json >> $D/agent.log 2>&1); sleep 1; [[ -e $D/stop ]] && break; done) &
+(while :; do (exec -a nlx-opt-agent $A run --config $D/agent.json >> $D/agent.log 2>&1); sleep 1; [[ -d $D && ! -e $D/stop ]] || break; done) &
 sleep 5
 N=$B/api/admin/v1/notification
 check "准备好面板和探针" '[[ -n $CSRF && -n $SA ]]' "$SA $(tail -3 $D/agent.log)"

@@ -34,7 +34,11 @@ let bad = 0, page; const must = (ok, name, got) => { if (!ok) bad++; console.log
     if (!await p.locator('#st-webdav-url').isVisible().catch(() => false)) await p.getByText('WebDAV 连接设置').first().click();
     await p.locator('#st-webdav-url').waitFor(); await p.waitForTimeout(800);
     await p.fill('#st-webdav-url', ARG[0]); await p.fill('#st-webdav-user', ARG[1]); await p.fill('#st-webdav-pass', ARG[2]);
-    await btn('保存并检测').click(); must(await seen('WebDAV 连接正常'), '提示 WebDAV 连接正常', await p.locator('body').innerText());
+    await btn('保存并检测').click();
+    const pw = p.locator('#admin-reauth-password'); await pw.waitFor({ timeout: 10000 }).catch(() => 0);
+    must(await pw.isVisible().catch(() => false), '换备份地址要先再验证身份');
+    if (await pw.isVisible().catch(() => false)) { await pw.fill(PASS); await pw.press('Enter'); }
+    must(await seen('WebDAV 连接正常'), '提示 WebDAV 连接正常', await p.locator('body').innerText());
   } else {
     await tab('数据与存储'); console.log('页面：' + (await p.locator('main').innerText()).replace(/\s+/g, ' ').slice(0, 1500));
   }

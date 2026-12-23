@@ -280,6 +280,7 @@ func (s *Server) rolloutResult(sid string, raw json.RawMessage) {
 	if json.Unmarshal(raw, &res) != nil {
 		return
 	}
+	protocol.Clean(&res)
 	x := s.rolloutOf(sid)
 	if res.OK { // 新地址连得上，已经写进探针的配置，马上用它重连。换到另一个面板的不会再回来，所以现在就算完成
 		s.savePanel(sid, res.URL)
