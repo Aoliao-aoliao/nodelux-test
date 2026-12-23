@@ -1,6 +1,6 @@
 // 真浏览器打开首页、大屏、后台服务器列表等，量首屏时间、长任务（卡顿）、滚动帧率、内存和页面自己占的 CPU。
 // 用法：node browser.js <面板地址> <密码> [每页停留秒数] [页面,页面…]
-// 环境变量 WHY=1 把停留时页面的 CPU 花在哪列出来（脚本、布局、样式、绘制各多少，停掉动画后还剩多少）；SLOW=4 把浏览器的 CPU 放慢 4 倍（相当于便宜手机）；HOLD=60 每页打开后停留多少分钟看内存
+// 环境变量 WHY=1 把停留时页面的 CPU 花在哪列出来（脚本、布局、样式、绘制各多少，停掉动画后还剩多少）；SLOW=4 把浏览器的 CPU 放慢 4 倍、换成手机的屏幕（相当于便宜手机）；HOLD=60 每页打开后停留多少分钟看内存
 const { chromium } = require('playwright-core');
 const [,, BASE, PASS, STAY = '20', ONLY = ''] = process.argv;
 const SLOW = Number(process.env.SLOW || 1), HOLD = Number(process.env.HOLD || 0);
@@ -31,7 +31,7 @@ async function why(b, p, label) {
 (async () => {
   const b = await chromium.launch({ channel: 'chrome', args: ['--no-sandbox', '--enable-precise-memory-info', '--js-flags=--expose-gc'] });
   const mk = async (who) => {
-    const c = await b.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN' });
+    const c = await b.newContext({ locale: 'zh-CN', ...(SLOW > 1 ? { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true } : { viewport: { width: 1440, height: 900 } }) });
     if (who === 'admin') {
       const r = await c.request.post(BASE + '/login', { data: { originalPassword: PASS } });
       if (!r.ok()) console.log('登录没成功', r.status());
@@ -39,7 +39,7 @@ async function why(b, p, label) {
     await c.addInitScript(init); return c;
   };
   const ctx = { guest: await mk('guest'), admin: await mk('admin') };
-  console.log(`真浏览器（CPU 放慢 ${SLOW} 倍，停留 ${STAY} 秒）`);
+  console.log(`真浏览器（${SLOW > 1 ? `手机屏幕，CPU 放慢 ${SLOW} 倍` : '电脑屏幕'}，停留 ${STAY} 秒；没有显卡，首页的地球仪每秒画 24 次全靠 CPU，所以电脑屏幕上停留时的占用偏高）`);
   const rows = [];
   for (const [name, path, who] of PAGES) {
     if (ONLY && !ONLY.split(',').includes(name)) continue;

@@ -19,10 +19,10 @@ $LOAD stall --panel "$B" --cookie "$COOKIE" --every 1s --dur "$((MINS * 60))s" -
 ( i=0; while ((SECONDS < END - 240)); do i=$((i + 1)); rm -f "$W/j3"; curl -s -o /dev/null -c "$W/j3" -H 'Content-Type: application/json' -d "{\"originalPassword\":\"$PASS\"}" "$B/login"; api /admin/servers/load000003/edit "{\"data\":{\"notes\":\"$i\"}}" > /dev/null
     ((i % 10 == 0)) && api /api/admin/database-backups '{}' > /dev/null; ((i % 7 == 0)) && api /api/storage/cleanup '{"dryRun":false}' > /dev/null; sleep 60; done ) &   # 登录、改设置、备份、清理
 wait $WP $SP
-say "每 5 分钟一行：时间 CPU 内存RSS 匿名 堆 协程 句柄 连接 数据库 WAL"; awk -F, 'NR==1||NR%10==2{printf "%s cpu %s%% rss %s anon %s heap %s goro %s fd %s sock %s db %s wal %s\n",$1,$2,$3,$4,$6,$8,$9,$10,$11,$12}' "$W/soak.csv"
+say "每 5 分钟一行：时间 CPU 内存RSS 匿名 堆 协程 句柄 连接 数据库 WAL"; awk -F, 'NR%10==2{printf "%s cpu %s%% rss %s anon %s heap %s goro %s fd %s sock %s db %s wal %s\n",$1,$2,$3,$4,$6,$8,$9,$10,$11,$12}' "$W/soak.csv"
 python3 - "$W/soak.csv" <<'PY'
 import csv,sys,statistics as S
-r=list(csv.DictReader(open(sys.argv[1]))); n=len(r); a,b=r[n//10:n//3],r[-n//3:-10]
+r=list(csv.DictReader(open(sys.argv[1]))); n=len(r); run=r[:max(3,n-10)]; k=max(1,len(run)//3); a,b=run[len(run)//10:len(run)//10+k],run[-k:]   # 最后 5 分钟已经停掉访客，不算
 m=lambda x,k:S.median(float(i[k]) for i in x)
 bad=0
 for k,name,lim in (('heap_mb','回收后的堆内存',1.25),('anon_mb','匿名内存',1.3),('goroutines','协程',1.25),('fds','句柄',1.25)):

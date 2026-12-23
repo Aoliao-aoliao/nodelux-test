@@ -7106,11 +7106,15 @@ function AssetOverview() {
     const y = () => projectCounter(stats, at, Date.now());
     const w = (S) => {
       i.current = S;
-      if (c.current) {
-        c.current.textContent = k.format(S.remain);
-      }
-      if (m.current) {
-        m.current.textContent = k.format(S.created);
+      // 逐帧调用：显示的位数没变就不碰页面，不然每秒重排 60 次
+      for (const [el, val] of [
+        [c.current, S.remain],
+        [m.current, S.created],
+      ]) {
+        const text = k.format(val);
+        if (el && el.textContent !== text) {
+          el.textContent = text;
+        }
       }
     };
     let T = 0;
