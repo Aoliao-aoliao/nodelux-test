@@ -170,6 +170,10 @@ esac
 # ---------- 下载 ----------
 mkdir -p "$BIN_DIR" "$CONF_DIR"; chmod 700 "$CONF_DIR"
 TMP="$(mktemp)"; NEW="$BIN.tmp"
+dl_fail() { # 下载没成功：先看是不是临时目录写不下了（探针不到 10 MB）
+  if have dd && ! dd if=/dev/zero of="$TMP" bs=65536 count=160 >/dev/null 2>&1; then die "下载失败，写不进 $(dirname "$TMP")：磁盘空间不足或目录只读"; fi
+  die "下载失败（可手动上传探针文件，见文档「常见问题」）"
+}
 STOPPED=0
 finish() { # 没装成（包括中途按 Ctrl+C）：清掉临时文件，把停掉的旧探针重新拉起来
   rm -f "$TMP" "$NEW" || true
@@ -196,11 +200,11 @@ else
   say "下载探针 ${OS}-${ARCH} ..."
   URL="$PANEL/nodelux/agent/nodelux-agent-${OS}-${ARCH}"
   if have curl; then
-    curl -fsSL "$URL" -o "$TMP" || die "下载失败（可手动上传探针文件，见文档「常见问题」）"
+    curl -fsSL "$URL" -o "$TMP" || dl_fail
   elif have wget; then
-    wget -qO "$TMP" "$URL" || die "下载失败（可手动上传探针文件，见文档「常见问题」）"
+    wget -qO "$TMP" "$URL" || dl_fail
   elif have uclient-fetch; then
-    uclient-fetch -qO "$TMP" "$URL" || die "下载失败（可手动上传探针文件，见文档「常见问题」）"
+    uclient-fetch -qO "$TMP" "$URL" || dl_fail
   else
     die "没有 curl / wget，装一个再试（OpenWrt：opkg update && opkg install curl）"
   fi

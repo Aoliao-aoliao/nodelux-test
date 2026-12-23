@@ -73,8 +73,9 @@ X
   cloud-localds "$W/seed.img" "$W/user-data" "$W/meta-data"; }
 vm_boot(){ # 名字 序号 镜像 内存MB [其他 QEMU 参数…]。设好 N W SP（ssh 端口）PP（面板 5555 映射到宿主机的端口）
   N=$1; local n=$2 img=$3 mem=$4; shift 4; W=$VMROOT/$N; SP=$((22000+n)); PP=$((15500+n)); mkdir -p "$W"
-  local fmt; fmt=$(qemu-img info --output=json "$img" | J1 "d['format']")
-  qemu-img create -q -f qcow2 -b "$img" -F "$fmt" "$W/disk.qcow2" "${VM_DISK:-20G}"
+  local fmt vs sz=${VM_DISK:-20G}; read -r fmt vs <<<"$(qemu-img info --output=json "$img" | J1 "d['format'], d['virtual-size']")"
+  [[ -n ${VM_DISK:-} ]] || (( vs <= 20<<30 )) || sz=$vs   # 镜像本来就比 20G 大（Amazon Linux）：不能截短，不然挂不上根分区
+  qemu-img create -q -f qcow2 -b "$img" -F "$fmt" "$W/disk.qcow2" "$sz"
   [[ -n ${VM_NOSEED:-} ]] || vm_seed
   qemu-system-x86_64 -name "$N" -machine "${VM_MACHINE:-q35},accel=kvm" -cpu "${VM_CPU:-host}" -smp "${VM_CPUS:-2}" -m "$mem" \
     -drive "file=$W/disk.qcow2,if=none,id=root,format=qcow2,cache=unsafe" -device "${VM_BUS:-virtio-blk-pci},drive=root,bootindex=1" \

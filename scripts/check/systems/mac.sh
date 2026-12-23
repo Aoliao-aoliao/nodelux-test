@@ -85,6 +85,7 @@ keep(){ [[ $(nodelux-agent version) == "$A1" && $(agent_ver "$SID") == "$A1" && 
 mv "$F.sig" "$D/ok.sig"; R=$(up); check "没有签名：拒绝，旧版本继续跑" '[[ $R == *签名* && $R != *已升级* ]] && keep' "$R"
 sed 's/^./A/' "$D/ok.sig" > "$F.sig"; cmp -s "$D/ok.sig" "$F.sig" && sed 's/^./B/' "$D/ok.sig" > "$F.sig"; R=$(up); check "签名不对：拒绝，旧版本继续跑" '[[ $R == *签名* && $R != *已升级* ]] && keep' "$R"
 cp "$D/ok.sig" "$F.sig"; cp "$F" "$D/ok.bin"; printf 'x' >> "$F"; R=$(up); check "安装包被改过：拒绝，旧版本继续跑" '[[ $R != *已升级* && $R == *签名* ]] && keep' "$R"; cp "$D/ok.bin" "$F"
+cp "$PKG/broken/$(basename "$F")" "$PKG/broken/$(basename "$F").sig" "$D/data/agents/"; R=$(up); check "签名对、但新版本运行不了：拒绝，旧版本继续跑" '[[ $R == *试运行失败* && $R != *已升级* ]] && keep' "$R"; cp "$D/ok.bin" "$F"; cp "$D/ok.sig" "$F.sig"
 P=$(pids); R=$(up); check "升级成功 $A1 → $V2" '[[ $R == *"已升级到 v$V2"* && $(nodelux-agent version) == "$V2" ]] && wait_ver "$SID" "$V2" 40' "$R $(sudo tail -5 /var/log/nodelux-agent.log)"
 check "只有一个探针在跑，launchd 还在管" '[[ $(pids | wc -w) -eq 1 ]] && sudo launchctl print system/com.nodelux.agent | grep -q "state = running"' "$P → $(pids)"
 sudo mv /usr/local/bin/nodelux-agent.old /usr/local/bin/nodelux-agent; sudo nlxa restart >/dev/null; wait_ver "$SID" "$A1" 30

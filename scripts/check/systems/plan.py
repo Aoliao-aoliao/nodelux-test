@@ -12,6 +12,8 @@ if bad: sys.exit("不认识：" + " ".join(bad))
 def groups(word, table, every):
     pick = [w for w in want if w in every]
     return table if not want or word in want else [pick[i:i + 3] for i in range(0, len(pick), 3)]
-print("vm=" + json.dumps([" ".join(g) for g in groups("vm", VMS, names)]))
-print("avm=" + json.dumps([" ".join(g) for g in groups("avm", AVMS, anames)]))
+vm, avm = groups("vm", VMS, names), groups("avm", AVMS, anames)
+print("vm=" + json.dumps([" ".join(g) for g in vm]))
+print("avm=" + json.dumps([" ".join(g) for g in avm]))
+print("build=" + ("no" if want == ["armsuite"] else "yes"))  # armsuite 自己在 ARM 上编
 for j in JOBS: print(f"{j}={'yes' if not want or j in want else 'no'}")

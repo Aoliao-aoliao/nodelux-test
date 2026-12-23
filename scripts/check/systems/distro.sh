@@ -88,7 +88,10 @@ if [[ $UR == *没法开启开机自启* ]]; then echo "    安装时已写明：
 else booted "重启后普通账号的探针自己起来（没有登录过）" 'wait_online "$USID" 60' "$(G 'ps aux | grep [n]odelux-agent; loginctl list-users; systemctl status "user@$(id -u tester)" --no-pager | tail -15; crontab -l -u tester; journalctl -b --no-pager | grep -iE "nodelux|tester" | tail')"; fi
 
 echo "== 4 root 装探针"
-R=$(G "curl -fsSL $BG/nodelux/install-nodelux-agent.sh | bash -s -- '$TOK' '$BG' active-report"); check "root 安装完成，自动停用普通账号那个" '[[ $R == *安装完成* && $R == *已停用账号\ tester* ]]' "$R"
+ACMD="curl -fsSL $BG/nodelux/install-nodelux-agent.sh | bash -s -- '$TOK' '$BG' active-report"
+G 'mkdir -p /mnt/small; mount -t tmpfs -o size=3m tmpfs /mnt/small'; R=$(G "export TMPDIR=/mnt/small; $ACMD"); G 'umount /mnt/small; mount -t tmpfs -o size=3m tmpfs /usr/local/bin'; R2=$(G "$ACMD"); G 'umount /usr/local/bin'
+check "临时目录、安装目录写不下：都写明空间不足，什么都没装" '[[ $R == *空间不足* && $R2 == *空间不足* && $R$R2 != *安装完成* && -z $(G "ls -d /etc/nodelux /usr/local/bin/nodelux-agent* /etc/systemd/system/nodelux-agent* 2>/dev/null") ]]' "$R ---- $R2"
+R=$(G "$ACMD"); check "root 安装完成，自动停用普通账号那个" '[[ $R == *安装完成* && $R == *已停用账号\ tester* ]]' "$R"
 SID=$(G cat /etc/nodelux/agent.json | J1 "d['sid']" 2>/dev/null); check "上线，只剩一个探针在跑" 'wait_online "$SID" 40 && [[ $(G "pgrep -xc nodelux-agent") == 1 ]]' "$(G 'pgrep -xa nodelux-agent; systemctl status nodelux-agent --no-pager; journalctl -u nodelux-agent -n 10 --no-pager')"
 [[ $(G getenforce 2>/dev/null) != Enforcing ]] || echo "    SELinux 域：$(G 'ps -eZ | grep nodelux-agent' | tr -s ' ')"
 R=$(U "curl -fsSL $BG/nodelux/install-nodelux-agent.sh | bash -s -- '$TOK' '$BG' active-report"); check "已有系统级探针时普通账号再装：拦下并说明" '[[ $R == *已经装了系统级探针* ]]' "$R"
@@ -133,7 +136,8 @@ if [[ $R == *Docker*安装失败* ]]; then
   echo "    用系统软件源装 Docker：$(pm docker-ce docker-compose-plugin docker 2>/dev/null; G 'command -v dnf >/dev/null && ! command -v docker >/dev/null && { dnf install -y -q dnf-plugins-core; dnf config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo; dnf install -y -q docker-ce docker-ce-cli containerd.io docker-compose-plugin; } >/dev/null 2>&1; command -v zypper >/dev/null && for p in docker docker-compose docker-compose-switch; do zypper -n -q in $p 2>&1 | tail -1; done; command -v pacman >/dev/null && pacman -Sy --noconfirm docker docker-compose >/dev/null 2>&1; docker --version; docker compose version')"
   R=$(dk --ip)
 fi
-if [[ $R == *Docker\ 没有运行* ]]; then # 说清楚了原因；看看是不是要先重启机器
+if [[ $R == *Docker\ 没有运行* ]]; then # 刚装的 Docker 带来了新内核的模块，正在跑的还是旧内核：要重启机器
+  check "刚装好的 Docker 启动不了：写明要重启机器再试" '[[ $R == *重启* ]]' "$(tail -3 <<<"$R")"
   echo "    Docker 起不来：$(G 'journalctl -u docker -n 60 --no-pager | grep -iE "level=(error|fatal)|failed to start" | tail -3; uname -r; rpm -q kernel-core kernel-modules-extra 2>/dev/null' | tr '\n' ' ' | cut -c1-1500)"
   [[ $LOCAL == 1 ]] || vm_reboot; echo "    重启机器后：$(G 'uname -r; systemctl is-active docker')"; R=$(dk --ip)
 fi
@@ -145,6 +149,13 @@ if [[ $R == *安装完成* ]]; then
   [[ $LOCAL == 1 ]] || vm_reboot; booted "重启后容器自己起来" 'wait_http "$B/health" 90' "$(G 'systemctl is-enabled docker; docker ps -a; docker logs --tail 20 nodelux')"
   site_stable "$V2"; R=$(G nlx update); check "nlx update 升到 $V2" '[[ $R == *已升级到\ $V2* && $(curl -s "$B/health") == *$V2* ]]' "$R"
   R=$(G nlx uninstall --purge-data --yes); check "卸载并删除数据：容器、镜像、目录、命令都没了" '[[ $R == *删除全部数据* && -z $(G "docker ps -aq; docker images -q nodelux/nodelux; ls -d /opt/nodelux /usr/local/bin/nlx /usr/bin/nlx /etc/systemd/system/nodelux* 2>/dev/null") ]]' "$R $(G 'docker ps -a; docker images; ls -d /opt/nodelux /usr/local/bin/nlx')"
+  G 'mkdir -p /mnt/small; mount -t tmpfs -o size=3m tmpfs /mnt/small'; R=$(G "export TMPDIR=/mnt/small; curl -fsSL $SITE/install.sh | bash"); G 'umount /mnt/small'
+  check "Docker 版硬盘不够：说清楚，什么都没装" '[[ $R == *磁盘空间不足* && $R != *安装完成* && -z $(G "docker ps -aq; ls -d /opt/nodelux /usr/local/bin/nlx 2>/dev/null") ]]' "$R"
+  if [[ $(G getenforce 2>/dev/null) == Enforcing ]]; then # openSUSE 的 Docker 默认就开着 SELinux 支持，别的系统也有人会打开
+    G 'docker info 2>/dev/null | grep -qi selinux || { mkdir -p /etc/docker; echo "{\"selinux-enabled\":true}" > /etc/docker/daemon.json; systemctl restart docker; }'
+    R=$(dk --ip); check "Docker 开着 SELinux 支持：容器照样能读写数据目录" '[[ $(G "docker info 2>/dev/null") == *selinux* && $R == *安装完成* ]] && wait_http "$B/health" 20' "$R $(G 'docker info 2>&1 | grep -A8 -i security; docker logs --tail 5 nodelux; ls -dZ /opt/nodelux/data')"
+    echo "    数据目录的标签：$(G 'ls -dZ /opt/nodelux/data')"; G nlx uninstall --purge-data --yes >/dev/null
+  fi
 fi; fi
 echo "######## $D 内存：$(G 'free -m | sed -n 2p; dmesg | grep -ci "out of memory"' | tr '\n' ' ')"
 done_

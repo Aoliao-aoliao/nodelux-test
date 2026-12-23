@@ -2,6 +2,7 @@ package collector
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -176,6 +177,19 @@ func TestChipName(t *testing.T) {
 	for in, want := range map[string]string{mips: "MediaTek MT7621 ver:1 eco:3", arm: "BCM2835", "cpu model : MIPS 24Kc V0.0\n": "MIPS 24Kc V0.0", "": ""} {
 		if got := chipName(in); got != want {
 			t.Errorf("应为 %q，得到 %q", want, got)
+		}
+	}
+}
+
+func TestDropStacked(t *testing.T) {
+	for in, want := range map[string]string{
+		"en0 en1 bridge100 vmenet0 gif0": "en0 en1 gif0", // 苹果电脑开着虚拟机
+		"igb0 igb1 lagg0 lagg0.10 vlan5": "igb0 igb1",    // FreeBSD 双网卡聚合 + VLAN
+		"epair0b":                        "epair0b",      // jail 里只有它
+		"vtnet0":                         "vtnet0",
+	} {
+		if got := strings.Join(dropStacked(strings.Fields(in)), " "); got != want {
+			t.Errorf("%s：算了 %s，应该是 %s", in, got, want)
 		}
 	}
 }

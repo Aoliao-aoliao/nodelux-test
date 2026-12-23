@@ -140,12 +140,30 @@ func (c *Collector) autoIfaces(list []gnet.IOCountersStat, now time.Time) map[st
 			names = append(names, n.Name)
 		}
 	}
+	if runtime.GOOS == "darwin" || runtime.GOOS == "freebsd" {
+		names = dropStacked(names)
+	}
 	sort.Strings(names)
 	key := strings.Join(names, ",")
 	if c.uplinks == nil || key != c.uplinkOf || now.Sub(c.uplinkAt) > 30*time.Second {
 		c.uplinks, c.uplinkOf, c.uplinkAt = pickIfaces("/sys/class/net", names), key, now
 	}
 	return c.uplinks
+}
+
+// dropStacked macOS 和 FreeBSD 没有 /sys 能看网卡之间的关系，按名字去掉叠在物理网卡上面的（网桥、聚合、VLAN、虚拟机用的），
+// 不然同一份流量会算两遍。全是这类网卡时（FreeBSD 的 jail 里只有 epair）不去掉。
+func dropStacked(names []string) []string {
+	out := slices.DeleteFunc(slices.Clone(names), func(n string) bool {
+		if strings.Contains(n, ".") { // em0.100 这样的 VLAN
+			return true
+		}
+		return slices.ContainsFunc([]string{"bridge", "lagg", "bond", "vlan", "epair", "vmenet", "feth"}, func(p string) bool { return strings.HasPrefix(n, p) })
+	})
+	if len(out) == 0 {
+		return names
+	}
+	return out
 }
 
 // pickIfaces 去掉叠在别的网卡上面的网卡（网桥、绑定、VLAN 等），同一份流量只算一次。

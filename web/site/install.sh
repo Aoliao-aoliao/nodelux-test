@@ -184,7 +184,7 @@ fi
 if ! docker info >/dev/null 2>&1; then
   systemctl enable --now docker >/dev/null 2>&1 || service docker start >/dev/null 2>&1 || true
   for i in $(seq 1 20); do docker info >/dev/null 2>&1 && break; sleep 1; done
-  docker info >/dev/null 2>&1 || die "Docker 没有运行，请先启动 Docker"
+  docker info >/dev/null 2>&1 || die "Docker 没有运行，请先启动 Docker。刚装好就启动不了的，重启这台机器，再运行一次安装命令"
 fi
 
 # ---------- 镜像 ----------
@@ -211,10 +211,10 @@ if ! docker image inspect "$REPO:$VER" >/dev/null 2>&1; then
   TMP="$(mktemp -d)"
   trap 'rm -rf "$TMP"' EXIT
   info "下载镜像 $VER（$ARCH）…"
-  curl -fSL --progress-bar -o "$TMP/$FILE" "$SITE/releases/$VER/$FILE" || die "下载失败"
+  curl -fSL --progress-bar -o "$TMP/$FILE" "$SITE/releases/$VER/$FILE" || die "下载失败（网络不通，或者磁盘空间不足）"
   curl -fsSL -o "$TMP/$FILE.sha256" "$SITE/releases/$VER/$FILE.sha256" || die "下载校验文件失败"
   ( cd "$TMP" && echo "$(cut -d' ' -f1 "$FILE.sha256")  $FILE" | sha256sum -c - >/dev/null 2>&1 ) || die "文件校验不通过，可能下载不完整，请重试"   # 不用 --quiet：Alpine 自带的 sha256sum 不认
-  gunzip -c "$TMP/$FILE" | docker load >/dev/null || die "导入镜像失败"
+  gunzip -c "$TMP/$FILE" | docker load >/dev/null || die "导入镜像失败，可能是磁盘空间不足"
   rm -rf "$TMP"; trap - EXIT
   docker image inspect "$REPO:$VER" >/dev/null 2>&1 || die "镜像内容不对"
 fi
@@ -248,7 +248,7 @@ docker network inspect 1panel-network >/dev/null 2>&1 && NET=1
   echo "    ports:"
   echo "      - \"$BIND$PORT:8080\""
   echo "    volumes:"
-  echo "      - ./data:/data"
+  echo "      - ./data:/data:z"   # z：系统和 Docker 都开着 SELinux 时，不加这个容器写不了数据目录；没开时不起作用
   echo "    environment:"
   echo "      TZ: Asia/Shanghai"
   echo "    logging:"

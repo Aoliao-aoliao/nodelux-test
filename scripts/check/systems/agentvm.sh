@@ -94,8 +94,16 @@ sleep 65; R=$(get "$B/api/admin/monitor/targets"); echo "$R" | python3 -c "impor
 check "TCPing、Ping、HTTP、HTTPS 都有数据" '[[ $(J1 "all((t.get(\"latest_avg_time\") or 0)>0 for t in d[\"data\"])" <<<"$R") == True ]]' "$(echo "$R" | cut -c1-600)"
 
 echo "== 4 在线升级、重启、重装"
-panel "$V2"; api_pwlogin; wait_online "$SID" 90; T=200; R=$(post -X POST "$B/admin/servers/$SID/probe-upgrade"); T=90
-check "面板下发在线升级 $A1 → $V2" '[[ $R == *"已升级到 v$V2"* ]] && wait_ver "$SID" "$V2" 60' "$R"
+panel "$V2"; api_pwlogin; wait_online "$SID" 90; F=$W/data/agents/nodelux-agent-$(G uname -s | tr A-Z a-z)-$([[ $D == openwrtmips ]] && echo mipsle || echo amd64)
+up(){ T=200 post -X POST "$B/admin/servers/$SID/probe-upgrade"; }; keep(){ [[ $(agent_ver "$SID") == "$A1" && $(G /usr/local/bin/nodelux-agent version) == "$A1" ]] && wait_online "$SID" 40; }
+cp "$F" "$W/ok.bin"; cp "$F.sig" "$W/ok.sig"; cp "$PKG/broken/$(basename "$F")" "$PKG/broken/$(basename "$F").sig" "$W/data/agents/"
+R=$(up); check "签名对、但新版本运行不了：拒绝升级，旧版本继续跑" '[[ $R == *试运行失败* ]] && keep' "$R"; cp "$W/ok.bin" "$F"; cp "$W/ok.sig" "$F.sig"
+if [[ $D == openwrt* ]]; then # 路由器存储小：写满了也要说清楚，原来的探针继续跑
+  G 'dd if=/dev/zero of=/nx-fill bs=4096 2>/dev/null; sync; df / | tail -1' | sed 's/^/    存储写满：/'
+  R=$(up); check "存储满了在线升级：写明空间不足，旧版本继续跑" '[[ $R == *空间不足* ]] && keep' "$R"
+  R=$(G "$CMD"); check "存储满了重新安装：写明空间不足，旧版本继续跑" '[[ $R == *空间不足* && $R != *安装完成* ]] && keep' "$R"; G 'rm -f /nx-fill; sync'
+fi
+R=$(up); check "面板下发在线升级 $A1 → $V2" '[[ $R == *"已升级到 v$V2"* ]] && wait_ver "$SID" "$V2" 60' "$R"
 vm_reboot; RB=$?; check "机器真的重启了一次" '[[ $RB == 0 ]]' "$(console 1500)"
 check "重启后探针自己起来，还是新版本" 'wait_online "$SID" 120 && [[ $(agent_ver "$SID") == "$V2" ]]' "$(procs) $(G 'crontab -l; ls /etc/rc.d 2>/dev/null | grep nodelux; rc-status 2>/dev/null; tail -5 /var/log/nodelux-agent.log')"
 NB=$(nodes); R=$(G "$CMD"); SID2=$(G cat /etc/nodelux/agent.json | J1 "d['sid']")

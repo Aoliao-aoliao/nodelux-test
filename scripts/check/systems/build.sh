@@ -15,6 +15,9 @@ for v in $V1 $V2; do
   cp -r dist/$v "$O/releases/"
   for a in arm64 amd64; do CGO_ENABLED=0 GOOS=darwin GOARCH=$a go build -trimpath -ldflags "-s -w" -o "$O/panel-$v-darwin-$a" ./cmd/panel; done
 done
+# 签名正确、但是运行不了的探针：测在线升级没成功时旧版本继续跑
+mkdir -p "$O/broken"; for f in bin/agents/nodelux-agent-*; do case $f in *.sig|*.exe) ;; *) printf '#!/bin/sh\necho 起不来\nexit 1\n' > "$O/broken/$(basename "$f")" ;; esac; done
+go run ./cmd/agentsign "$O/broken"
 git checkout -q $SRV $PROTO
 for a in amd64 arm64; do CGO_ENABLED=0 GOARCH=$a go build -trimpath -ldflags "-s -w" -o "$O/site-$a" ./cmd/website; done
 for v in $V1 $V2; do bash scripts/build-images.sh $v "$O/releases"; done
