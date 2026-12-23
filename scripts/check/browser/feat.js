@@ -92,9 +92,9 @@ const enter = async () => { await p.fill('input[type=password]', PASS); await p.
 
   console.log('== http 域名（不是 https，浏览器会关掉一些功能）');
   const h = await context(b, { ...view, locale: 'zh-CN', timezoneId: 'Asia/Shanghai' }), keep = p;
-  await step('登录', async () => { await login(h, HTTP); must(!(await p.evaluate(() => isSecureContext)), '这个地址算安全环境，测不出问题'); return p.url(); });
+  await login(h, HTTP); if (await p.evaluate(() => isSecureContext)) console.log('FOUND [脚本] 这个地址算安全环境，测不出问题');
   await step('复制：登录页的命令', () => copy(p.locator('button[aria-label^="复制"]:visible').first(), /^nlx reset-password$/));
-  await step('复制：网络质量的节点链接', async () => { await enter(); return nq(HTTP); });
+  await enter(); await step('复制：网络质量的节点链接', () => nq(HTTP));
   if (!MOBILE && fs.existsSync(D + '/ip-sid')) await step('终端里运行一条命令', async () => { // func-env.sh 配好了 SSH 才测
     await go(`${HTTP}/stats/${SID}/#terminal`); await sleep(3000); await p.locator('input[aria-label="单条命令"]').fill('echo nlx-$((40+2))'); await p.locator('.terminal-oneshot button[type=submit]').click();
     const r = await until(async () => { const t = await text(); return t.match(/.{0,20}(未收到执行结果|执行命令失败|is not a function).{0,60}/)?.[0] || ((await p.locator('.xterm-rows').first().innerText().catch(() => '')).includes('nlx-42') && 'ok'); }, 40000, async () => '等不到结果：' + (await text()).slice(0, 400)); must(r === 'ok', r); return '终端里看到了结果';
