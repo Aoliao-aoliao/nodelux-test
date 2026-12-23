@@ -95,6 +95,13 @@ require('./lib')(async (t) => {
     await view('平铺目标'); const l = await p.locator('table:visible label.admin-checkbox input').evaluateAll((x) => x.map((i) => i.getAttribute('aria-label') || '')); t.must(l.length > 1 && l[0] === '全选当前目标' && l.slice(1).every((x) => /^选择 ./.test(x)), '勾选框的名字是：' + JSON.stringify(l.slice(0, 4))); return l.slice(0, 2).join('、');
   });
 
+  await k.step('新 曲线配置：没改不存；超过 50 说明范围、不存；只改一项，别处刚改的另一项还在', async () => {
+    const U = '/admin/advanced-settings/network-quality', cfg = async () => (await t.api(p, U)).data, i = p.locator('#mon-nq-max-curves'), was = await cfg(); await k.go(p, '/admin/monitor#monitor-settings'); await i.waitFor(); await k.wait(() => i.isEnabled(), 10000, '输入框一直是灰的');
+    await i.focus(); await i.blur(); await p.waitForTimeout(1200); const m = (await k.toasts(p)).join(' / '); t.must(!/曲线配置/.test(m), '没改也提示：' + m);
+    await i.fill('80'); await i.blur(); await k.toast(p, '曲线与提示上限须为 0–50 的整数'); t.must((await cfg()).maxCurves === was.maxCurves, '超过 50 也存了');
+    await t.api(p, U, { tooltipLimit: 33 }); await i.fill('7'); await i.blur(); await k.toast(p, '曲线配置已保存'); const now = await cfg(); t.must(now.maxCurves === 7 && now.tooltipLimit === 33, '现在是 ' + JSON.stringify(now)); await k.wait(async () => (await p.locator('#mon-nq-tooltip-limit').inputValue()) === '33', 5000, '保存后页面上还是旧的提示上限'); await t.api(p, U, was);
+  });
+
   await k.step('23 路由覆盖明细的搜索框写的都真能搜（名称、分组、标签、目标）', async () => {
     const ok = async (path, body) => { const r = await t.api(p, path, body); t.must(r.success, `${path} ${JSON.stringify(r).slice(0, 200)}`); }, real = t.rows(`select name from servers where sid='${t.SID}'`)[0].name;
     await ok(`/admin/servers/${sidOf('东京机')}/update-group`, { group_ids: ['default', t.rows("select id from groups where name='亚太'")[0].id] }); await ok(`/api/servers/${sidOf('离线机')}/tags`, { name: '夜间线路' }); await ok(`/api/admin/v1/servers/${t.SID}/mtr/schedules`, { targetHost: '127.0.0.3', addressFamily: 'ipv4', intervalType: 'daily', mtrCount: 3 });

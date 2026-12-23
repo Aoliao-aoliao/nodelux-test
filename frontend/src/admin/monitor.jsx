@@ -1322,32 +1322,28 @@ function SettingsTab({ active, regions, targets, onRegionsChange, onReloadRegion
     if (!it || gt) {
       return;
     }
+    const E = wt.data ?? pt; // 没存上就退回保存过的值
+    if (Object.keys(g).every((key) => g[key] === E[key])) {
+      return; // 只是点进输入框又离开，没有改动
+    }
     const N = {
       ...pt,
       ...g,
     };
-    if (
-      !Number.isInteger(N.maxCurves) ||
-      N.maxCurves < 0 ||
-      !Number.isInteger(N.tooltipLimit) ||
-      N.tooltipLimit < 0
-    ) {
-      n_2("曲线与提示上限须为不小于 0 的整数", "error");
+    if ([N.maxCurves, N.tooltipLimit].some((n) => !Number.isInteger(n) || n < 0 || n > 50)) {
+      n_2("曲线与提示上限须为 0–50 的整数", "error");
       return;
     }
-    const E = wt.data ?? pt; // 没存上就退回保存过的值
     yt(N);
     Rt(true);
-    if (
-      (
-        await runWithToast(() => saveCurveSettings(N), {
-          action: "保存曲线配置",
-          method: "POST",
-          successMessage: "曲线配置已保存",
-        })
-      ).ok
-    ) {
-      wt.setData(N);
+    // 只提交改的这一项，显示面板真正存下的
+    const saved = await runWithToast(() => saveCurveSettings(g), {
+      action: "保存曲线配置",
+      method: "POST",
+      successMessage: "曲线配置已保存",
+    });
+    if (saved.ok) {
+      wt.setData(saved.value);
     } else {
       yt(E);
     }
