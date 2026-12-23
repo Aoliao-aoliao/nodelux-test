@@ -162,7 +162,7 @@ func (s *Server) dbSwitchRoutes(a func(string, http.HandlerFunc)) {
 		changed := cfg.PG.Host != p.Host || cfg.PG.Port != p.Port || cfg.PG.Database != p.Database || cfg.PG.Username != p.Username || cfg.PG.Password != p.Password
 		cfg.PG = p
 		if err := store.SaveDBConfig(s.cfg.DataDir, cfg); err != nil {
-			legacyFail(w, 500, "SAVE_FAILED", "保存失败："+err.Error())
+			legacyFail(w, 500, "SAVE_FAILED", "保存失败："+whyText(err))
 			return
 		}
 		s.audit(r, "database_pg_config_saved", map[string]any{"host": p.Host, "port": p.Port, "database": p.Database, "enabled": p.Enabled})
@@ -283,7 +283,7 @@ func (s *Server) runDBSwitch(target string) {
 	}
 	cleanTmp := func() {
 		if tmp != "" {
-			for _, suf := range []string{"", "-wal", "-shm"} {
+			for _, suf := range []string{"", "-wal", "-shm", "-journal"} {
 				_ = os.Remove(tmp + suf)
 			}
 		}
@@ -299,9 +299,6 @@ func (s *Server) runDBSwitch(target string) {
 		}
 		swSet(func(x *dbSwitchState) { x.Progress, x.Message, x.Details = pct, "正在复制数据", det })
 	})
-	if err == nil && target == store.KindSQLite {
-		_, _ = dstDB.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
-	}
 	dstDB.Close()
 	if err != nil {
 		cleanTmp()
@@ -313,7 +310,6 @@ func (s *Server) runDBSwitch(target string) {
 		db := s.dbPath()
 		for _, suf := range []string{"-wal", "-shm"} {
 			_ = os.Remove(db + suf)
-			_ = os.Remove(tmp + suf)
 		}
 		if err := os.Rename(tmp, db); err != nil {
 			cleanTmp()

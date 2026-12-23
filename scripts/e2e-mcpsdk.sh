@@ -78,7 +78,7 @@ events {}
 http {
   access_log off;
   server {
-    listen 443 ssl;
+    listen 127.0.0.1:443 ssl;
     server_name panel.nlx.test;
     ssl_certificate     /tmp/nlx-mcpsdk/tls/s.pem;
     ssl_certificate_key /tmp/nlx-mcpsdk/tls/s.key;

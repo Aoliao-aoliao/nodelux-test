@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # 往数据库里直接造历史数据（面板停着时用），数量和真实运行到稳定状态时一样。
 # 用法：history.sh <nodelux.db> [倍数]   倍数 1 = 全部保留期；0.33 = 分钟、5 分钟级数据只造三分之一的天数
-# 环境变量 LOGS=1 时再造通知记录、登录日志、路由快照、流媒体报告等（90 天）；OVERDUE=1 时再多造一批过了保留期、等着清理的数据
+# 环境变量 KEEP="分钟 5分钟 小时 天 负载分钟 负载小时"：各保留多少天（不写就是面板的默认值）；LOGS=1 时再造通知记录、登录日志、路由快照、流媒体报告等（90 天）；OVERDUE=1 时再多造一批过了保留期、等着清理的数据
 set -euo pipefail
 DB=$1; K=${2:-1}; LOGS=${LOGS:-0}; OVERDUE=${OVERDUE:-0}
 NOW=$(date +%s); HOUR=$((NOW / 3600 * 3600)); DAY=$(((NOW + 28800) / 86400 * 86400 - 28800)); MIN=$((NOW / 60 * 60))
-M_DAYS=$(awk "BEGIN{print int(3*$K*1440)}"); F_CNT=$(awk "BEGIN{print int(8*$K*288)}"); H_CNT=$((32 * 24)); D_CNT=90; LM=$(awk "BEGIN{print int(3*$K*1440)}"); LH=$((91 * 24))
+read -r KM K5 KH KD LMD LHD <<< "${KEEP:-3 8 32 90 3 91}"
+M_DAYS=$(awk "BEGIN{print int($KM*$K*1440)}"); F_CNT=$(awk "BEGIN{print int($K5*$K*288)}"); H_CNT=$((KH * 24)); D_CNT=$KD; LM=$(awk "BEGIN{print int($LMD*$K*1440)}"); LMH=$((LHD * 24)); LH=$((91 * 24))
 [[ $OVERDUE == 1 ]] && { M_DAYS=$((M_DAYS * 2)); F_CNT=$((F_CNT * 2)); LM=$((LM * 2)); H_CNT=$((H_CNT * 2)); }
 R() { echo "(abs(random())%$1)"; }
 # 网络质量：延迟按节点和线路固定在 20~200ms，加一点抖动，约 2% 的点有丢包
@@ -26,7 +27,7 @@ load() { # 表 间隔(毫秒) 个数 结束(毫秒) 带峰值
   echo "CREATE TEMP TABLE base(sid TEXT, tid TEXT, b REAL, PRIMARY KEY(sid,tid)) WITHOUT ROWID; INSERT INTO base SELECT s.sid, g.id, 20.0+$(R 18000)/100.0 FROM servers s CROSS JOIN nq_targets g;"
   echo "DROP INDEX IF EXISTS idx_nq_m_ts; BEGIN;"
   nq nq_m 60 "$M_DAYS" "$MIN"; nq nq_5m 300 "$F_CNT" $((NOW / 300 * 300)); nq nq_h 3600 "$H_CNT" "$HOUR"; nq nq_d 86400 "$D_CNT" "$DAY"
-  load metrics_m 60000 "$LM" "${MIN}000" ""; load metrics_h 3600000 "$LH" "${HOUR}000" 1
+  load metrics_m 60000 "$LM" "${MIN}000" ""; load metrics_h 3600000 "$LMH" "${HOUR}000" 1
   echo "INSERT OR IGNORE INTO traffic_hourly(sid,ts,rx,tx) WITH RECURSIVE t(i) AS (SELECT $LH UNION ALL SELECT i-1 FROM t WHERE i>1) SELECT s.sid, ${HOUR}000-t.i*3600000, $(R 3000000000), $(R 1000000000) FROM servers s CROSS JOIN t;"
   echo "INSERT OR IGNORE INTO disk_h(sid,mount,ts,used,total,avail) WITH RECURSIVE t(i) AS (SELECT $LH UNION ALL SELECT i-1 FROM t WHERE i>1), m(p) AS (VALUES('/'),('/boot/efi'))
     SELECT s.sid, m.p, ${HOUR}000-t.i*3600000, 17000000000+($LH-t.i)*2000000, 42949672960, 25000000000-($LH-t.i)*2000000 FROM servers s CROSS JOIN m CROSS JOIN t;"

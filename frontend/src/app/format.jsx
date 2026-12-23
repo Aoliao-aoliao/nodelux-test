@@ -304,8 +304,10 @@ function offlineSince(t, e = Date.now()) {
   const r = Math.floor(i / 3600000);
   const a = Math.floor(i / 86400000);
   if (a > 30) {
+    const year = (d) => dateFormatter({ timeZone, year: "numeric" }).format(d);
     return dateFormatter({
       timeZone,
+      ...(year(n) === year(e) ? {} : { year: "numeric" }), // 不是今年的带上年份
       month: "2-digit",
       day: "2-digit",
       hour: "2-digit",

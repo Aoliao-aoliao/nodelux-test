@@ -1,12 +1,17 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -225,6 +230,91 @@ func TestRespCache(t *testing.T) {
 	}
 }
 
+type stuckWriter struct {
+	*httptest.ResponseRecorder
+	in, stop chan struct{}
+}
+
+func (w stuckWriter) Write(p []byte) (int, error) {
+	close(w.in)
+	<-w.stop
+	return w.ResponseRecorder.Write(p)
+}
+
+// 网速慢的访客收得慢，不能占着名额和锁，让别人打不开。
+func TestRespCacheSlowClient(t *testing.T) {
+	s := fullServer(t)
+	h := s.cached(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "ok") })
+	stop, done := make(chan struct{}), make(chan struct{})
+	var wg sync.WaitGroup
+	slow := func(p string, share bool) {
+		r := httptest.NewRequest("GET", p, nil)
+		if share {
+			r.AddCookie(&http.Cookie{Name: shareCookieName("x"), Value: "t"})
+		}
+		w := stuckWriter{httptest.NewRecorder(), make(chan struct{}), stop}
+		wg.Go(func() { h(w, r) })
+		<-w.in
+	}
+	slow("/a", false)
+	slow("/b", true)
+	slow("/b", true)
+	go func() {
+		defer close(done)
+		for _, p := range []string{"/a", "/c"} {
+			w := httptest.NewRecorder()
+			if h(w, httptest.NewRequest("GET", p, nil)); w.Body.String() != "ok" {
+				t.Errorf("%s：%d %s", p, w.Code, w.Body.String())
+			}
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Error("有人收得慢，别的访客就打不开了")
+	}
+	close(stop)
+	wg.Wait()
+	<-done
+}
+
+// 数据库断开时的错误只留一会儿，恢复后马上能看到数据；没轮到算的（访客自己关了网页）不影响别人。
+func TestRespCacheErrors(t *testing.T) {
+	s := fullServer(t)
+	n, down := 0, true
+	h := s.cached(func(w http.ResponseWriter, _ *http.Request) {
+		if n++; down {
+			fail(w, 503, "DB_READ_FAILED", dbDownText)
+			return
+		}
+		ok(w, nil)
+	})
+	get := func(ctx context.Context) int {
+		w := httptest.NewRecorder()
+		h(w, httptest.NewRequest("GET", "/x", nil).WithContext(ctx))
+		return w.Code
+	}
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	for range cap(respSlots) {
+		respSlots <- struct{}{}
+	}
+	if c := get(gone); c != 503 || n != 0 {
+		t.Errorf("没轮到算：%d，算了 %d 次", c, n)
+	}
+	for range cap(respSlots) {
+		<-respSlots
+	}
+	if a, b := get(t.Context()), get(t.Context()); a != 503 || b != 503 || n != 1 {
+		t.Errorf("数据库断开时：%d %d，排队的人不用挨个去试，算了 %d 次", a, b, n)
+	}
+	down = false
+	time.Sleep(respErrTTL + 100*time.Millisecond)
+	if a, b := get(t.Context()), get(t.Context()); a != 200 || b != 200 || n != 2 {
+		t.Errorf("恢复后：%d %d，算了 %d 次", a, b, n)
+	}
+}
+
 func eventCount(t *testing.T, s *Server, phase string) int {
 	return count(t, s, `SELECT COUNT(*) FROM notify_events WHERE phase=?`, phase)
 }
@@ -308,5 +398,33 @@ func TestClockSkew(t *testing.T) {
 	rep.Shift(clockSkew(now.Add(-time.Hour).UnixMilli(), now))
 	if rep.Round != 3700 || rep.Results[0].At != 3701 {
 		t.Errorf("探针时钟慢 1 小时，结果要往后挪：%+v", rep)
+	}
+}
+
+// 查不到 IP 归属地时说中文原因，不带网址（里面有节点的 IP）。
+func TestIPLookupErr(t *testing.T) {
+	for _, in := range []error{context.DeadlineExceeded, &net.DNSError{Name: "ipwho.is", Err: "no such host", IsNotFound: true}, syscall.ECONNREFUSED, io.EOF} {
+		got := ipLookupErr(&url.Error{Op: "Get", URL: "https://ipwho.is/203.0.113.9", Err: in}).Error()
+		if left := strings.ReplaceAll(got, "ipwho.is", ""); strings.Contains(got, "203.0.113") || strings.ContainsAny(left, "abcdefghijklmnopqrstuvwxyz") {
+			t.Errorf("%v 说成了 %q", in, got)
+		}
+	}
+}
+
+// 数据库自己的英文报错不直接给人看，其他原因原样保留。
+func TestExplainRawDB(t *testing.T) {
+	for in, want := range map[string]string{
+		"database or disk is full (13)":                                                              "保存失败",
+		"保存失败：attempt to write a readonly database (8)":                                              "保存失败",
+		"清理失败：constraint failed: UNIQUE constraint failed: a (1555)":                                 "清理失败",
+		`清理失败：ERROR: duplicate key value violates unique constraint "a_pkey" (SQLSTATE 23505)`:       "清理失败",
+		"FATAL: terminating connection due to administrator command, database down (SQLSTATE 57P01)": "保存失败",
+		"升级失败：write /usr/local/bin/x: no space left on device":                                       "升级失败：write /usr/local/bin/x: no space left on device",
+		"节点不在线": "节点不在线",
+	} {
+		got := explain(409, in)
+		if !strings.HasPrefix(got, want) || strings.Contains(got, "constraint") || strings.Contains(got, "database") {
+			t.Errorf("%q 说成了 %q，应该是 %q", in, got, want)
+		}
 	}
 }

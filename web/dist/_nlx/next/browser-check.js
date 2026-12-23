@@ -35,7 +35,8 @@
   }
 
   var KEY = "nlx-old-browser";
-  if (window.CSS && CSS.supports && CSS.supports("color", "color-mix(in srgb, red, red)")) {
+  // 颜色靠 color-mix 调；首页列表里长短两种写法靠 :has 二选一。少一样页面就没颜色，或者两种写法叠在一起
+  if (window.CSS && CSS.supports && CSS.supports("color", "color-mix(in srgb, red, red)") && CSS.supports("selector(:has(a))")) {
     return;
   }
   function show() {
@@ -49,7 +50,7 @@
     box.style.cssText =
       "position:fixed;left:0;right:0;bottom:0;z-index:2147483647;padding:12px 16px;background:#7c2d12;color:#fff;font:14px/1.7 sans-serif;text-align:center";
     box.innerHTML =
-      "浏览器版本太旧，页面可能显示不全、点不动。请升级：iPhone、iPad、Mac 升级系统（Safari 16.2 以上），Chrome、Edge 111 以上，火狐 113 以上。" +
+      "浏览器版本太旧，页面可能显示不全、点不动。请升级：iPhone、iPad、Mac 升级系统（Safari 16.2 以上），Chrome、Edge 111 以上，火狐 121 以上。" +
       ' <button type="button" style="margin-left:8px;padding:2px 12px;border:1px solid #fff;border-radius:6px;background:transparent;color:#fff;font:inherit">知道了</button>';
     box.getElementsByTagName("button")[0].onclick = function () {
       box.parentNode.removeChild(box);

@@ -13,7 +13,9 @@ BINS = {
     "g": "e2e-inbound e2e-tgconfirm e2e-maint e2e-github e2e-access",
     "h": "e2e-move e2e-pwa e2e-savedui e2e-theme e2e-mcpops e2e-agentexec e2e-diag",
     "i": "e2e-passive e2e-agentsys",
-}
+    "j": "e2e-publicapi e2e-rare e2e-themeui e2e-sshinstall",
+    "k": "e2e-mcpsdk",
+}   # 没列的：e2e-route 要用 ICMP，GitHub 不放行；e2e-docker、e2e-dockerinstall 测的是镜像和安装，PostgreSQL 的由 docker:pg 测；e2e-clock* 自己就两种数据库一起测
 REAL = ("compare", "outage", "pgconn", "mail", "webdav", "proxy", "docker")
 what = sys.argv[1].split() if len(sys.argv) > 1 else []
 suites, real = [], []
@@ -28,7 +30,7 @@ for w in what:
         suites += [{"db": ver, "name": k, "list": v} for k, v in BINS.items() if not names or k in names.split(",")]
     elif kind == "one":
         suites.append({"db": ver, "name": "one-" + str(len(suites)), "list": names.replace(",", " ")})
-    elif kind == "unit":  # 见 unit.sh，不用等编译
+    elif kind in ("unit", "old", "oldpg"):  # 见 unit.sh，不用等编译
         pass
     elif kind in REAL:
         real.append({"kind": kind, "db": ver, "arg": names, "name": "-".join(x for x in (kind, ver if kind in REAL[:3] else "", names.replace(",", "-")) if x)})
@@ -36,3 +38,4 @@ for w in what:
         sys.exit(f"不认识的项：{w}")
 print("suites=" + json.dumps(suites))
 print("real=" + json.dumps(real))
+print("rp=" + str(7 - min(4, len(suites))))  # real 同时跑几台：加上 suites 和单元测试一共不超过 8 台

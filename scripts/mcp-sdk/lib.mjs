@@ -1,6 +1,6 @@
 // 公用部分：打分、以管理员身份调面板接口、在授权页点「允许」（发请求，或用真浏览器）。
 import fs from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
+import { execFileSync } from 'node:child_process';
 import { chromium } from 'playwright-core';
 
 export const D = process.env.NLX_DIR;
@@ -105,14 +105,13 @@ export const norm = (r) => ({ isError: !!r.isError, text: r.content?.map((c) => 
 export const save = (client, data) => fs.writeFileSync(`${D}/out/${client}.json`, JSON.stringify(data));
 
 // ---------- 令牌的各种状态 ----------
-const db = () => { const d = new DatabaseSync(`${D}/data/nodelux.db`); d.exec('PRAGMA busy_timeout=5000'); return d; };
+// 用 sqlite3 命令，不直接打开文件：面板换成 PostgreSQL 跑这套测试时，命令会改查 PostgreSQL
+const sql = (q) => execFileSync('sqlite3', ['-cmd', '.timeout 5000', `${D}/data/nodelux.db`, q], { encoding: 'utf8' }).trim();
 /** 直接改库里的一项设置（把时间往前拨，用来模拟过期） */
 export function editSetting(key, fn) {
-  const d = db();
-  const v = JSON.parse(d.prepare('SELECT v FROM settings WHERE k=?').get(key).v);
+  const v = JSON.parse(sql(`SELECT v FROM settings WHERE k='${key}'`));
   fn(v);
-  d.prepare('UPDATE settings SET v=? WHERE k=?').run(JSON.stringify(v), key);
-  d.close();
+  sql(`UPDATE settings SET v='${JSON.stringify(v).replaceAll("'", "''")}' WHERE k='${key}'`);
 }
 export async function newToken(name) { await reauth(); return (await admin('POST', '/api/admin/v1/mcp/tokens', { name })).data; }
 export const dropToken = (id) => admin('DELETE', `/api/admin/v1/mcp/tokens/${id}`);

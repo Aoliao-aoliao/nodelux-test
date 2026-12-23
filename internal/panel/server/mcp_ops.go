@@ -1077,7 +1077,7 @@ func mcpExtraToolDefs() []any {
 			"type": oneOf("mtr 路由追踪 / tcping 测端口通不通", "mtr", "tcping"), "target": str("域名或 IP"),
 			"port": map[string]any{"type": "integer", "minimum": 1, "maximum": 65535, "description": "tcping 测的端口，默认 443"}}, "sid", "type", "target")),
 		t("diagnose_result", "诊断结果", "查询网络诊断任务的结果。", ro, obj(map[string]any{"sid": str("节点 ID"), "taskId": str("network_diagnose 返回的 taskId")}, "sid", "taskId")),
-		t("unlock_check", "流媒体解锁检测", "在节点上立即跑一次流媒体解锁检测。这里只提交，结果到面板的流媒体检测页看。", out, obj(map[string]any{"sid": str("节点 ID")}, "sid")),
+		t("unlock_check", "流媒体解锁检测", "在节点上立即跑一次流媒体解锁检测。这里只提交，结果在面板的节点详情「IP 信息」里看。", out, obj(map[string]any{"sid": str("节点 ID")}, "sid")),
 
 		t("run_scheduled_task", "立即执行定时任务", "立即执行一次定时任务（节点脚本任务会在节点上运行它的脚本，内容用 list_scheduled_tasks 带 id 查看）。", ex, obj(map[string]any{"id": str("任务 ID（list_scheduled_tasks 返回的 id）")}, "id")),
 		t("set_scheduled_task", "启停定时任务", "启用或停用定时任务。", wr, obj(map[string]any{"id": str("任务 ID（list_scheduled_tasks 返回的 id）"), "enabled": sw("true 启用 / false 停用")}, "id", "enabled")),
@@ -1185,6 +1185,9 @@ func argStrs(a map[string]any, k string) []string {
 	return out
 }
 
+// mcpGrantHint 权限没开时去哪里开：全局有默认的，单个客户端也能单独设
+const mcpGrantHint = "可在面板「安全与访问 → 远程操作 → 默认工具权限」开启；这个客户端单独设过权限的，在它那一行的「权限」里开。"
+
 // mcpCallOp 有权限检查的工具调用（含查看类以外的全部工具）。
 func (s *Server) mcpCallOp(ctx context.Context, mc *mcpCaller, name string, a map[string]any) (any, error) {
 	g, known := mcpToolGroup[name]
@@ -1195,14 +1198,14 @@ func (s *Server) mcpCallOp(ctx context.Context, mc *mcpCaller, name string, a ma
 		return nil, errUnknownTool
 	}
 	if !mc.Groups[g] {
-		why := "「" + groupTitle(g) + "」权限已关闭"
+		why, how := "「"+groupTitle(g)+"」权限已关闭", mcpGrantHint
 		if (g == "terminal" || g == "files") && s.misc().WebSSHOff {
-			why = "需先在「安全与访问 → 远程操作」开启「网页终端与命令执行」"
+			why, how = "需先在「安全与访问 → 远程操作」开启「网页终端与命令执行」", ""
 		}
 		if g != "view" {
 			s.mcpRecord(mc, name, firstNonEmpty(mcpToolTitle[name], name), why, argStr(a, "sid"), false, true)
 		}
-		return nil, mcpError("已拦截：" + why + "。可在面板「安全与访问 → 远程操作 → 工具权限」开启。")
+		return nil, mcpError("已拦截：" + why + "。" + how)
 	}
 	if a == nil {
 		a = map[string]any{}
@@ -1225,14 +1228,20 @@ func (s *Server) mcpCallOp(ctx context.Context, mc *mcpCaller, name string, a ma
 	pid := func(k string) string { return url.PathEscape(argStr(a, k)) }
 	srv := func(sid string) (*store.Server, error) {
 		v, err := s.store.Server(sid)
-		if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
 			return nil, mcpError("找不到节点 " + sid + "，先用 servers 工具查看节点 ID")
+		}
+		if err != nil {
+			return nil, mcpError(dbDownText)
 		}
 		return v, nil
 	}
 	switch name {
 	case "load_ranking":
-		views, lives, order := s.mcpNodes()
+		views, lives, order, err := s.mcpNodes()
+		if err != nil {
+			return nil, err
+		}
 		by := firstNonEmpty(argStr(a, "by"), "cpu")
 		key := map[string]string{"cpu": "cpuPct", "memory": "memPct", "disk": "diskPct", "netIn": "netInBps", "netOut": "netOutBps"}[by]
 		if key == "" {

@@ -201,25 +201,27 @@ func (s *Server) rollouts() map[string]*rollout {
 
 func (s *Server) rolloutOf(sid string) *rollout { return s.rollouts()[sid] }
 
-func (s *Server) setRollout(sid string, x *rollout) {
+func (s *Server) setRollout(sid string, x *rollout) error {
 	rolloutMu.Lock()
 	defer rolloutMu.Unlock()
 	m := map[string]*rollout{}
 	if _, err := s.store.GetSetting(settingRollout, &m); err != nil { // 读不出来就不写，免得把别的节点的记录冲掉
 		s.log.Warn("读取上报地址切换记录失败", "sid", sid, "err", err)
-		return
+		return err
 	}
 	if x == nil {
 		if _, ok := m[sid]; !ok {
-			return
+			return nil
 		}
 		delete(m, sid)
 	} else {
 		m[sid] = x
 	}
-	if err := s.store.SetSetting(settingRollout, m); err != nil {
+	err := s.store.SetSetting(settingRollout, m)
+	if err != nil {
 		s.log.Warn("保存上报地址切换记录失败", "sid", sid, "err", err)
 	}
+	return err
 }
 
 const agentTooOldMsg = "这台节点的 Agent 版本太旧，请先升级 Agent 再改上报地址"
@@ -327,17 +329,18 @@ func (s *Server) savePanel(sid, u string) {
 }
 
 // restoreReport 切换有结果后写回单台设置；own 为 nil 是旧版本留下的记录，按实际地址写。
-func (s *Server) restoreReport(sid string, own *string, u string) {
+func (s *Server) restoreReport(sid string, own *string, u string) error {
 	if own != nil {
 		u = *own
 	}
 	v, err := s.store.Server(sid)
 	if err != nil || ownReport(v) == u {
-		return
+		return err
 	}
-	if _, msg := s.applyAgentConf(v, map[string]any{"reportServer": u}); msg == "" {
-		_ = s.store.SaveServer(v)
+	if _, msg := s.applyAgentConf(v, map[string]any{"reportServer": u}); msg != "" {
+		return nil
 	}
+	return s.store.SaveServer(v)
 }
 
 // rolloutRow 服务器列表里「还没切到新地址」的节点：switching 切换中，offline 离线待切，failed 没切成；没有要切的返回 nil。
@@ -430,9 +433,11 @@ func (s *Server) agentConfRoutes(a func(string, http.HandlerFunc)) {
 	a("POST /api/admin/servers/{sid}/report-server-rollout/cancel", func(w http.ResponseWriter, r *http.Request) {
 		sid := r.PathValue("sid")
 		if x := s.rolloutOf(sid); x != nil {
-			s.setRollout(sid, nil)
-			if x.Status == "pending" {
-				s.restoreReport(sid, x.PrevOwn, x.Previous)
+			if x.Status == "pending" && goneOrFailed(w, s.restoreReport(sid, x.PrevOwn, x.Previous), "服务器不存在") {
+				return
+			}
+			if saveFailed(w, s.setRollout(sid, nil)) {
+				return
 			}
 			s.audit(r, "agent_report_server_change", map[string]any{"sid": sid, "cancel": true})
 		}

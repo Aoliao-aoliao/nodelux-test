@@ -442,6 +442,7 @@ func (s *Server) passkeyRegister(sessID string, resp pkResponse) (passkeyStore, 
 	if err != nil {
 		return passkeyStore{}, err
 	}
+	defer editing(settingPasskeys)()
 	p := s.passkeys()
 	id := b64u.EncodeToString(raw)
 	for _, c := range p.Creds {
@@ -478,6 +479,7 @@ func (s *Server) passkeyAssert(purpose, sessID string, resp pkResponse) (passkey
 		return passkeyCred{}, err
 	}
 	id := b64u.EncodeToString(raw)
+	defer editing(settingPasskeys)() // 下面要存回使用时间：这会儿正好有人删通行密钥的话，不能把删掉的又存回来
 	p := s.passkeys()
 	idx := -1
 	for i, c := range p.Creds {
@@ -569,6 +571,7 @@ func (s *Server) passkeyRoutes(m *http.ServeMux, a func(string, http.HandlerFunc
 		if s.needReauth(w, r) {
 			return
 		}
+		defer editing(settingPasskeys)()
 		p := s.passkeys()
 		if len(p.Creds) >= passkeyMax {
 			fail(w, 400, "PASSKEY_LIMIT", fmt.Sprintf("最多添加 %d 个通行密钥", passkeyMax))
@@ -629,6 +632,7 @@ func (s *Server) passkeyRoutes(m *http.ServeMux, a func(string, http.HandlerFunc
 			fail(w, 400, "INVALID_NAME", "名称 1～40 个字")
 			return
 		}
+		defer editing(settingPasskeys)()
 		p := s.passkeys()
 		found := false
 		for i := range p.Creds {
@@ -646,6 +650,7 @@ func (s *Server) passkeyRoutes(m *http.ServeMux, a func(string, http.HandlerFunc
 		okMsg(w, "已保存", map[string]any{"passkeys": passkeyView(p), "max": passkeyMax})
 	})
 	a("DELETE /api/admin/v1/auth/passkeys/{id}", func(w http.ResponseWriter, r *http.Request) {
+		defer editing(settingPasskeys)()
 		p := s.passkeys()
 		var keep []passkeyCred
 		for _, c := range p.Creds {

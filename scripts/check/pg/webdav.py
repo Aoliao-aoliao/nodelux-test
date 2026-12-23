@@ -16,6 +16,7 @@ AUTH = {"Authorization": "Basic " + base64.b64encode(f"dav:{PASS}".encode()).dec
 
 
 def conf(url, root="/备份 目录/nodelux 数据库", pw=PASS, on=True, user="dav"):
+    p.reauth()  # 换备份地址前要再验证一次身份
     t0 = time.time()
     r = p.post("/admin/setting", {K + "enabled": on, K + "base_url": url, K + "username": user, K + "password": pw, K + "root_path": root}, timeout=60)
     v = r.get("data") or r
@@ -85,7 +86,7 @@ for s, url in SRV.items():
     note(f"{s} 停着时：{time.time() - t0:.1f} 秒，", v.get("error"))
     check(f"{s}：服务器停着时：任务标失败，写明本机已备份、为什么没传上去", v.get("status") == "failed" and "本机已备份" in err, err[:400]); check(f"{s}：断线的提示是中文", zh(str(v.get("error") or "").split("WebDAV：")[-1].replace("连不上", "")) or "连接被拒绝" in err, v.get("error"))
     sh(START[s]); up(s); v = runtask(tid); time.sleep(3)
-    loc = sorted(x["name"] for x in p.get("/api/admin/database-backups").get("data", {}).get("backups", []) if "auto" in x["name"]); rem = remote(s, root)
+    loc = [x["name"] for x in sorted(p.get("/api/admin/database-backups").get("data", {}).get("backups", []), key=lambda x: x["mtime"]) if "auto" in x["name"]]; rem = remote(s, root)  # 同一秒的两份只差「-2」，要按时间排
     check(f"{s}：恢复后下一次照常上传，断线期间该删的旧份也删掉了", v.get("status") == "completed" and set(rem) <= set(loc) and loc[-1] in rem, (v.get("status"), loc, rem))
     miss = [x for x in loc if x not in rem]; note("断线那次的备份在远程：", "没有，要手动点同步" if miss else "有")
     for x in miss:

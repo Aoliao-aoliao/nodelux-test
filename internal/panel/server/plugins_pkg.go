@@ -904,10 +904,10 @@ func validateValue(s map[string]any, v any, where string) string {
 		}
 		n := len([]rune(str))
 		if mn, ok := numOf(s["minLength"]); ok && float64(n) < mn {
-			return fmt.Sprintf("%s 至少 %v 个字", label, mn)
+			return fmt.Sprintf("%s 至少 %s 个字", label, numText(mn))
 		}
 		if mx, ok := numOf(s["maxLength"]); ok && float64(n) > mx {
-			return fmt.Sprintf("%s 不超过 %v 个字", label, mx)
+			return fmt.Sprintf("%s 不超过 %s 个字", label, numText(mx))
 		}
 		if p, ok := s["pattern"].(string); ok {
 			if re, err := regexp.Compile(p); err == nil && !re.MatchString(str) {
@@ -926,10 +926,10 @@ func validateValue(s map[string]any, v any, where string) string {
 			return label + " 要是整数"
 		}
 		if mn, ok := numOf(s["minimum"]); ok && f < mn {
-			return fmt.Sprintf("%s 不能小于 %v", label, mn)
+			return fmt.Sprintf("%s 不能小于 %s", label, numText(mn))
 		}
 		if mx, ok := numOf(s["maximum"]); ok && f > mx {
-			return fmt.Sprintf("%s 不能大于 %v", label, mx)
+			return fmt.Sprintf("%s 不能大于 %s", label, numText(mx))
 		}
 	case "boolean":
 		if _, ok := v.(bool); !ok {
@@ -941,10 +941,10 @@ func validateValue(s map[string]any, v any, where string) string {
 			return label + " 要是数组"
 		}
 		if mn, ok := numOf(s["minItems"]); ok && float64(len(arr)) < mn {
-			return fmt.Sprintf("%s 至少 %v 项", label, mn)
+			return fmt.Sprintf("%s 至少 %s 项", label, numText(mn))
 		}
 		if mx, ok := numOf(s["maxItems"]); ok && float64(len(arr)) > mx {
-			return fmt.Sprintf("%s 最多 %v 项", label, mx)
+			return fmt.Sprintf("%s 最多 %s 项", label, numText(mx))
 		}
 		if s["uniqueItems"] == true {
 			for i := range arr {
@@ -1008,6 +1008,9 @@ func numOf(v any) (float64, bool) {
 	f, ok := v.(float64)
 	return f, ok
 }
+
+// numText 大数字照常写，不写成 3.6e+06
+func numText(f float64) string { return strconv.FormatFloat(f, 'f', -1, 64) }
 
 func jsonEqual(a, b any) bool {
 	ja, _ := json.Marshal(a)

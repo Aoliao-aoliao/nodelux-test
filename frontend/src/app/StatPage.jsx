@@ -3717,7 +3717,7 @@ function diskSeries(t, n, s) {
         grid: {
           top: o ? (l.mobile ? 36 : 32) : 8,
           left: 0,
-          right: 8,
+          right: 16, // 最后一个日期在图的右边线上，留半个字的宽度
           bottom: 0,
           containLabel: true,
         },

@@ -1,7 +1,7 @@
 // 每一页在几种浏览器里各打开一遍（电脑宽度和手机宽度），记下：脚本错误、控制台错误、接口和文件失败、左右撑出屏幕、
 // 和 Chromium 比位置大小差很多的元素、停在半路没播完的动画；截图拼在一起放到 OUT，方便人看。
 // 用法：node open.js <面板地址> <密码>；环境变量 PAGES（逗号分开）、BROWSERS（默认 chromium webkit firefox，第一个当标准）、VIEWS（默认 desktop mobile）
-const pw = require('playwright-core'), fs = require('fs');
+const pw = require('playwright-core'), fs = require('fs'), { cut } = require('./cut');
 const [,, BASE, PASS] = process.argv, OUT = process.env.OUT || '.', PHONE = pw.devices['iPhone 15'];
 const NAMES = (process.env.BROWSERS || 'chromium webkit firefox').split(' '), VIEWS = (process.env.VIEWS || 'desktop mobile').split(' ');
 const found = new Map(), note = (at, kind, d) => { const k = `[${kind}] ${at} | ${String(d).replace(/\s+/g, ' ').slice(0, 400)}`; found.set(k, (found.get(k) || 0) + 1); };
@@ -48,7 +48,7 @@ const blurs = async (b) => { const p = await b.newPage({ viewport: { width: 200,
         await p.goto(BASE + u, { waitUntil: 'load', timeout: 30000 }); await p.waitForTimeout(u.includes('orbit') ? 9000 : 4500);
         if ((await p.evaluate(stuck).catch(() => [])).length) { await p.waitForTimeout(5000); const s = await p.evaluate(stuck); if (s.length) note(at, '动画没播完', `${s.length} 处：${[...new Set(s)].slice(0, 5).join('、')}`); }
         got[n] = await p.evaluate(probe);
-        for (const x of got[n].over) note(at, '撑出屏幕', x); for (const x of got[n].bad) note(at, '图片打不开', x);
+        for (const x of got[n].over) note(at, '撑出屏幕', x); for (const x of await p.evaluate(cut)) note(at, '字被切掉', x); for (const x of got[n].bad) note(at, '图片打不开', x);
         if (got[n].text.trim().length < 20) note(at, '页面是空的', JSON.stringify(got[n].text));
         const f = `${u.replace(/[^\w]+/g, '_')}.${v}.${n}.png`; await p.screenshot({ path: `${OUT}/${f}`, timeout: 20000 }); shots.push([n, f]);
       } catch (e) { note(at, '打不开', e.message.split('\n')[0]); }

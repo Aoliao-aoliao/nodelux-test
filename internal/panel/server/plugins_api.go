@@ -670,8 +670,10 @@ func (s *Server) pluginHTTP(w http.ResponseWriter, r *http.Request) {
 
 // ---------- 开发者模式 ----------
 
-func (p *plugMgr) setDevMode(on bool) {
-	_ = p.s.store.SetSetting(settingPluginDevMode, on)
+func (p *plugMgr) setDevMode(on bool) error {
+	if err := p.s.store.SetSetting(settingPluginDevMode, on); err != nil {
+		return err
+	}
 	if !on {
 		for _, r := range p.list() {
 			if r.dev() {
@@ -679,7 +681,7 @@ func (p *plugMgr) setDevMode(on bool) {
 				p.apply(r.ID)
 			}
 		}
-		return
+		return nil
 	}
 	p.scanDev(true)
 	for _, r := range p.list() {
@@ -687,6 +689,7 @@ func (p *plugMgr) setDevMode(on bool) {
 			p.apply(r.ID)
 		}
 	}
+	return nil
 }
 
 func dirFingerprint(dir string) string {
@@ -1177,7 +1180,7 @@ func (s *Server) pluginExtRoutes(m *http.ServeMux, a func(string, http.HandlerFu
 			writeJSON(w, 400, map[string]any{"success": false, "errorCode": we.Code, "message": we.Message})
 			return
 		}
-		fail(w, 500, "INTERNAL", def+"："+err.Error())
+		fail(w, 500, "INTERNAL", def+"："+whyText(err))
 	}
 	builtin := func(id string) map[string]any {
 		for _, x := range builtinPlugins {
@@ -1214,6 +1217,7 @@ func (s *Server) pluginExtRoutes(m *http.ServeMux, a func(string, http.HandlerFu
 			return
 		}
 		if x := builtin(id); x != nil {
+			defer editing(settingPlugins)()
 			mm := map[string]bool{}
 			_, _ = s.store.GetSetting(settingPlugins, &mm)
 			mm[id] = b.Enabled
@@ -1479,7 +1483,9 @@ func (s *Server) pluginExtRoutes(m *http.ServeMux, a func(string, http.HandlerFu
 		if b.Enabled && s.needReauth(w, r) {
 			return
 		}
-		p.setDevMode(b.Enabled)
+		if saveFailed(w, p.setDevMode(b.Enabled)) {
+			return
+		}
 		s.audit(r, "plugin_dev_mode", map[string]any{"enabled": b.Enabled})
 		okMsg(w, "已保存", map[string]any{"enabled": b.Enabled})
 	})
@@ -1502,7 +1508,7 @@ func (s *Server) pluginExtRoutes(m *http.ServeMux, a func(string, http.HandlerFu
 		if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
 			r.Body = http.MaxBytesReader(w, r.Body, pkgMaxZip+1<<20)
 			if e := r.ParseMultipartForm(8 << 20); e != nil {
-				fail(w, 400, "BAD_REQUEST", "上传失败或超过 50 MiB")
+				uploadFail(w, e, "BAD_REQUEST", "上传失败或超过 50 MiB")
 				return
 			}
 			f, _, e := r.FormFile("package")
@@ -1605,7 +1611,7 @@ func (s *Server) mcpPluginCall(ctx context.Context, mc *mcpCaller, t plugToolRef
 	if g := t.mcpGroup(); mc == nil || !mc.Groups[g] {
 		why := "「" + groupTitle(g) + "」权限已关闭"
 		s.mcpRecord(mc, t.tool.Name, t.title(), why, "", false, true)
-		return nil, mcpError("已拦截：" + why + "。可在面板「安全与访问 → 远程操作 → 工具权限」开启。")
+		return nil, mcpError("已拦截：" + why + "。" + mcpGrantHint)
 	}
 	res, err := s.runPluginTool(ctx, t, a, dry)
 	if t.tool.Category == "write" {

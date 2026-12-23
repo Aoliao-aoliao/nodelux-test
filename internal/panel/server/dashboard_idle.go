@@ -118,6 +118,7 @@ func (s *Server) dashboardRoutes(a func(string, http.HandlerFunc)) {
 			fail(w, 404, "NOT_FOUND", "服务器不存在")
 			return
 		}
+		defer editing(settingIdleIgnores)()
 		ign := s.idleIgnores()
 		if !slices.Contains(ign, v.SID) {
 			ign = append(ign, v.SID)
@@ -130,6 +131,7 @@ func (s *Server) dashboardRoutes(a func(string, http.HandlerFunc)) {
 	})
 	a("DELETE /api/admin/v1/dashboard/idle-ignores/{sid}", func(w http.ResponseWriter, r *http.Request) {
 		sid := r.PathValue("sid")
+		defer editing(settingIdleIgnores)()
 		ign := slices.DeleteFunc(s.idleIgnores(), func(x string) bool { return x == sid })
 		if s.store.SetSetting(settingIdleIgnores, ign) != nil {
 			fail(w, 500, "INTERNAL", "保存失败")

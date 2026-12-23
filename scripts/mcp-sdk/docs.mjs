@@ -68,7 +68,7 @@ export async function docs() {
     const table = row('文档测试').locator('table, [role=table]').first(); await table.waitFor();
     await p.waitForTimeout(500);
     const rec = await row('文档测试').innerText();
-    ok('docs 「调用记录」：有刚才的命令和「已拦截」', rec.includes('echo 1') && rec.includes('已拦截') && rec.includes('成功'), rec.slice(-400));
+    ok('docs 「调用记录」：有刚才的命令和「已拦截」', rec.includes('echo 又能用了') && rec.includes('成功') && rec.includes('已拦截') && rec.includes('「执行命令」权限已关闭'), rec.slice(-400));
 
     await btn('撤销', row('文档测试')).click();
     await btn('撤销', p.locator('.admin-dialog-actions').last()).click();

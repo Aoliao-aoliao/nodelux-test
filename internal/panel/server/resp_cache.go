@@ -15,15 +15,14 @@ import (
 
 const (
 	respTTL      = 20 * time.Second
+	respErrTTL   = 2 * time.Second // 出错的结果只留一会儿：数据库恢复后马上能看到数据，又不会让排队的人挨个去试
 	respMaxBytes = 16 << 20
 )
 
 type respEntry struct {
 	mu   sync.Mutex // 同样的请求同时只算一次
-	at   time.Time
-	code int
-	head http.Header
-	body []byte
+	till time.Time
+	out  *bufWriter // 算好后不再改
 }
 
 type respCache struct {
@@ -75,6 +74,14 @@ func (b *bufWriter) Write(p []byte) (int, error) {
 	return b.body.Write(p)
 }
 
+func (b *bufWriter) sendTo(w http.ResponseWriter) {
+	for k, v := range b.head {
+		w.Header()[k] = v
+	}
+	w.WriteHeader(b.code)
+	_, _ = w.Write(b.body.Bytes())
+}
+
 func hasShareCookie(r *http.Request) bool {
 	for _, ck := range r.Cookies() {
 		if strings.HasPrefix(ck.Name, shareCookie) {
@@ -92,17 +99,23 @@ func (s *Server) cached(h http.HandlerFunc) http.HandlerFunc {
 			h(w, r)
 			return
 		}
-		wait := time.NewTimer(10 * time.Second)
-		defer wait.Stop()
-		slot := func() bool {
+		// run 占一个名额算出结果。算完就让出来，再慢慢发给访客：网速慢的人占着的话，别人都打不开
+		run := func() (*bufWriter, bool) {
+			wait := time.NewTimer(10 * time.Second)
+			defer wait.Stop()
 			select {
 			case respSlots <- struct{}{}:
-				return true
+				defer func() { <-respSlots }()
+				b := &bufWriter{head: http.Header{}}
+				h(b, r)
+				b.WriteHeader(http.StatusOK)
+				return b, true
 			case <-wait.C:
 			case <-r.Context().Done():
 			}
-			fail(w, http.StatusServiceUnavailable, "BUSY", "现在访问的人太多，请稍后再试")
-			return false
+			b := &bufWriter{head: http.Header{}}
+			fail(b, http.StatusServiceUnavailable, "BUSY", "现在访问的人太多，请稍后再试")
+			return b, false
 		}
 		key, own := r.URL.Path+"?"+r.URL.Query().Encode(), hasShareCookie(r)
 		if r.Method == http.MethodPost {
@@ -112,34 +125,36 @@ func (s *Server) cached(h http.HandlerFunc) http.HandlerFunc {
 			key, own = key+"#"+string(sum[:]), own || !s.accessOpen(r, s.accessConf())
 		}
 		if own {
-			if slot() {
-				defer func() { <-respSlots }()
-				h(w, r)
-			}
+			b, _ := run()
+			b.sendTo(w)
 			return
 		}
-		e := s.resp.entry(key)
-		e.mu.Lock()
-		defer e.mu.Unlock()
-		if e.code == 0 || time.Since(e.at) > respTTL {
-			if !slot() {
-				return
-			}
-			b := &bufWriter{head: http.Header{}}
-			func() {
-				defer func() { <-respSlots }()
-				h(b, r)
-			}()
-			b.WriteHeader(http.StatusOK)
-			s.resp.mu.Lock()
-			s.resp.size += b.body.Len() - len(e.body)
-			s.resp.mu.Unlock()
-			e.at, e.code, e.head, e.body = time.Now(), b.code, b.head, b.body.Bytes()
-		}
-		for k, v := range e.head {
-			w.Header()[k] = v
-		}
-		w.WriteHeader(e.code)
-		_, _ = w.Write(e.body)
+		s.resp.get(key, run).sendTo(w)
 	}
+}
+
+// get 不久前算过就用算过的，没有就算一次。没轮到算的不留：可能只是这一位访客自己关了网页。
+func (c *respCache) get(key string, run func() (*bufWriter, bool)) *bufWriter {
+	e := c.entry(key)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.out != nil && time.Now().Before(e.till) {
+		return e.out
+	}
+	b, ran := run()
+	if !ran {
+		return b
+	}
+	n, keep := b.body.Len(), respTTL
+	if e.out != nil {
+		n -= e.out.body.Len()
+	}
+	if b.code >= 500 {
+		keep = respErrTTL
+	}
+	c.mu.Lock()
+	c.size += n
+	c.mu.Unlock()
+	e.out, e.till = b, time.Now().Add(keep)
+	return b
 }

@@ -3884,9 +3884,9 @@ const SETTINGS_INDEX = [
     id: "brand-theme",
     domain: "appearance",
     title: "站点名称、品牌与配色",
-    description: "修改站点名称、页头 Logo、配色包与自定义颜色",
+    description: "修改站点名称、页头 Logo、分享封面、配色包与自定义颜色",
     href: "/admin/personalization#brand",
-    keywords: "站点名称 标题 logo 图标 favicon 配色 品牌 主题色",
+    keywords: "站点名称 标题 logo 图标 favicon 封面 分享 预览图 配色 品牌 主题色",
   },
   {
     id: "wallpaper",
@@ -3918,7 +3918,7 @@ const SETTINGS_INDEX = [
     title: "大屏主题（Orbit）",
     description: "配置独立全屏观测大屏风格、地球纹理与强调色",
     href: "/admin/personalization#screen",
-    keywords: "大屏 tron orbit 3d 地球 展示",
+    keywords: "大屏 orbit 3d 地球 展示",
   },
   {
     id: "home-fields",
