@@ -2,7 +2,7 @@
 const fs = require('fs');
 require('./lib')(async (t) => {
   const k = require('./kit/admin')(t), p = await k.open(), S = '/admin/settings#tab-database', JOB = '**/api/admin/database-backups/jobs/*';
-  const files = () => fs.readdirSync(t.D + '/data/backups', { withFileTypes: true }).filter((x) => x.isFile() && /\.db(\.gz)?$/.test(x.name)).length;
+  const files = () => (fs.existsSync(t.D + '/data/backups') ? fs.readdirSync(t.D + '/data/backups', { withFileTypes: true }) : []).filter((x) => x.isFile() && /\.db(\.gz)?$/.test(x.name)).length;
   const open = async () => { await k.go(p, S); await k.btn(p, '立即备份').waitFor(); };
 
   await k.step('24 立即备份：没备份完之前按钮是灰的，点不出第二份', async () => {
