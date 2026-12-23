@@ -271,7 +271,7 @@ func (s *Server) installSDKTheme(zr *zip.Reader, root string, data []byte, repla
 	meta.InstalledAt = time.Now().Unix()
 	tmp, err := os.MkdirTemp(s.themeDir(), ".up-")
 	if err != nil {
-		return themeMeta{}, "", errors.New("创建主题目录失败")
+		return themeMeta{}, "", errors.New(saveText("创建主题目录失败", err))
 	}
 	defer os.RemoveAll(tmp)
 	for rel, b := range files {
@@ -280,15 +280,15 @@ func (s *Server) installSDKTheme(zr *zip.Reader, root string, data []byte, repla
 			continue
 		}
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			return themeMeta{}, "", errors.New("写入主题失败")
+			return themeMeta{}, "", errors.New(saveText("写入主题失败", err))
 		}
 		if err := os.WriteFile(p, b, 0o644); err != nil {
-			return themeMeta{}, "", errors.New("写入主题失败")
+			return themeMeta{}, "", errors.New(saveText("写入主题失败", err))
 		}
 	}
 	mb, _ := json.MarshalIndent(meta, "", "  ")
 	if err := os.WriteFile(filepath.Join(tmp, themeMetaFile), mb, 0o644); err != nil {
-		return themeMeta{}, "", errors.New("写入主题失败")
+		return themeMeta{}, "", errors.New(saveText("写入主题失败", err))
 	}
 	action, err := s.swapThemeDir(tmp, meta.ID)
 	if err != nil {

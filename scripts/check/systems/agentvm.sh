@@ -65,14 +65,16 @@ if [[ $D == alpine || $D == freebsd* ]]; then # 先用普通账号装（没有 s
   if [[ $D == freebsd* ]]; then G 'pw useradd tester -m -s /bin/sh; id tester'; U(){ G "cd /; su tester -c $(printf %q "$*")"; }; fi   # 不用 su -l：登录时系统会打印一段小贴士
   R=$(U "$CMD"); echo "$R" | sed 's/^/    | /'; check "普通账号安装完成，写明功能受限" '[[ $R == *安装完成* && $R == *不是\ root* ]]' "$R"
   USID=$(U 'cat ~/.nodelux/agent.json' | J1 "d['sid']" 2>/dev/null); check "普通账号的探针上线" 'wait_online "$USID" 60' "$(U 'tail -5 ~/.nodelux/agent.log')"
-  vm_reboot
-  if [[ $R == *cron\ 没有运行* ]]; then
-    check "cron 没开：写明重启后不会自己起来，怎么打开" '[[ $R == *rc-update\ add\ crond* && $R != *开机由\ cron* ]]' "$R"; U 'sh ~/.nodelux/service.sh start' >/dev/null; wait_online "$USID" 40
-    G 'rc-update add crond; rc-service crond start' >/dev/null; vm_reboot
+  if [[ $D == alpine ]]; then # 云镜像里 cron 默认没开
+    check "cron 没开：写明重启后不会自己起来，怎么打开" '[[ $R == *没看到系统的定时服务* && $R == *rc-update\ add\ crond* && $R != *开机由\ cron* ]]' "$R"
+    G 'rc-update add crond; rc-service crond start' >/dev/null; R=$(U "$CMD")
   fi
+  check "cron 开着：写明开机由 cron 拉起，不多出提醒" '[[ $R == *开机由\ cron\ 拉起* && $R != *没看到* && $(procs | wc -w) -eq 1 ]]' "$(procs) $R"
+  vm_reboot
   check "重启后普通账号的探针自己起来" 'wait_online "$USID" 120' "$(U 'crontab -l; tail -5 ~/.nodelux/agent.log') $(G 'ps aux | grep -i cron')"
 fi
-R=$(G "$CMD"); echo "$R" | sed 's/^/    | /'; check "安装完成" '[[ $R == *安装完成* ]]' "$R"
+CSH=":"; [[ $D != freebsd14 ]] || CSH="pw usermod root -s /bin/csh"   # FreeBSD 13 及更早的 root 默认用 csh：这台上装的时候换成它，顺便验证
+R=$(G "$CSH; $CMD; grep ^root: /etc/passwd; ${CSH/csh/sh}"); echo "$R" | sed 's/^/    | /'; check "安装完成" '[[ $R == *安装完成* ]]' "$R"
 [[ -z $USID ]] || check "自动停用普通账号的探针" '[[ $R == *已停用账号\ tester* && -z $(U "ls -d ~/.nodelux 2>/dev/null; crontab -l 2>/dev/null | grep nodelux") && $(procs | wc -w) -eq 1 ]]' "$(procs) $(U 'ls -d ~/.nodelux; crontab -l')"
 SID=$(G cat /etc/nodelux/agent.json | J1 "d['sid']" 2>/dev/null); check "上线" 'wait_online "$SID" 60' "$(procs) $(G 'tail -5 /var/log/nodelux-agent.log; logread -e nodelux | tail -5')"
 sleep 12; stat_of "$SID" > "$W/stat.json"; S root@127.0.0.1 sh -s < "$HERE/snap.sh" > "$W/snap.txt"
@@ -111,7 +113,11 @@ post -d '{"name":"ping","host":"10.0.2.2","test_type":"ping","address_family":"a
 post -d '{"name":"web","test_type":"http","mode":"all","auto_assign":"all","node_ids":[],"probe_config":{"version":2,"enabled":true,"url":"'$BG'/health","method":"GET","bodyType":"json","expectedStatus":[],"assertion":{"operator":"","value":""},"followRedirects":true,"timeoutSec":10,"publicStatusEnabled":true}}' "$B/api/admin/monitor/targets" >/dev/null
 post -d '{"name":"https","test_type":"http","mode":"all","auto_assign":"all","node_ids":[],"probe_config":{"version":2,"enabled":true,"url":"https://example.com/","method":"GET","bodyType":"json","expectedStatus":[],"assertion":{"operator":"","value":""},"followRedirects":true,"timeoutSec":10,"publicStatusEnabled":true}}' "$B/api/admin/monitor/targets" >/dev/null
 sleep 65; R=$(get "$B/api/admin/monitor/targets"); echo "$R" | python3 -c "import json,sys; [print('    ', t['test_type'], t['name'], t['display_status'], t.get('display_text'), t.get('latest_avg_time')) for t in json.load(sys.stdin)['data']]"
-check "TCPing、Ping、HTTP、HTTPS 都有数据" '[[ $(J1 "all((t.get(\"latest_avg_time\") or 0)>0 for t in d[\"data\"])" <<<"$R") == True ]]' "$(echo "$R" | cut -c1-600)"
+mtr(){ local t i r; t=$(post -d "{\"host\":\"$1\",\"count\":3}" "$B/api/admin/v1/servers/$SID/mtr/diagnose" | J1 "d['data']['taskId']"); for i in $(seq 1 60); do r=$(get "$B/api/admin/v1/servers/$SID/manual-diagnosis/tasks/$t"); [[ $r =~ \"status\":\"(done|failed|canceled|expired)\" ]] && break; sleep 1; done; echo "$r"; }
+hops(){ J1 "' → '.join(str(h.get('host'))+'('+str(h.get('avgMs'))+')' for h in ((d['data'].get('result') or {}).get('hops') or [])) or d['data'].get('error')" <<<"$1"; }
+echo "    到公网的路由（虚拟机的网络是模拟的，只作参考）：$(hops "$(mtr 1.1.1.1)")"
+R=$(mtr 10.0.2.2); check "路由检测能用：$(hops "$R")" '[[ $(J1 "d[\"data\"][\"result\"][\"reached\"]" <<<"$R") == True ]]' "$R"
+R=$(get "$B/api/admin/monitor/targets"); check "TCPing、Ping、HTTP、HTTPS 都有数据" '[[ $(J1 "all((t.get(\"latest_avg_time\") or 0)>0 for t in d[\"data\"])" <<<"$R") == True ]]' "$(echo "$R" | cut -c1-600)"
 
 echo "== 4 在线升级、重启、重装"
 panel "$V2"; api_pwlogin; wait_online "$SID" 90; F=$W/data/agents/nodelux-agent-$(G uname -s | tr A-Z a-z)-$([[ $D == openwrtmips ]] && echo mipsle || echo amd64)
@@ -141,6 +147,8 @@ if [[ $D == alpine ]]; then
   R=$(G "apk add docker docker-cli-compose >/dev/null && rc-update add docker default && rc-service docker start; sleep 3; echo 127.0.0.1 api.ipify.org >> /etc/hosts; curl -fsSL $SITE/install.sh | bash -s -- --ip"); check "先装好 Docker：Docker 版能装，查不到公网 IP 时也给出登录码" '[[ $R == *安装完成* && $R == *访问地址* && $R == *首次登录码* ]]' "$R"
   R=$(G nlx status); check "nlx status" '[[ $R == *运行正常* ]]' "$R"
   R=$(G nlx auto-update on); R2=$(G nlx auto-update); check "没有 systemd 时打开自动更新：写明开不了，面板照常运行" '[[ $R == *没有\ systemd* && $R2 == *关闭* && $(G nlx status) == *运行正常* ]]' "$R ---- $R2"; vm_reboot; sleep 20; R=$(G nlx status); check "重启后面板自己起来" '[[ $R == *运行正常* ]]' "$R"
+  R=$(G nlx update --image-tag=dev); check "nlx update 升到 $V2" '[[ $R == *已升级到\ $V2* && $(G nlx version) == "$V2" && $(G nlx status) == *运行正常* ]]' "$R"
+  R=$(G nlx uninstall --purge-data --yes); check "卸载并删除数据：容器、镜像、目录、命令都没了" '[[ $R == *删除全部数据* && -z $(G "docker ps -aq; docker images -q nodelux/nodelux; ls -d /opt/nodelux /usr/local/bin/nlx /usr/bin/nlx 2>/dev/null") ]]' "$R $(G 'docker ps -a; docker images; ls -d /opt/nodelux /usr/local/bin/nlx')"
 fi
 check "面板日志没有报错" '! grep -E "level=ERROR|panic" "$W/panel.log"' "$(grep -E "level=ERROR|panic" "$W/panel.log" | head -5)"
 done_

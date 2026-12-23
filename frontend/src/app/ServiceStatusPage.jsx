@@ -31,7 +31,7 @@ import {
   useTooltipContents,
 } from "./service-ui";
 import "./runtime";
-import "./http";
+import { describeRequestError } from "./http";
 import "./format";
 import "./traffic-libs";
 function useServiceStatus(t) {
@@ -67,7 +67,12 @@ function useServiceStatus(t) {
         if (m || abortController.signal.aborted) {
           return;
         }
-        a(err instanceof Error && err.message ? err.message : "");
+        a(
+          describeRequestError(err, "读取服务状态", {
+            read: true,
+            object: "服务状态",
+          }).message || "",
+        );
         r(true);
       } finally {
         if (d === abortController) {

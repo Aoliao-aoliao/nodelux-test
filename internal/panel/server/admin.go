@@ -534,7 +534,7 @@ func (s *Server) apiServerAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := f.saveRest(s, v); err != nil { // 认证没存上：节点也不留，重新提交不会多出一台
 		_ = s.dropServer(v.SID)
-		fail(w, 500, "INTERNAL", "保存失败："+err.Error())
+		fail(w, 500, "INTERNAL", "保存失败："+whyText(err))
 		return
 	}
 	defer s.pushProbes(v.SID)
@@ -707,10 +707,12 @@ func (s *Server) apiServerDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = readJSON(r, &req)
 	if req.Retain {
-		s.keepBillingHistory(v)
+		err = s.dropKeepingBill(v)
+	} else {
+		err = s.dropServer(sid)
 	}
-	if err := s.dropServer(sid); err != nil {
-		fail(w, 500, "INTERNAL", "删除失败")
+	if err != nil {
+		fail(w, 500, "INTERNAL", "删除失败，节点还在："+whyText(err))
 		return
 	}
 	s.audit(r, "server_deleted", map[string]any{"sid": sid, "server": v.Name, "retainHistory": req.Retain})

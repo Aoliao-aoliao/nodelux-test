@@ -58,7 +58,7 @@ func (s *Server) execInfo(sid string) execInfo {
 	return execInfo{}
 }
 
-func (s *Server) updateExecInfo(sid string, f func(x *execInfo)) execInfo {
+func (s *Server) updateExecInfo(sid string, f func(x *execInfo)) (execInfo, error) {
 	execInfoMu.Lock()
 	defer execInfoMu.Unlock()
 	m := s.execInfos()
@@ -69,8 +69,7 @@ func (s *Server) updateExecInfo(sid string, f func(x *execInfo)) execInfo {
 	}
 	f(x)
 	x.At = time.Now().Unix()
-	_ = s.store.SetSetting(settingAgentExec, m)
-	return *x
+	return *x, s.store.SetSetting(settingAgentExec, m)
 }
 
 func (s *Server) dropExecInfo(sid string) {
@@ -105,7 +104,7 @@ func (s *Server) agentExecHello(sid string, h protocol.Hello, ac interface{ Send
 		return
 	}
 	on := *h.AllowExec
-	x := s.updateExecInfo(sid, func(x *execInfo) {
+	x, _ := s.updateExecInfo(sid, func(x *execInfo) {
 		x.State = map[bool]string{true: "on", false: "off"}[on]
 		if !on {
 			x.PendingOff = false
@@ -365,14 +364,20 @@ func (s *Server) execRoutes(a func(string, http.HandlerFunc)) {
 				legacyFail(w, 400, "UNSUPPORTED", "只有 Linux 节点支持面板运行脚本")
 				return
 			default:
-				s.updateExecInfo(v.SID, func(x *execInfo) { x.PendingOff = true })
+				if _, err := s.updateExecInfo(v.SID, func(x *execInfo) { x.PendingOff = true }); err != nil {
+					legacyFail(w, 500, "SAVE_FAILED", "保存失败")
+					return
+				}
 				if ac := s.agent(v.SID); ac != nil && hasFeature(v, protocol.FeatureExec) {
 					_ = ac.Send("exec_off", map[string]any{})
 				}
 				msg = "已发出关闭要求，节点下次联系面板时生效"
 			}
 		case "cancel":
-			s.updateExecInfo(v.SID, func(x *execInfo) { x.PendingOff = false })
+			if _, err := s.updateExecInfo(v.SID, func(x *execInfo) { x.PendingOff = false }); err != nil {
+				legacyFail(w, 500, "SAVE_FAILED", "保存失败")
+				return
+			}
 			msg = "已取消关闭要求"
 		case "open-ssh":
 			if state != "off" {

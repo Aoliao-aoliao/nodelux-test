@@ -323,6 +323,8 @@ async function clearAllPending(sids) {
   }
   return {
     count: Number(n.count ?? 0),
+    failedCount: Number(n.failedCount ?? 0),
+    message: typeof n.message === "string" ? n.message : "",
   };
 }
 async function clearOfflineDiscovered(sids) {
@@ -338,6 +340,7 @@ async function clearOfflineDiscovered(sids) {
   return {
     count: Number(n.count ?? 0),
     notDeletedCount: Number(n.notDeletedCount ?? 0),
+    failedCount: Number(n.failedCount ?? 0),
     message: typeof n.message === "string" ? n.message : "",
   };
 }
@@ -1870,11 +1873,10 @@ function AutodiscoveryPage(n) {
         });
         return true;
       } catch (error) {
-        if (
-          d_1(error, "批准节点", {
-            method: "POST",
-          }).kind === "unknown"
-        ) {
+        const why = d_1(error, "批准节点", {
+          method: "POST",
+        });
+        if (why.kind === "unknown") {
           const c = await checkApprovedElsewhere(t);
           if (c === true) {
             const ue = F.current.find((me) => serverId(me) === t);
@@ -1895,7 +1897,7 @@ function AutodiscoveryPage(n) {
         }
         I(t, {
           kind: "failed",
-          message: error instanceof Error && error.message ? error.message : "批准失败",
+          message: why.message || "批准节点失败",
         });
         return false;
       } finally {
@@ -1958,9 +1960,7 @@ function AutodiscoveryPage(n) {
           message:
             s.kind === "unknown"
               ? "未收到拒绝结果，节点可能已拒绝，刷新列表确认"
-              : error instanceof Error && error.message
-                ? error.message
-                : "拒绝失败",
+              : s.message || "拒绝节点失败",
         });
         return false;
       }
@@ -2093,7 +2093,7 @@ function AutodiscoveryPage(n) {
             kind: "rejected",
           });
         }
-        n_1(`已拒绝 ${r.count} 台`, "success");
+        n_1(r.failedCount > 0 ? r.message : `已拒绝 ${r.count} 台`, r.failedCount > 0 ? "warning" : "success");
         await ce({
           silent: true,
         });
@@ -2164,10 +2164,12 @@ function AutodiscoveryPage(n) {
       }
       const left = r.length - t.count;
       n_1(
-        left > 0
-          ? `已删除 ${t.count} 个节点，${left} 个状态变了，没有删`
-          : `已删除 ${t.count} 个离线节点`,
-        left > 0 ? "warning" : "success",
+        t.failedCount > 0
+          ? t.message
+          : left > 0
+            ? `已删除 ${t.count} 个节点，${left} 个状态变了，没有删`
+            : `已删除 ${t.count} 个离线节点`,
+        left > 0 || t.failedCount > 0 ? "warning" : "success",
       );
       await R({
         silent: true,

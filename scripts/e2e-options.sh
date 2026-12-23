@@ -150,10 +150,12 @@ R=$(get $B/api/admin/security/stats); check "登录失败次数" '[[ $(echo "$R"
 R=$(get $B/api/admin/nodes/stats); [[ $R == *abnormal* ]] || R=$(get $B/admin/dashboard); check "控制台「异常」数是正在告警的节点" '[[ $(echo "$R" | grep -oE "\"abnormal\":[0-9]+" | head -1) == "\"abnormal\":1" ]]' "$(echo "$R" | grep -oE "\"abnormal\":[0-9]+" | head -1)"
 echo "== 14 单台节点的三网锁定和线路名称"
 isp(){ post -X PUT -d "$1" $B/api/admin/servers/$SA/isp-targets; }
-isp '{"telecom":["t1"]}' >/dev/null; isp '{"unicom":["t2"]}' >/dev/null; isp '{"routes":{"telecom":"测试线路"}}' >/dev/null; isp '{"routes":{"mobile":"CMI"}}' >/dev/null
-R=$(get $B/api/admin/servers/$SA/isp-targets); check "逐个改运营商，互不覆盖" '[[ $(echo "$R" | J1 "[d[\"data\"][\"overrides\"][\"telecom\"],d[\"data\"][\"overrides\"][\"unicom\"],d[\"data\"][\"routeOverrides\"][\"telecom\"],d[\"data\"][\"routeOverrides\"][\"mobile\"]]") == *t1*t2*测试线路*CMI* ]]' "$R"
+line(){ post -d "{\"name\":\"$1\",\"host\":\"127.0.0.1\",\"port\":$2,\"test_type\":\"tcping\",\"address_family\":\"auto\",\"mode\":\"all\",\"node_ids\":[],\"isp\":\"$3\",\"description\":\"\"}" $B/api/admin/monitor/targets | J1 "d[\"data\"][\"id\"]"; }   # 锁定的线路要真的在测，不然不算锁定
+T1=$(line 锁定电信 18133 telecom); T2=$(line 锁定联通 18134 unicom)
+isp "{\"telecom\":[\"$T1\"]}" >/dev/null; isp "{\"unicom\":[\"$T2\"]}" >/dev/null; isp '{"routes":{"telecom":"测试线路"}}' >/dev/null; isp '{"routes":{"mobile":"CMI"}}' >/dev/null
+R=$(get $B/api/admin/servers/$SA/isp-targets); check "逐个改运营商，互不覆盖" '[[ -n $T1 && -n $T2 && $(echo "$R" | J1 "[d[\"data\"][\"overrides\"][\"telecom\"],d[\"data\"][\"overrides\"][\"unicom\"],d[\"data\"][\"routeOverrides\"][\"telecom\"],d[\"data\"][\"routeOverrides\"][\"mobile\"]]") == *$T1*$T2*测试线路*CMI* ]]' "$T1 $T2 $R"
 isp '{"telecom":[],"unicom":[],"mobile":[]}' >/dev/null; isp '{"routes":{"telecom":null}}' >/dev/null
-R=$(get $B/api/admin/servers/$SA/isp-targets); check "恢复跟随全站 / 自动识别" '[[ $R != *t1* && $R != *测试线路* && $R == *CMI* ]]' "$R"
+R=$(get $B/api/admin/servers/$SA/isp-targets); check "恢复跟随全站 / 自动识别" '[[ $(echo "$R" | J1 "sum(map(len,d[\"data\"][\"overrides\"].values()))") == 0 && $R != *测试线路* && $R == *CMI* ]]' "$R"
 G=$B/api/admin/monitor/isp-display-targets; post -X PUT -d '{"telecom":["g1"]}' $G >/dev/null; post -X PUT -d '{"mobile":["g2"]}' $G >/dev/null
 R=$(get $G); check "全站三网展示目标" '[[ $(echo "$R" | J1 "[d[\"data\"][\"global\"][\"telecom\"],d[\"data\"][\"global\"][\"mobile\"]]") == *g1*g2* ]]' "${R:0:300}"
 H=$(get $B/api/stats/$SA/detail | grep -oE '"hostname":"[^"]+"' | head -1); R=$(curl -s $B/api/stats/$SA/detail; curl -s $B/api/stats)

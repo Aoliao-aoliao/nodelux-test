@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -69,6 +70,18 @@ var hostingWords = []string{"cloud", "host", "server", "data center", "datacente
 	"alibaba", "tencent", "huawei", "oracle", "digitalocean", "linode", "akamai", "vultr", "ovh", "hetzner", "contabo", "choopa",
 	"leaseweb", "cloudflare", "m247", "colo", "云", "数据"}
 
+// ipLookupErr 查询网站连不上的原因，不带网址：里面有节点的 IP。
+func ipLookupErr(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		if ue.Timeout() {
+			return errors.New("查询网站 ipwho.is 没有回应")
+		}
+		err = ue.Err
+	}
+	return errors.New("连不上查询网站 ipwho.is：" + zhNetErr(err))
+}
+
 func (s *Server) ipLookup(ctx context.Context, ip string) (map[string]any, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -79,7 +92,7 @@ func (s *Server) ipLookup(ctx context.Context, ip string) (map[string]any, error
 	req.Header.Set("User-Agent", "Nodelux-Panel")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, ipLookupErr(err)
 	}
 	defer resp.Body.Close()
 	var w struct {
@@ -110,10 +123,13 @@ func (s *Server) ipLookup(ctx context.Context, ip string) (map[string]any, error
 		} `json:"timezone"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&w); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("查询网站 ipwho.is 返回的内容不对（HTTP %d）", resp.StatusCode)
 	}
 	if !w.Success {
-		return nil, fmt.Errorf("查询失败: %s", w.Message)
+		if w.Message == "Reserved range" {
+			return nil, errors.New("这是内网或保留地址，查不到归属地")
+		}
+		return nil, fmt.Errorf("查询网站 ipwho.is 没有给出结果（%s）", w.Message)
 	}
 	org := w.Conn.ISP
 	if org == "" {

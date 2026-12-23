@@ -1467,6 +1467,16 @@ function coverageHint(e, n, servers, monitorTargets, httpTargets, monitorTargets
   }
   if (e.uiType === "service-status") {
     const c = uniqueStrings(e.scope.sids);
+    if (monitorTargetsLoaded === false) {
+      return {
+        tone: "info",
+        headline: "规则仅监听已有监控，不会自动新增探测任务",
+        detail: "HTTP 监控服务暂不可用，保存前请确认服务已在「网络监控」中添加。",
+        recommendedSids: null,
+        actionHref: "/admin/monitor#monitor-targets",
+        actionLabel: "查看网络监控",
+      };
+    }
     if (httpTargets.length === 0) {
       return {
         tone: "warning",
@@ -4261,6 +4271,7 @@ function ChannelsPanel({
   incidents,
   incidentsLoading = false,
   onOpenDrawer,
+  onReload,
 }) {
   const [l, o] = useState(null);
   const c = useRef(null);
@@ -4367,9 +4378,16 @@ function ChannelsPanel({
         ) : undefined
       }
       actions={
-        <Button size="sm" icon="settings" onClick={() => onOpenDrawer("policy")}>
-          通知设置
-        </Button>
+        <>
+          {onReload && CHANNEL_CARDS.some((k) => slotError(overview, k.slot)) ? (
+            <Button size="sm" icon="retry" loading={!!overviewLoading} onClick={onReload}>
+              重试
+            </Button>
+          ) : null}
+          <Button size="sm" icon="settings" onClick={() => onOpenDrawer("policy")}>
+            通知设置
+          </Button>
+        </>
       }
     >
       {noChannel ? (
@@ -9923,7 +9941,9 @@ function RuleDrawer({
               : null}
             {K ? (
               <FormField label={x ? "排除 HTTP 服务" : "生效 HTTP 服务"} required={!x} hint={hint}>
-                {metadata.httpTargets.length === 0 ? (
+                {metadata.monitorTargetsLoaded === false ? (
+                  <span className="notif-muted-text">HTTP 监控服务没有读取到，刷新页面再试</span>
+                ) : metadata.httpTargets.length === 0 ? (
                   <div className="notif-row-box">
                     <span className="notif-muted-text">暂无 HTTP 监控服务</span>
                     <a
@@ -10019,7 +10039,11 @@ function RuleDrawer({
                         return (
                           <div className="flex flex-wrap gap-2">
                             {v.length === 0 ? (
-                              <span className="notif-muted-text">暂无分组</span>
+                              <span className="notif-muted-text">
+                                {metadata.groupsLoaded === false
+                                  ? "分组没有读取到，刷新页面再试"
+                                  : "暂无分组"}
+                              </span>
                             ) : (
                               v.map((E) => (
                                 <Checkbox
@@ -10965,6 +10989,7 @@ function coverageSids(rule) {
 function RulesTab({
   overview,
   overviewLoading = false,
+  onReloadOverview,
   incidents,
   incidentsLoading = false,
   rules,
@@ -11515,6 +11540,7 @@ function RulesTab({
         incidents={incidents}
         incidentsLoading={incidentsLoading}
         onOpenDrawer={onOpenChannelDrawer}
+        onReload={onReloadOverview}
       />
       <Card
         title="通知规则"
@@ -12224,6 +12250,7 @@ function NotificationPage(e) {
           <RulesTab
             overview={overview}
             overviewLoading={overviewLoading}
+            onReloadOverview={() => void re()}
             incidents={Ae}
             incidentsLoading={N}
             rules={rules}

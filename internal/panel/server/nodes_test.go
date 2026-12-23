@@ -315,9 +315,9 @@ func TestClearOffline(t *testing.T) {
 	if r := post("/admin/autodiscovery/clear-all-pending", ``); r["count"] != 1.0 || left() != "other fresh off used " {
 		t.Errorf("已启用的不算待审核：%v，剩下 %s", r, left())
 	}
-	bootAt = time.Now()
+	s.nt().resume(time.Now())
 	if r := post("/admin/autodiscovery/clear-offline-discovered", ``); r["count"] != 0.0 || left() != "other fresh off used " {
-		t.Errorf("面板刚启动时一台都不该删：%v，剩下 %s", r, left())
+		t.Errorf("面板刚启动、刚从休眠里醒来时一台都不该删：%v，剩下 %s", r, left())
 	}
 
 	v := getNode(t, s, "used")

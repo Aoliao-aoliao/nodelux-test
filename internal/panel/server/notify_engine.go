@@ -696,6 +696,9 @@ func (s *Server) evalTraffic(rules []map[string]any, servers []*store.Server, no
 		return
 	}
 	period, recent := s.metrics.UsageAll(starts), s.metrics.UsageAll(ago)
+	if period == nil || recent == nil { // 没读出来就下一分钟再判断：按 0 算会退回没提醒过，下次又提醒一遍
+		return
+	}
 	marks, mute := map[string]trafficMark{}, s.mutedNodes(now)
 	_, _ = s.store.GetSetting("notify.traffic_marks", &marks)
 	changed := false
@@ -942,7 +945,7 @@ func joinMap(a, b map[string]any) map[string]any {
 
 // minuteJobs 每分钟：流量、状态汇总、续费提醒、免打扰结束后补发。
 func (s *Server) minuteJobs(now time.Time) {
-	s.checkWrites(now)
+	s.checkWrites(store.WriteProblem(), now)
 	rules := s.rulesCached()
 	if servers, err := s.store.Servers(); err == nil {
 		s.autoRenew(servers, now)

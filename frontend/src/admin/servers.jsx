@@ -4337,7 +4337,7 @@ function BillingFields({
       pt.current = window.setTimeout(() => {
         fetchTrafficPreview(sid, bn())
           .then(ne)
-          .catch(() => {});
+          .catch(() => ne((old) => (old ? { ...old, preview: null } : old))); // 没算出来就不显示「保存后」，免得还是按旧设置算的
       }, 350);
       return () => {
         if (pt.current !== null) {
@@ -7737,7 +7737,7 @@ function CapabilityDialog({
   onRecheck,
 }) {
   const b = error
-    ? `Agent 检测失败：${error}`
+    ? error
     : result
       ? capabilityReport(result)
       : "";
@@ -9134,7 +9134,8 @@ function SshSection({
     ) {
       return "口令错误或本地保险箱数据已损坏";
     }
-    if (Y instanceof Error && Y.message && !("status" in Y)) {
+    // TypeError 是浏览器连不上面板时抛的，自带的说明是英文
+    if (Y instanceof Error && !(Y instanceof TypeError) && Y.message && !("status" in Y)) {
       return Y.message;
     }
     return (
@@ -9205,7 +9206,14 @@ function SshSection({
       } else if (de === "migrate" && sid) {
         const ie = await withReauth("导出服务器已保存的 SSH 凭据", () =>
           exportSshCredentials(sid),
-        );
+        ).catch((error) => {
+          // 这一步只是读出来，没成功就什么都没动
+          const why = d_2(error, "读取服务器保存的 SSH 凭据", {
+            read: true,
+            object: "服务器保存的 SSH 凭据",
+          }).message;
+          throw new Error(why || "读取服务器保存的 SSH 凭据失败");
+        });
         if (!ie.ok) {
           return;
         }
@@ -9224,7 +9232,21 @@ function SshSection({
         if (!(await deleteVaultEntry(sid, ct || undefined, Ue))) {
           throw new Error("本地保险箱写入校验失败，未清除服务器保存认证");
         }
-        await clearSshCredentials(sid);
+        try {
+          await clearSshCredentials(sid);
+        } catch (error) {
+          // 本地已经存好了，只差清掉面板上的那份：说清楚停在哪一步
+          const why = d_2(error, "清除服务器保存的认证", {
+            method: "DELETE",
+          }).message;
+          I(vaultState());
+          O();
+          n_2(
+            `已存到本地保险箱，但服务器上的那份还没清掉（${why || "清除失败"}），请点「清除已保存认证」再试`,
+            "warning",
+          );
+          return;
+        }
         onChange({
           password: "",
           privateKey: "",
@@ -9974,7 +9996,9 @@ function TagsDrawer({ server = null, batchServers = [], onClose, onChanged }) {
           tagName: J,
           items: $,
         });
-        S("");
+        if ($.every((T) => T.status === "added" || T.status === "exists")) {
+          S(""); // 有没加上的就留着名称，再点一次就能补上
+        }
         const F = $.filter((T) => T.status === "added").length;
         const ge = $.filter((T) => T.status === "exists").length;
         const Ae = $.filter((T) => T.status === "failed").length;
@@ -10803,6 +10827,8 @@ function ServerFormPage({ mode, sid = "" }) {
   const [We, ft] = useState(null);
   const [Sn, En] = useState("");
   const [dn, nn] = useState(false);
+  const [muting, setMuting] = useState(false);
+  const [rotating, setRotating] = useState(false);
   const [qn, Da] = useState("");
   const [wn, Dt] = useState(false);
   const [Wt, Un] = useState(false);
@@ -13296,10 +13322,12 @@ function ServerFormPage({ mode, sid = "" }) {
     if (!isEdit) {
       return;
     }
+    setRotating(true);
     const i = await runWithToast(() => rotateApiKey(sid), {
       action: "轮换通信密钥",
       method: "POST",
     });
+    setRotating(false);
     if (i.ok) {
       Le({
         apiKey: i.value,
@@ -13961,9 +13989,10 @@ ${tt.message}`
     za(true);
   };
   const ue = async (i) => {
-    if (!isEdit) {
+    if (!isEdit || muting) {
       return;
     }
+    setMuting(true);
     const d = await runWithToast(() => updateNotifySilence(sid, i), {
       action: "更新静默设置",
       method: "PUT",
@@ -13973,12 +14002,11 @@ ${tt.message}`
           ? "已设为一直静默"
           : "已更新静默设置",
     });
+    setMuting(false);
     if (d.ok) {
       Xa.current += 1;
       ie(d.value);
-      if (!i.mute_minutes) {
-        nn(false);
-      }
+      nn(false); // 没存上时自定义那一栏留着，填的分钟数不丢
     }
   };
   const Re = async () => {
@@ -13990,7 +14018,6 @@ ${tt.message}`
     await ue({
       mute_minutes: i,
     });
-    nn(false);
   };
   const xe = async () => {
     if (!(!isEdit || !sid)) {
@@ -15339,6 +15366,7 @@ ${tt.message}`
                               size="sm"
                               icon="rotate-key"
                               data-tooltip="生成新的通信密钥"
+                              loading={rotating}
                               onClick={() => void Bs()}
                             >
                               轮换
@@ -15877,8 +15905,8 @@ ${tt.message}`
                             <button
                               type="button"
                               aria-pressed={!dn && zs.activeMode === "clear"}
+                              disabled={muting}
                               onClick={() => {
-                                nn(false);
                                 ue({
                                   clear_mute: true,
                                 });
@@ -15889,8 +15917,8 @@ ${tt.message}`
                             <button
                               type="button"
                               aria-pressed={false}
+                              disabled={muting}
                               onClick={() => {
-                                nn(false);
                                 ue({
                                   mute_minutes: 60,
                                 });
@@ -15901,8 +15929,8 @@ ${tt.message}`
                             <button
                               type="button"
                               aria-pressed={false}
+                              disabled={muting}
                               onClick={() => {
-                                nn(false);
                                 ue({
                                   mute_minutes: 1440,
                                 });
@@ -15913,8 +15941,8 @@ ${tt.message}`
                             <button
                               type="button"
                               aria-pressed={!dn && zs.activeMode === "forever"}
+                              disabled={muting}
                               onClick={() => {
-                                nn(false);
                                 ue({
                                   muteForever: true,
                                 });
@@ -15947,6 +15975,7 @@ ${tt.message}`
                             <Button
                               variant="primary"
                               size="sm"
+                              loading={muting}
                               onClick={() => void Re()}
                             >
                               应用静默
@@ -18461,13 +18490,13 @@ function BulkEditDrawer({ open, targets, groups, onClose, onSaved }) {
             `配置成功 ${H.config.successCount} / 失败 ${H.config.failedCount}`,
           );
         } else if (H.configError) {
-          Pe.push(`配置失败：${H.configError}`);
+          Pe.push(H.configError);
         }
         if (H.notify) {
           Pe.push(
             H.notify.ok
               ? "通知静默已应用"
-              : `通知静默失败：${H.notify.message}`,
+              : H.notify.message,
           );
         }
         n_2(Pe.join("；"), "warning");
@@ -19124,6 +19153,7 @@ function ServerManageDrawer({
   const [H, ke] = useState(false);
   const [He, ye] = useState(null);
   const [l, Ve] = useState(null);
+  const [routeState, setRouteState] = useState("loading");
   const K = useRef(null);
   const { confirm, dialog } = useConfirm();
   const { resolveSshAuth, dialogs } = useSshAuthPrompt(ne);
@@ -19138,6 +19168,7 @@ function ServerManageDrawer({
     });
     Ae("");
     Ve(null);
+    setRouteState("loading");
     if (!server?.sid) {
       return;
     }
@@ -19155,8 +19186,13 @@ function ServerManageDrawer({
         }
         const De = ve.items.find((lt) => lt.sid === server.sid) ?? null;
         Ve(De);
+        setRouteState("ready");
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!abortController.signal.aborted) {
+          setRouteState("failed");
+        }
+      });
     return () => abortController.abort();
   }, [server?.sid]);
   useEffect(() => {
@@ -19882,7 +19918,13 @@ ${Pt.message}`
               ) : null}
               {(!l?.policies || l.policies.length === 0) &&
               !(l?.standaloneScheduleCount ?? 0) ? (
-                <span className="srv-muted-note">尚未配置路由检测</span>
+                <span className="srv-muted-note">
+                  {routeState === "ready"
+                    ? "尚未配置路由检测"
+                    : routeState === "failed"
+                      ? "路由检测没有读取到，重新打开再试"
+                      : "正在读取…"}
+                </span>
               ) : null}
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -20098,6 +20140,7 @@ function ServersListPage() {
   const S = h && !c;
   const M = useEmerge(S);
   const [B, R] = useState(null);
+  const [staleError, setStaleError] = useState(null); // 自动刷新没读到，列表里还是上一次的
   const [D, ne] = useState("");
   const [U, j] = useState(false);
   const [A, J] = useState([]);
@@ -20337,6 +20380,7 @@ function ServersListPage() {
       }
       if (!p) {
         N(true);
+        setStaleError(null);
       }
       try {
         const G = await fetchServersOverview();
@@ -20344,6 +20388,7 @@ function ServersListPage() {
           return null;
         }
         const Ne = za(G, An_current);
+        setStaleError(null);
         b((old) => ({ ...old, ...Ne })); // 刷新只返回节点和分组，面板地址这些留着
         Rt.current = Ne.servers ?? [];
         return Ne;
@@ -20359,6 +20404,10 @@ function ServersListPage() {
               "error",
             );
           }
+        }
+        // 每 15 秒的自动刷新没读到：不弹窗，在列表上面写一行，别让人把旧数据当成现在的
+        if (p && Mt.current && _ === an.current) {
+          setStaleError(error);
         }
         return null;
       } finally {
@@ -21609,19 +21658,21 @@ function ServersListPage() {
     ht(true);
     let W = 0;
     let G = 0;
+    const why = new Set();
     try {
       for (const ue of targets) {
         try {
           await setServerStatus(ue, _);
           W += 1;
-        } catch {
+        } catch (error) {
           G += 1;
+          why.add(d_2(error, mode === "disable" ? "停用节点" : "启用节点", { method: "POST" }).message);
         }
       }
       const Ne =
         mode === "disable" ? "停用" : _ === 2 ? "恢复为私有" : "恢复为公开";
       n_2(
-        G > 0 ? `已${Ne} ${W} 个节点，${G} 个失败` : `已${Ne} ${W} 个节点`,
+        G > 0 ? `已${Ne} ${W} 个节点，${G} 个没成功：${[...why].join("；")}` : `已${Ne} ${W} 个节点`,
         G > 0 ? "warning" : "success",
       );
       je(null);
@@ -23359,6 +23410,23 @@ function ServersListPage() {
               {Dt && Jt ? (
                 <Banner tone="info">
                   当前处于筛选状态：可直接修改全局序号调序；如需拖动排序，请先清空筛选条件。
+                </Banner>
+              ) : null}
+              {staleError && c && !S ? (
+                <Banner
+                  tone="warning"
+                  actions={
+                    <Button size="sm" icon="retry" onClick={() => void mn(true)}>
+                      重试
+                    </Button>
+                  }
+                >
+                  {`刷新失败，当前显示上次结果：${
+                    d_2(staleError, "刷新服务器列表", {
+                      read: true,
+                      object: "服务器列表",
+                    }).message || "请稍后重试"
+                  }`}
                 </Banner>
               ) : null}
             </div>

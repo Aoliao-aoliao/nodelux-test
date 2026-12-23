@@ -274,6 +274,8 @@ func TestAutoRenew(t *testing.T) {
 	add("宽限期满", now.Add(-73*time.Hour), map[string]any{"cycle": "monthly", "graceDays": 3.0})
 	add("视为未续费", now.Add(-73*time.Hour), map[string]any{"cycle": "monthly", "graceDays": 3.0, "offlineAsNoRenew": true})
 	add("没到期", now.Add(time.Hour), map[string]any{"cycle": "monthly"})
+	add("一次性，刚到期", now.Add(-time.Hour), map[string]any{"cycle": "one_time"}) // 没有下一期：不说宽限期，也不说续期失败
+	add("一次性，过了 3 天", now.Add(-73*time.Hour), map[string]any{"cycle": "one_time", "offlineAsNoRenew": true})
 	status = 0 // 停用只停监控和告警，续期照常
 	add("停用，在宽限期", now.Add(-time.Hour), map[string]any{"cycle": "monthly"})
 	add("停用，宽限期满", now.Add(-73*time.Hour), map[string]any{"cycle": "monthly", "graceDays": 3.0})
@@ -289,7 +291,7 @@ func TestAutoRenew(t *testing.T) {
 	for sid, want := range map[string]struct {
 		status  string
 		renewed bool
-	}{"在宽限期": {"observing", false}, "宽限期满": {"confirmed", true}, "视为未续费": {"failed", false}, "没到期": {"", true},
+	}{"在宽限期": {"observing", false}, "宽限期满": {"confirmed", true}, "视为未续费": {"failed", false}, "没到期": {"", true}, "一次性，刚到期": {"", false}, "一次性，过了 3 天": {"", false},
 		"停用，在宽限期": {"observing", false}, "停用，宽限期满": {"confirmed", true}} {
 		v, _ := s.store.Server(sid)
 		st, _ := v.Billing()["status"].(string)

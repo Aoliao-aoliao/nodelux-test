@@ -117,7 +117,7 @@ if [ "$MODE" = uninstall ]; then
   fi
   systemctl disable --now nodelux-update.timer >/dev/null 2>&1 || true
   grep -q "管理命令（直装版" "$DS" 2>/dev/null || rm -f "$DS"
-  [ "$(readlink "/usr/bin/$DSN" 2>/dev/null)" != "$DS" ] || [ -e "$DS" ] || rm -f "/usr/bin/$DSN"
+  [ ! -L "/usr/bin/$DSN" ] || [ -e "/usr/bin/$DSN" ] || rm -f "/usr/bin/$DSN"   # 链到上面那个命令的：断了就删
   rm -f "$TIMER.service" "$TIMER.timer"
   systemctl daemon-reload >/dev/null 2>&1 || true
   if [ "$PURGE" = 1 ]; then
@@ -181,13 +181,15 @@ fi
 if ! docker compose version >/dev/null 2>&1; then
   info "没有检测到 Docker Compose，正在安装…"
   if command -v apt-get >/dev/null 2>&1; then
-    apt-get update -qq >/dev/null 2>&1 || true
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq docker-compose-plugin >/dev/null 2>&1 || \
-      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq docker-compose >/dev/null 2>&1 || true
-  elif command -v dnf >/dev/null 2>&1; then dnf install -y -q docker-compose-plugin >/dev/null 2>&1 || true
-  elif command -v yum >/dev/null 2>&1; then yum install -y -q docker-compose-plugin >/dev/null 2>&1 || true
+    apt-get update -qq </dev/null >/dev/null 2>&1 || true
+    for p in docker-compose-plugin docker-compose-v2 docker-compose; do   # 名字不一样：Docker 官方源、Ubuntu、Debian 13
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "$p" </dev/null >/dev/null 2>&1 || continue
+      if docker compose version >/dev/null 2>&1; then break; fi
+    done
+  elif command -v dnf >/dev/null 2>&1; then dnf install -y -q docker-compose-plugin </dev/null >/dev/null 2>&1 || dnf install -y -q docker-compose </dev/null >/dev/null 2>&1 || true   # 后一个是 Fedora 的名字
+  elif command -v yum >/dev/null 2>&1; then yum install -y -q docker-compose-plugin </dev/null >/dev/null 2>&1 || true
   fi
-  docker compose version >/dev/null 2>&1 || die "Docker Compose 安装失败，请手动安装 docker-compose-plugin 后重试"
+  docker compose version >/dev/null 2>&1 || die "Docker Compose 没有装上。请手动装好（运行 docker compose version 能看到版本号）再试；系统软件源里没有的，按 docs.docker.com 换成官方版 Docker，或加 --native 用直装版"
 fi
 if ! docker info >/dev/null 2>&1; then
   systemctl enable --now docker >/dev/null 2>&1 || service docker start >/dev/null 2>&1 || true
@@ -383,6 +385,7 @@ healthy() {
     mapped "$1" && curl -fs -m 2 "http://127.0.0.1:$1/health" >/dev/null 2>&1 && return 0
     n="$(docker inspect -f '{{.RestartCount}}' "$NAME" 2>/dev/null || true)"
     [ "${n:-0}" -ge 4 ] 2>/dev/null && return 1   # 一直启动失败，不用等满
+    [ "$i" != 30 ] || [ "$2" -le 90 ] || info "面板还没启动好，最多再等 $((($2 + 29) / 60)) 分钟，不要关掉窗口…"
     sleep 1
   done
   return 1

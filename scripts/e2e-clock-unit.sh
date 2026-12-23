@@ -10,7 +10,7 @@ trap back EXIT
 at() { # 机器时区 北京时间
   ln -sf "/usr/share/zoneinfo/$1" /etc/localtime; date -s "TZ=\"Asia/Shanghai\" $2" > /dev/null; local t=$SECONDS out
   if out=$(go test -count=1 ./internal/... ./cmd/... 2>&1); then PASS=$((PASS + 1)); echo "  PASS 北京时间 $2（机器时区 $1）用了 $((SECONDS - t)) 秒"
-  else FAIL=$((FAIL + 1)); echo "  FAIL 北京时间 $2（机器时区 $1）用了 $((SECONDS - t)) 秒"; grep -vE "^ok|no test files" <<< "$out" | tail -60; fi
+  else FAIL=$((FAIL + 1)); echo "  FAIL 北京时间 $2（机器时区 $1）用了 $((SECONDS - t)) 秒"; grep -E -A900 "^ *--- FAIL|^panic:" <<< "$out" | grep -vE "未实现的接口|_test.go:[0-9]+: (GET|POST|PUT|PATCH|DELETE|OPTIONS) +/" | cut -c1-300 | head -40; fi   # 逐个接口的流水账不要
 }
 at America/New_York "2026-12-31 23:58:30"
 at Etc/UTC "2027-01-31 23:00:00"

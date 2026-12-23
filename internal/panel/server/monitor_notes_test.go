@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -19,6 +20,26 @@ func grab(routes ...func(func(string, http.HandlerFunc))) map[string]http.Handle
 		f(func(p string, h http.HandlerFunc) { hs[p] = h })
 	}
 	return hs
+}
+
+// 一台节点同时在两个分组里：路由覆盖明细两个都写出来，搜哪个都搜得到。
+func TestRouteNodesAllGroups(t *testing.T) {
+	s := testServer(t)
+	g, err := s.store.AddGroup("亚太")
+	mustDo(t, err)
+	saveNode(t, s, &store.Server{SID: "a", Name: "东京机", Status: 1, GroupIDs: []string{"default", g.ID}})
+	saveNode(t, s, &store.Server{SID: "b", Name: "香港机", Status: 1, GroupIDs: []string{"default"}})
+	nodes := grab(s.mtrStubRoutes)["GET /api/admin/v1/mtr/nodes"]
+	for find, want := range map[string]string{"亚太": "东京机=默认分组、亚太", "默认": "东京机=默认分组、亚太 香港机=默认分组", "香港": "香港机=默认分组", "没有的": ""} {
+		got := []string{}
+		for _, x := range mm(do(nodes, "GET", "/?search="+url.QueryEscape(find), "")["data"])["items"].([]any) {
+			got = append(got, mm(x)["name"].(string)+"="+strings.Join(strs(mm(x)["groupNames"]), "、"))
+		}
+		slices.Sort(got)
+		if strings.Join(got, " ") != want {
+			t.Errorf("搜「%s」：%v，应该是 %s", find, got, want)
+		}
+	}
 }
 
 // 路由没测成的原因要写给管理员看：节点表、方案、计划、待测列表都有，访客那份没有；测成后清掉。

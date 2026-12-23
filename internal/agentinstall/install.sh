@@ -121,7 +121,7 @@ uninstall() {
     rm -f /usr/local/bin/nodelux-agent /usr/local/bin/nodelux-agent.old /usr/local/bin/nodelux-agent.new /usr/local/bin/nlxa \
       /var/log/nodelux-agent.log /etc/init.d/$SVC /usr/local/etc/rc.d/nodelux-agent.sh \
       /boot/config/plugins/nodelux-agent.plg /Library/LaunchDaemons/com.nodelux.agent.plist
-    [ "$(readlink /usr/bin/nlxa 2>/dev/null)" != /usr/local/bin/nodelux-agent ] || rm -f /usr/bin/nlxa
+    [ ! -L /usr/bin/nlxa ] || [ -e /usr/bin/nlxa ] || rm -f /usr/bin/nlxa   # 链到上面删掉的程序的：断了就删
     rm -rf /etc/nodelux /boot/config/plugins/nodelux-agent
   fi
   rm -f "$HOME/Library/LaunchAgents/com.nodelux.agent.plist"
@@ -173,7 +173,7 @@ esac
 mkdir -p "$BIN_DIR" "$CONF_DIR"; chmod 700 "$CONF_DIR"
 TMP="$(mktemp)"; NEW="$BIN.tmp"
 dl_fail() { # 下载没成功：先看是不是临时目录写不下了（探针不到 10 MB）
-  if have dd && ! dd if=/dev/zero of="$TMP" bs=65536 count=160 >/dev/null 2>&1; then die "下载失败，写不进 $(dirname "$TMP")：磁盘空间不足或目录只读"; fi
+  if have dd && ! dd if=/dev/zero of="$TMP" bs=65536 count=160 >/dev/null 2>&1; then die "下载失败，写不进 ${TMP%/*}：磁盘空间不足或目录只读"; fi
   die "下载失败（可手动上传探针文件，见文档「常见问题」）"
 }
 STOPPED=0
@@ -256,9 +256,8 @@ EOF
   systemctl restart $SVC
   MANAGER=systemd
 }
-cron_on() { # cron 在不在运行：按进程名找，没有 pgrep 就翻 /proc
-  if have pgrep; then pgrep -x cron >/dev/null 2>&1 || pgrep -x crond >/dev/null 2>&1
-  else cat /proc/[0-9]*/comm 2>/dev/null | grep -qxE 'crond?'; fi
+cron_on() { # cron 在不在运行：看 /proc 里的进程名（精简系统不一定有 pgrep）；FreeBSD 没有 /proc，用 pgrep
+  grep -qxE 'crond?' /proc/[0-9]*/comm 2>/dev/null || pgrep -x cron >/dev/null 2>&1
 }
 setup_cron() { # 没有服务管理器：后台运行 + 开机 @reboot + 每 5 分钟看一眼，意外退出了就重新拉起（错开 20 秒，免得和开机那次撞上）
   local pat="nodelux-agent run --config $CONF_DIR/"
