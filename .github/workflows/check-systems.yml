@@ -6,7 +6,11 @@ on:
       what: { description: "只跑哪几项（留空全部）", required: false, default: "" }
 concurrency: { group: "check-systems-${{ github.ref }}-${{ inputs.what }}", cancel-in-progress: true }
 jobs:
-  todo:
-    runs-on: ubuntu-latest
+  probe:
+    if: contains(inputs.what, 'probe')
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-26-intel] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     steps:
-      - run: echo todo
+      - uses: actions/checkout@v4
+      - run: bash scripts/check/systems/probe.sh
