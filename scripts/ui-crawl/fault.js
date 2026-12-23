@@ -387,23 +387,25 @@ const flat = (t) => t.replace(/\s+/g, ' ');
 async function reads(w, u) {
   w.at = [u, '打开页面']; w.reqs = []; await w.open(u); await scan(w); await w.quiet(1200, 3000); const text0 = await w.run(() => (document.querySelector('main') || document.body).innerText).catch(() => ''), good = flat(text0).length, rows = text0.split('\n').map((t) => t.trim()).filter(Boolean);
   const saved = (fault) => { const l = [...new Set(w.reqs.map((r) => `${r.m} ${r.path} ${r.body.slice(0, 120)}`))]; w.reqs = []; if (l.length) found.push({ page: u, path: '打开页面', kind: '没点就在保存', fault, detail: l.join('；') }); }; saved();
-  for (const kind of ['e500', 'abort', 'e502', 'expired']) {
-    if (left() < 30000) return; w.at = [u, '打开页面时' + CN[kind]];
-    await w.p.goto('about:blank').catch(() => {}); await w.arm(kind, true);
-    await w.p.goto(BASE + u, { waitUntil: 'load', timeout: 20000 }).catch(() => {}); await w.quiet(2500, 2000); await scan(w); await w.quiet(2500, 4000); saved(kind);
+  // 直接打开时，数据多半已经带在网页里；后台页面再试一遍「页面开着，点到这一页，数据读不回来」，断网时遇到的就是这种
+  for (const [kind, how] of [...['e500', 'abort', 'e502', 'expired'].map((k) => [k, '打开页面']), ...(u.startsWith('/admin') ? ['e500', 'abort'].map((k) => [k, '从别的页面点进来']) : [])]) {
+    if (left() < 30000) return; w.at = [u, how + '时' + CN[kind]];
+    if (how === '打开页面') { await w.p.goto('about:blank').catch(() => {}); await w.arm(kind, true); await w.p.goto(BASE + u, { waitUntil: 'load', timeout: 20000 }).catch(() => {}); }
+    else { await w.open(/^\/admin\/groups/.test(u) ? '/admin/merchants' : '/admin/groups'); w.reqs = []; await w.arm(kind, true); await w.run((to) => { const a = document.createElement('a'); a.href = to; document.body.append(a); a.click(); a.remove(); }, u).catch(() => {}); }
+    await w.quiet(2500, 2000); await scan(w); await w.quiet(2500, 4000); saved(kind);
     const get = () => w.run(() => { const m = document.querySelector('main') || document.body, vis = (e) => e.checkVisibility() && e.getClientRects().length > 0; return { auto: [...document.querySelectorAll('[title*="自动重试"],[data-tooltip*="自动重试"]')].flatMap((e) => e.innerText.split('\n').map((t) => t.trim())), url: location.pathname, text: m.innerText.replace(/\s+/g, ' '), all: document.body.innerText.split('\n').map((t) => t.trim()).filter(Boolean), retry: [...document.querySelectorAll('button')].filter((e) => vis(e) && /重试|重新加载|刷新/.test(e.innerText || e.getAttribute('aria-label') || '')).length + [...document.querySelectorAll('[title*="自动重试"],[data-tooltip*="自动重试"]')].filter(vis).length, ...((s) => ({ spin: s.length, where: [...new Set(s.map((x) => (x.closest('section,[class*=card],[class*=strip],tr')?.innerText?.split('\n')[0]?.slice(0, 20) || '') + ' .' + String(x.className?.baseVal ?? x.className).slice(0, 40)))].slice(0, 4) }))([...document.querySelectorAll('.animate-spin,[aria-busy=true],[class*=skel]')].filter((x) => vis(x) && !/失败|未收到/.test(x.closest('section,[class*=card],[class*=strip],tr')?.innerText || ''))) }; }).catch(() => null); // 同一块里已经写了失败的，占位图形还在也不算
     let a = await get(); for (let i = 0; i < 12 && a?.spin; i++) { await sleep(1000); a = await get(); } // 自己会再试几次的，等它试完
     const file = await shot(w, 'read-' + kind); await w.disarm();
-    const add = (k, d) => found.push({ page: u, path: '打开页面', kind: k, fault: kind, detail: d, shot: file });
+    const add = (k, d) => found.push({ page: u, path: how, kind: k, fault: kind, detail: d, shot: file });
     if (!a) { add('页面没了', w.p.url()); continue; }
     const said = [...new Set(a.all.filter((t) => FAIL.test(t) && t !== '异常' && t.length < 200))], raw = a.all.filter((t) => RAW.test(t) && t.length < 300);
     if (a.url !== '/login') {
       if (!a.text.trim() || (a.text.length < 20 && !said.length)) add('白屏', a.text); if (raw.length) add('看不懂的提示', raw.slice(0, 2).join('；'));
-      if (!said.length && a.text.length < good * 0.9) add('没说读取失败', `正常 ${good} 字，现在 ${a.text.length} 字，少了：${rows.filter((t) => !a.all.includes(t)).slice(0, 8).join('／')}；多了：${a.all.filter((t) => !rows.includes(t)).slice(0, 6).join('／')}`);
+      if (!said.length && a.text.length < good * (how === '打开页面' ? 0.9 : 0.97)) add('没说读取失败', `正常 ${good} 字，现在 ${a.text.length} 字，少了：${rows.filter((t) => !a.all.includes(t)).slice(0, 8).join('／')}；多了：${a.all.filter((t) => !rows.includes(t)).slice(0, 6).join('／')}`);
       if (said.length && !a.retry) add('没有重试', said.slice(0, 2).join('；')); if (a.spin > 0) add('一直转圈', `${a.spin} 处：${a.where.join('／')}`);
     }
     let back = ''; if (a.retry && a.url !== '/login') { for (let i = 0; i < 6; i++) { const n = await w.run(() => { const b = [...document.querySelectorAll('button')].find((e) => e.checkVisibility() && /重试|重新加载/.test(e.innerText)); if (b) b.click(); return !!b; }).catch(() => false); if (!n) break; await w.quiet(900, 2500); } const z = await get(), rest = z ? z.all.filter((t) => FAIL.test(t) && !/可重试/.test(t) && !z.auto.includes(t) && said.includes(t)) : []; back = z ? `重试后 ${z.text.length} 字` : '重试后页面没了'; if (rest.length && z.retry) add('重试了还是失败', rest.slice(0, 2).join('；')); }
-    ops.push({ page: u, path: '打开页面', api: 'GET', res: { [kind]: { said: said.slice(0, 4), reqs: 0, login: a.url === '/login', len: `${good} → ${a.text.length}`, retry: a.retry, back, shot: file, bad: [] } } });
+    ops.push({ page: u, path: how, api: 'GET', res: { [kind]: { said: said.slice(0, 4), reqs: 0, login: a.url === '/login', len: `${good} → ${a.text.length}`, retry: a.retry, back, shot: file, bad: [] } } });
   }
 }
 
