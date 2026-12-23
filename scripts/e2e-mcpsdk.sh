@@ -45,7 +45,8 @@ post -d "{\"type\":\"agent_script\",\"name\":\"脚本任务\",\"enabled\":false,
 post -d '{"name":"CPU 测试","type":"stats","scope":{"mode":"all","excludeSids":[]},"signal":{"metric":"cpu"},"condition":{"thresholds":[99]},"suppression":{"consecutiveHits":5},"actions":{"channelMode":"default","channels":[]}}' $P/api/admin/v1/notification/alert-rules >/dev/null
 AD='"enrollmentValidityMinutes":null,"defaultCommunicationMode":"active","defaultAgentPort":9999,"defaultGroup":"default","reportServerUrl":""'
 post -d "{\"requireApproval\":true,$AD}" $P/api/admin/autodiscovery/config >/dev/null
-$D/agent register --panel $P --key "$(key)" --config $D/pending.json >/dev/null 2>&1
+# 机器 ID 要和真探针的不一样，不然面板当成同一台机器重装，会把真探针顶下线
+curl -s -H "Content-Type: application/json" -d "{\"registrationKey\":\"$(key)\",\"hello\":{\"hostname\":\"待审核的机器\",\"machineId\":\"mcpsdk-pending\",\"version\":\"1.0.0\",\"os\":\"linux\",\"arch\":\"amd64\",\"platform\":\"debian\",\"platformVersion\":\"12\"}}" $P/api/agent/register | cut -c1-60; echo
 post -d "{\"requireApproval\":false,$AD}" $P/api/admin/autodiscovery/config >/dev/null
 post -d '{"secret":"Test-Pass-123"}' $P/api/admin/v1/auth/reauth >/dev/null
 plug() { get /api/admin/plugins/ | J1 "[p['state'] for p in d['data'] if p['id']=='$1']"; }
@@ -54,7 +55,8 @@ for p in nodelux-weekly-report nodelux-ddns; do
   put -d "{\"grants\":$(grants $p),\"pending\":true}" $P/api/admin/plugins/$p/approve >/dev/null; post -d "{\"bundled\":\"$p\"}" $P/api/admin/packages/install >/dev/null
 done
 put -d '{"enabled":true}' $P/api/admin/packages/dev-mode >/dev/null
-post -d "{\"dir\":\"$S/plugin\"}" $P/api/admin/packages/dev-install | cut -c1-300; echo
+cp -r $S/plugin $D/nlx-sdkt   # 目录名要和插件 id 一样
+post -d "{\"dir\":\"$D/nlx-sdkt\"}" $P/api/admin/packages/dev-install | cut -c1-300; echo
 put -d '{"grants":["tools"]}' $P/api/admin/plugins/nlx-sdkt/approve >/dev/null; put -d '{"enabled":true}' $P/api/admin/plugins/nlx-sdkt >/dev/null
 for i in $(seq 1 40); do [[ "$(plug nodelux-weekly-report)$(plug nodelux-ddns)$(plug nlx-sdkt)" == "['enabled']['enabled']['enabled']" ]] && break; sleep 0.5; done
 echo "插件：$(plug nodelux-weekly-report) $(plug nodelux-ddns) $(plug nlx-sdkt)"
@@ -64,9 +66,9 @@ put -d '{"enabled":true,"readRatePerMinute":10000}' $P/api/admin/v1/mcp/settings
 # nginx 用文档里给的配置，只是中间多经过一个记录请求的小程序
 command -v nginx >/dev/null || apt-get install -y -qq nginx >/dev/null 2>&1; systemctl stop nginx 2>/dev/null
 ( cd $D/tls
-openssl req -x509 -newkey rsa:2048 -nodes -days 60 -subj "/CN=MCP Test CA" -keyout ca.key -out ca.pem
+openssl req -x509 -newkey rsa:2048 -nodes -days 60 -subj "/CN=MCP Test CA" -addext "keyUsage=critical,keyCertSign,cRLSign" -keyout ca.key -out ca.pem
 openssl req -newkey rsa:2048 -nodes -subj "/CN=panel.nlx.test" -keyout s.key -out s.csr
-openssl x509 -req -in s.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 60 -out s.pem -extfile <(echo "subjectAltName=DNS:panel.nlx.test") ) >/dev/null 2>&1
+openssl x509 -req -in s.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 60 -out s.pem -extfile <(printf 'subjectAltName=DNS:panel.nlx.test\nbasicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\n') ) >/dev/null 2>&1
 cp $D/tls/ca.pem /usr/local/share/ca-certificates/nlxmcp.crt; update-ca-certificates >/dev/null 2>&1
 grep -q panel.nlx.test /etc/hosts || echo "127.0.0.1 panel.nlx.test" >> /etc/hosts
 cat > $D/nginx.conf <<'N'

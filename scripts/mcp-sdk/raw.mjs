@@ -54,8 +54,9 @@ export async function raw() {
   const no = await hit('POST', U, { body: msg('ping') }), wa = no.h.get('www-authenticate') ?? '';
   ok('没带令牌：401，指明去哪授权，地址是 https', no.st === 401 && wa.includes(`resource_metadata="${E.url}/.well-known/oauth-protected-resource"`), wa);
   for (const p of ['', '/mcp', '/mcp/']) { r = await hit('GET', `${E.url}/.well-known/oauth-protected-resource${p}`); ok(`/.well-known/oauth-protected-resource${p}`, r.st === 200 && r.j?.resource === U && r.j.authorization_servers[0] === E.url, say(r)); }
-  for (const p of ['', '/mcp']) { r = await hit('GET', `${E.url}/.well-known/oauth-authorization-server${p}`); ok(`/.well-known/oauth-authorization-server${p}`, r.st === 200 && r.j?.issuer === E.url && Object.entries(r.j).filter(([k]) => k.endsWith('_endpoint')).every(([, v]) => v.startsWith('https://')), say(r)); }
+  { r = await hit('GET', `${E.url}/.well-known/oauth-authorization-server`); ok('/.well-known/oauth-authorization-server', r.st === 200 && r.j?.issuer === E.url && Object.entries(r.j).filter(([k]) => k.endsWith('_endpoint')).every(([, v]) => v.startsWith('https://')), say(r)); }
   const meta = r.j;
+  for (const p of ['/.well-known/oauth-authorization-server/mcp', '/.well-known/openid-configuration']) { r = await hit('GET', E.url + p); ok(`${p}：没有就回 404，不能回一个网页`, r.st === 404 && !!r.j, say(r)); }
   ok('授权服务器资料：声明了回调会带 iss', meta.authorization_response_iss_parameter_supported === true, meta);
   ok('授权服务器资料：有撤销地址', !!meta.revocation_endpoint, meta);
   const ep = (await admin('GET', '/api/admin/v1/mcp')).data; note('直接用 http 打开后台时，抽屉里给的地址', ep.endpoint);

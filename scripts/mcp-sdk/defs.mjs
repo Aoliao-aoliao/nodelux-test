@@ -18,6 +18,9 @@ const FORMATS = ['date-time', 'date', 'time', 'duration', 'email', 'idn-email', 
 const walk = (s, path, out = []) => { if (s && typeof s === 'object') { out.push([path, s]); for (const [k, v] of Object.entries(s.properties ?? {})) walk(v, `${path}.${k}`, out); if (s.items) walk(s.items, path + '[]', out); } return out; };
 
 export async function defs() {
+  try { await check(); } finally { await reauth(); await mcpSettings({ toolGroups: { node_delete: false } }); } // 后面的客户端按「删除节点」关着来测
+}
+async function check() {
   console.log('== 工具定义');
   fs.writeFileSync(`${D}/readonly.json`, JSON.stringify(READONLY));
   await reauth();
@@ -95,6 +98,5 @@ export async function defs() {
   r = await rpc(tk.token, 'tools/call', { name: 'read_file', arguments: { sid: E.sa, path: `${E.dir}/files/big.txt` } });
   ok('读 3 MB 的文件：先给前 256 KB', r.body.result.structuredContent.bytes === 262144 && r.body.result.structuredContent.nextOffset === 262144, { bytes: r.bytes });
   fs.rmSync(`${E.dir}/files/big.txt`);
-  await mcpSettings({ toolGroups: { node_delete: false } });
   await dropToken(tk.id);
 }

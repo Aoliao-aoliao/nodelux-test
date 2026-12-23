@@ -18,7 +18,7 @@ class Store {
   saveClientInformation(i) { this.info = i; }
   tokens() { return this.tok; }
   saveTokens(t) { this.tok = t; }
-  redirectToAuthorization(u) { this.page = u.href; this.asked++; }
+  redirectToAuthorization(u) { this.page = u.href; }
   saveCodeVerifier(v) { this.ver = v; }
   codeVerifier() { return this.ver; }
   discoveryState() { return this.disc; }
@@ -41,6 +41,7 @@ function http(key, name, Client, Http, opts, port, ip) {
       let t = mk(), c = new Client({ name: key, version: '1.0.0' }, opts);
       try { await c.connect(t); } catch (e) {
         if (!st || !/Unauthorized/.test(e?.constructor?.name + e?.name + e?.message)) throw e;
+        st.asked++;
         const cb = new URL(await (auth.browser ?? approve)(st.page));
         if (cb.searchParams.get('state') !== st.st) throw new Error('回来的 state 不对');
         if (cb.searchParams.get('error')) throw new Error('授权页返回 ' + cb.searchParams);
@@ -66,6 +67,7 @@ export const ts2 = http('ts2', 'TypeScript SDK 2.6.0', C2, H2, { versionNegotiat
 /** mcp-remote：客户端只会 stdio，由它转成远程连接 */
 export const remote = {
   key: 'remote', name: 'mcp-remote 0.19.1', ip: '10.9.0.3',
+  on401: /Request timed out/,   // Token 不能用时它不报错，直接打开浏览器去授权，一直等着
   async open(auth) {
     const dir = auth.store?.dir ?? `${D}/remote-${randomUUID().slice(0, 8)}`;
     const args = [`${D}/npm/node_modules/mcp-remote/dist/proxy.js`, U, ...(auth.token ? ['--header', 'Authorization:${AUTH_HEADER}'] : ['18175'])];
@@ -80,11 +82,11 @@ export const remote = {
       approve(u).then(goBack).catch((e) => { fail = e; log += '\n授权失败 ' + e.message; });
     }, 100);
     const c = new C1({ name: 'remote', version: '1.0.0' });
-    try { await c.connect(t, { timeout: 45000 }); } catch (e) { clearInterval(poll); await c.close().catch(() => {}); await sleep(200); throw new Error(`${fail?.message ?? e.message} ｜ ${log.split('\n').filter((l) => /error|错|fail|403|401|4\d\d/i.test(l)).slice(-4).join(' ')}`); }
+    try { await c.connect(t, { timeout: auth.store ? 45000 : 20000 }); } catch (e) { clearInterval(poll); await c.close().catch(() => {}); await sleep(200); throw new Error(`${fail?.message ?? e.message} ｜ ${log.split('\n').filter((l) => /error|错|fail|403|401|4\d\d/i.test(l)).slice(-4).join(' ')} ｜ ${log.slice(-600)}`); }
     return {
       info: { protocol: t.protocolVersion ?? '（stdio）', server: c.getServerVersion(), instructions: c.getInstructions(), caps: c.getServerCapabilities() },
       list: async () => (await c.listTools()).tools,
-      call: async (n, a) => norm(await c.callTool({ name: n, arguments: a }, undefined, { timeout: 45000 })),
+      call: async (n, a) => norm(await c.callTool({ name: n, arguments: a }, undefined, { timeout: 20000 })),
       ping: () => c.ping(),
       close: () => { clearInterval(poll); return c.close(); },
       log: () => log,

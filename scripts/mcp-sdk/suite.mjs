@@ -8,7 +8,7 @@ export async function truth() {
   const g = async (p) => (await admin('GET', p)).data;
   return { ov: await g('/api/admin/v1/servers/overview'), all: await g('/api/allnode_status'), groups: (await g('/api/admin/v1/groups')).groups, rules: await g('/api/admin/v1/notification/alert-rules'),
     tasks: (await g('/api/admin/scheduled-tasks')).tasks, plugins: await g('/api/admin/plugins/'), disk: await g('/api/admin/v1/dashboard/disk-forecast'), idle: await g('/api/admin/v1/dashboard/idle'),
-    pending: await g('/admin/autodiscovery/pending'), bill: await g('/api/admin/billing-report/summary'), inc: await g('/api/admin/v1/notifications/incidents?range=24h'),
+    pending: await g('/admin/autodiscovery/pending'), cost: await g('/api/admin/v1/dashboard/cost'), inc: await g('/api/admin/v1/notifications/incidents?range=24h'),
     diag: (t) => g(`/api/admin/v1/servers/${E.sa}/manual-diagnosis/tasks/${t}`) };
 }
 const ids = (a, k = 'id') => a.map((x) => x[k]).sort();
@@ -40,8 +40,9 @@ export async function verify(client, out, T) {
   await chk('alert_rules', (d) => same(d.data.map((r) => [r.id, r.name, r.enabled]), T.rules.map((r) => [r.id, r.name, r.enabled])));
   await chk('list_scheduled_tasks', (d) => same(ids(d.tasks), ids(T.tasks)) && d.tasks.length === 1);
   await chk('list_scheduled_tasks', (d) => d.tasks[0].script === 'echo hi' && d.tasks[0].sid === E.sa);
-  await chk('billing_summary', (d) => JSON.stringify(d).includes(E.sa) && JSON.stringify(d).includes('USD'));
-  await chk('list_plugins', (d) => same(d.data.map((p) => [p.id, p.enabled]).sort(), T.plugins.map((p) => [p.id, p.enabled]).sort()));
+  await chk('billing_summary', (d) => same(d.totals, T.cost.currencyBuckets.map((b) => ({ currency: b.currency, due30Days: b.next30dExpiringCents / 100, perMonth: b.monthlyDueCents / 100, perYear: b.annualizedCents / 100 })))
+    && same(ids(d.nodes, 'sid'), ids(T.cost.nodes, 'sid')) && d.nodes.find((n) => n.sid === E.sa).price === 12 && d.expiring.length === 2);
+  await chk('list_plugins', (d) => same(d.plugins.map((p) => [p.id, p.enabled]).sort(), T.plugins.map((p) => [p.id, p.enabled]).sort()));
   await chk('command_output', (d) => d.status === 'done' && d.output === '<b>&</b> 中文\n0\n');
   await chk('secure_input_status', (d) => d.filled === false && /^\{\{secure:/.test(d.placeholder));
   await chk('list_files', (d) => d.items.some((f) => f.name === client + '.txt' && f.type === 'f' && f.size === fs.statSync(`${E.dir}/files/${client}.txt`).size));
@@ -73,11 +74,18 @@ export async function judge(d, out, tools) {
   ok(`${K} 参数不对：看得到中文原因`, readable(say(e3[0]), '找不到节点') && readable(say(e3[1])) && readable(say(e3[2]), '不存在') && e3.every((r) => r.isError || r.thrown), e3.map(say));
 }
 
+/** 给客户端加上时限：卡住也算一种结果，要看得出来 */
+const limit = (p, what, ms = 60000) => { let t; return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(new Error(`${what} ${ms / 1000} 秒没有结果（卡住了）`)), ms); })]).finally(() => clearTimeout(t)); };
+const timed = (d) => ({ ...d, open: async (auth) => {
+  const c = await limit(d.open(auth), '连接', 90000);
+  return { ...c, list: () => limit(c.list(), '列工具'), call: (n, a) => limit(c.call(n, a), n), ping: c.ping && (() => limit(c.ping(), 'ping')), close: () => limit(c.close(), '断开', 10000) };
+} });
+
 const tryCall = async (c) => { try { const r = await c.call('status', {}); return r.isError ? { bad: r.text } : { ok: true }; } catch (e) { return { bad: errText(e) }; } };
 const quiet = (p) => Promise.resolve(p).catch(() => {});
 
-export async function suite(d) {
-  const K = d.key;
+export async function suite(d0) {
+  const d = timed(d0), K = d.key;
   console.log(`== ${d.name}`);
   await fromIP(d.ip);
   await mcpSettings({ enabled: true, readRatePerMinute: 10000 });
@@ -113,27 +121,32 @@ export async function suite(d) {
   ok(`${K} 用着的时候关掉「执行命令」：看得到中文原因`, readable(r.text ?? r.thrown, '执行命令') || d.hides?.test(r.thrown), r);
   await mcpSettings({ toolGroups: { terminal: true } });
 
+  /** 调一次，太慢的话把这段时间的请求列出来 */
+  const once = async () => { const f = mark(), t = Date.now(), x = await tryCall(c); if (Date.now() - t > 5000) { note(`这一次等了 ${Math.round((Date.now() - t) / 1000)} 秒`); dump(f); } return x; };
   await mcpSettings({ enabled: false });
-  let a = await tryCall(c), b = await fresh();
+  let a = await once(), b = await fresh();
   ok(`${K} 用着的时候关掉远程 MCP：看得到中文原因`, readable(a.bad, '未启用'), a.bad ?? '居然还能用');
   ok(`${K} 关掉以后再连：看得到中文原因`, readable(b.bad, '未启用'), b.bad ?? '居然还能用');
   await reauth(); await mcpSettings({ enabled: true });
   ok(`${K} 重新开启后，原来的连接接着能用`, await alive(), '要重新连接');
 
   await mcpSettings({ readRatePerMinute: 1 });
-  for (let i = 0; i < 4; i++) { a = await tryCall(c); if (a.bad) break; }
+  for (let i = 0; i < 4; i++) { a = await once(); if (a.bad) break; }
   ok(`${K} 超过每分钟次数：看得到中文原因`, readable(a.bad, '频繁'), a.bad ?? '没限住');
   await mcpSettings({ readRatePerMinute: 10000 });
   ok(`${K} 限流过后，原来的连接接着能用`, await alive(), '要重新连接');
 
   idleToken(tk.id);
+  /** 401 时有的客户端不显示面板的话，直接去授权 */
+  const gone = (x) => readable(x, '失效') || !!d.on401?.test(x ?? '');
   a = await tryCall(c); b = await fresh();
-  ok(`${K} Token 过期：看得到中文原因`, readable(a.bad, '失效') && readable(b.bad, '失效'), [a.bad ?? '居然还能用', b.bad ?? '居然还能连']);
+  if (d.on401) note('Token 不能用时，客户端说', a.bad, '重新连时说', b.bad);
+  ok(`${K} Token 过期：不能用了${d.on401 ? '' : '，看得到中文原因'}`, gone(a.bad) && gone(b.bad), [a.bad ?? '居然还能用', b.bad ?? '居然还能连']);
   editSetting('mcp.tokens', (v) => { for (const t of v) if (t.id === tk.id) { t.createdAt = t.lastUsedAt = Date.now(); } });
   await alive();
   await dropToken(tk.id);
   a = await tryCall(c);
-  ok(`${K} Token 撤销后马上不能用`, readable(a.bad, '失效'), a.bad ?? '居然还能用');
+  ok(`${K} Token 撤销后马上不能用`, gone(a.bad), a.bad ?? '居然还能用');
   await quiet(c.close());
   if (d.newStore) await signIn(d);
 }
@@ -154,6 +167,14 @@ export async function signIn(d) {
   r = await tryCall(o);
   ok(`${K} 访问令牌过期：自己刷新，不用再点授权`, r.ok && st.asked === 1 && requests(from).some((q) => q.path === '/oauth/token' && q.st === 200), [r.bad, st.asked, requests(from).map((q) => q.path + q.st)]);
 
+  // 停用期间客户端正好要刷新令牌：重新开启后授权还在，不用再点
+  await reauth(); await mcpSettings({ enabled: false }); expireAccess();
+  const off = await tryCall(o);
+  await mcpSettings({ enabled: true });
+  r = await tryCall(o);
+  if (!r.ok) { note('停用期间说', off.bad, '重新开启后说', r.bad); await quiet(o.close()); try { o = await d.open({ store: st }); r = await tryCall(o); } catch (e) { r = { bad: errText(e) }; } }
+  ok(`${K} 停用期间令牌过期，重新开启后不用再授权`, r.ok && st.asked === 1 && !!off.bad, [off, r, st.asked]);
+
   const again = async (what) => {
     from = mark();
     const n = st.asked;
@@ -161,7 +182,7 @@ export async function signIn(d) {
     if (!r.ok) {
       note(what + '，客户端说', r.bad);
       await quiet(o.close());
-      try { o = await d.open({ store: st }); r = await tryCall(o); } catch (e) { r = { bad: errText(e) }; }
+      try { o = await d.open({ store: st, again: true }); r = await tryCall(o); } catch (e) { r = { bad: errText(e) }; }
     }
     ok(`${K} ${what}：重新授权一次就好`, r.ok && st.asked === n + 1, [r.bad, `问了 ${st.asked - n} 次`]);
     if (!r.ok) dump(from);

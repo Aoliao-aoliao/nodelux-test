@@ -118,6 +118,17 @@ func validRedirect(u string) bool {
 	return false
 }
 
+// sameLoopback 回到本机的地址只看主机和路径，不看端口：桌面客户端每次开的端口可能不一样（RFC 8252 第 7.3 节）
+func sameLoopback(reg, got string) bool {
+	a, err1 := url.Parse(reg)
+	b, err2 := url.Parse(got)
+	if err1 != nil || err2 != nil || a.Scheme != "http" || b.Scheme != "http" || !validRedirect(reg) || !validRedirect(got) || b.User != nil {
+		return false
+	}
+	path := func(u *url.URL) string { return "/" + strings.TrimPrefix(u.EscapedPath(), "/") }
+	return a.Hostname() == b.Hostname() && path(a) == path(b) && a.RawQuery == b.RawQuery
+}
+
 func oauthErr(w http.ResponseWriter, status int, code, desc string) {
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, status, map[string]any{"error": code, "error_description": desc})
@@ -212,13 +223,15 @@ func (s *Server) oauthRoutes(m *http.ServeMux, a func(string, http.HandlerFunc))
 	}
 	m.HandleFunc("GET /.well-known/oauth-protected-resource", prm)
 	m.HandleFunc("GET /.well-known/oauth-protected-resource/mcp", prm)
+	m.HandleFunc("GET /.well-known/oauth-protected-resource/mcp/{$}", prm)
 	m.HandleFunc("GET /.well-known/oauth-authorization-server", func(w http.ResponseWriter, r *http.Request) {
 		o := origin(r)
 		meta(w, map[string]any{"issuer": o, "authorization_endpoint": o + "/oauth/authorize", "token_endpoint": o + "/oauth/token",
 			"registration_endpoint": o + "/oauth/register", "revocation_endpoint": o + "/oauth/revoke",
 			"response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"},
 			"code_challenge_methods_supported": []string{"S256"}, "token_endpoint_auth_methods_supported": []string{"none"},
-			"revocation_endpoint_auth_methods_supported": []string{"none"}, "scopes_supported": []string{"mcp"}})
+			"revocation_endpoint_auth_methods_supported": []string{"none"}, "scopes_supported": []string{"mcp"},
+			"authorization_response_iss_parameter_supported": true}) // 跳回客户端时会带 iss（RFC 9207），要先声明
 	})
 	for _, p := range []string{"/oauth/register", "/oauth/token", "/oauth/revoke"} {
 		m.HandleFunc("OPTIONS "+p, func(w http.ResponseWriter, r *http.Request) { corsOpen(w); w.WriteHeader(204) })
@@ -323,7 +336,7 @@ func (s *Server) oauthRoutes(m *http.ServeMux, a func(string, http.HandlerFunc))
 		q.redirect = get("redirect_uri")
 		match := false
 		for _, u := range c.RedirectURIs {
-			if u == q.redirect {
+			if u == q.redirect || sameLoopback(u, q.redirect) {
 				match = true
 			}
 		}
@@ -482,8 +495,8 @@ label{display:block;font-size:14px;margin:16px 0 8px}input[type=password]{width:
 			oauthErr(w, 400, code, desc)
 		}
 		c := s.mcpSettings()
-		if !c.Enabled {
-			refuse("invalid_grant", "远程 MCP 未启用")
+		if !c.Enabled { // 只是停用，授权还在：说成授权失效的话客户端会把它丢掉，重新开启后还得再点一次允许
+			oauthErr(w, 503, "temporarily_unavailable", "远程 MCP 未启用")
 			return
 		}
 		f := r.PostForm.Get
@@ -592,6 +605,10 @@ label{display:block;font-size:14px;margin:16px 0 8px}input[type=password]{width:
 						return
 					}
 				}
+			}
+			if _, okL := d.client(clientID); !okL { // 注册记录也没了：客户端看到这个才会重新注册，不会一直拿旧编号来
+				refuse("invalid_client", "客户端不存在，请重新注册")
+				return
 			}
 			refuse("invalid_grant", "刷新令牌无效或已失效，请重新授权")
 		default:

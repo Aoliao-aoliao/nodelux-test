@@ -70,7 +70,7 @@ R=$(rpc $TK '{"jsonrpc":"2.0","id":2,"method":"tools/list"}')
 check "工具列表：默认 35 个（删除节点默认关闭，不列出）" '[[ $(echo "$R" | J1 "len(d[\"result\"][\"tools\"]), \"delete_server\" in [t[\"name\"] for t in d[\"result\"][\"tools\"]]") == "35 False" ]]' "${R:0:300}"
 check "ping" '[[ $(rpc $TK "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}") == *"\"result\":{}"* ]]' ""
 check "不认识的方法 → -32601" '[[ $(rpc $TK "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"nope\"}") == *-32601* ]]' ""
-check "坏 JSON → -32600" '[[ $(rpc $TK "not json") == *-32600* ]]' ""
+check "坏 JSON → -32700" '[[ $(rpc $TK "not json") == *-32700* ]]' ""
 R=$(rpc $TK '[{"jsonrpc":"2.0","id":5,"method":"ping"},{"jsonrpc":"2.0","method":"notifications/initialized"},{"jsonrpc":"2.0","id":6,"method":"ping"}]')
 check "批量请求：只回有 id 的两条" '[[ $(echo "$R" | J1 "len(d)") == 2 ]]' "$R"
 

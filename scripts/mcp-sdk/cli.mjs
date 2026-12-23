@@ -11,7 +11,7 @@ export function fakeBrowser() {
   const dir = fs.mkdtempSync(`${D}/br-`), file = `${dir}/opened`;
   fs.writeFileSync(file, '');
   for (const n of ['xdg-open', 'open', 'sensible-browser', 'x-www-browser', 'www-browser', 'google-chrome', 'firefox']) fs.writeFileSync(`${dir}/${n}`, `#!/bin/sh\nprintf '%s\\n' "$@" >> ${file}\n`, { mode: 0o755 });
-  return { env: { PATH: `${dir}:${process.env.PATH}`, BROWSER: `${dir}/xdg-open`, DISPLAY: ':99' }, url: () => fs.readFileSync(file, 'utf8').match(/https:\/\/\S+\/oauth\/authorize\?\S+/g)?.pop() };
+  return { env: { PATH: `${dir}:${process.env.PATH}`, BROWSER: `${dir}/xdg-open` }, url: () => fs.readFileSync(file, 'utf8').match(/https:\/\/\S+\/oauth\/authorize\?\S+/g)?.pop() };
 }
 
 /**
@@ -24,7 +24,7 @@ export function run(cmd, args, { env = {}, input, tty = false, timeout = 60000, 
   const [c, a] = tty ? ['script', ['-qefc', [cmd, ...args].map(q).join(' '), '/dev/null']] : [cmd, args];
   return new Promise((done) => {
     const p = spawn(c, a, { cwd, env: { ...process.env, ...(br?.env ?? {}), ...env }, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
-    let out = '', seen, back;
+    let out = '', seen, back, going;
     const eat = (b) => { out += b; };
     p.stdout.on('data', eat); p.stderr.on('data', eat);
     if (input !== undefined) p.stdin.end(input); else if (!tty) p.stdin.end();
@@ -32,9 +32,9 @@ export function run(cmd, args, { env = {}, input, tty = false, timeout = 60000, 
       const u = br.url();
       if (!u || seen) return;
       seen = u;
-      (typeof login === 'function' ? login(u) : approve(u).then(goBack)).then((x) => { back = x; }, (e) => { out += '\n授权失败：' + e.message; try { process.kill(-p.pid); } catch { /* 已经退出 */ } });
+      going = (typeof login === 'function' ? login(u) : approve(u).then(goBack)).then((x) => { back = x; }, (e) => { out += '\n授权失败：' + e.message; try { process.kill(-p.pid); } catch { /* 已经退出 */ } });
     }, 100);
     const t = setTimeout(() => { out += '\n（超时，没有自己结束）'; try { process.kill(-p.pid, 'SIGKILL'); } catch { /* 已经退出 */ } }, timeout);
-    p.on('close', (code) => { clearTimeout(t); clearInterval(poll); done({ code, out: strip(out), url: seen, back }); });
+    p.on('close', async (code) => { clearTimeout(t); clearInterval(poll); await going; done({ code, out: strip(out), url: seen, back }); }); // 它一收到结果就退出，浏览器那边可能还没收尾
   });
 }

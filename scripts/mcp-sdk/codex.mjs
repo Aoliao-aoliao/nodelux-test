@@ -22,6 +22,7 @@ async function server(dir, env) {
 
 export const codexDriver = {
   key: 'codex', name: 'Codex 命令行 0.180.0', ip: '10.9.0.6',
+  on401: /Authentication required/,   // 只看状态码，用自己的英文说明
   async open(auth) {
     const dir = auth.store?.dir ?? home(), env = auth.token ? { NODELUX_TOKEN: auth.token } : {};
     if (auth.token) {
@@ -30,14 +31,12 @@ export const codexDriver = {
     } else {
       // 第一次用 mcp add（文档写的），之后重新授权用 mcp login
       const first = !fs.existsSync(`${dir}/config.toml`);
-      const st = await run(codex, ['mcp', 'list'], { env: { CODEX_HOME: dir } });
-      if (first || /Not logged in/i.test(st.out) || auth.store.force) {
+      if (first || auth.again) {
         const r = await run(codex, first ? ['mcp', 'add', 'nodelux', '--url', U] : ['mcp', 'login', 'nodelux'], { env: { CODEX_HOME: dir }, login: auth.store.login ?? true, timeout: 60000 });
         if (r.url) auth.store.asked++;
         auth.store.out = r.out; auth.store.back = r.back;
         if (r.code) throw new Error(`codex mcp ${first ? 'add' : 'login'}：${r.out}`);
       }
-      auth.store.force = true;
     }
     const s = await server(dir, env);
     try {

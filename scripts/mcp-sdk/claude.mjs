@@ -22,9 +22,9 @@ function model() {
       let block = { type: 'text', text: '好' };
       if (mine.length) {
         tools = mine;
-        const last = q.messages.at(-1);
-        const back = Array.isArray(last?.content) ? last.content.find((x) => x.type === 'tool_result') : null;
-        if (back && wait) {
+        // 结果后面可能还跟着别的提醒，按编号找这一步的结果
+        const back = wait && q.messages.flatMap((m) => (Array.isArray(m.content) ? m.content : [])).find((x) => x.type === 'tool_result' && x.tool_use_id === wait.id);
+        if (back) {
           const text = Array.isArray(back.content) ? back.content.map((x) => x.text ?? `[${x.type}]`).join('\n') : String(back.content ?? '');
           got.push({ tool: wait.name, args: wait.args, isError: !!back.is_error, text });
           remember(wait, parse(text), saved);
@@ -33,8 +33,8 @@ function model() {
         // 没列出来的工具（没权限）模型本来就看不到，跳过
         while (i < plan.length && !mine.some((t) => t.name === 'mcp__nodelux__' + plan[i][0])) i++;
         if (i < plan.length) {
-          wait = step(i, K, saved);
-          block = { type: 'tool_use', id: 'toolu_' + String(i).padStart(4, '0'), name: 'mcp__nodelux__' + wait.name, input: wait.args };
+          wait ??= { ...step(i, K, saved), id: 'toolu_' + String(i).padStart(4, '0') };
+          block = { type: 'tool_use', id: wait.id, name: 'mcp__nodelux__' + wait.name, input: wait.args };
         } else block.text = '都调完了';
       }
       const stop = block.type === 'tool_use' ? 'tool_use' : 'end_turn', usage = { input_tokens: 10, output_tokens: 5 };
