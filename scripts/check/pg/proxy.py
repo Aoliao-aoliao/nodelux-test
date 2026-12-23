@@ -180,7 +180,7 @@ if "traefik" in WHICH:
     open(W + "/tr/dyn.yml", "w").write("http:\n  routers:\n    nodelux: { rule: 'Host(`status.example.com`)', service: nodelux, tls: {} , entryPoints: [websecure] }\n  services:\n    nodelux: { loadBalancer: { servers: [ { url: 'http://127.0.0.1:5555' } ] } }\ntls:\n  certificates:\n    - { certFile: " + CERT + "fullchain.pem, keyFile: " + CERT + "privkey.pem }\n")
     note(host(f"docker run -d --name traefik --network host -v {W}/tr:/etc/traefik -v /etc/ssl:/etc/ssl traefik:v3", 600)[-100:]); basic("Traefik v3（默认配置）", h2=True)
 if "npm" in WHICH:
-    free(); note(host("docker run -d --name npm -p 80:80 -p 443:443 -p 81:81 -e INITIAL_ADMIN_EMAIL=admin@example.com -e INITIAL_ADMIN_PASSWORD=changeme-1 jc21/nginx-proxy-manager:latest", 600)[-100:])
+    free(); note(host(f"docker run -d --name npm -p 80:80 -p 443:443 -p 81:81 -v {W}/npm-data:/data -v {W}/npm-le:/etc/letsencrypt -e INITIAL_ADMIN_EMAIL=admin@example.com -e INITIAL_ADMIN_PASSWORD=changeme-1 jc21/nginx-proxy-manager:latest", 600)[-100:])
     api = f"http://{IP}:81/api"; tk = None
 
     def napi(m, path, body=None, files=None):

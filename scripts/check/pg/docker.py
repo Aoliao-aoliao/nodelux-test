@@ -91,8 +91,9 @@ if "install" in WHICH:
         c = W + "/oimg"; sh(f"mkdir -p {c}; cp -r {os.path.dirname(ox)}/. {c}/; cp {SRC}/Dockerfile.release {c}/Dockerfile; cp {SRC}/deploy/entrypoint.sh {c}/; mkdir -p {c}/data; touch {c}/data/.keep"); o = sh(f"docker build -q -t nodelux/nodelux:{old} {c}", 600)
         note("旧版镜像放到更新源：", sh(f"mkdir -p {W}/rel/{old}; docker save nodelux/nodelux:{old} | gzip -1 > {W}/rel/{old}/nodelux-image-{old}-linux-amd64.tar.gz; cd {W}/rel/{old} && sha256sum nodelux-image-{old}-linux-amd64.tar.gz > nodelux-image-{old}-linux-amd64.tar.gz.sha256; ls -l", 600)[-200:])
         sh("nlx uninstall --purge-data --yes", 200); sh(f"docker load < {W}/rel/{VER}/nodelux-image-{VER}-linux-amd64.tar.gz", 300); o = inst(f"--port=5599 --install-dir={I} --image-tag={old}"); check("装已发布的旧版本", "安装完成" in o, o[-600:]); p = DP(5599); p.first(); sid = p.add("旧版的节点"); note("旧版数据目录：", sh(f"ls -ln {I}/data | head -8"))
-        o = sh("nlx update", 600); check("装的时候写了版本号的，nlx update 不会自己换版本", f"设置已生效，版本 {old}" in o, o[-400:])
-        o = sh("nlx update --image-tag=stable", 600); p.token(); check("nlx update 从旧版升级：数据、登录都在", f"已升级到 {VER}" in o and sid in json.dumps(p.get("/api/admin/v1/servers/overview")), o[-600:]); check("升级前自动备份了数据库", sh(f"ls {I}/data/backups/protection/"), sh(f"ls -R {I}/data/backups")); check("升级后数据目录都归容器用户", not sh(f"find {I}/data ! -uid 10001 | head -3"), sh(f"find {I}/data ! -uid 10001 | head -3"))
+        tag = lambda: sh("docker inspect -f '{{.Config.Image}}' nodelux").split(":")[-1]
+        o = inst(f"--update --auto --install-dir={I}"); check("装的时候写了版本号的，每天的自动更新不动它", tag() == old, (tag(), o[-300:]))
+        o = sh("nlx update", 600); p.token(); check("nlx update 从旧版升级：数据、登录都在", f"已升级到 {VER}" in o and sid in json.dumps(p.get("/api/admin/v1/servers/overview")), o[-600:]); check("升级前自动备份了数据库", sh(f"ls {I}/data/backups/protection/"), sh(f"ls -R {I}/data/backups")); check("升级后数据目录都归容器用户", not sh(f"find {I}/data ! -uid 10001 | head -3"), sh(f"find {I}/data ! -uid 10001 | head -3"))
         a = sh(["docker", "exec", "nodelux", "sh", "-c", "ls /data/agents | wc -l"]); note("数据目录里的探针安装包：", a, "个"); check("日志没有报错", not p.errors(), p.errors()[:3])
     sh("nlx uninstall --purge-data --yes; ip netns del v6c", 200)
 

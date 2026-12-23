@@ -110,6 +110,9 @@ func openPG(dir string) (*Store, error) {
 		if perr = db.Ping(); perr == nil {
 			break
 		}
+		if i == 0 { // 马上说明在等什么，不然要干等一分钟才看得到原因
+			fmt.Fprintf(os.Stderr, "连不上 PostgreSQL（%s:%d）：%v。先重试 1 分钟\n", p.Host, p.Port, friendlyPGErr(perr))
+		}
 		time.Sleep(2 * time.Second)
 	}
 	if perr != nil {

@@ -128,7 +128,7 @@ if on("boot"):
     print("== 3 数据库停着的时候面板启动（整机重启时面板先起来）", flush=True)
     m = mark(); pg("stop", x="-m fast")
     sh(f"kill {' '.join(pid())}"); time.sleep(20)
-    note("面板日志：", logs(m)[:6])
+    txt = open(p.log, errors="replace").read()[m:]; check("20 秒内日志就说明在等数据库、连不上的原因", "连不上 PostgreSQL" in txt and "连接被拒绝" in txt, txt[-600:])
     r = sh(["curl", "-s", "-m", "5", "-o", "/dev/null", "-w", "%{http_code}", "http://" + p.listen + "/"]); note("等数据库时首页：", r or "连不上")
     time.sleep(60); note("80 秒后面板日志：", logs(m)[:6])
     pg("start"); check("数据库起来后面板自动恢复", p.healthy(90), p.tail()); recovered("面板比数据库先启动")
@@ -148,8 +148,8 @@ if on("password"):
     sh(f"kill {' '.join(pid())}"); check("改了 database.json 里的密码、重启面板后恢复", p.healthy(60), p.tail()); recovered("改密码")
     su("ALTER ROLE nlxtest PASSWORD 'nlxtest-pw'"); j["postgresql"]["password"] = "nlxtest-pw"; json.dump(j, open(W + "/p/database.json", "w"))
     m = mark(); sh(f"kill {' '.join(pid())}"); check("换回来", p.healthy(60), p.tail())
-    su("ALTER ROLE nlxtest PASSWORD 'wrong-now'"); sh(f"kill {' '.join(pid())}"); time.sleep(75)
-    txt = open(p.log, errors="replace").read()[m:]; check("密码不对时启动：日志用中文说明原因", "用户名或密码不对" in txt, txt[-800:])
+    su("ALTER ROLE nlxtest PASSWORD 'wrong-now'"); sh(f"kill {' '.join(pid())}"); time.sleep(20)
+    txt = open(p.log, errors="replace").read()[m:]; check("密码不对时启动：20 秒内日志用中文说明原因", "用户名或密码不对" in txt, txt[-800:]); time.sleep(55)
     su("ALTER ROLE nlxtest PASSWORD 'nlxtest-pw'"); check("密码改回来后自动起来", p.healthy(100), p.tail()); recovered("启动时密码不对")
 
 if on("full"):
