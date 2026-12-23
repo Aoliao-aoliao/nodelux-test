@@ -6,6 +6,7 @@ on:
       what: { description: "只跑哪几项（留空跑发版前那一套），例如 open tz click:webkit", required: false, default: "" }
       only: { description: "只跑哪一页，例如 /admin/servers", required: false, default: "" }
       limit: { description: "逐页点击每项最多几分钟", required: false, default: "14" }
+      parallel: { description: "同时开几台机器", required: false, default: "8" }
 concurrency: { group: "check-browser-${{ github.ref }}-${{ inputs.what }}-${{ inputs.only }}", cancel-in-progress: false }
 jobs:
   build:
@@ -40,7 +41,7 @@ jobs:
     timeout-minutes: 55
     strategy:
       fail-fast: false
-      max-parallel: 8
+      max-parallel: ${{ fromJSON(inputs.parallel) }}
       matrix: { b: "${{ fromJSON(needs.build.outputs.boxes) }}" }
     steps:
       - uses: actions/checkout@v4
