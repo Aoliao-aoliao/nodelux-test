@@ -2823,6 +2823,15 @@ function channelAvailability(e) {
     webhook: i.some((l) => !!l.enabled),
   };
 }
+// 填好了没有，和有没有启用分开看：填好却没启用，告警发不出去，要单独提醒
+function channelFilled({ telegram, email, webhooks }) {
+  return {
+    telegram: !!((telegram.hasToken || telegram.token) && telegram.chatIds?.length),
+    email: !!(email.host && email.from_address && email.default_to?.length),
+    webhook: webhooks.length > 0,
+  };
+}
+const TEST_ONLY_HINT = "没打开时只能发测试，真正的告警不会发";
 const fetchPolicy = (e) =>
   notifyGet(`${NOTIFICATION_API}/policy`, "读取通知策略失败", e).then((n) => n || {});
 const savePolicy = (e) => notifyPost(`${NOTIFICATION_API}/policy`, "保存通知策略失败", e).then((n) => n || e);
@@ -4318,45 +4327,17 @@ function ChannelsPanel({
         tone: "danger",
       };
     }
-    if (key === "telegram") {
-      if (overview.telegram.enabled && (overview.telegram.hasToken || overview.telegram.token)) {
-        return {
-          text: "已启用",
-          tone: "success",
-        };
-      }
+    if (channelAvailability(overview)[key]) {
       return {
-        text: "未启用",
-        tone: "neutral",
+        text:
+          key === "webhook" ? `${overview.webhooks.filter((O) => O.enabled).length} 个端点` : "已启用",
+        tone: "success",
       };
     }
-    if (key === "email") {
-      if (
-        overview.email.enabled &&
-        overview.email.from_address &&
-        (overview.email.default_to || []).length > 0
-      ) {
-        return {
-          text: "已启用",
-          tone: "success",
-        };
-      }
+    if (channelFilled(overview)[key]) {
       return {
-        text: "未启用",
-        tone: "neutral",
-      };
-    }
-    if (key === "webhook") {
-      const O = overview.webhooks.filter(($) => $.enabled).length;
-      if (O > 0) {
-        return {
-          text: `${O} 个端点`,
-          tone: "success",
-        };
-      }
-      return {
-        text: overview.webhooks.length > 0 ? "未启用" : "未配置",
-        tone: "neutral",
+        text: "已填好，未启用",
+        tone: "warning",
       };
     }
     return {
@@ -4366,6 +4347,9 @@ function ChannelsPanel({
   };
   const S = !!(incidentsLoading && !incidents);
   const C = !!overviewLoading && CHANNEL_CARDS.some((k) => !isSlotLoaded(overview, k.slot));
+  const noChannel =
+    CHANNEL_CARDS.every((k) => isSlotLoaded(overview, k.slot)) &&
+    !Object.values(channelAvailability(overview)).some(Boolean);
   const U = useEmerge(C);
   const _ = useEmerge(S);
   return (
@@ -4384,6 +4368,13 @@ function ChannelsPanel({
         </Button>
       }
     >
+      {noChannel ? (
+        <Banner tone="warning" className="mb-3">
+          {Object.values(channelFilled(overview)).some(Boolean)
+            ? "渠道已填好，但没有启用，告警发不出去。点「配置」打开启用开关并保存"
+            : "还没有通知渠道，告警发不出去。任选一个渠道配好即可"}
+        </Banner>
+      ) : null}
       <div className="notif-channels-grid" role="list" aria-label="通知渠道">
         {CHANNEL_CARDS.map((k) => {
           const L = !!overviewLoading && !isSlotLoaded(overview, k.slot);
@@ -4743,6 +4734,7 @@ function TelegramDrawer({ open, overview, onClose, onSaved, onSlotLoaded, onDirt
         key: "enabled",
         label: "启用 Telegram 通知",
         kind: "switch",
+        hint: draft.enabled ? undefined : TEST_ONLY_HINT,
       },
       {
         key: "token",
@@ -4770,7 +4762,7 @@ function TelegramDrawer({ open, overview, onClose, onSaved, onSlotLoaded, onDirt
         placeholder: "https://api.telegram.org",
       },
     ],
-    [C, A],
+    [C, A, draft.enabled],
   );
   const L = async () => {
     if (!h.ready || h.loading || h.error) {
@@ -4818,10 +4810,13 @@ function TelegramDrawer({ open, overview, onClose, onSaved, onSlotLoaded, onDirt
   };
   const M = async () => {
     if (!(!h.ready || h.loading || h.error || (isDirty && !(await L())))) {
-      await r.run(() => testTelegram(splitList(draft.chatIds)), {
+      const { ok } = await r.run(() => testTelegram(splitList(draft.chatIds)), {
         action: "发送测试通知",
-        successMessage: "测试通知已发送",
+        successMessage: draft.enabled ? "测试通知已发送" : undefined,
       });
+      if (ok && !draft.enabled) {
+        n_2("测试通知已发送，但「启用 Telegram 通知」没打开，告警还不会发", "warning");
+      }
     }
   };
   const O = g.busy || r.busy;
@@ -4988,10 +4983,13 @@ function EmailDrawer({ open, overview, onClose, onSaved, onSlotLoaded, onDirtyCh
   };
   const U = async () => {
     if (!(!h.ready || h.loading || h.error || (isDirty && !(await C())))) {
-      await r.run(() => testEmail(), {
+      const { ok } = await r.run(() => testEmail(), {
         action: "发送测试邮件",
-        successMessage: "测试邮件已发送",
+        successMessage: draft.enabled ? "测试邮件已发送" : undefined,
       });
+      if (ok && !draft.enabled) {
+        n_2("测试邮件已发送，但「启用邮件通知」没打开，告警还不会发", "warning");
+      }
     }
   };
   const _ = g.busy || r.busy;
@@ -5032,7 +5030,9 @@ function EmailDrawer({ open, overview, onClose, onSaved, onSlotLoaded, onDirtyCh
       ) : (
         <FormFields
           idPrefix="notif-email"
-          fields={EMAIL_FIELDS}
+          fields={EMAIL_FIELDS.map((k) =>
+            k.key === "enabled" && !draft.enabled ? { ...k, hint: TEST_ONLY_HINT } : k,
+          )}
           values={draft}
           errors={errors}
           disabled={_}

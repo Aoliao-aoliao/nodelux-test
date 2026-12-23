@@ -42,7 +42,7 @@ var iconRe = regexp.MustCompile(`(?s)<!--ds:icon-->.*?<!--/ds:icon-->`)
 // renderStatus 同 render，可指定状态码（404 页用）。
 func (s *Server) renderStatus(w http.ResponseWriter, status int, tpl, title string, boot any, pageData string) {
 	b, _ := json.Marshal(boot)
-	if logo := fmtStr(mm(mm(boot)["site"])["iconUrl"]); logo != "" { // 换过 Logo 时，浏览器标签页的图标跟着换
+	if logo := fmtStr(mm(mm(boot)["site"])["iconUrl"]); logo != "" && logo != tabIcon { // 换过 Logo 时，浏览器标签页和苹果手机的桌面图标跟着换
 		logo = html.EscapeString(logo)
 		tpl = iconRe.ReplaceAllLiteralString(tpl, `<link rel="icon" href="`+logo+`" /><link rel="apple-touch-icon" href="`+logo+`" />`)
 	}

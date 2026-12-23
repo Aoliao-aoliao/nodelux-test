@@ -169,7 +169,7 @@ func (s *Server) Handler() http.Handler {
 	m.Handle("GET /bgsvg/", cacheDay(static))
 	m.Handle("GET /img/", cacheDay(static))
 	m.Handle("GET /globe/", cacheDay(static))
-	m.Handle("GET /manifest.json", cacheDay(static))
+	m.HandleFunc("GET /manifest.json", s.webManifest)
 	m.HandleFunc("GET /theme/orbit", s.pageOrbit)
 	m.HandleFunc("GET /network-quality", func(w http.ResponseWriter, r *http.Request) {
 		if !s.themeTakeover(w, r, "network-quality") {
@@ -209,7 +209,7 @@ func (s *Server) Handler() http.Handler {
 	})
 	m.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-cache")
-		http.Redirect(w, r, "/_nlx/assets/favicon-CTPIvJ9--n2.png", http.StatusFound) // 临时跳转：图标以后再换名，浏览器也能跟上
+		http.Redirect(w, r, tabIcon, http.StatusFound) // 临时跳转：图标以后再换名，浏览器也能跟上
 	})
 
 	// 前台页面

@@ -84,14 +84,15 @@ const (
 	keyLogMode  = "notify.log_mode"
 )
 
+// tgConf 没保存过时默认启用：第一次填好就能收到告警，不会漏开开关（没填 Token、Chat ID 时本来就不发）。邮件同样。
 func (s *Server) tgConf() tgConfig {
-	var c tgConfig
+	c := tgConfig{Enabled: true}
 	_, _ = s.store.GetSetting(keyTG, &c)
 	return c
 }
 
 func (s *Server) emailConf() emailConfig {
-	c := emailConfig{RatePerMin: 60}
+	c := emailConfig{Enabled: true, RatePerMin: 60}
 	_, _ = s.store.GetSetting(keyEmail, &c)
 	return c
 }

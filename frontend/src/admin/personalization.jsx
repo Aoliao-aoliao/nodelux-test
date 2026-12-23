@@ -2050,7 +2050,7 @@ function BrandDrawer({ open, siteName, settings, onClose, onSiteNameChange, onUp
               {settings_branding.logo.trim()
                 ? d === "error"
                   ? "图片无法访问，检查地址是否有效"
-                  : "已填入自定义 Logo 地址"
+                  : "已填入自定义 Logo。素材库里的 PNG、WebP、SVG，边长不小于 144 像素时，也用作手机桌面图标"
                 : "留空使用默认图标"}
             </p>
           </div>
