@@ -81,6 +81,30 @@ func TestAdminMenu(t *testing.T) {
 	}
 }
 
+// 直接打开（或刷新）插件自己的页面：要标明是插件页面，不能当成插件列表
+func TestPluginPageBoot(t *testing.T) {
+	s := persServer(t)
+	s.tplAdmin, s.adminPages = "{{PAGEDATA}}", map[string]adminPage{"plugins": {Title: "插件"}}
+	m := &pmManifest{Name: "解析"}
+	m.Contributes.Pages = []pmPage{{ID: "main", Title: "域名解析"}}
+	s.plugins().recs["ddns"] = &plugRec{ID: "ddns", m: m}
+	lw := httptest.NewRecorder()
+	mustDo(t, s.startSession(lw, httptest.NewRequest("POST", "/login", nil), false))
+	for rest, want := range map[string]string{"": "plugins", "ddns/pages/main": "plugin-page", "gone/pages/main": "plugin-page"} {
+		r := httptest.NewRequest("GET", strings.TrimSuffix("/admin/plugins/"+rest, "/"), nil)
+		for _, c := range lw.Result().Cookies() {
+			r.AddCookie(c)
+		}
+		r.SetPathValue("page", "plugins")
+		r.SetPathValue("rest", rest)
+		w := httptest.NewRecorder()
+		s.pageAdmin(w, r)
+		if out := w.Body.String(); w.Code != 200 || !strings.Contains(out, `"page":"`+want+`"`) {
+			t.Errorf("%q 应该是 %s：%d %.300s", rest, want, w.Code, out)
+		}
+	}
+}
+
 // 自定义 CSS、Logo、页脚图标、终端总开关都要写进前台启动数据；登录页不带自定义 CSS
 func TestBootPersonalization(t *testing.T) {
 	s := persServer(t)

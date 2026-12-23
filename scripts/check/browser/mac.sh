@@ -4,7 +4,7 @@
 #   ios  最新系统的 iPhone 模拟器打开每一页    ios-16.4  先下载这个版本的系统再打开每一页，看崩不崩溃
 #   tap  iPhone 模拟器里用手指点几样关键操作（点输入框会不会放大、日期、终端……），很慢，有时会把机器拖垮
 #   click  mac 版 WebKit 把几页按电脑和手机宽度逐个按钮点一遍，再改完保存看一遍；ONLY 换页面（逗号分开）。Linux 上的 WebKit 画得慢，拿不准的到这里再看
-set -u; cd "$(dirname "$0")/../../.."; W=$PWD; B=http://127.0.0.1:18140; S=$W/scripts/check/browser; export OUT=$W/out; mkdir -p "$OUT"; chmod +x bin/*
+set -u; cd "$(dirname "$0")/../../.."; W=$PWD; B=http://127.0.0.1:18140; S=$W/scripts/check/browser; export OUT=$W/out; mkdir -p "$OUT"; chmod -R +x bin
 sw_vers; echo "127.0.0.1 panel.test" | sudo tee -a /etc/hosts >/dev/null
 [[ $1 == ios* || $1 == tap ]] || sudo systemsetup -settimezone America/Chicago >/dev/null 2>&1 || true; date
 bash scripts/ui-crawl/seed.sh "$W/bin" || echo "FOUND [脚本] 面板没起来"
@@ -25,6 +25,8 @@ case $1 in
     xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b | tail -1
     for i in $(seq 40); do L=$(sysctl -n vm.loadavg | awk '{print int($2)}'); [[ $L -lt 10 ]] && break; sleep 15; done; echo "模拟器刚开机很忙，等了 $((i * 15)) 秒，负载 $(sysctl -n vm.loadavg)"   # 太忙的时候点一下会变成长按
     if [[ $1 == tap ]]; then safaridriver -p 4444 & sleep 3; IOS=1 node "$S/safari.js" $B Test-Pass-123 || echo "FOUND [脚本] 退出码 $?"; else node "$S/ios.js" $B || echo "FOUND [脚本] 退出码 $?"; fi; kill $WD ;;
-  *) sudo safaridriver --enable; safaridriver -p 4444 & sleep 3; node "$S/safari.js" $B Test-Pass-123 || echo "FOUND [脚本] 退出码 $?" ;;
+  *) sudo safaridriver --enable; safaridriver -p 4444 & sleep 3; node "$S/safari.js" $B Test-Pass-123 || echo "FOUND [脚本] 退出码 $?"
+    if [[ -x bin/old/nodelux-panel ]]; then echo "== 换成修之前的面板，再开终端做对照"; pkill -x nodelux-panel; pkill -f nodelux-agent; pkill -f "18141"; sleep 3; rm -rf /tmp/nlx-ui
+      bash scripts/ui-crawl/seed.sh "$W/bin/old" && OLD=1 ONLY=终端 node "$S/safari.js" $B Test-Pass-123 || echo "FOUND [脚本] 对照没跑成"; fi ;;
 esac
 grep -E "panic|level=ERROR" /tmp/nlx-ui/panel.log | sort | uniq -c | head; pkill -x nodelux-panel; pkill -f nodelux-agent; exit 0

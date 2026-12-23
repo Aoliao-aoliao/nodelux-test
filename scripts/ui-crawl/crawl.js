@@ -69,7 +69,7 @@ const findAndClick = ({ it, real }) => {
 };
 // 新弹出来的菜单、面板、弹窗：不能超出屏幕；菜单和下拉要挨着刚才点的按钮
 const place = async () => {
-  for (const t of await p.evaluate((btn) => {
+  const measure = () => p.evaluate((btn) => {
     const W = innerWidth, H = innerHeight, S = '[role=menu],[role=listbox],.ds-popover,[role=dialog]', out = [];
     const from = [...document.querySelectorAll('[aria-expanded="true"]')].filter((e) => e.checkVisibility()).map((e) => { const b = e.getBoundingClientRect(); return { l: b.left, t: b.top, r: b.right, b: b.bottom }; }); if (!from.length && btn) from.push(btn); // 点完页面可能又滚了，按展开着的按钮现在的位置算
     for (const e of document.querySelectorAll(S)) {
@@ -85,7 +85,10 @@ const place = async () => {
       const h = e.querySelector('.ds-dialog-header h2'), x = e.querySelector('.ds-dialog-header > button[aria-label="关闭"]'); if (h && x && x.getBoundingClientRect().top > h.getBoundingClientRect().bottom) out.push(`关闭按钮掉到标题下面：${n}`);
     }
     return out.slice(0, 3);
-  }, lastBox).catch(() => [])) note(ctx.page, ctx.path, '弹层位置', t);
+  }, lastBox).catch(() => []);
+  let r = await measure();
+  for (let i = 0; i < 15 && r.some((t) => t.startsWith('超出屏幕')); i++) { await p.waitForTimeout(1000); const x = await measure(); if (String(x) === String(r)) break; r = x; } // 还在滑动的，等它停下来再算
+  for (const t of r) note(ctx.page, ctx.path, '弹层位置', t);
 };
 
 const BADTEXT = /undefined|\bNaN\b|\[object Object\]|Invalid Date|加载失败|读取失败|页面出错|出错了|未实现|Cannot read|is not a function/;

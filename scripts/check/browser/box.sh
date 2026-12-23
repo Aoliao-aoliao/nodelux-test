@@ -14,6 +14,7 @@ case $KIND in
   data)  timeout 900 node /w/$C/front-data.js $B Test-Pass-123 || echo "FOUND [脚本] 退出码 $?" ;;
   func)  bash /w/$C/func-env.sh; timeout 1200 node /w/$C/front-func.js $B Test-Pass-123 || echo "FOUND [脚本] 退出码 $?" ;;
   feat)  bash /w/$C/func-env.sh; timeout 2400 node /w/$S/feat.js $B Test-Pass-123 || echo "FOUND [脚本] 退出码 $?" ;;
+  glass) apt-get install -y -qq imagemagick xvfb >/tmp/l 2>&1 || tail -3 /tmp/l; Xvfb :99 -screen 0 1400x1000x24 >/dev/null 2>&1 & sleep 3; DISPLAY=:99 timeout 900 node /w/$S/glass.js $B || echo "FOUND [脚本] 退出码 $?" ;;
   *)     timeout 2400 node /w/$S/$KIND.js $B Test-Pass-123 || echo "FOUND [脚本] 退出码 $?" ;;
 esac
 echo "== 前端发了、后端没读的字段"; grep -E "字段没有被读取|空值被当成没填" $D/panel.log | sed -E 's/^time=[^ ]+ //; s/^/FIELD /' | sort | uniq -c || true

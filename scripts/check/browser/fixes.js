@@ -1,7 +1,7 @@
 // 修过的毛病逐个再试一遍。同一套步骤也在修之前的面板上跑一次（OLD=1）做对照：新版必须全对；旧版要能看出毛病，看不出来说明这一项在这种浏览器里测不出东西。
 // 用法：node fixes.js <面板地址> <密码>；BROWSER 见 ui-crawl/browser.js；ONLY 只跑名字里带这几个字的
 const pw = require('playwright-core'), fs = require('fs'), { NAME, PHONE } = require('../../ui-crawl/browser');
-const [,, BASE] = process.argv, OLD = !!process.env.OLD, ONLY = process.env.ONLY || '', OUT = process.env.OUT || '.', D = '/tmp/nlx-ui';
+const [,, BASE, PW] = process.argv, OLD = !!process.env.OLD, ONLY = process.env.ONLY || '', OUT = process.env.OUT || '.', D = '/tmp/nlx-ui';
 const SID = JSON.parse(fs.readFileSync(D + '/agent.json', 'utf8')).sid, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), must = (c, m) => { if (!c) throw new Error(m); };
 const cookies = fs.readFileSync(D + '/jar', 'utf8').split('\n').map((l) => l.replace(/^#HttpOnly_/, '').split('\t')).filter((x) => x.length === 7).map((x) => ({ name: x[5], value: x[6], domain: '127.0.0.1', path: '/' }));
 const until = async (f, ms, m) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { const v = await f().catch(() => 0); if (v) return v; await sleep(200); } throw new Error(m); };
@@ -21,7 +21,8 @@ const step = async (name, fn) => {
   // 打开浏览器自带的弹窗拦截（自动化默认是关的）
   b = await pw[NAME].launch(NAME === 'chromium' ? { executablePath: process.env.CHROME, ignoreDefaultArgs: ['--disable-popup-blocking'], args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] } : NAME === 'firefox' ? { firefoxUserPrefs: { 'dom.disable_open_during_load': true } } : {});
   console.log(`${NAME} ${b.version()}${OLD ? '，修之前的面板' : ''}`);
-  { const p = await open('/admin/servers'); const r = await p.evaluate(async () => { const k = (await (await fetch('/admin/servers')).text()).match(/"csrfToken":"([0-9a-f]{64})"/)[1]; return (await fetch('/api/admin/github/config', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': k }, body: JSON.stringify({ clientId: 'Iv1.abcdef123456', clientSecret: 'gh-secret-0123456789abcdef' }) })).text(); }); if (!/"success":true/.test(r)) console.log('FOUND [脚本] GitHub 登录没配上：' + r.slice(0, 200)); await p.context().close(); }
+  { const p = await open('/admin/servers'); const r = await p.evaluate(async (pass) => { const k = (await (await fetch('/admin/servers')).text()).match(/"csrfToken":"([0-9a-f]{64})"/)[1], post = async (u, d) => (await fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': k }, body: JSON.stringify(d) })).text(); await post('/api/admin/v1/auth/reauth', { secret: pass }); return post('/api/admin/github/config', { clientId: 'Iv1.abcdef123456', clientSecret: 'gh-secret-0123456789abcdef' }); }, PW); // 先重新验证身份，才让改登录方式
+    if (!/"success":true/.test(r)) console.log('FOUND [脚本] GitHub 登录没配上：' + r.slice(0, 200)); await p.context().close(); }
 
   const github = async (keep, init) => {
     const p = keep(await open('', { init })); await p.context().route(/^https:\/\/github\.com\//, (r) => r.fulfill({ contentType: 'text/html', body: '<title>GitHub</title>ok' }));
@@ -52,7 +53,30 @@ const step = async (name, fn) => {
     const d = await w, f = await d.failure(); must(!f, '下载失败：' + f); const n = d.suggestedFilename(), s = fs.readFileSync(await d.path(), 'utf8').replace(/^\uFEFF/, '').split('\n'), m = n.match(/(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)/); must(m, '文件名是 ' + n); const now = bj(Date.now()), at = `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}:${m[6]}`;
     must(Math.abs(Date.parse(at + 'Z') - Date.parse(now + 'Z')) < 180e3, `现在北京时间 ${now}，文件名写的是 ${at}`); must(/北京时间/.test(s[0]), '表头没写是北京时间：' + s[0]); must(top && s.some((l) => l.startsWith(bj(top.timestamp) + ',' + top.event_type)), `应该有一条 ${top && bj(top.timestamp) + ' ' + top.event_type}，表里最前面是 ${s.slice(1, 3).map((l) => l.slice(0, 40))}`); return `${n}，${s[0].slice(0, 12)}，第一条 ${s[1].slice(0, 19)}`;
   });
-  // 下面两项不是修过的毛病，是弄清楚「看着像毛病」的情形是怎么来的
+  await step('读不了画布时终端照样能打开', async (keep) => { // 真 Safari 忙不过来时，从画布上读颜色会报这个错
+    const p = keep(await open(`/stats/${SID}/#terminal`, { init: () => { CanvasRenderingContext2D.prototype.getImageData = () => { throw new DOMException('The object is in an invalid state.', 'InvalidStateError'); }; }, wait: 1000 }));
+    const t = await until(async () => ((await text(p)).match(/终端暂时无法显示|需要 SSH 配置|SSH 连接设置/) || [])[0], 25000, '终端一直没出来'); must(!/暂时/.test(t), '页面写着「终端暂时无法显示，刷新页面重试」'); return '终端出来了：' + t;
+  });
+  if (!OLD) await step('终端的底色和字色跟页面一致', async (keep) => {
+    const out = []; for (const dark of [true, false]) {
+      const p = keep(await open(`/stats/${SID}/#terminal`, { init: { content: `localStorage.setItem('theme_mode', '${dark ? 'dark' : 'light'}')` }, wait: 4000 })); await p.locator('.xterm-viewport').first().waitFor({ state: 'attached' }); await sleep(800);
+      const r = await p.evaluate(() => { const h = document.querySelector('.terminal-xterm'), V = getComputedStyle(h), c = document.createElement('canvas'); c.width = c.height = 1; const x = c.getContext('2d', { willReadFrequently: true }), on = (s) => { x.fillStyle = '#fff'; x.fillRect(0, 0, 1, 1); x.fillStyle = s; x.fillRect(0, 0, 1, 1); return [...x.getImageData(0, 0, 1, 1).data].slice(0, 3); }; const q = [V.backgroundColor, getComputedStyle(h.querySelector('.xterm-viewport')).backgroundColor, V.color, getComputedStyle(h.querySelector('.xterm-rows')).color]; return { q, v: q.map(on) }; });
+      const far = (a, b) => a.some((v, i) => Math.abs(v - b[i]) > 3); must(!far(r.v[0], r.v[1]) && !far(r.v[2], r.v[3]), `${dark ? '夜间' : '日间'}对不上：页面底色 ${r.q[0]} 终端 ${r.q[1]}，页面字色 ${r.q[2]} 终端 ${r.q[3]}`); out.push(`${dark ? '夜间' : '日间'} ${r.q[1]} / ${r.q[3]}`);
+    } return out.join('；');
+  });
+  await step('下载前先问「允许下载吗」，慢 3 秒再点允许也能下到', async (keep) => {
+    // Safari 会先问一句，点了允许才去读文件；自动化里不弹这个框，所以直接看 3 秒后那个地址还读不读得到
+    const p = keep(await open('/admin/audit', { init: () => { const f = URL.createObjectURL.bind(URL); URL.createObjectURL = (b) => (window.__blob = f(b)); } })), w = p.waitForEvent('download', { timeout: 20000 }); w.catch(() => {});
+    await p.locator('button:visible').filter({ hasText: /导出 CSV/ }).first().click(); await w; await sleep(3000); const r = await p.evaluate(() => fetch(window.__blob).then((x) => x.text()).then((t) => t.length, (e) => '读不到：' + e.message)); must(typeof r === 'number' && r > 100, '3 秒后文件' + r); return `3 秒后还读得到，${r} 个字`;
+  });
+  // 下面几项不是修过的毛病，是弄清楚「看着像毛病」的情形是怎么来的
+  if (!OLD) await step('商家的推广地址连改 20 次都存得下来', async (keep) => {
+    const p = keep(await open('/admin/merchants')), read = () => p.evaluate(() => fetch('/api/admin/v1/merchants').then((r) => r.json()).then((j) => [j.merchants, (j.data || {}).merchants, (j.message || {}).merchants].find(Array.isArray)[0])), m = await read(); must(m, '没有商家'); const ms = [];
+    for (let i = 1; i <= 20; i++) {
+      const v = `https://example.com/?aff=1/${i}`; await p.locator('button:visible').filter({ hasText: /^\s*编辑\s*$/ }).first().click(); const f = p.locator('#mch-aff-url-input'); await f.waitFor(); await f.fill(v); const t0 = Date.now(), w = p.waitForResponse((r) => /merchants\/\d+\/edit/.test(r.url()), { timeout: 20000 });
+      await p.locator('[role=dialog] button:visible,dialog[open] button:visible').filter({ hasText: /^\s*保存\s*$/ }).last().evaluate((e) => e.click()); await w; ms.push(Date.now() - t0); await f.waitFor({ state: 'detached' }); const n = await read(); must(n.aff_url === v, `第 ${i} 次：填的 ${v}，存的 ${n.aff_url}`);
+    } return `最快 ${Math.min(...ms)} 毫秒、最慢 ${Math.max(...ms)} 毫秒存好`;
+  });
   if (!OLD) await step('终端的脚本没下载下来时', async (keep) => {
     const p = keep(await open('')); let cut = true; await p.route(/\/TerminalPanel-[^/]*\.js/, (r) => cut ? r.abort() : r.continue()); await p.goto(`${BASE}/stats/${SID}/#terminal`, { waitUntil: 'load' }); await until(async () => /终端暂时无法显示/.test(await text(p)), 20000, '没有提示：' + (await text(p)).slice(0, 200)); cut = false; await p.getByText('刷新页面重试').first().click(); await until(async () => /SSH/.test(await text(p)) && !/暂时无法显示/.test(await text(p)), 25000, '点了刷新还是不行'); return '提示「终端暂时无法显示」，点「刷新页面重试」就好了';
   });
