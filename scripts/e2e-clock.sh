@@ -1,12 +1,6 @@
 #!/usr/bin/env bash
-# 先确认测试机能不能长时间停在以后的日期：拨到 2027、2028 年各待几分钟，再拨回来。
-set -u
-timedatectl set-ntp false; systemctl stop chrony systemd-timesyncd 2>/dev/null
-real=$(cut -d. -f1 /proc/uptime); base=$(date +%s)
-for d in "2027-02-28 15:58:30" "2028-02-28 15:58:30"; do
-  date -u -s "$d" >/dev/null; echo "拨到 $(date -u)"
-  for i in $(seq 1 12); do sleep 30; echo "$(date -u +%FT%T) 开机 $(cut -d. -f1 /proc/uptime) 秒"; done
-done
-date -s "@$((base + $(cut -d. -f1 /proc/uptime) - real))" >/dev/null; timedatectl set-ntp true; echo "拨回 $(date -u)"
-sleep 20
-echo "结果：通过 1，失败 0"
+# 面板一直开着，系统时间真的走过月底和元旦：流量清零、自动续期、到期提醒、账单、定时任务、按天的统计、页面上的日期。
+# SQLite 和 PostgreSQL 各一个面板一起跨。这一套跨 12 月 30 日 → 元旦 → 1 月 4 日（周一）；另外两套：
+#   e2e-clock-feb   1 月底、2 月底；e2e-clock-leap   4 月底、闰年的 2 月 29 日
+# 会改系统时间和时区（跑完改回来），只能在专门的测试机上跑。要 root、PostgreSQL、python3。
+exec python3 "$(dirname "$0")/check/clock/run.py" "${1:-year}"
