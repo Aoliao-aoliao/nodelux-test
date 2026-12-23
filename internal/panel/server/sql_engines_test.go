@@ -255,3 +255,17 @@ func TestSQLSSHCreds(t *testing.T) {
 		t.Errorf("清除旧指纹：%d %s", w.Code, w.Body)
 	}
 }
+
+// 写不进数据库时（切换数据库期间、硬盘满了）删除要报错，不能让请求直接断掉。
+func TestDeleteSnapshotWriteFails(t *testing.T) {
+	s := fullServer(t)
+	saveNode(t, s, &store.Server{SID: "a", Status: 1})
+	m := mux4(s)
+	store.PauseWrites(true)
+	defer store.PauseWrites(false)
+	for _, u := range []string{"/api/admin/v1/servers/a/mtr/snapshots", "/api/admin/v1/servers/a/mtr/snapshots/x"} {
+		if r := do(m.ServeHTTP, "DELETE", u, ""); r["_status"] != 500 || r["success"] == true {
+			t.Errorf("%s：%v", u, r)
+		}
+	}
+}

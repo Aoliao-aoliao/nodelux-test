@@ -168,6 +168,9 @@ func (p PGConfig) DSN() string {
 	q.Set("connect_timeout", "5")
 	q.Set("application_name", "nodelux")
 	q.Set("timezone", "UTC")
+	// 库的编码是 SQL_ASCII、或账号改过默认值时也要固定这两项：简单协议在客户端拼参数，要求这样才能用
+	q.Set("client_encoding", "UTF8")
+	q.Set("standard_conforming_strings", "on")
 	u.RawQuery = q.Encode()
 	return u.String()
 }
@@ -221,6 +224,11 @@ func TestPG(p PGConfig) (string, error) {
 	if f := strings.Fields(v); len(f) > 0 {
 		v = f[0]
 	}
+	// 别的编码（LATIN1、EUC_CN 等）存不全中文和表情，切换到一半才报错就晚了
+	var enc string
+	if db.QueryRowContext(ctx, `SHOW server_encoding`).Scan(&enc) == nil && enc != "UTF8" && enc != "SQL_ASCII" {
+		return v, fmt.Errorf("已连上，但这个库的编码是 %s，存不了中文。请新建一个 UTF8 编码的库：CREATE DATABASE 库名 OWNER 用户名 ENCODING 'UTF8' TEMPLATE template0", enc)
+	}
 	// 要能建表
 	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS nlx_conn_test(x INTEGER)`); err != nil {
 		return v, fmt.Errorf("已连上，但没有建表权限：%w", friendlyPGErr(err))
@@ -242,6 +250,10 @@ func friendlyPGErr(err error) error {
 		return errors.New("连接超时：检查主机地址和防火墙")
 	case strings.Contains(m, "no such host"):
 		return errors.New("主机地址解析不了")
+	case strings.Contains(m, "read-only transaction"):
+		return errors.New("这个账号或数据库是只读的，请换一个能写入的")
+	case strings.Contains(m, "permission denied for schema"):
+		return errors.New("用管理员账号执行 ALTER DATABASE 库名 OWNER TO 用户名 后再试")
 	case strings.Contains(m, "no pg_hba.conf entry"):
 		return errors.New("PostgreSQL 不允许这台机器连接（pg_hba.conf）")
 	}

@@ -61,6 +61,8 @@ one("EUC_CN 编码（存不了表情和生僻字）", pgdb.conf(db("c_euc", "ENC
 su("DROP DATABASE IF EXISTS c_grant"); su("DROP ROLE IF EXISTS lowuser"); su("CREATE ROLE lowuser LOGIN PASSWORD 'low-pw'"); su("CREATE DATABASE c_grant"); su("GRANT ALL PRIVILEGES ON DATABASE c_grant TO lowuser")
 if int(V) >= 15:
     one("只 GRANT ALL ON DATABASE（15 以上不能建表，网上教程常见写法）", {**pgdb.conf("c_grant"), "username": "lowuser", "password": "low-pw"}, "refuse", "权限.*OWNER|OWNER.*|所有者")
+    note("照文档「切换到 PostgreSQL 失败」改所有者：", sh(["su", "postgres", "-c", 'psql -c "ALTER DATABASE c_grant OWNER TO lowuser;"'])); one("照文档改了数据库所有者以后", {**pgdb.conf("c_grant"), "username": "lowuser", "password": "low-pw"}); su("ALTER DATABASE c_grant OWNER TO postgres")
+    su("DROP OWNED BY lowuser CASCADE", "c_grant"); su("GRANT ALL PRIVILEGES ON DATABASE c_grant TO lowuser")
 su("CREATE SCHEMA app AUTHORIZATION lowuser", "c_grant"); su("ALTER ROLE lowuser SET search_path=app"); one("放在单独的 schema 里", {**pgdb.conf("c_grant"), "username": "lowuser", "password": "low-pw"})
 sp = "p@ss:/?#[]&=%+ \\'\\\"中文"; pw = "p@ss:/?#[]&=%+ '\"中文"
 open(W + "/r.sql", "w").write("DROP ROLE IF EXISTS \"特殊 user@x\"; CREATE ROLE \"特殊 user@x\" LOGIN PASSWORD '" + pw.replace("'", "''") + "'; DROP DATABASE IF EXISTS \"库 a-b\"; CREATE DATABASE \"库 a-b\" OWNER \"特殊 user@x\";")
