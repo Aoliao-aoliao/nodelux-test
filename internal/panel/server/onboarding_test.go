@@ -54,3 +54,20 @@ func TestReplanAfterClockJump(t *testing.T) {
 		t.Error("没有要改的")
 	}
 }
+
+// 数据库写不进去（硬盘满了）时记不下「下一次什么时候跑」：到点的任务先不跑，不然每半分钟都会再跑一遍，脚本可能是重启节点。能写了马上补上，只跑一次。
+func TestDueTaskOnceWhenDBUnwritable(t *testing.T) {
+	s := testServer(t)
+	now := time.Now()
+	mustDo(t, s.saveTasks([]*schedTask{{ID: "a", Type: "agent_script", Name: "重启", Enabled: true, CronExpr: "0 3 * * *", NextRunAt: i64p(now.Unix() - 10)}}))
+	runs := func(sec int) int { return len(s.dueTasks(now.Add(time.Duration(sec) * time.Second))) }
+	store.PauseWrites(true)
+	defer store.PauseWrites(false)
+	if a, b := runs(0), runs(30); a+b != 0 {
+		t.Errorf("存不下来时跑了 %d 次", a+b)
+	}
+	store.PauseWrites(false)
+	if a, b := runs(60), runs(90); a != 1 || b != 0 {
+		t.Errorf("能存了以后应该只跑一次：%d、%d", a, b)
+	}
+}
