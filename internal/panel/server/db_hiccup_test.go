@@ -524,6 +524,18 @@ func TestRulesReadFail(t *testing.T) {
 	saveNode(t, s, &store.Server{SID: "a", Status: 1})
 	key := fmt.Sprint(offlineRule(t, s)["id"]) + "|sid:a"
 	s.nt().state[key] = &alertState{Firing: true, FiredAt: time.Now().Unix()}
+	now := time.Now().Unix()
+	if err := s.store.CreateSession(store.Session{ID: "sess", CSRF: "csrf", CreatedAt: now, ExpiresAt: now + 3600}, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	s.notifyRoutes(mux)
+	page := func() any { // 规则页拿到的状态码
+		return do(func(w http.ResponseWriter, r *http.Request) {
+			r.AddCookie(&http.Cookie{Name: sessionCookie, Value: "sess"})
+			mux.ServeHTTP(w, r)
+		}, "GET", "/api/admin/v1/notification/alert-rules", "")["_status"]
+	}
 	rename := func(from, to string) {
 		if _, err := s.store.DB.Exec(`ALTER TABLE ` + from + ` RENAME TO ` + to); err != nil {
 			t.Fatal(err)
@@ -533,6 +545,9 @@ func TestRulesReadFail(t *testing.T) {
 		s.rulesChanged()
 		rename("notify_rules", "notify_rules_x")
 		s.minuteJobs(time.Now())
+		if st := page(); st != 503 {
+			t.Errorf("%s：规则页不能显示成一条规则都没有：%v", when, st)
+		}
 		rename("notify_rules_x", "notify_rules")
 		if n := len(s.rulesCached()); n != 1 {
 			t.Errorf("%s：数据库恢复以后读到 %d 条规则，应该是 1 条", when, n)

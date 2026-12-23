@@ -393,6 +393,9 @@ func (s *Server) checkWrites(why string, now time.Time) {
 		return
 	}
 	if r := s.systemRule("storageCapacity"); r != nil {
+		if s.inDND(now) || inQuiet(mm(mm(r["suppression_json"])["quietHours"]), now) || !s.reachable(r) {
+			return // 现在发不出去；先记着也存不进数据库，等能发了再发
+		}
 		n.writeTold = now
 		s.emit(r, nEvent{TargetKey: "system:write", Phase: "notice", Severity: "critical", Category: "other", Live: true, Type: "storageCapacity",
 			Title: "面板存不进数据", Body: why + "。这段时间的监控曲线、设置都没有记下来"})

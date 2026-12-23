@@ -83,9 +83,9 @@ func (s *Server) noteApproved(r *http.Request, v *store.Server) {
 const staleAfter = 24 * time.Hour
 
 // clearableOffline 「删除离线节点」能删的：启用中、离线满一天的（没上过线的从接入时间算起）。
-// 停用的是有意停的，不算；面板刚启动几分钟内探针还没连回来，一台都不算。
-func clearableOffline(v *store.Server, online bool, now time.Time) bool {
-	if online || v.Status == 0 || now.Sub(bootAt) < 3*time.Minute {
+// 停用的是有意停的，不算；面板刚启动、刚醒来时探针还没连回来，一台都不算。
+func (s *Server) clearableOffline(v *store.Server, online bool, now time.Time) bool {
+	if online || v.Status == 0 || s.settling(now) {
 		return false
 	}
 	last := max(v.LastOnline, discoveredAt(v))
@@ -119,7 +119,7 @@ func (s *Server) discoveryItem(v *store.Server, now time.Time) map[string]any {
 	passive, port, _ := apiInfo(v)
 	return map[string]any{"_id": v.SID, "id": v.SID, "sid": v.SID, "name": v.Name, "hostname": str("hostname"), "ip": ip,
 		"system": system, "version": ver, "api_port": port, "communicationMode": map[bool]string{true: "passive", false: "active"}[passive],
-		"group_id": gid, "group_name": s.groupNames()[gid], "status": v.Status, "clearable": clearableOffline(v, online, now),
+		"group_id": gid, "group_name": s.groupNames()[gid], "status": v.Status, "clearable": s.clearableOffline(v, online, now),
 		"data":            map[string]any{"discoveryTime": str("discoveryTime"), "system": system, "version": ver, "ssh": map[string]any{"host": ip}},
 		"stat":            map[string]any{"offline": !online, "unknown": !has && v.LastOnline == 0},
 		"last_check_time": lc, "last_online_time": lc}
@@ -406,7 +406,7 @@ func (s *Server) autodiscoveryRoutes(a func(string, http.HandlerFunc)) {
 			if online {
 				continue
 			}
-			if !clearableOffline(v, online, now) {
+			if !s.clearableOffline(v, online, now) {
 				kept++
 				continue
 			}

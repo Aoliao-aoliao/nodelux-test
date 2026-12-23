@@ -341,7 +341,7 @@ func TestDeleteSameNodeTwice(t *testing.T) {
 	v = node("b")
 	undo, err := s.keepBillingHistory(v)
 	mustDo(t, err)
-	mustDo(t, s.dropKeepingBill(v)) // 别人先删成了
+	mustDo(t, s.dropServer("b")) // 已经删掉了，只是没收到结果（刚好断开）
 	undo()
 	if n := kept("b"); n != 1 {
 		t.Errorf("节点已经删掉，账单历史里有 %d 条，应该是 1 条", n)

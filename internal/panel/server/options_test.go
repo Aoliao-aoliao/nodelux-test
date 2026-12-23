@@ -256,11 +256,9 @@ func TestRouteChange(t *testing.T) {
 }
 
 func TestAutoRenew(t *testing.T) {
-	old := bootAt
-	bootAt = time.Now().Add(-time.Hour)
-	defer func() { bootAt = old }()
 	s := testServer(t)
 	now := time.Now()
+	s.nt().started = now.Add(-time.Hour)
 	status := 1
 	add := func(sid string, exp time.Time, b map[string]any) {
 		v := &store.Server{SID: sid, Name: sid, Status: status, APIKey: sid, ExpireTime: exp.Unix()}

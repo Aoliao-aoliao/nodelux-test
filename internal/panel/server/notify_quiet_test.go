@@ -437,6 +437,38 @@ func TestAlertAfterClockJumpBack(t *testing.T) {
 	}
 }
 
+// 休眠刚醒来，探针都还没连回来：到期的不能说成「离线」、更不能记成续期失败，状态汇总也不能说全部离线。连回来以后照常处理。
+func TestNoFalseRenewFailAfterSleep(t *testing.T) {
+	s := fullServer(t)
+	wait := hookTo(t, s)
+	now := time.Now()
+	wake, all := now.Add(-4*time.Minute), map[string]any{"mode": "all"}
+	mustDo(t, s.saveRule(newRule("续费", "server-renewal", "", all, map[string]any{}, map[string]any{"events": []any{"grace", "failed", "success"}}, map[string]any{}, defActions(), true)))
+	sum := newRule("汇总", "builtin", "", all, map[string]any{"builtin": "status-summary"},
+		map[string]any{"params": map[string]any{"times": []any{wake.Add(-time.Minute).In(cst).Format("15:04")}}}, map[string]any{}, defActions(), true)
+	sum["updated_at"] = now.Add(-time.Hour).Unix()
+	mustDo(t, s.saveRule(sum))
+	for sid, grace := range map[string]float64{"a": 0, "b": 3} {
+		v := &store.Server{SID: sid, Status: 1, AgentVersion: "0.3.6", ExpireTime: now.Add(-time.Hour).Unix()}
+		v.SetData("billing", map[string]any{"price": 5.0, "cycle": "monthly", "autoRenew": true, "offlineAsNoRenew": true, "graceDays": grace})
+		saveNode(t, s, v)
+	}
+	s.nt().resume(wake)
+	s.minuteJobs(wake.Add(10 * time.Second))
+	wait(0)
+	for _, sid := range []string{"a", "b"} {
+		s.hub.Update(sid, protocol.Stat{}, 1000)
+	}
+	s.minuteJobs(now)
+	got := strings.Join(wait(3), "\n")
+	if strings.Count(got, "已自动顺延一期") != 2 || !strings.Contains(got, "状态汇总") {
+		t.Errorf("连回来以后要顺延、发汇总：%q", got)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM notify_events WHERE body LIKE '在线 2 台，离线 0 台%'`); n != 1 {
+		t.Error("汇总里应该是 2 台都在线")
+	}
+}
+
 // 硬盘满了的提醒赶上免打扰：这时候发不出去，也存不进数据库、没法补发，不能算提醒过，免打扰一结束就要发。
 func TestDiskFullNoticeAfterDND(t *testing.T) {
 	s := testServer(t)
@@ -480,37 +512,29 @@ func TestHoldUnlimited(t *testing.T) {
 	}
 }
 
-// 休眠刚醒来，探针都还没连回来：到期的不能说成「离线」、更不能记成续期失败，状态汇总也不能说全部离线。连回来以后照常处理。
-func TestNoFalseRenewFailAfterSleep(t *testing.T) {
-	old := bootAt
-	bootAt = time.Now().Add(-time.Hour)
-	defer func() { bootAt = old }()
-	s := fullServer(t)
+// 免打扰结束时数据库写不进去（硬盘满了）：改不了「已补发」，就先不发，不能每分钟都把同一批再发一遍；能写了以后补发一次。
+func TestHeldOnceWhenDBUnwritable(t *testing.T) {
+	s := testServer(t)
 	wait := hookTo(t, s)
 	now := time.Now()
-	wake, all := now.Add(-4*time.Minute), map[string]any{"mode": "all"}
-	mustDo(t, s.saveRule(newRule("续费", "server-renewal", "", all, map[string]any{}, map[string]any{"events": []any{"grace", "failed", "success"}}, map[string]any{}, defActions(), true)))
-	sum := newRule("汇总", "builtin", "", all, map[string]any{"builtin": "status-summary"},
-		map[string]any{"params": map[string]any{"times": []any{wake.Add(-time.Minute).In(cst).Format("15:04")}}}, map[string]any{}, defActions(), true)
-	sum["updated_at"] = now.Add(-time.Hour).Unix()
-	mustDo(t, s.saveRule(sum))
-	for sid, grace := range map[string]float64{"a": 0, "b": 3} {
-		v := &store.Server{SID: sid, Status: 1, AgentVersion: "0.3.6", ExpireTime: now.Add(-time.Hour).Unix()}
-		v.SetData("billing", map[string]any{"price": 5.0, "cycle": "monthly", "autoRenew": true, "offlineAsNoRenew": true, "graceDays": grace})
-		saveNode(t, s, v)
+	dnd := func(on bool) {
+		set(t, s, keyPolicy, map[string]any{"defaultChannels": []string{"webhook"}, "doNotDisturb": map[string]any{"enabled": on,
+			"start": now.Add(-time.Hour).In(cst).Format("15:04"), "end": now.Add(time.Hour).In(cst).Format("15:04"), "days": []int{}}})
 	}
-	s.nt().resume(wake)
-	s.minuteJobs(wake.Add(10 * time.Second))
+	dnd(true)
+	s.emit(offlineRule(t, s), nEvent{TargetKey: "sid:a", Phase: "notice", Category: "billing", Title: "快到期了"})
+	dnd(false)
+	store.PauseWrites(true)
+	defer store.PauseWrites(false)
+	for range 3 {
+		s.flushHeld(now)
+	}
 	wait(0)
-	for _, sid := range []string{"a", "b"} {
-		s.hub.Update(sid, protocol.Stat{}, 1000)
+	store.PauseWrites(false)
+	for range 2 {
+		s.flushHeld(now)
 	}
-	s.minuteJobs(now)
-	got := strings.Join(wait(3), "\n")
-	if strings.Count(got, "已自动顺延一期") != 2 || !strings.Contains(got, "状态汇总") {
-		t.Errorf("连回来以后要顺延、发汇总：%q", got)
-	}
-	if n := count(t, s, `SELECT COUNT(*) FROM notify_events WHERE body LIKE '在线 2 台，离线 0 台%'`); n != 1 {
-		t.Error("汇总里应该是 2 台都在线")
+	if got := wait(1); !strings.Contains(got[0], "快到期了") {
+		t.Errorf("%q", got)
 	}
 }

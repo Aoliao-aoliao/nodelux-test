@@ -197,8 +197,9 @@ func (s *Server) rulesCached() []map[string]any {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if !n.loaded {
-		n.rules = s.loadRules()
-		n.loaded = true
+		if rules, err := s.readRules(); err == nil { // 没读出来就先用原来的，下次再读：记成一条都没有，告警就全停了
+			n.rules, n.loaded = rules, true
+		}
 	}
 	return n.rules
 }
@@ -953,7 +954,9 @@ func (s *Server) minuteJobs(now time.Time) {
 		if slices.ContainsFunc(rules, func(r map[string]any) bool { return ruleEnabled(r) && r["type"] == "traffic-threshold" }) {
 			s.evalTraffic(rules, servers, now)
 		}
-		s.pruneAlertState(rules, servers)
+		if rules != nil { // 一次都没读出来过，不知道哪些规则还在
+			s.pruneAlertState(rules, servers)
+		}
 	}
 	for _, r := range rules {
 		if !ruleEnabled(r) {
@@ -961,7 +964,9 @@ func (s *Server) minuteJobs(now time.Time) {
 		}
 		switch {
 		case builtinKey(r) == "status-summary":
-			s.runSummary(r, now)
+			if now.Sub(s.nt().since()) >= 90*time.Second { // 刚启动、刚醒来时探针还没连回来，会说成全部离线；过点 10 分钟内都会补发
+				s.runSummary(r, now)
+			}
 		case r["type"] == "server-renewal" || builtinKey(r) == "renewal":
 			s.runRenewal(r, now)
 		}

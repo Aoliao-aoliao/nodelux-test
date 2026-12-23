@@ -653,6 +653,7 @@ function dataQuality(t) {
       .map((N) => N.name || N.sid)
       .filter(Boolean)
       .join("、");
+  const { spent } = splitSpentNodes(t); // 台数只算填了价格的，举的例子也只从这些里挑
   return {
     spentNodes,
     missingExpire,
@@ -660,8 +661,8 @@ function dataQuality(t) {
     missingForecast,
     gapSummary: l.length ? `数据缺口：${l.join(" · ")}` : "数据缺口：无",
     hasGaps: l.length > 0,
-    expireSample: c(t.computedNodes.filter((m) => !m.expireTime && !m.isOneTime)),
-    startSample: c(t.computedNodes.filter((m) => !m.historyStartTime)),
+    expireSample: c(spent.filter((m) => !m.expireTime && !m.isOneTime)),
+    startSample: c(spent.filter((m) => !m.historyStartTime)),
   };
 }
 function buildStructure(spent, structureDimension) {

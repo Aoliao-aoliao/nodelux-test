@@ -11,8 +11,6 @@ import (
 // 到期自动顺延：到期时节点在线就顺延一期；离线则进入宽限期，期间恢复在线马上顺延。
 // 宽限期满仍离线：开了「离线视为未续费」记为失败，没开照样顺延。
 
-var bootAt = time.Now()
-
 // expireDay 原来的到期日：31 号遇到小月会停在月底，按记下的 renewDay 还原。
 func expireDay(b map[string]any, base time.Time) int {
 	day := base.Day()
@@ -72,10 +70,7 @@ func nextExpire(b map[string]any, exp int64, now time.Time) (next int64, day int
 }
 
 func (s *Server) autoRenew(servers []*store.Server, now time.Time) {
-	if time.Since(bootAt) < 3*time.Minute { // 面板刚启动，探针还没连回来，先不判断在线离线
-		return
-	}
-	live := s.hub.Snapshot()
+	live, settling := s.hub.Snapshot(), s.settling(now)
 	for _, v := range servers {
 		b := v.Billing()
 		if b == nil || b["autoRenew"] != true || v.ExpireTime <= 0 { // 停用的只是不监控，照样续；看不到它在不在线，按离线走宽限期
@@ -98,6 +93,9 @@ func (s *Server) autoRenew(servers []*store.Server, now time.Time) {
 		online := false
 		if l, ok := live[v.SID]; ok {
 			online = l.Online(now)
+		}
+		if !online && settling { // 可能只是还没连回来，先不下结论
+			continue
 		}
 		grace, okG := bnum(b, "graceDays")
 		if !okG {

@@ -248,7 +248,8 @@ func (s *Server) billingHistory() []histItem {
 	return h
 }
 
-// keepBillingHistory 删除节点前保存它的账单快照。没存上就返回错误，这时不要接着删；存好了但节点没删掉，用 undo 撤回，不然账单里会有一台「已删除」的节点其实还在。
+// keepBillingHistory 删除节点前保存它的账单快照（调用方占着 billing.history）。没存上就返回错误，这时不要接着删；
+// 存好了但节点没删掉，用 undo 撤回，不然账单里会有一台「已删除」的节点其实还在。
 func (s *Server) keepBillingHistory(v *store.Server) (undo func(), err error) {
 	b := v.Billing()
 	if b == nil {
@@ -265,8 +266,8 @@ func (s *Server) keepBillingHistory(v *store.Server) (undo func(), err error) {
 	}
 	it := histItem{SID: v.SID, Name: v.Name, IsDeleted: true, DeletedAt: time.Now().Unix(), ExpireTime: v.ExpireTime, MerchantName: mname,
 		Billing: b, BillingSummary: mm(s.billingSummary(v)["summary"]), Data: map[string]any{"billing": b}}
-	defer editing("billing.history")()
-	h := append(s.billingHistory(), it)
+	was := s.billingHistory()
+	h := append(slices.DeleteFunc(slices.Clone(was), func(x histItem) bool { return x.SID == it.SID }), it) // 同一台只留一条
 	if len(h) > 500 {
 		h = h[len(h)-500:]
 	}
@@ -274,13 +275,15 @@ func (s *Server) keepBillingHistory(v *store.Server) (undo func(), err error) {
 		return func() {}, err
 	}
 	return func() {
-		defer editing("billing.history")()
-		_ = s.store.SetSetting("billing.history", slices.DeleteFunc(s.billingHistory(), func(x histItem) bool { return x.SID == it.SID && x.DeletedAt == it.DeletedAt }))
+		if _, err := s.store.Server(v.SID); err == nil { // 确实还在才撤回；其实已经删掉了的，历史要留着
+			_ = s.store.SetSetting("billing.history", was)
+		}
 	}, nil
 }
 
-// dropKeepingBill 删除节点，账单快照留在历史里。
+// dropKeepingBill 删除节点，账单快照留在历史里。几个人同时删时一台一台来，不会留下两条，也不会撤掉别人刚留下的。
 func (s *Server) dropKeepingBill(v *store.Server) error {
+	defer editing("billing.history")()
 	undo, err := s.keepBillingHistory(v)
 	if err != nil {
 		return fmt.Errorf("账单历史没有存上：%w", err)

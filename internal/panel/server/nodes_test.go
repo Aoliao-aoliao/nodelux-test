@@ -268,9 +268,7 @@ func TestRegisterNode(t *testing.T) {
 // 自动发现：离线满一天、没停用的才能批量删，且只删确认框里列出的；停用、刚离线、面板刚启动都不删。
 func TestClearOffline(t *testing.T) {
 	s := fullServer(t)
-	old := bootAt
-	bootAt = time.Now().Add(-time.Hour)
-	defer func() { bootAt = old }()
+	s.nt().started = time.Now().Add(-time.Hour)
 	now := time.Now()
 	add := func(sid, state string, status int, last time.Duration) {
 		v := &store.Server{SID: sid, Status: status, TrafficReset: 1}

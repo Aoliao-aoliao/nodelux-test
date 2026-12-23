@@ -84,7 +84,7 @@ func TestEditsTogether(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		if _, err := s.keepBillingHistory(v); err != nil {
+		if err := s.dropKeepingBill(v); err != nil {
 			t.Error(err)
 		}
 	})
