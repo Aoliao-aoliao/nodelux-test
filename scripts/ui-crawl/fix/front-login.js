@@ -126,7 +126,7 @@ require('./lib')(async (t) => {
     await p.goto(t.BASE + '/login'); await box.waitFor(); await p.fill('#password', t.PASS); await human(); const go = p.locator('form button[type=submit]:visible').first(), d = p.getByRole('dialog'); await go.click(); await d.waitFor();
     await t.btn(d, /^取消$/).click(); await t.until(p, /已取消登录/); await d.waitFor({ state: 'hidden' });
     if (!(await passed())) await human(); // 组件显示没验证过就再点一次；显示已经通过的，直接点登录
-    await go.click(); await d.waitFor({ timeout: 8000 }).catch(async () => { throw new Error('取消后再登录，没有进入两步验证：' + (await t.text(p)).slice(-200)); });
+    let said = ''; p.on('response', async (r) => { if (new URL(r.url()).pathname === '/login' && r.request().method() === 'POST') said = await r.text().catch(() => ''); }); await go.click(); await d.waitFor({ timeout: 8000 }).catch(() => { throw new Error('取消后再登录，没有进入两步验证，面板的回答是：' + (said || '（没有发出登录请求）').slice(0, 200)); });
     await t.btn(d, /^备用码$/).click(); await d.locator('#two-factor-code').fill(codes.pop()); await t.btn(d, /^验证$/).click(); await entered(p, '填了备用码');
   });
 });
