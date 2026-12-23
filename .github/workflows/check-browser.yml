@@ -1,12 +1,49 @@
-# 手动运行：其他浏览器和时区
+# 手动运行：Safari 的内核（WebKit）、火狐、其他时区下的页面检查。what 的写法见 scripts/check/browser/plan.js
 name: check-browser
 on:
   workflow_dispatch:
     inputs:
-      what: { description: "只跑哪几项（留空全部）", required: false, default: "" }
-concurrency: { group: "check-browser-${{ github.ref }}-${{ inputs.what }}", cancel-in-progress: true }
+      what: { description: "只跑哪几项（留空跑发版前那一套），例如 open tz click:webkit", required: false, default: "" }
+      only: { description: "只跑哪一页，例如 /admin/servers", required: false, default: "" }
+      limit: { description: "逐页点击每项最多几分钟", required: false, default: "14" }
+concurrency: { group: "check-browser-${{ github.ref }}-${{ inputs.what }}-${{ inputs.only }}", cancel-in-progress: true }
 jobs:
-  todo:
+  build:
     runs-on: ubuntu-latest
+    outputs: { boxes: "${{ steps.plan.outputs.boxes }}" }
     steps:
-      - run: echo todo
+      - uses: actions/checkout@v4
+      - id: plan
+        env: { WHAT: "${{ inputs.what }}", ONLY: "${{ inputs.only }}" }
+        run: B=$(node scripts/check/browser/plan.js) && echo "boxes=$B" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.27", check-latest: true }
+      - run: |
+          mkdir -p out && CGO_ENABLED=0 go build -trimpath -o out/nodelux-panel ./cmd/panel & CGO_ENABLED=0 go build -trimpath -o nodelux-agent-linux-amd64 ./cmd/agent & wait
+          mv nodelux-agent-linux-amd64 out/ && ls -la out
+      - uses: actions/upload-artifact@v4
+        with: { name: ui-bin, path: out, retention-days: 1 }
+  box:
+    needs: build
+    if: needs.build.outputs.boxes != '[]'
+    name: ${{ matrix.b.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix: { b: "${{ fromJSON(needs.build.outputs.boxes) }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: ui-bin, path: bin }
+      - name: 准备浏览器
+        run: |
+          chmod +x bin/*; P="${{ matrix.b.pw }}"; P=${P:-1.66.1-noble}
+          docker build -q -t box --build-arg PW=${P%-*} --build-arg OS=${P#*-} scripts/check/browser
+      - name: 跑
+        env: { TASKS: "${{ toJSON(matrix.b.tasks) }}" }
+        run: LIMIT_MS=$(( ${{ inputs.limit }} * 60000 )) node scripts/check/browser/run.js
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "out-${{ strategy.job-index }}", path: out, retention-days: 5 }

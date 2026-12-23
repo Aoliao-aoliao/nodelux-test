@@ -1,6 +1,6 @@
 // 前台显示的数字和真实数据对一遍：探针就跑在本机，所以拿本机的 /proc、df 和面板数据库当答案。
 // 用法：node front-data.js <面板地址> <密码>（先跑 seed.sh）
-const { chromium } = require('playwright-core');
+const { launch, context } = require('./browser');
 const fs = require('fs'), os = require('os'), { execSync } = require('child_process');
 const [,, BASE, PASS] = process.argv, SID = JSON.parse(fs.readFileSync('/tmp/nlx-ui/agent.json', 'utf8')).sid;
 const sh = (c) => execSync(c, { encoding: 'utf8' }).trim(), db = (q) => sh(`sqlite3 -readonly /tmp/nlx-ui/data/nodelux.db "${q}"`);
@@ -11,8 +11,8 @@ const size = (t) => { const m = String(t).replace(/,/g, '').match(/([\d.]+)\s*([
 const num = (t) => Number((String(t).match(/-?[\d.]+/) || [NaN])[0]);
 const near = (a, b, pct) => Math.abs(a - b) <= Math.max(Math.abs(b) * pct / 100, 1e-9);
 (async () => {
-  const b = await chromium.launch({ executablePath: process.env.CHROME || '/usr/bin/google-chrome', args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
-  const c = await b.newContext({ viewport: { width: 1440, height: 1000 }, locale: 'zh-CN', timezoneId: 'Asia/Shanghai' }), p = await c.newPage();
+  const b = await launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
+  const c = await context(b, { viewport: { width: 1440, height: 1000 }, locale: 'zh-CN', timezoneId: 'Asia/Shanghai' }), p = await c.newPage();
   await p.goto(BASE + '/login'); await p.fill('input[type=password]', PASS); await p.click('button[type=submit]'); await p.waitForURL((u) => !u.pathname.startsWith('/login'));
   await p.goto(`${BASE}/stats/${SID}/`); await p.waitForTimeout(8000);
   const T = (id) => p.evaluate((i) => document.getElementById(i)?.innerText?.trim() ?? '（没有）', id);
