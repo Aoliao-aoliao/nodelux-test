@@ -79,7 +79,8 @@ key = open(D + "/id").read()
 def add(name, **k): return re.search(r'"sid": "([a-z0-9]+)"', json.dumps(req("POST", "/admin/servers/add", {"name": name, "status": 1, **k}))).group(1)
 SSH = add("用 SSH 的节点", data={"ssh": {"host": "127.0.0.1", "port": "2230", "username": "root", "privateKey": key}})
 PWN = add("存了密码的节点", data={"ssh": {"host": "127.0.0.1", "port": "2230", "username": "root", "password": "S3cret-值"}})
-online = lambda: ((req("GET", "/api/allnode_status").get("data") or {}).get(A) or {}).get("stat", {}).get("cpu") is not None
+def online():
+    st = ((req("GET", "/api/allnode_status").get("data") or {}).get(A) or {}).get("stat"); return isinstance(st, dict) and st.get("cpu") is not None and not st.get("offline")
 check("准备：探针在线", wait(online, 40))
 r = req("POST", "/api/admin/v1/notification/webhook/config", {"name": "本地", "enabled": True, "url": "http://127.0.0.1:18231/hook", "method": "POST",
         "headers": {"Content-Type": "application/json"}, "body_template": '{"title":"{{title}}","message":"{{message}}"}', "timeout": 5000})
@@ -109,8 +110,8 @@ TB, TS = [(x.get("data") or {}).get("id", "") for x in (r1, r2)]; check("两个�
 
 print("== 3 MCP：只读和管理类工具", flush=True)
 MT = req("POST", "/api/admin/v1/mcp/tokens", {"name": "测试客户端"})["data"]["token"]; req("PUT", "/api/admin/v1/mcp/settings", {"enabled": True})
-def call(name, **a):
-    d = req("POST", "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": a}}, guest=True, hdr={"Authorization": "Bearer " + MT})
+def call(tool, /, **a):
+    d = req("POST", "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": a}}, guest=True, hdr={"Authorization": "Bearer " + MT})
     x = d.get("result") or {}; sc = x.get("structuredContent")
     return (not x.get("isError", True)), sc if sc is not None else (x.get("content") or [{}])[0].get("text", S(d))
 for by, k in (("cpu", "cpuPct"), ("memory", "memPct"), ("disk", "diskPct"), ("netIn", "netInBps"), ("netOut", "netOutBps")):
