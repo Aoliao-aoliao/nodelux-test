@@ -1,12 +1,61 @@
-# 手动运行：大量节点和异常环境
+# 手动运行：大量节点、大量历史数据、一起掉线重连、长时间运行和各种坏环境。
+# what 里一项写成「脚本名:参数1:参数2…」，空格分开，每项一台机器，例如
+#   scale:1G:200:20   内存 1G，200 台节点，每台 20 个监控目标（scripts/check/load/scale.sh 1G 200 20）
+#   big               90 天 × 100 台的历史数据；storm 一起掉线重连；bad:disk 硬盘写满；soak:75 连续跑 75 分钟
 name: check-load
 on:
   workflow_dispatch:
     inputs:
-      what: { description: "只跑哪几项（留空全部）", required: false, default: "" }
+      what: { description: "只跑哪几项（留空跑发版前的一组）", required: false, default: "" }
 concurrency: { group: "check-load-${{ github.ref }}-${{ inputs.what }}", cancel-in-progress: true }
 jobs:
-  todo:
+  build:
     runs-on: ubuntu-latest
+    outputs: { jobs: "${{ steps.plan.outputs.jobs }}" }
     steps:
-      - run: echo todo
+      - uses: actions/checkout@v4
+      - id: plan
+        env: { WHAT: "${{ inputs.what }}" }
+        run: |
+          W="${WHAT:-scale:1G:50:20 scale:1G:200:20 scale:512M:200:10 big storm bad:disk bad:kill bad:env}"
+          echo "jobs=$(printf '%s\n' $W | python3 -c 'import sys,json; print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))')" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.27", check-latest: true }
+      - name: 编译（面板多带一个本机调试口，只用来看内存和协程）
+        run: |
+          mkdir -p out; printf '{"Replace":{"%s/cmd/panel/zz_pprof.go":"%s/scripts/check/load/debug/pprof.go.txt"}}' "$PWD" "$PWD" > overlay.json
+          export CGO_ENABLED=0
+          go build -trimpath -overlay overlay.json -o out/nodelux-panel ./cmd/panel
+          go build -trimpath -o out/nodelux-agent ./cmd/agent & go build -trimpath -o out/load ./scripts/check/load/tool; wait; ls -la out
+      - uses: actions/upload-artifact@v4
+        with: { name: load-bin, path: out, retention-days: 3 }
+  run:
+    needs: build
+    name: ${{ matrix.j }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 130
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix: { j: "${{ fromJSON(needs.build.outputs.jobs) }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.27", check-latest: true, cache: false }
+      - uses: actions/download-artifact@v4
+        with: { name: load-bin, path: bin }
+      - name: 准备
+        run: |
+          sudo install -d /opt/load && sudo install -m755 bin/* /opt/load/
+          sudo apt-get update -qq > /dev/null; sudo apt-get install -y -qq sqlite3 xfsprogs > /dev/null
+          npm i -s --no-save playwright-core@1.49 > /dev/null
+      - name: ${{ matrix.j }}
+        env: { J: "${{ matrix.j }}" }
+        run: |
+          set -o pipefail; IFS=: read -r -a A <<< "$J"
+          sudo env "PATH=$PATH" "NODE_PATH=$PWD/node_modules" HOME=/root bash "scripts/check/load/${A[0]}.sh" "${A[@]:1}" 2>&1 | tee out.log
+      - if: always()
+        run: mkdir -p keep; sudo cp -r /tmp/nlx-load/*.{csv,json,log,pb,png} keep/ 2>/dev/null; sudo rm -f keep/nodes.json; sudo chown -R "$USER" keep; echo "NAME=$(echo '${{ matrix.j }}' | tr ':/' '--')" >> "$GITHUB_ENV"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "load-${{ env.NAME }}", path: keep, retention-days: 3, if-no-files-found: ignore }

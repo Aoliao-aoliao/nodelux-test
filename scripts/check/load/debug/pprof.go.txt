@@ -1,0 +1,14 @@
+package main
+
+// 只在压测时用 go build -overlay 编进面板：多开一个本机调试口，看协程数、内存和 CPU 花在哪。
+import (
+	"net/http"
+	_ "net/http/pprof"
+	"os"
+)
+
+func init() {
+	if a := os.Getenv("NODELUX_TEST_PPROF"); a != "" {
+		go func() { _ = http.ListenAndServe(a, nil) }()
+	}
+}
