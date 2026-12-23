@@ -263,9 +263,13 @@ setup_cron() { # 没有服务管理器：后台运行 + 开机 @reboot + 每 5 �
   status) [ -n "\$(pids "$pat")" ] ;;
   remove) sh "\$0" stop; (crontab -l 2>/dev/null | grep -v 'nodelux-agent' || true) | crontab - 2>/dev/null; true ;;
 EOF
+  CRON=0
   if have crontab; then
-    ( (crontab -l 2>/dev/null || true) | grep -v 'nodelux-agent'; echo "@reboot sh $HELPER start # nodelux-agent"; echo "*/5 * * * * sleep 20; sh $HELPER start # nodelux-agent" ) | crontab - 2>/dev/null \
-      || warn "写 crontab 失败：重启后要手动运行 sh $HELPER start"
+    if ( (crontab -l 2>/dev/null || true) | grep -v 'nodelux-agent'; echo "@reboot sh $HELPER start # nodelux-agent"; echo "*/5 * * * * sleep 20; sh $HELPER start # nodelux-agent" ) | crontab - 2>/dev/null; then CRON=1
+    else warn "写 crontab 失败：重启后要手动运行 sh $HELPER start"; fi
+    if [ "$CRON" = 1 ] && [ -z "$(pids sbin/cron)$(pids crond)" ]; then
+      CRON=0; warn "系统的定时服务 cron 没有运行：重启后探针不会自己起来，要手动运行 sh ${HELPER} start。用 root 打开 cron 就能自启（Alpine：rc-update add crond && rc-service crond start）"
+    fi
   else
     warn "没有 crontab：重启后要手动运行 sh $HELPER start"
   fi
@@ -501,7 +505,7 @@ case "$MANAGER" in
   synology) say "安装完成，探针已启动；升级 DSM 后会自动恢复" ;;
   launchd) say "安装完成，探针已启动（launchd：com.nodelux.agent）" ;;
   systemd-user) say "安装完成，探针在当前用户下运行（systemctl --user status ${SVC}）" ;;
-  cron) say "安装完成，探针在后台运行，开机由 cron 拉起（日志 ${LOG}）" ;;
+  cron) if [ "$CRON" = 1 ]; then say "安装完成，探针在后台运行，开机由 cron 拉起（日志 ${LOG}）"; else say "安装完成，探针在后台运行（日志 ${LOG}）"; fi ;;
 esac
 [ "$LISTEN" = "0" ] || say "被动模式：探针监听 $LISTEN 端口，面板会来连接。请在防火墙 / 安全组放行该端口（建议只放行面板的 IP）"
 SUDO="sudo "; have sudo || SUDO=""   # OpenWrt、Alpine 这类系统没有 sudo

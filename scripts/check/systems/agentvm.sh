@@ -62,12 +62,15 @@ esac
 check "装好 bash 和 curl" '[[ $(G "command -v bash && command -v curl" | wc -l) -eq 2 ]]' "$R"
 USID=""
 if [[ $D == alpine || $D == freebsd* ]]; then # 先用普通账号装（没有 systemd，靠 cron 开机自启），后面 root 装时应该自动停用它
-  [[ $D != freebsd* ]] || G 'pw useradd tester -m -s /bin/sh; mkdir -p /home/tester/.ssh; cp /root/.ssh/authorized_keys /home/tester/.ssh/; chown -R tester /home/tester/.ssh; chmod 700 /home/tester/.ssh' >/dev/null
+  if [[ $D == freebsd* ]]; then G 'pw useradd tester -m -s /bin/sh; id tester'; U(){ G "su -l tester -c $(printf %q "$*")"; }; fi
   R=$(U "$CMD"); echo "$R" | sed 's/^/    | /'; check "普通账号安装完成，写明功能受限" '[[ $R == *安装完成* && $R == *不是\ root* ]]' "$R"
   USID=$(U 'cat ~/.nodelux/agent.json' | J1 "d['sid']" 2>/dev/null); check "普通账号的探针上线" 'wait_online "$USID" 60' "$(U 'tail -5 ~/.nodelux/agent.log')"
   vm_reboot
-  if [[ $R == *重启后要* ]]; then echo "    安装时已写明重启后不会自己起来"; U 'sh ~/.nodelux/service.sh start' >/dev/null
-  else check "重启后普通账号的探针自己起来" 'wait_online "$USID" 120' "$(U 'crontab -l; tail -5 ~/.nodelux/agent.log') $(G 'ps aux | grep -i cron')"; fi
+  if [[ $R == *cron\ 没有运行* ]]; then
+    check "cron 没开：写明重启后不会自己起来，怎么打开" '[[ $R == *rc-update\ add\ crond* && $R != *开机由\ cron* ]]' "$R"; U 'sh ~/.nodelux/service.sh start' >/dev/null; wait_online "$USID" 40
+    G 'rc-update add crond; rc-service crond start' >/dev/null; vm_reboot
+  fi
+  check "重启后普通账号的探针自己起来" 'wait_online "$USID" 120' "$(U 'crontab -l; tail -5 ~/.nodelux/agent.log') $(G 'ps aux | grep -i cron')"
 fi
 R=$(G "$CMD"); echo "$R" | sed 's/^/    | /'; check "安装完成" '[[ $R == *安装完成* ]]' "$R"
 [[ -z $USID ]] || check "自动停用普通账号的探针" '[[ $R == *已停用账号\ tester* && -z $(U "ls -d ~/.nodelux 2>/dev/null; crontab -l 2>/dev/null | grep nodelux") && $(procs | wc -w) -eq 1 ]]' "$(procs) $(U 'ls -d ~/.nodelux; crontab -l')"
