@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# 不能跑面板直装版的系统（Alpine、OpenWrt、FreeBSD）：面板跑在宿主机上，探针装进真虚拟机。
+# 装 → 数据核对 → nlxa → 被结束后拉起 → 在线升级 → 真的重启 → 重装 → 卸载干净。用法：agentvm.sh <系统名> <程序包目录> [序号]
+set -u
+HERE=$(cd "$(dirname "$0")" && pwd); . "$HERE/lib.sh"
+D=$1; PKG=$(realpath "$2"); IDX=${3:-1}; IDX=$((IDX+50)); MEM=512; CMPOPT=""
+latest(){ curl -fsSL "$1" | grep -oE "$2" | sort -V | uniq | tail -1; }
+OW=https://downloads.openwrt.org/releases; FB=https://download.freebsd.org/releases
+case "$D" in
+  alpine) U0=https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/cloud; IMG=$U0/$(latest $U0/ 'nocloud_alpine-[0-9.]+-x86_64-bios-cloudinit-r[0-9]+\.qcow2') ;;
+  openwrt24|openwrt25) v=$(latest $OW/ "$([[ $D == openwrt24 ]] && echo '24\.10' || echo '25\.12')\.[0-9]+"); MEM=256
+    t=$([[ $D == openwrt24 ]] && echo squashfs || echo ext4); IMG=$OW/$v/targets/x86/64/openwrt-$v-x86-64-generic-$t-combined.img.gz ;;
+  freebsd14) v=$(latest $FB/CI-IMAGES/ '14\.[0-9]+-RELEASE'); IMG=$FB/CI-IMAGES/$v/amd64/Latest/$(latest $FB/CI-IMAGES/$v/amd64/Latest/ 'FreeBSD-14[A-Za-z0-9.-]*BASIC-CI-ufs\.raw\.xz') ;;
+  freebsd15) v=$(latest $FB/VM-IMAGES/ '15\.[0-9]+-RELEASE'); IMG=$FB/VM-IMAGES/$v/amd64/Latest/FreeBSD-$v-amd64-BASIC-CLOUDINIT-zfs.qcow2.xz; MEM=1024 ;;
+  *) echo "不认识的系统：$D"; exit 2 ;;
+esac
+echo "######## $D（内存 ${MEM}MB） $IMG"
+vm_prepare; F=$(vm_image "$IMG") || { bad "下载系统镜像 $IMG"; done_; exit 1; }
+K=$(cat "$VMROOT/key.pub"); SP=$((22000+IDX)); VM_SHELL=/bin/sh
+case "$D" in
+  alpine) VM_USERDATA='runcmd: [ "sed -i s/^root:!/root:*/ /etc/shadow", "sed -i s/^tester:!/tester:*/ /etc/shadow" ]' ;;
+  openwrt*) VM_NOSEED=1; VM_DISK=1G; VM_NET="-netdev user,id=lan,net=192.168.1.0/24,dhcpstart=192.168.1.100,hostfwd=tcp:127.0.0.1:$SP-192.168.1.1:22 -device virtio-net-pci,netdev=lan -netdev user,id=wan -device virtio-net-pci,netdev=wan" ;;
+esac
+if [[ $D == freebsd* ]]; then # 第一次开机时执行：允许 root 用钥匙登录
+  vm_seed(){ printf '#!/bin/sh\nmkdir -p /root/.ssh; echo "%s" > /root/.ssh/authorized_keys; chmod 700 /root/.ssh; chmod 600 /root/.ssh/authorized_keys\necho "PermitRootLogin yes" >> /etc/ssh/sshd_config\nsysrc sshd_enable=YES; service sshd restart || service sshd start\n' "$K" > "$W/user-data"
+    printf 'instance-id: i-1\nlocal-hostname: vm-%s\n' "$N" > "$W/meta-data"; genisoimage -quiet -output "$W/seed.img" -volid cidata -joliet -rock "$W/user-data" "$W/meta-data"; }
+fi
+vm_boot "$D" "$IDX" "$F" "$MEM" || { bad "虚拟机起不来"; done_; exit 1; }
+trap 'vm_kill; kill $PANEL 2>/dev/null' EXIT
+J=$W/jar; PP=$((15500+IDX)); B=http://127.0.0.1:$PP; BG=http://10.0.2.2:$PP; 
+V1=$(J1 "d['stable']" < "$PKG/releases/manifest.json"); V2=$(J1 "d['dev']" < "$PKG/releases/manifest.json"); A1=$(sed -n 's/^var Version = "\(.*\)"/\1/p' "$HERE/../../../internal/protocol/protocol.go")
+panel(){ [[ -z ${PANEL:-} ]] || { kill "$PANEL"; wait "$PANEL" 2>/dev/null; }; mkdir -p "$W/$1" "$W/data"; tar xzf "$PKG/releases/$1/nodelux-$1-linux-amd64.tar.gz" -C "$W/$1"; mkdir -p "$W/data/agents"; cp -f "$W/$1"/agents/* "$W/data/agents/"
+  "$W/$1/nodelux-panel" serve --listen "127.0.0.1:$PP" --data "$W/data" >> "$W/panel.log" 2>&1 & PANEL=$!; wait_http "$B/health" 30; }
+panel "$V1"; api_login "$("$W/$V1/nodelux-panel" login --data "$W/data" | grep -oE '[A-Z0-9]{4}-[A-Z0-9]{4}')"; api_password || { bad "面板没准备好"; tail "$W/panel.log"; done_; exit 1; }
+vm_wait 150 || { bad "虚拟机没有启动成功（SSH 连不上）"; console 4000; done_; exit 1; }
+TOK=$(enroll); URL=$BG/nodelux/install-nodelux-agent.sh; CMD="curl -fsSL $URL | bash -s -- '$TOK' '$BG' active-report"
+procs(){ G 'if command -v pgrep >/dev/null; then pgrep -f "[n]odelux-agent run"; else for p in /proc/[0-9]*; do case "$(tr "\000" " " < $p/cmdline 2>/dev/null)" in */nodelux-agent\ run*) echo ${p#/proc/};; esac; done; fi' | tr '\n' ' '; }
+newpid(){ local i p; for i in $(seq 1 "${2:-30}"); do p=$(procs); [[ -n $p && $p != "$1" ]] && return 0; sleep 1; done; return 1; }
+
+echo "== 0 系统"
+G 'cat /etc/openwrt_release 2>/dev/null | grep -E "RELEASE|TARGET"; grep PRETTY /etc/os-release; uname -a; echo "PATH=$PATH"; df -h 2>/dev/null || df; free 2>/dev/null; for c in bash curl wget uclient-fetch fetch sudo opkg apk pkg crontab pgrep pkill lsof logread; do command -v $c >/dev/null 2>&1 && printf "有 %s；" $c || printf "缺 %s；" $c; done; echo; cat /proc/mounts 2>/dev/null | grep -vE "proc|sysfs|cgroup|devpts" || mount' | sed 's/^/    /'
+
+echo "== 1 装探针"
+R=$(G "$CMD"); echo "    什么都没装时直接运行安装命令：$(tr '\n' ' ' <<<"$R" | cut -c1-300)"
+case "$D" in
+  alpine) R=$(G 'apk add bash curl') ;;
+  openwrt24) R=$(G 'opkg update && opkg install bash curl') ;;
+  openwrt25) R=$(G 'opkg update && opkg install bash curl'); echo "    文档写的 opkg 命令：$(tail -2 <<<"$R" | tr '\n' ' ')"; R=$(G 'apk update && apk add bash curl') ;;
+  freebsd*) R=$(G 'env ASSUME_ALWAYS_YES=yes pkg install -y bash curl') ;;
+esac
+check "装好 bash 和 curl" '[[ $(G "command -v bash curl" | wc -l) -eq 2 ]]' "$R"
+R=$(G "$CMD"); echo "$R" | sed 's/^/    | /'; check "安装完成" '[[ $R == *安装完成* ]]' "$R"
+SID=$(G cat /etc/nodelux/agent.json | J1 "d['sid']" 2>/dev/null); check "上线" 'wait_online "$SID" 60' "$(procs) $(G 'tail -5 /var/log/nodelux-agent.log; logread -e nodelux | tail -5')"
+sleep 12; stat_of "$SID" > "$W/stat.json"; S root@127.0.0.1 sh -s < "$HERE/snap.sh" > "$W/snap.txt"
+python3 "$HERE/compare.py" "$W/stat.json" "$W/snap.txt" | tee "$W/cmp.txt"; check "数据和系统命令对得上" 'tail -1 "$W/cmp.txt" | grep -q "失败 0"' "$(grep FAIL "$W/cmp.txt")"
+
+echo "== 2 nlxa（照安装完成时的提示输入）"
+R=$(G nlxa status); check "登录后直接输入 nlxa status 能用" '[[ $R == *运行中* ]]' "$R"
+X=$(G 'command -v nlxa || ls /usr/local/bin/nlxa'); R=$(G "$X status --json"); echo "    管理方式：$(J1 "d['service']" <<<"$R")"; check "status --json：运行中" '[[ $(J1 "d[\"service\"][\"running\"]" <<<"$R") == True ]]' "$R"
+P=$(procs); R=$(G "$X restart"); check "restart" '[[ $R == *已重启* ]] && newpid "$P" && wait_online "$SID" 40' "$R"
+R=$(G "$X auto-upgrade off && $X public-ip off && $X public-ip on"); check "开关" '[[ $R == *已关闭自动升级，* && $R == *已打开上报* ]] && wait_online "$SID" 40' "$R"
+R=$(G "$X exec on"); echo "    exec on：$R"
+R=$(G "$X logs"); if [[ $D == openwrt* ]]; then echo "    logs：$(tail -2 <<<"$R" | tr '\n' ' ')"; R=$(G 'logread -e nodelux'); check "logread -e nodelux 有内容" '[[ $R == *已连接面板* ]]' "$R"; else check "logs 有内容" '[[ $R == *已连接面板* ]]' "$R"; fi
+R=$(G "$X mode passive 9999; sleep 2; curl -s -m 5 http://127.0.0.1:9999/nodelux/challenge; $X mode active"); check "被动、主动切换" '[[ $R == *nonce* && $R == *已切回主动模式* ]] && wait_online "$SID" 40' "$R"
+P=$(procs); G "kill -9 $P" >/dev/null; check "探针意外退出后自动拉起" 'newpid "$P" 40 && wait_online "$SID" 40' "$P → $(procs)"
+[[ -n $(procs) ]] || { G "$X restart" >/dev/null; wait_online "$SID" 40; }
+
+echo "== 3 探测"
+post -d '{"name":"tcp","host":"10.0.2.2","port":'$PP',"test_type":"tcping","address_family":"auto","mode":"all","auto_assign":"all","node_ids":[]}' "$B/api/admin/monitor/targets" >/dev/null
+post -d '{"name":"ping","host":"10.0.2.2","test_type":"ping","address_family":"auto","mode":"all","auto_assign":"all","node_ids":[]}' "$B/api/admin/monitor/targets" >/dev/null
+post -d '{"name":"web","test_type":"http","mode":"all","auto_assign":"all","node_ids":[],"probe_config":{"version":2,"enabled":true,"url":"'$BG'/health","method":"GET","bodyType":"json","expectedStatus":[],"assertion":{"operator":"","value":""},"followRedirects":true,"timeoutSec":10,"publicStatusEnabled":true}}' "$B/api/admin/monitor/targets" >/dev/null
+post -d '{"name":"https","test_type":"http","mode":"all","auto_assign":"all","node_ids":[],"probe_config":{"version":2,"enabled":true,"url":"https://example.com/","method":"GET","bodyType":"json","expectedStatus":[],"assertion":{"operator":"","value":""},"followRedirects":true,"timeoutSec":10,"publicStatusEnabled":true}}' "$B/api/admin/monitor/targets" >/dev/null
+sleep 65; R=$(get "$B/api/admin/monitor/targets"); echo "$R" | python3 -c "import json,sys; [print('    ', t['test_type'], t['name'], t['display_status'], t.get('display_text'), t.get('latest_avg_time')) for t in json.load(sys.stdin)['data']]"
+check "TCPing、Ping、HTTP、HTTPS 都有数据" '[[ $(J1 "all((t.get(\"latest_avg_time\") or 0)>0 for t in d[\"data\"])" <<<"$R") == True ]]' "$(echo "$R" | cut -c1-600)"
+
+echo "== 4 在线升级、重启、重装"
+panel "$V2"; api_pwlogin; wait_online "$SID" 90; T=200; R=$(post -X POST "$B/admin/servers/$SID/probe-upgrade"); T=90
+check "面板下发在线升级 $A1 → $V2" '[[ $R == *"已升级到 v$V2"* ]] && wait_ver "$SID" "$V2" 60' "$R"
+vm_reboot; RB=$?; check "机器真的重启了一次" '[[ $RB == 0 ]]' "$(console 1500)"
+check "重启后探针自己起来，还是新版本" 'wait_online "$SID" 120 && [[ $(agent_ver "$SID") == "$V2" ]]' "$(procs) $(G 'crontab -l; ls /etc/rc.d 2>/dev/null | grep nodelux; rc-status 2>/dev/null; tail -5 /var/log/nodelux-agent.log')"
+NB=$(nodes); R=$(G "$CMD"); check "重装：成功，还是原来的节点" '[[ $R == *安装完成* && $(nodes) == "$NB" && $(G cat /etc/nodelux/agent.json | J1 "d[\"sid\"]") == "$SID" ]] && wait_online "$SID" 60 && [[ $(procs | wc -w) -eq 1 ]]' "$NB → $(nodes) $(procs) $R"
+
+echo "== 5 卸载"
+R=$(G "$X uninstall --yes"); sleep 1; check "nlxa uninstall：进程、服务、文件都没了" '[[ $R == *已卸载* && -z $(procs) ]]' "$R $(procs)"
+R=$(G 'find / -iname "*nodelux*" -not -path "/proc/*" -not -path "/sys/*" 2>/dev/null; find /usr /etc -name "nlxa*" 2>/dev/null; crontab -l 2>/dev/null | grep nodelux'); check "机器上没有留下我们的文件" '[[ -z $R ]]' "$R"
+G "$CMD" >/dev/null; R=$(G "curl -fsSL $URL | bash -s -- uninstall"); sleep 1; R2=$(G 'find / -iname "*nodelux*" -not -path "/proc/*" -not -path "/sys/*" 2>/dev/null; crontab -l 2>/dev/null | grep nodelux'); check "用脚本卸载：也干净" '[[ $R == *已卸载* && -z $(procs) && -z $R2 ]]' "$R $(procs) $R2"
+if [[ $D == alpine ]]; then
+  echo "== 6 面板"; "$PKG/site-amd64" serve --listen "127.0.0.1:$((18200+IDX))" --site-url "http://10.0.2.2:$((18200+IDX))" --releases "$PKG/releases" >/dev/null 2>&1 & sleep 1; SITE=http://10.0.2.2:$((18200+IDX))
+  R=$(G "curl -fsSL $SITE/install-native.sh | bash"); check "直装版：写明需要 systemd" '[[ $R == *需要\ systemd* ]]' "$R"
+  R=$(G "curl -fsSL $SITE/install.sh | bash"); echo "    Docker 版（没装 Docker）：$(tail -3 <<<"$R" | tr '\n' ' ')"
+  R=$(G "apk add docker docker-cli-compose >/dev/null && rc-update add docker default && rc-service docker start; sleep 3; curl -fsSL $SITE/install.sh | bash"); check "先装好 Docker：Docker 版能装" '[[ $R == *安装完成* && $R == *登录码* ]]' "$R"
+  R=$(G nlx status); check "nlx status" '[[ $R == *运行正常* ]]' "$R"; vm_reboot; sleep 20; R=$(G nlx status); check "重启后面板自己起来" '[[ $R == *运行正常* ]]' "$R"
+fi
+check "面板日志没有报错" '! grep -E "level=ERROR|panic" "$W/panel.log"' "$(grep -E "level=ERROR|panic" "$W/panel.log" | head -5)"
+done_

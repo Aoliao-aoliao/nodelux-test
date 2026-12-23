@@ -78,12 +78,18 @@ vm_boot(){ # 名字 序号 镜像 内存MB [其他 QEMU 参数…]。设好 N W 
 S(){ ssh "${SSHOPT[@]}" -p "$SP" "$@"; }
 G(){ S root@127.0.0.1 "sh -lc $(printf %q "$*")" 2>&1; }              # root 在虚拟机里执行（登录 shell）
 U(){ S tester@127.0.0.1 "sh -lc $(printf %q "$*")" 2>&1; }            # 普通账号
-vm_wait(){ local i; for i in $(seq 1 "${1:-60}"); do S root@127.0.0.1 true >/dev/null 2>&1 && return 0; sleep 2; kill -0 "$(cat "$W/pid" 2>/dev/null)" 2>/dev/null || return 1; done; return 1; }
+vm_wait(){ local i; for i in $(seq 1 "${1:-60}"); do S root@127.0.0.1 true >/dev/null 2>&1 && return 0; sleep 2; [[ $N == local ]] || kill -0 "$(cat "$W/pid" 2>/dev/null)" 2>/dev/null || return 1; done; return 1; }
 boot_id(){ S root@127.0.0.1 'cat /proc/sys/kernel/random/boot_id 2>/dev/null || sysctl -n kern.boottime' 2>/dev/null; }
 vm_reboot(){ # 真的重启一次；以启动编号变了为准
   local a b i; a=$(boot_id); S root@127.0.0.1 'sync; reboot || /sbin/reboot || shutdown -r now' >/dev/null 2>&1; sleep 5
   for i in $(seq 1 "${1:-90}"); do b=$(boot_id); [[ -n $b && $b != "$a" ]] && return 0; sleep 2; done; return 1; }
 vm_kill(){ kill "$(cat "$W/pid" 2>/dev/null)" 2>/dev/null; }
+local_prepare(){ # 不用虚拟机，直接在这台机器上测：建普通账号 tester，root 和 tester 都用钥匙从 ssh 登录（和虚拟机里一样）
+  N=local; W=$VMROOT/local; SP=22; PP=5555; sudo mkdir -p "$W"; sudo chown -R "$(id -u)" "$VMROOT"
+  [[ -f $VMROOT/key ]] || ssh-keygen -q -t ed25519 -N '' -f "$VMROOT/key" -C test
+  id tester >/dev/null 2>&1 || sudo useradd -m -s /bin/bash tester; echo 'tester ALL=(ALL) NOPASSWD:ALL' | sudo tee /etc/sudoers.d/tester >/dev/null
+  local h u; for u in root tester; do h=$(getent passwd $u | cut -d: -f6); sudo mkdir -p "$h/.ssh"; sudo cp "$VMROOT/key.pub" "$h/.ssh/authorized_keys"; sudo chown -R $u: "$h/.ssh"; sudo chmod 700 "$h/.ssh"; sudo chmod 600 "$h/.ssh/authorized_keys"; done
+  sudo systemctl start ssh || sudo systemctl start sshd; }
 console(){ tail -c "${1:-3000}" "$W/console.log" | tr -d '\000' | sed -E 's/\x1b\[[0-9;?]*[a-zA-Z]//g'; }
 
 # ---------- 官网（每台虚拟机一个，好单独切换"最新版本"） ----------

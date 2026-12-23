@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # 在真虚拟机里从头到尾装一遍：出错提示 → 面板直装版 → 普通账号装探针 → 重启 → root 装探针 → 数据核对 → nlxa → 升级和换回
 # → 重启 → 重装 → 卸载干净 → Docker 版。用法：distro.sh <系统名> <程序包目录> [序号]
+# 系统名写 local：直接装在这台机器上（ARM 真机用），不能重启的几项跳过
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd); . "$HERE/lib.sh"
-D=$1; PKG=$(realpath "$2"); IDX=${3:-1}; DOCKER=${DOCKER:-1}; MEM=1024
+D=$1; PKG=$(realpath "$2"); IDX=${3:-1}; DOCKER=${DOCKER:-1}; MEM=1024; LOCAL=0; HOSTIP=10.0.2.2
 UC=https://cloud-images.ubuntu.com; DC=https://cloud.debian.org/images/cloud; RK=https://dl.rockylinux.org/pub/rocky; AL=https://repo.almalinux.org/almalinux
 FD=https://dl.fedoraproject.org/pub/fedora/linux/releases; SU=https://download.opensuse.org/distribution/leap
 case "$D" in
@@ -22,16 +23,23 @@ case "$D" in
   leap16)   IMG=$SU/16.0/appliances/Leap-16.0-Minimal-VM.x86_64-Cloud.qcow2 ;;
   arch)     IMG=https://geo.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2 ;;
   amzn2023) IMG=https://cdn.amazonlinux.com/al2023/os-images/latest/kvm/$(curl -fsSL https://cdn.amazonlinux.com/al2023/os-images/latest/kvm/ | grep -oE 'al2023-kvm[A-Za-z0-9._-]*x86_64\.xfs\.gpt\.qcow2' | head -1) ;;
+  local) LOCAL=1; HOSTIP=127.0.0.1; MEM=$(free -m | awk '/^Mem/{print $2}') ;;
   *) echo "不认识的系统：$D"; exit 2 ;;
 esac
 echo "######## $D（内存 ${MEM}MB）"
-vm_prepare; F=$(vm_image "$IMG") || { bad "下载系统镜像 $IMG"; done_; exit 1; }
-vm_boot "$D" "$IDX" "$F" "$MEM" || { bad "虚拟机起不来"; done_; exit 1; }
+if [[ $LOCAL == 1 ]]; then local_prepare || { bad "本机没准备好"; done_; exit 1; }
+else
+  vm_prepare; F=$(vm_image "$IMG") || { bad "下载系统镜像 $IMG"; done_; exit 1; }
+  vm_boot "$D" "$IDX" "$F" "$MEM" || { bad "虚拟机起不来"; done_; exit 1; }
+fi
 trap 'vm_kill; kill "$(cat "$W/site.pid" 2>/dev/null)" 2>/dev/null' EXIT
-J=$W/jar; B=http://127.0.0.1:$PP; BG=http://10.0.2.2:$PP; SITE=http://10.0.2.2:$((18200+IDX))
+J=$W/jar; B=http://127.0.0.1:$PP; BG=http://$HOSTIP:$PP; SITE=http://$HOSTIP:$((18200+IDX))
 site_start "$PKG" $((18200+IDX)) "$SITE" || { bad "临时官网没起来"; cat "$W/site.log"; done_; exit 1; }
 A1=$(sed -n 's/^var Version = "\(.*\)"/\1/p' "$HERE/../../../internal/protocol/protocol.go")
 vm_wait 120 || { bad "虚拟机没有启动成功"; console 4000; done_; exit 1; }
+AR=$(G uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
+booted(){ # 名称 条件 失败时打印的内容：重启后才有意义的检查
+  if [[ $LOCAL == 1 ]]; then skip "$1（GitHub 的机器不能重启）"; else check "$@"; fi; }
 G 'cloud-init status --wait >/dev/null 2>&1; true' >/dev/null
 
 echo "== 0 系统"
@@ -69,9 +77,9 @@ echo "== 3 普通账号装探针，重启后自己起来"
 wait_http "$B/health" 20; TOK=$(enroll)
 R=$(U "curl -fsSL $BG/nodelux/install-nodelux-agent.sh | bash -s -- '$TOK' '$BG' active-report"); check "普通账号：装在自己目录下，提示功能受限" '[[ $R == *安装完成* && $R == *不是\ root* ]]' "$R"
 USID=$(U 'cat ~/.nodelux/agent.json' | J1 "d['sid']" 2>/dev/null); UM=$(U 'sh ~/.nodelux/service.sh manager'); check "上线（管理方式 $UM）" 'wait_online "$USID" 40' "$(U 'tail -5 ~/.nodelux/agent.log; systemctl --user status nodelux-agent --no-pager' | tail -15)"
-vm_reboot; RB=$?; check "机器真的重启了一次" '[[ $RB == 0 ]]' "$(console 1500)"
-check "重启后面板自己起来" 'wait_http "$B/health" 60' "$(G 'systemctl status nodelux --no-pager; journalctl -b -u nodelux -n 20 --no-pager')"
-check "重启后普通账号的探针自己起来（没有登录过）" 'wait_online "$USID" 60' "$(G 'ps aux | grep [n]odelux-agent; loginctl list-users; systemctl status "user@$(id -u tester)" --no-pager | tail -15; crontab -l -u tester; journalctl -b --no-pager | grep -iE "nodelux|tester" | tail')"
+[[ $LOCAL == 1 ]] || vm_reboot; RB=$?; booted "机器真的重启了一次" '[[ $RB == 0 ]]' "$(console 1500)"
+booted "重启后面板自己起来" 'wait_http "$B/health" 60' "$(G 'systemctl status nodelux --no-pager; journalctl -b -u nodelux -n 20 --no-pager')"
+booted "重启后普通账号的探针自己起来（没有登录过）" 'wait_online "$USID" 60' "$(G 'ps aux | grep [n]odelux-agent; loginctl list-users; systemctl status "user@$(id -u tester)" --no-pager | tail -15; crontab -l -u tester; journalctl -b --no-pager | grep -iE "nodelux|tester" | tail')"
 
 echo "== 4 root 装探针"
 R=$(G "curl -fsSL $BG/nodelux/install-nodelux-agent.sh | bash -s -- '$TOK' '$BG' active-report"); check "root 安装完成，自动停用普通账号那个" '[[ $R == *安装完成* && $R == *已停用账号\ tester* ]]' "$R"
@@ -93,18 +101,18 @@ site_stable "$V2"; R=$(G nlx update); check "nlx update 升到 $V2" '[[ $R == *�
 wait_online "$SID" 60; T=200; R=$(post -X POST "$B/admin/servers/$SID/probe-upgrade"); T=90
 check "面板下发探针在线升级 $A1 → $V2" '[[ $R == *"已升级到 v$V2"* && $(G nodelux-agent version) == $V2 ]] && wait_ver "$SID" "$V2" 40' "$R $(G 'journalctl -u nodelux-agent -n 10 --no-pager')"
 mkdir -p "$W/bad/agents" "$W/rel/9.9.8"; printf '#!/bin/sh\necho 起不来; exit 1\n' > "$W/bad/nodelux-panel"; chmod 755 "$W/bad/nodelux-panel"; touch "$W/bad/agents/x"
-(cd "$W/rel/9.9.8" && tar czf nodelux-9.9.8-linux-amd64.tar.gz -C "$W/bad" nodelux-panel agents && sha256sum nodelux-9.9.8-linux-amd64.tar.gz > nodelux-9.9.8-linux-amd64.tar.gz.sha256)
+(cd "$W/rel/9.9.8" && tar czf nodelux-9.9.8-linux-$AR.tar.gz -C "$W/bad" nodelux-panel agents && sha256sum nodelux-9.9.8-linux-$AR.tar.gz > nodelux-9.9.8-linux-$AR.tar.gz.sha256)
 t0=$SECONDS; R=$(G nlx update --image-tag=9.9.8); t0=$((SECONDS-t0)); check "新版本起不来：自动换回原来的版本，不用等很久（$t0 秒）" '[[ $R == *已换回原来的版本* && $(curl -s "$B/health") == *$V2* && $t0 -lt 90 ]]' "$R"
 
 echo "== 7 重启、重装"
-vm_reboot; check "重启后面板和探针都自己起来" 'wait_http "$B/health" 60 && wait_online "$SID" 60' "$(G 'systemctl --failed --no-pager; journalctl -b -u nodelux -u nodelux-agent -n 30 --no-pager')"
+[[ $LOCAL == 1 ]] || vm_reboot; booted "重启后面板和探针都自己起来" 'wait_http "$B/health" 60 && wait_online "$SID" 60' "$(G 'systemctl --failed --no-pager; journalctl -b -u nodelux -u nodelux-agent -n 30 --no-pager')"
 NB=$(nodes); R=$(nat); R2=$(G "curl -fsSL $BG/nodelux/install-nodelux-agent.sh | bash -s -- '$TOK' '$BG' active-report")
 check "面板、探针重新运行安装：都成功，节点没有多出来" '[[ $R == *已升级* && $R2 == *安装完成* && $(nodes) == "$NB" && $(G cat /etc/nodelux/agent.json | J1 "d[\"sid\"]") == "$SID" ]] && wait_online "$SID" 40' "$NB → $(nodes) $R $R2"
 
 echo "== 8 卸载"
 R=$(G nlxa uninstall --yes); check "nlxa uninstall：进程、服务、文件都没了" '[[ $R == *已卸载* && -z $(G "pgrep -fa [n]odelux-agent; ls -d /etc/nodelux /usr/local/bin/nlxa /usr/local/bin/nodelux-agent* /etc/systemd/system/nodelux-agent* /etc/systemd/system/*/nodelux-agent* /var/log/nodelux-agent* /home/tester/.nodelux /home/tester/.config/systemd/user/*nodelux* 2>/dev/null; crontab -l -u tester 2>/dev/null | grep nodelux") ]]' "$R $(G 'pgrep -fa nodelux; ls -d /etc/nodelux /usr/local/bin/n* /etc/systemd/system/*nodelux* /home/tester/.nodelux')"
 R=$(G nlx uninstall); check "nlx uninstall：服务和命令没了，数据还在" '[[ $R == *已卸载* && -z $(left) && -n $(G "ls /opt/nodelux/data/nodelux.db") && $(G "systemctl is-active nodelux") != active && -z $(G "ls /etc/systemd/system/*/nodelux* 2>/dev/null") ]]' "$R $(left)"
-G 'rm -rf /opt/nodelux'; R=$(G 'find / -xdev -iname "*nodelux*" -not -path "/proc/*" -not -path "/var/log/journal/*" 2>/dev/null; ls /usr/local/bin/nlx* 2>/dev/null'); check "机器上没有留下我们的文件" '[[ -z $R ]]' "$R"
+G 'rm -rf /opt/nodelux'; R=$(G 'find / -xdev -iname "*nodelux*" -not -path "/proc/*" -not -path "/var/log/journal/*" -not -path "/home/runner/*" -not -path "/mnt/vm/*" 2>/dev/null; ls /usr/local/bin/nlx* 2>/dev/null'); check "机器上没有留下我们的文件" '[[ -z $R ]]' "$R"
 if [[ $(G getenforce 2>/dev/null) == Enforcing ]]; then R=$(G 'ausearch -m avc,user_avc -ts yesterday 2>/dev/null | grep -i nodelux | head -5'); check "SELinux 没有拦过我们的程序" '[[ -z $R ]]' "$R"; fi
 
 if [[ $DOCKER == 1 ]]; then
@@ -120,7 +128,7 @@ check "Docker 版装好，给出登录码" '[[ $R == *安装完成* && $R == *�
 if [[ $R == *安装完成* ]]; then
   echo "    $(G 'docker --version; docker info 2>/dev/null | grep -iE "security|selinux|cgroup|storage" ' | tr '\n' ' ')"
   check "从外面能打开；nlx status 正常" 'wait_http "$B/health" 20 && [[ $(G nlx status) == *运行正常* ]]' "$(G nlx status)"
-  vm_reboot; check "重启后容器自己起来" 'wait_http "$B/health" 90' "$(G 'systemctl is-enabled docker; docker ps -a; docker logs --tail 20 nodelux')"
+  [[ $LOCAL == 1 ]] || vm_reboot; booted "重启后容器自己起来" 'wait_http "$B/health" 90' "$(G 'systemctl is-enabled docker; docker ps -a; docker logs --tail 20 nodelux')"
   site_stable "$V2"; R=$(G nlx update); check "nlx update 升到 $V2" '[[ $R == *已升级到\ $V2* && $(curl -s "$B/health") == *$V2* ]]' "$R"
   R=$(G nlx uninstall --purge-data --yes); check "卸载并删除数据：容器、镜像、目录、命令都没了" '[[ $R == *删除全部数据* && -z $(G "docker ps -aq; docker images -q nodelux/nodelux; ls -d /opt/nodelux /usr/local/bin/nlx /etc/systemd/system/nodelux* 2>/dev/null") ]]' "$R $(G 'docker ps -a; docker images; ls -d /opt/nodelux /usr/local/bin/nlx')"
 fi; fi
