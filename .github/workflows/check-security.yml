@@ -37,7 +37,10 @@ jobs:
       - run: sudo env "PATH=$PATH" HOME=/root go test ./...
       - name: 每个接口的实测结果
         if: always()
-        run: sudo env "PATH=$PATH" HOME=/root go test -count=1 -v -run 'TestSec' ./... 2>&1 | grep -v "no test files" | tail -900
+        run: |
+          sudo env "PATH=$PATH" HOME=/root go test -count=1 -v -run 'TestSec' ./... 2>&1 | grep -v "no test files" > "$RUNNER_TEMP/sec.log" || true
+          grep -E "没读到却说成功|个接口要看" "$RUNNER_TEMP/sec.log" || true
+          tail -900 "$RUNNER_TEMP/sec.log"
 
   raceunit:
     needs: plan
