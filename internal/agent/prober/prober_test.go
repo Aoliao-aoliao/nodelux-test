@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -96,6 +97,25 @@ func TestLookup(t *testing.T) {
 		ip, kind, msg := lookup(context.Background(), c.host, c.family)
 		if kind != c.kind || (ip == nil) != (c.ip == "") || ip != nil && ip.String() != c.ip || kind != "" && msg == "" {
 			t.Errorf("%s（%s）：%v %q %q", c.host, c.family, ip, kind, msg)
+		}
+	}
+}
+
+func TestResent(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		ms   []float64
+		want []bool
+	}{
+		{"没丢", []float64{40, 753, 41}, []bool{false, false, false}},
+		{"丢了一个", []float64{40, 1049, 41, 3044}, []bool{false, true, false, true}},
+		{"有没连上的", []float64{-1, 1100, 1100, 1100}, []bool{false, true, true, true}},
+		{"线路本来就要 1 秒多", []float64{1200, 1180, 1300, 1250}, []bool{false, false, false, false}},
+		{"次数太少，按丢包算", []float64{1100}, []bool{true}},
+		{"一次都没测", nil, nil},
+	} {
+		if got := Resent(c.ms); !slices.Equal(got, c.want) {
+			t.Errorf("%s：%v，应该是 %v", c.name, got, c.want)
 		}
 	}
 }

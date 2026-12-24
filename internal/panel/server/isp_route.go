@@ -64,7 +64,7 @@ func detectLine(carrier string, hops []map[string]any) *ispLine {
 			tag = "cu-9929"
 		case as["AS10099"]:
 			tag = "cu-10099"
-		case as["AS4837"]:
+		case as["AS4837"], unicomSeen(hops): // 骨干那几跳常常不回应，看到省网也算；走 9929、CUG 的上面已经认出来了
 			tag = "cu-4837"
 		}
 	case "mobile":
@@ -78,6 +78,19 @@ func detectLine(carrier string, hops []map[string]any) *ispLine {
 		}
 	}
 	return lineByTag(carrier, tag)
+}
+
+// unicomSeen 中间有没有经过国内联通的网络。最后一跳是目标自己，不算。
+func unicomSeen(hops []map[string]any) bool {
+	for i, h := range hops {
+		org, _ := h["org"].(string)
+		org = strings.ToLower(org)
+		if i < len(hops)-1 && h["country"] == "CN" && h["asn"] != "AS138421" && // 138421 是 9929 用的地址
+			(strings.Contains(org, "unicom") || strings.Contains(org, "china169")) {
+			return true
+		}
+	}
+	return false
 }
 
 type lineSample struct {

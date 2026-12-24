@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"runtime"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -288,6 +289,15 @@ func RunMTR(ctx context.Context, p protocol.MTRParams) (*protocol.MTRResult, err
 		}
 		res.Hops = append(res.Hops, h)
 	}
+	res.Hops = cutHops(res.Hops, dst.String())
 	res.Finished = time.Now().Unix()
 	return res, nil
+}
+
+// cutHops 第一轮到目标的那个包丢了时，下一跳也会是目标：只留前一个，不然目标列两遍、跳数多一。
+func cutHops(hops []protocol.MTRHop, dst string) []protocol.MTRHop {
+	if i := slices.IndexFunc(hops, func(h protocol.MTRHop) bool { return h.Host == dst }); i >= 0 {
+		return hops[:i+1]
+	}
+	return hops
 }

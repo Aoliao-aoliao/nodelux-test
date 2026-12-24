@@ -234,13 +234,32 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 	}
 }
 
+// resentMs 连接用了 1 秒以上，说明第一个包（或它的回应）丢了：系统等 1 秒没有回应会自动重发，靠重发的包才连上。
+const resentMs = 1000
+
+// Resent 一轮里哪几次是第一个包丢了、靠重发才连上的；没连上的用时传 -1。
+// 每次都连上、又都在 1 秒以上的，是线路本来就这么慢，不算丢；次数太少分不出来，按丢包算。
+func Resent(ms []float64) []bool {
+	out, n := make([]bool, len(ms)), 0
+	for i, v := range ms {
+		if v >= resentMs {
+			out[i] = true
+			n++
+		}
+	}
+	if n == len(ms) && n >= 4 {
+		clear(out)
+	}
+	return out
+}
+
 func tcping(ctx context.Context, t protocol.ProbeTask, count int, timeout, gap time.Duration) protocol.ProbeResult {
 	ip, kind, msg := resolve(ctx, t.Host, t.Family)
 	if ip == nil {
 		return unresolved(t.ID, count, kind, msg)
 	}
 	addr := net.JoinHostPort(ip.String(), itoa(t.Port))
-	var rtts []float64
+	var ms []float64 // 每次的用时，没连上的是 -1
 	var lastErr error
 	for i := 0; i < count; i++ {
 		if i > 0 && !sleepCtx(ctx, gap) {
@@ -251,15 +270,25 @@ func tcping(ctx context.Context, t protocol.ProbeTask, count int, timeout, gap t
 		c, err := d.DialContext(ctx, "tcp", addr)
 		if err != nil {
 			lastErr = err
+			ms = append(ms, -1)
 			continue
 		}
-		rtts = append(rtts, float64(time.Since(st).Microseconds())/1000)
+		ms = append(ms, float64(time.Since(st).Microseconds())/1000)
 		_ = c.Close()
+	}
+	var rtts []float64
+	for i, resent := range Resent(ms) { // 靠重发才连上的算丢包，多等的那 1 秒也不能算进延迟
+		if ms[i] >= 0 && !resent {
+			rtts = append(rtts, ms[i])
+		}
 	}
 	r := stats(t.ID, count, rtts)
 	r.Address = ip.String()
-	if len(rtts) == 0 && lastErr != nil {
-		r.FailureKind, r.Error = classify(lastErr)
+	if len(rtts) == 0 {
+		r.FailureKind, r.Error = "timeout", "连接超时"
+		if lastErr != nil {
+			r.FailureKind, r.Error = classify(lastErr)
+		}
 	}
 	return r
 }

@@ -180,6 +180,10 @@ func TestBandwidthAvg(t *testing.T) {
 
 func TestDetectLine(t *testing.T) {
 	hop := func(ip, asn string) map[string]any { return map[string]any{"host": ip, "asn": asn} }
+	cn := func(asn, org string) map[string]any {
+		return map[string]any{"host": "61.149.1.1", "asn": asn, "org": org, "country": "CN"}
+	}
+	tata, none := hop("195.219.1.1", "AS6453"), map[string]any{"host": "*"}
 	for _, c := range []struct {
 		isp  string
 		hops []map[string]any
@@ -190,6 +194,11 @@ func TestDetectLine(t *testing.T) {
 		{"telecom", []map[string]any{hop("202.97.1.1", "AS4134")}, "163"},
 		{"unicom", []map[string]any{hop("1.1.1.1", "9929"), hop("2.2.2.2", "AS4837")}, "9929"},
 		{"unicom", []map[string]any{hop("2.2.2.2", "AS4837")}, "4837"},
+		// 骨干那几跳不回应，只看得到省网
+		{"unicom", []map[string]any{tata, none, cn("AS4808", "China Unicom Beijing Province Network"), none}, "4837"},
+		{"unicom", []map[string]any{hop("218.105.1.1", "AS9929"), cn("AS4808", "China Unicom Beijing"), none}, "9929"},
+		{"unicom", []map[string]any{tata, none, cn("AS140979", "China Unicom Shanghai FuTe IDC network")}, ""}, // 只看到目标自己，说不准
+		{"unicom", []map[string]any{tata, cn("AS138421", "China Unicom"), none}, ""},
 		{"mobile", []map[string]any{hop("1.1.1.1", "AS58453"), hop("2.2.2.2", "AS9808")}, "CMI"},
 		{"mobile", []map[string]any{hop("1.1.1.1", "AS3356")}, ""},
 	} {

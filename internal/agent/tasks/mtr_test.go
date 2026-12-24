@@ -1,6 +1,10 @@
 package tasks
 
-import "testing"
+import (
+	"testing"
+
+	"nodelux/internal/protocol"
+)
 
 func TestLastHop(t *testing.T) {
 	r, x := reply{from: "r"}, reply{from: "x", unreach: true}
@@ -17,6 +21,28 @@ func TestLastHop(t *testing.T) {
 	} {
 		if g := lastHop(c.got, 30); g != c.want {
 			t.Errorf("%s：%d，应该是 %d", c.name, g, c.want)
+		}
+	}
+}
+
+func TestCutHops(t *testing.T) {
+	hops := func(ips ...string) (out []protocol.MTRHop) {
+		for i, ip := range ips {
+			out = append(out, protocol.MTRHop{Hop: i + 1, Host: ip})
+		}
+		return
+	}
+	for _, c := range []struct {
+		hops []protocol.MTRHop
+		want int
+	}{
+		{hops("a", "*", "dst", "dst"), 3},
+		{hops("a", "dst"), 2},
+		{hops("a", "b", "*"), 3},
+		{nil, 0},
+	} {
+		if got := cutHops(c.hops, "dst"); len(got) != c.want {
+			t.Errorf("%v：剩 %d 跳，应该是 %d", c.hops, len(got), c.want)
 		}
 	}
 }

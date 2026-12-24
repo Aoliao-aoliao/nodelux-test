@@ -34,3 +34,26 @@ echo '{"intervals":[{"sum":{"start":0,"end":1,"bytes":1000,"bits_per_second":800
 		t.Fatalf("失败要写明原因：%v", err)
 	}
 }
+
+func TestTcpingStats(t *testing.T) {
+	rows := []tcpingRow{{Seq: 1, Success: true, Time: 40}, {Seq: 2, Success: true, Time: 1042}, {Seq: 3, Error: "超时"}, {Seq: 4, Success: true, Time: 44}}
+	out := map[string]any{}
+	tcpingStats(rows, out)
+	if out["successful"] != 3 || out["success_rate"] != 0.75 || out["retrans_attempts"] != 1 {
+		t.Errorf("次数不对：%v", out)
+	}
+	if out["avg_time"] != 42.0 || out["min_time"] != 40.0 || out["max_time"] != 44.0 || out["dial_max_time"] != 1042.0 {
+		t.Errorf("延迟里不能有多等的那 1 秒：%v", out)
+	}
+	if r := rows[1]; r.Time != 0 || r.Dial != 1042 || r.Resent != 1 || rows[0].Resent != 0 {
+		t.Errorf("第 2 次应该标成重发：%+v", r)
+	}
+	tcpingStats([]tcpingRow{{Seq: 1, Success: true, Time: 1100}}, out)
+	if out["avg_time"] != nil || out["retrans_attempts"] != 1 {
+		t.Errorf("只连上重发的，没有延迟可写：%v", out)
+	}
+	tcpingStats(nil, out)
+	if out["successful"] != 0 || out["success_rate"] != 0.0 {
+		t.Errorf("一次都没测：%v", out)
+	}
+}

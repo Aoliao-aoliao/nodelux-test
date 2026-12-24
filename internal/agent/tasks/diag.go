@@ -11,9 +11,12 @@ import (
 	"math"
 	"net"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"nodelux/internal/agent/prober"
 )
 
 type TCPingParams struct {
@@ -27,7 +30,9 @@ type TCPingParams struct {
 type tcpingRow struct {
 	Seq     int     `json:"seq"`
 	Success bool    `json:"success"`
-	Time    float64 `json:"time"`
+	Time    float64 `json:"time"`                  // 往返时间；靠重发才连上的填 0，页面显示「--」
+	Dial    float64 `json:"dial_time,omitempty"`   // 靠重发才连上的，一共用了多久
+	Resent  int     `json:"syn_retrans,omitempty"` // 1 = 第一个包丢了，系统重发才连上
 	Error   string  `json:"error,omitempty"`
 }
 
@@ -77,8 +82,6 @@ func tcpingOnce(ctx context.Context, p TCPingParams) (map[string]any, error) {
 	}
 	addr := net.JoinHostPort(ip.String(), strconv.Itoa(p.Port))
 	rows := []tcpingRow{}
-	okN := 0
-	var sum, mn, mx float64
 	var d net.Dialer
 	for i := 1; i <= p.Count; i++ {
 		if ctx.Err() != nil {
@@ -95,14 +98,6 @@ func tcpingOnce(ctx context.Context, p TCPingParams) (map[string]any, error) {
 		} else {
 			conn.Close()
 			row.Success, row.Time = true, ms
-			okN++
-			sum += ms
-			if okN == 1 || ms < mn {
-				mn = ms
-			}
-			if ms > mx {
-				mx = ms
-			}
 		}
 		rows = append(rows, row)
 		if i < p.Count {
@@ -112,19 +107,51 @@ func tcpingOnce(ctx context.Context, p TCPingParams) (map[string]any, error) {
 			}
 		}
 	}
-	out := map[string]any{"host": p.Host, "port": p.Port, "count": len(rows), "successful": okN, "results": rows,
-		"success_rate": 0.0, "avg_time": nil, "min_time": nil, "max_time": nil,
+	out := map[string]any{"host": p.Host, "port": p.Port, "count": len(rows), "results": rows,
 		"requested_family": cmp.Or(p.Family, "auto"), "family": fam, "address": ip.String(), "requested_count": p.Count, "partial": len(rows) < p.Count}
 	if net.ParseIP(strings.Trim(p.Host, "[]")) == nil {
 		out["resolve_ms"] = math.Round(resolveMs*10) / 10
 	}
+	tcpingStats(rows, out)
+	return out, nil
+}
+
+// tcpingStats 标出靠重发才连上的几次，算出合计：延迟只算第一个包就通的，页面上的丢包 = 没连上的 + 靠重发才连上的。
+func tcpingStats(rows []tcpingRow, out map[string]any) {
+	ms := make([]float64, len(rows))
+	for i, r := range rows {
+		if ms[i] = -1; r.Success {
+			ms[i] = r.Time
+		}
+	}
+	okN, lost := 0, 0
+	var rtts []float64
+	var sum, dial, dialMax float64
+	for i, resent := range prober.Resent(ms) {
+		if ms[i] < 0 {
+			continue
+		}
+		okN++
+		dial, dialMax = dial+ms[i], max(dialMax, ms[i])
+		if resent {
+			lost++
+			rows[i].Time, rows[i].Dial, rows[i].Resent = 0, ms[i], 1
+			continue
+		}
+		rtts, sum = append(rtts, ms[i]), sum+ms[i]
+	}
+	out["successful"], out["success_rate"] = okN, 0.0
+	out["avg_time"], out["min_time"], out["max_time"] = nil, nil, nil
+	out["retrans_attempts"], out["retrans_total"], out["retrans_source"] = lost, lost, "heuristic"
 	if len(rows) > 0 {
 		out["success_rate"] = float64(okN) / float64(len(rows))
 	}
 	if okN > 0 {
-		out["avg_time"], out["min_time"], out["max_time"] = sum/float64(okN), mn, mx
+		out["dial_avg_time"], out["dial_max_time"] = dial/float64(okN), dialMax
 	}
-	return out, nil
+	if len(rtts) > 0 {
+		out["avg_time"], out["min_time"], out["max_time"] = sum/float64(len(rtts)), slices.Min(rtts), slices.Max(rtts)
+	}
 }
 
 type IperfParams struct {
