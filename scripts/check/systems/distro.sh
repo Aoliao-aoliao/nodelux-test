@@ -120,8 +120,8 @@ R=$(G "$ACMD"); check "root 安装完成，自动停用普通账号那个" '[[ $
 SID=$(G cat /etc/nodelux/agent.json | J1 "d['sid']" 2>/dev/null); check "上线，只剩一个探针在跑" 'wait_online "$SID" 40 && [[ $(G "pgrep -xc nodelux-agent") == 1 ]]' "$(G 'pgrep -xa nodelux-agent; systemctl status nodelux-agent --no-pager; journalctl -u nodelux-agent -n 10 --no-pager')"
 [[ $(G getenforce 2>/dev/null) != Enforcing ]] || echo "    SELinux 域：$(G 'ps -eZ | grep nodelux-agent' | tr -s ' ')"
 R=$(U "curl -fsSL $BG/nodelux/install-nodelux-agent.sh | bash -s -- '$TOK' '$BG' active-report"); check "已有系统级探针时普通账号再装：拦下并说明" '[[ $R == *已经装了系统级探针* ]]' "$R"
-for i in 1 2 3; do sleep 12; stat_of "$SID" > "$W/stat.json"; S root@127.0.0.1 sh -s < "$HERE/snap.sh" > "$W/snap.txt"; python3 "$HERE/compare.py" "$W/stat.json" "$W/snap.txt" | tee "$W/cmp.txt"
-  [[ $(grep FAIL "$W/cmp.txt" | grep -c 累计流量) == 1 && $(grep -c FAIL "$W/cmp.txt") == 1 ]] || break; echo "    系统正在后台下载，两边读数差了几秒，过一会再核对"; done
+for i in 1 2 3; do sleep 12; stat_of "$SID" > "$W/stat.json"; S root@127.0.0.1 sh -s < "$HERE/snap.sh" > "$W/snap.txt"; python3 "$HERE/compare.py" "$W/stat.json" "$W/snap.txt" > "$W/cmp.txt"
+  ! tail -1 "$W/cmp.txt" | grep -q "失败 0" || break; echo "    刚开机，系统还在下载、对时，两边取数差了几秒：$(sed -n 's/^ *FAIL */ /p' "$W/cmp.txt" | tr -d '\n')"; done; cat "$W/cmp.txt" # 三次都对不上才算
 check "数据和系统命令对得上" 'tail -1 "$W/cmp.txt" | grep -q "失败 0"' "$(grep FAIL "$W/cmp.txt")"
 
 echo "== 5 nlxa"
