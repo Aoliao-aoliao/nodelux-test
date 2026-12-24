@@ -42,7 +42,7 @@ elif [[ $WHAT == kill || $WHAT == power ]]; then
   # kill：写入最忙的时候 kill -9；power：把整块盘当场停掉（没落盘的全丢），等于断电
   R=${4:-40}; [[ $WHAT == power ]] && R=${4:-25}; fresh; if [[ $WHAT == power ]]; then dd if=/dev/zero of="$W/disk.img" bs=1M count=1500 status=none; mkfs.ext4 -q "$W/disk.img"; mount -o loop "$W/disk.img" "$D"; fi
   seed_nodes "$N" "$T"; bash "$HERE/history.sh" "$D/nodelux.db" 0.05; start_panel 1G; wait_up 60 > /dev/null; login || exit 1; start_agents 3s; wait_agents 60 > /dev/null; sleep 65
-  bad=0; lost=(); gone=(); ups=(); cfg=0
+  bad=0; lost=(); gone=(); ups=(); cfg=0; up=$(date +%s)
   for i in $(seq 1 "$R"); do
     [[ $WHAT == power ]] && sleep $((65 + RANDOM % 60))   # 断电之间隔开一两分钟：连着断的话，丢掉的会一次次累加，看不出一次丢多少
     sleep "$((RANDOM % 8)).$((RANDOM % 10))"; (($(date +%s) % 60 > 50)) && sleep $((60 - $(date +%s) % 60)) # 多数在整分钟附近下手：那时写得最多
@@ -51,14 +51,15 @@ elif [[ $WHAT == kill || $WHAT == power ]]; then
     else xfs_io -x -c "shutdown" "$D"; systemctl kill -s KILL "$UNIT"; systemctl stop "$UNIT"; umount "$D" || { sleep 1; umount -l "$D"; }; mount -o loop "$W/disk.img" "$D" || { echo "第 $i 次：挂不上盘"; break; }; fi
     cp "$D/nodelux.db" "$W/x.db"; cp "$D/nodelux.db-wal" "$W/x.db-wal" 2>/dev/null
     c=$(integrity "$W/x.db"); [[ $c == ok ]] || { bad=$((bad + 1)); echo "第 $i 次损坏：$c"; }
-    nq=$(sqlite3 "$W/x.db" "SELECT max(ts) FROM nq_m"); m=$(sqlite3 "$W/x.db" "SELECT max(ts)/1000 FROM metrics_m"); note=$(sqlite3 "$W/x.db" "SELECT notes FROM servers WHERE sid='load000002'"); lost+=($((t - m - 60))); gone+=($((was - m)))
+    nq=$(sqlite3 "$W/x.db" "SELECT max(ts) FROM nq_m"); m=$(sqlite3 "$W/x.db" "SELECT max(ts)/1000 FROM metrics_m"); note=$(sqlite3 "$W/x.db" "SELECT notes FROM servers WHERE sid='load000002'"); x=$((t - m - 60)); gone+=($((was - m)))
+    [[ $WHAT == kill ]] && ((x > t - up)) && x=$((t - up)); lost+=("$x")   # 隔几秒就强行结束一次：上次起来以前丢的，上次已经算过，不累加
     [[ $note == "第 $i 次" ]] || cfg=$((cfg + 1)); rm -f "$W"/x.db*
-    [[ $WHAT == power ]] && start_panel 1G; ups+=("$(wait_up 60)")
+    [[ $WHAT == power ]] && start_panel 1G; ups+=("$(wait_up 60)"); up=$(date +%s)
   done
   echo "$R 次后：损坏 $bad 次；刚保存就断、没留住的设置 $cfg 次"; echo "丢掉的分钟数据（秒，断的时刻减去库里最后一分钟结束）：$(printf '%s\n' "${lost[@]}" | sort -n | uniq -c | awk '{printf "%s秒×%s ",$2,$1}')"
   echo "断之前库里已经有、断之后没了的（秒）：$(printf '%s\n' "${gone[@]}" | sort -n | uniq -c | awk '{printf "%s秒×%s ",$2,$1}')"
   echo "重新能访问（毫秒）：$(printf '%s\n' "${ups[@]}" | sort -n | awk '{a[NR]=$1} END{print "中位",a[int((NR+1)/2)],"最慢",a[NR]}')"; echo "全部连回：$(wait_agents 120) 秒"
-  want "$R 次后数据库都完好" "[[ $bad == 0 ]]"; want "最多丢三分钟的曲线" "(( $(printf '%s\n' "${lost[@]}" | sort -n | tail -1) <= 180 ))"
+  want "$R 次后数据库都完好" "[[ $bad == 0 ]]"; want "每次最多丢三分钟的曲线" "(( $(printf '%s\n' "${lost[@]}" | sort -n | tail -1) <= 180 ))"
   [[ $WHAT == kill ]] && want "kill -9 不丢已保存的设置" "[[ $cfg == 0 ]]"
   sleep 70; want "之后照常写入" "(( $(date +%s) - $(last_ts "$D/nodelux.db" | cut -d'|' -f1) < 130 ))"; problems; stop_panel; want "数据库完好" '[[ $(integrity "$D/nodelux.db") == ok ]]'
   [[ $WHAT == power ]] && umount "$D"
