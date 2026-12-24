@@ -417,6 +417,9 @@ func (s *Server) requireAdmin(h http.Handler) http.Handler {
 			fail(w, 401, "AUTH_REQUIRED", "未授权")
 			return
 		}
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.Header.Get("Upgrade") == "" {
+			w = &readGuard{ResponseWriter: w, lack: unread()}
+		}
 		if mcpCallerOf(r) != nil { // 远程 MCP 工具在面板内部发起的调用：凭据已在 /mcp 校验过
 			defer s.resp.clear()
 			h.ServeHTTP(w, r)
@@ -435,6 +438,41 @@ func (s *Server) requireAdmin(h http.Handler) http.Handler {
 		h.ServeHTTP(w, r)
 	})
 }
+
+// readGuard 后台的查看类接口：数据都是先读齐再回的，开始回的时候发现有没读出来的，就改成说没读到。
+// 不然设置页会显示成默认值，再点保存就把原来的盖掉了；列表会显示成一条都没有。
+type readGuard struct {
+	http.ResponseWriter
+	lack        func() bool
+	begun, lost bool // 开始回了；已经改成了没读到，后面的内容不要
+}
+
+func (g *readGuard) WriteHeader(code int) {
+	if g.lost {
+		return
+	}
+	if h := g.Header(); !g.begun && code < 300 && strings.HasPrefix(h.Get("Content-Type"), "application/json") && g.lack() {
+		g.lost = true
+		h.Del("Content-Disposition")
+		h.Del("Content-Length")
+		fail(g.ResponseWriter, 503, "DB_READ_FAILED", dbDownText)
+		return
+	}
+	g.begun = true
+	g.ResponseWriter.WriteHeader(code)
+}
+
+func (g *readGuard) Write(b []byte) (int, error) {
+	if !g.begun && !g.lost {
+		g.WriteHeader(http.StatusOK)
+	}
+	if g.lost {
+		return len(b), nil
+	}
+	return g.ResponseWriter.Write(b)
+}
+
+func (g *readGuard) Unwrap() http.ResponseWriter { return g.ResponseWriter }
 
 // ---------- 设置 ----------
 

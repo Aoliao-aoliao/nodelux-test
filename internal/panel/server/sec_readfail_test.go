@@ -1,9 +1,10 @@
 package server
 
-// 数据库有一部分读不到时，查看类接口不能把没读出来的当成没有。
-// 轮流把每张表拿走，再把全部 GET 接口打开一遍：有查询失败、却照样说成功的，都列出来。
+// 数据库有一部分读不到时，后台不能把没读出来的当成没有，访客也不能因此看到本来藏着的内容。
+// 轮流把每张表拿走，再把全部 GET 接口打开一遍。
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -46,9 +47,20 @@ func TestSecReadFail(t *testing.T) {
 		e.s.resp.clear()
 		e.exec(`ALTER TABLE ` + name + ` RENAME TO zz_away`)
 		for _, x := range pages {
+			r, open := secOpen[x.route]
 			n := store.ReadFails()
 			if w := e.do("GET", x.url, "", e.asAdmin); store.ReadFails() != n && w.Code < 400 {
 				found[x.route] = append(found[x.route], name)
+				if !open && strings.HasPrefix(w.Header().Get("Content-Type"), "application/json") {
+					t.Errorf("没读到 %s，GET %s 却说成功：%.200s", name, x.url, w.Body)
+				}
+			}
+			if !open {
+				continue
+			}
+			w := e.do("GET", x.url, "")
+			if l := e.guestLeaks(w.Body.String()+fmt.Sprint(w.Header()), r.shows); len(l) > 0 {
+				t.Errorf("没读到 %s 时，访客看 %s 带出了 %v", name, x.url, l)
 			}
 		}
 		e.exec(`DROP TABLE IF EXISTS ` + name) // 有的表打开页面时会顺手再建一张空的
