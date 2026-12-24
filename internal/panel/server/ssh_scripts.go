@@ -1,7 +1,9 @@
 package server
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -154,8 +156,12 @@ func (s *Server) scriptRoutes(a func(string, http.HandlerFunc)) {
 	a("POST /admin/ssh_scripts/get", func(w http.ResponseWriter, r *http.Request) {
 		id, _ := idOf(r)
 		x, err := s.script(id)
-		if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
 			scriptFail(w, 404, "脚本不存在")
+			return
+		}
+		if err != nil {
+			scriptFail(w, 503, dbDownText)
 			return
 		}
 		scriptOK(w, x)

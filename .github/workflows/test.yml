@@ -78,6 +78,37 @@ jobs:
           if [ -n "$RACE" ]; then S=$(printf '%s\n' $S | grep -vxE 'e2e-(docker|dockerinstall|agentsys)'); fi   # 这几套在别的系统里跑，带 -race 的程序装不上
           echo "suites=$(printf '%s\n' $S | python3 -c 'import sys,json; print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))')" >> "$GITHUB_OUTPUT"
 
+  # 用源码重新编一遍网页，和仓库里编好的 web/dist 比。不一样说明改了源码没重新编：新编好的在附件 web-dist 里，下载后换掉 web/dist 再提交
+  web:
+    if: github.event.inputs.cover == '' && github.event.inputs.race == ''
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 编网页
+        run: cd frontend && npm ci --no-fund --no-audit && npm run build
+      - name: 和仓库里编好的比
+        id: cmp
+        run: |
+          git add -A
+          git diff --cached --name-status > "$RUNNER_TEMP/changed.txt"
+          grep -v web/dist/ "$RUNNER_TEMP/changed.txt" || true   # 编一遍还改了别的文件，也列出来
+          N=$(grep -c web/dist/ "$RUNNER_TEMP/changed.txt" || true)
+          echo "不一样的文件：$N"; grep web/dist/ "$RUNNER_TEMP/changed.txt" | head -40 || true
+          tar czf web-dist.tgz -C web dist; echo "n=$N" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: steps.cmp.outputs.n != '0'
+        with: { name: web-dist, path: web-dist.tgz, retention-days: 3 }
+      - name: 不一样就算没过
+        if: steps.cmp.outputs.n != '0'
+        run: |
+          echo "::error title=web::web/dist 不是用现在的源码编的"
+          exit 1
+
   test:
     needs: build
     if: needs.build.outputs.suites != ''   # 编译没过时输出是空的，跳过

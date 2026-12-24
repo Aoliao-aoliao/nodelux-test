@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -101,14 +102,17 @@ type CopyProgress func(done, total int64, table string)
 
 // CopyAll 把 src 的全部数据复制到 dst（dst 先建好全部表，同名表原有数据清空）。返回复制的行数。
 func CopyAll(ctx context.Context, src *sql.DB, srcKind string, dst *sql.DB, dstKind string, prog CopyProgress) (int64, error) {
-	if err := InitSchema(dst); err != nil {
-		return 0, fmt.Errorf("在目标库建表失败：%w", friendlyPGErr(err))
-	}
-	ResetPKCache()
 	tables, err := Tables(src, srcKind)
 	if err != nil {
 		return 0, fmt.Errorf("读取源库表失败：%w", friendlyPGErr(err))
 	}
+	if !slices.ContainsFunc(tables, func(t string) bool { return strings.EqualFold(t, "settings") }) { // 往下走会把目标库清空，还算成功
+		return 0, errors.New("源库里没有 Nodelux 的数据，没有复制")
+	}
+	if err := InitSchema(dst); err != nil {
+		return 0, fmt.Errorf("在目标库建表失败：%w", friendlyPGErr(err))
+	}
+	ResetPKCache()
 	dstTables, err := Tables(dst, dstKind)
 	if err != nil {
 		return 0, err
@@ -318,8 +322,7 @@ func (s *Store) ExportSQLite(ctx context.Context, path string) error {
 	_ = os.Remove(path)
 	src := s.DB
 	if s.IsPG() { // 单独开一条连接读，不占面板的主连接
-		p, _ := ActivePG(s.Dir)
-		db, err := OpenPGRaw(p, false)
+		db, err := OpenPGRaw(s.InUse(), false)
 		if err != nil {
 			return err
 		}

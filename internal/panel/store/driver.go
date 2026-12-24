@@ -65,7 +65,9 @@ type wrapDriver struct {
 func (d *wrapDriver) Open(name string) (driver.Conn, error) {
 	c, err := d.inner.Open(name)
 	if err != nil {
-		readFails.Add(1)
+		if d.gate { // 测试别的数据库连不上，不等于面板自己的读不出来，下同
+			readFails.Add(1)
+		}
 		return nil, err
 	}
 	return &wrapConn{inner: c, pg: d.pg, gate: d.gate}, nil
@@ -103,6 +105,9 @@ func (c *wrapConn) PrepareContext(ctx context.Context, q string) (driver.Stmt, e
 		st, err = c.inner.Prepare(q2)
 	}
 	if err != nil {
+		if c.gate && !isWrite(q) {
+			readFails.Add(1)
+		}
 		return nil, err
 	}
 	return &wrapStmt{inner: st, pg: c.pg, write: c.gate && isWrite(q)}, nil
@@ -165,14 +170,24 @@ func (c *wrapConn) QueryContext(ctx context.Context, q string, args []driver.Nam
 		return nil, driver.ErrBadConn // 连接断了（数据库重启等）：只是读，换个新连接自动再查一次；写入不行，可能会做两遍
 	}
 	write := c.gate && isWrite(q)
-	if err != nil {
-		readFails.Add(1)
+	switch {
+	case err != nil:
+		if c.gate && !write {
+			readFails.Add(1)
+		}
 		return nil, noteWrite(err, write)
-	}
-	if write {
+	case write:
 		return wrapRows{rows}, nil
 	}
 	return rows, nil
+}
+
+// counted 预编译的查询，没读出来同样要记。
+func counted(rows driver.Rows, err error) (driver.Rows, error) {
+	if err != nil {
+		readFails.Add(1)
+	}
+	return rows, err
 }
 
 // wrapRows 带 RETURNING 的写入，要到取完结果、关闭时才真正存盘，写不进去的错误可能那时才报。
@@ -256,7 +271,7 @@ func (s *wrapStmt) Query(args []driver.Value) (driver.Rows, error) {
 	if s.write && paused.Load() {
 		return nil, ErrPaused
 	}
-	return s.inner.Query(args) //nolint:staticcheck
+	return counted(s.inner.Query(args)) //nolint:staticcheck
 }
 func (s *wrapStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
 	if s.write && paused.Load() {
@@ -276,9 +291,9 @@ func (s *wrapStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (
 		return nil, ErrPaused
 	}
 	if e, ok := s.inner.(driver.StmtQueryContext); ok {
-		return e.QueryContext(ctx, args)
+		return counted(e.QueryContext(ctx, args))
 	}
-	return s.inner.Query(namedToValues(args)) //nolint:staticcheck
+	return counted(s.inner.Query(namedToValues(args))) //nolint:staticcheck
 }
 func (s *wrapStmt) CheckNamedValue(nv *driver.NamedValue) error {
 	if b, ok := nv.Value.(bool); ok {

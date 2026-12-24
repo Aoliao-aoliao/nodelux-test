@@ -901,7 +901,7 @@ function ruleConditionText(e) {
   if (s === "stats-bandwidth") {
     return {
       primary: `${a.direction === "in" ? "入站" : a.direction === "out" ? "出站" : "任一方向"}近 ${Math.round(Number(a.windowSec || 300) / 60)} 分钟平均 ≥ ${o[0] ?? "—"} Mbps`,
-      secondary: `≤ ${i.recoveryMbps ?? "—"} Mbps 恢复`,
+      secondary: `低于 ${i.recoveryMbps ?? "—"} Mbps 恢复`,
     };
   }
   const c = [];
@@ -2048,8 +2048,17 @@ function validateDraft(e) {
     if (s === "stats-bandwidth") {
       const l = Number(e.thresholds[0]);
       const o = Number(e.recoveryMbps);
-      if (!Number.isFinite(o) || o < 0 || !Number.isFinite(l) || o >= l) {
-        n.push("恢复门槛需 ≥ 0 且低于告警阈值");
+      if (!(o > 0) || o > l) {
+        n.push("恢复门槛需大于 0，且不能比告警阈值高");
+      }
+    }
+    if (THRESHOLD_TYPES.has(s) && e.recoveryBelow.trim() !== "") {
+      const l = Number(e.recoveryBelow);
+      const o = Math.min(...e.thresholds.map(Number).filter((c) => c > 0));
+      if (!(l > 0)) {
+        n.push("恢复线需填大于 0 的数字");
+      } else if (l > o) {
+        n.push(`恢复线不能比告警阈值（${o}${i.unit === "%" ? "%" : ` ${i.unit}`}）高`);
       }
     }
     if (s === "stats-combo") {
@@ -2668,7 +2677,7 @@ function draftSummary(e, metadata, s = []) {
   } else if (e.uiType === "service-status") {
     main = `所选服务在所有监测节点上连续失败约 ${e.failureMinutes || "—"} 分钟后通知，恢复时成对发送`;
   } else if (e.uiType === "stats-bandwidth") {
-    main = `${e.direction === "in" ? "入站" : e.direction === "out" ? "出站" : "入站或出站"}近 ${Math.round(e.window / 60)} 分钟平均带宽达到 ${e.thresholds[0] || "—"} Mbps 时通知；降至 ${e.recoveryMbps || "—"} Mbps ${e.notifyRecovery ? "时通知恢复" : "时恢复"}`;
+    main = `${e.direction === "in" ? "入站" : e.direction === "out" ? "出站" : "入站或出站"}近 ${Math.round(e.window / 60)} 分钟平均带宽达到 ${e.thresholds[0] || "—"} Mbps 时通知；低于 ${e.recoveryMbps || "—"} Mbps ${e.notifyRecovery ? "时通知恢复" : "时恢复"}`;
   } else if (THRESHOLD_TYPES.has(e.uiType)) {
     const r = e.uiType === "stats-connections-total" ? "连接数" : `${a?.label || ""}使用率`;
     const h = a?.unit === "%" ? "%" : "";
@@ -2681,7 +2690,7 @@ function draftSummary(e, metadata, s = []) {
         ? Number(e.recoveryBelow)
         : autoRecoverLine(e.uiType, _);
     main = S.length
-      ? `${r}达到 ${S.map((k) => `${k}${h}`).join(" / ")}${C ? ` 并持续 ${C}` : ""}时通知${C && Number.isFinite(A) ? `；回落到 ${A}${h} 以下恢复` : ""}`
+      ? `${r}达到 ${S.map((k) => `${k}${h}`).join(" / ")}${C ? ` 并持续 ${C}` : ""}时通知${Number.isFinite(A) ? `；低于 ${A}${h} ${C ? `并保持 ${C} 才恢复` : "时恢复"}` : ""}`
       : "填写告警阈值";
   } else if (e.uiType === "traffic-threshold") {
     const r = e.forecast && e.trafficPeriod !== "daily";
@@ -3852,7 +3861,8 @@ function validateWebhookDraft(draft, n) {
     }
   }
   let e_bodyTemplate = draft.bodyTemplate;
-  if (/^\s*[\[{]/.test(e_bodyTemplate)) {
+  // 以变量（{{title}}）、「[告警]」这类文字开头的是纯文本，不是没写对的 JSON
+  if (/^\s*(?:\{(?!\{)|\[\s*(?:\{(?!\{)|["[\]]))/.test(e_bodyTemplate)) {
     try {
       JSON.parse(e_bodyTemplate);
     } catch {
@@ -9910,7 +9920,7 @@ function RuleDrawer({
             {!x && SUSTAIN_TYPES.has(r.uiType)
               ? (() => {
                   const d = Number(r.sustain);
-                  const v = THRESHOLD_TYPES.has(r.uiType) && d > 0;
+                  const v = THRESHOLD_TYPES.has(r.uiType);
                   const E = r.thresholds.map(Number).filter((z) => Number.isFinite(z) && z > 0);
                   const j = E.length ? Math.min(...E) : NaN;
                   const V = Number.isFinite(j) ? autoRecoverLine(r.uiType, j) : "";
@@ -9934,7 +9944,7 @@ function RuleDrawer({
                           <FormField
                             label={`恢复线（${N?.unit || ""}，可选）`}
                             htmlFor="notif-rec-below"
-                            hint={`以下并保持 ${d} 分钟，才通知恢复`}
+                            hint={d > 0 ? `低于它并保持 ${d} 分钟，才通知恢复` : "低于它就通知恢复"}
                           >
                             <NumberInput
                               id="notif-rec-below"
@@ -9950,9 +9960,6 @@ function RuleDrawer({
                           </FormField>
                         ) : null}
                       </div>
-                      {THRESHOLD_TYPES.has(r.uiType) && !v ? (
-                        <span className="notif-muted-text">立即通知；回落到提醒线以下即恢复</span>
-                      ) : null}
                     </div>
                   );
                 })()

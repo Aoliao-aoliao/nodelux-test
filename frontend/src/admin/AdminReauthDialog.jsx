@@ -4,6 +4,7 @@ import { Dialog as D_1 } from "../app/ui-core";
 import { Icon as I } from "../app/Icon";
 import { StateLines as CA } from "../app/State";
 import {
+  apiGet,
   getReauthMethods,
   getReauthStatus,
   Banner,
@@ -124,6 +125,7 @@ const METHOD_LABELS = {
   backup: "备用码",
   passkey: "通行密钥",
 };
+const isTwoFactorMethod = (method) => method !== "password" && method !== "passkey";
 function ReauthDialogBody({ request }) {
   const [r, s] = useState(false);
   const [o, w] = useState([]);
@@ -134,6 +136,7 @@ function ReauthDialogBody({ request }) {
   const [L, A] = useState("");
   const [F, K] = useState(0);
   const [P, U] = useState(0);
+  const [noTwoFactor, setNoTwoFactor] = useState(false);
   const D = useRef({
     telegram: false,
     email: false,
@@ -162,6 +165,7 @@ function ReauthDialogBody({ request }) {
     A("");
     K(0);
     M(false);
+    setNoTwoFactor(false);
     let t = true;
     (async () => {
       s(true);
@@ -183,6 +187,13 @@ function ReauthDialogBody({ request }) {
         const z = g.length ? g : ["password"];
         w(z);
         v(z[0]);
+        if (!z.some(isTwoFactorMethod)) {
+          // 只开了 Telegram 或邮件两步验证的，这里也只有密码能用，要问过面板才能说没开；没问到就不提
+          apiGet("/api/admin/v1/auth/reauth").then(
+            (R) => t && setNoTwoFactor(R?.twoFactor !== true),
+            () => {},
+          );
+        }
       } catch (error) {
         if (!t) {
           return;
@@ -345,7 +356,7 @@ function ReauthDialogBody({ request }) {
   if (!request) {
     return null;
   }
-  const J = o.some((t) => t !== "password" && t !== "passkey");
+  const J = o.some(isTwoFactorMethod);
   const V = (J ? Array.from(new Set([...o, "backup"])) : o.length > 1 ? o : []).filter((t) => t !== n);
   const onKeyDown = (t) => {
     if (t.key === "Enter") {
@@ -385,7 +396,7 @@ function ReauthDialogBody({ request }) {
           ) : null}
           {n === "password" ? (
             <>
-              {J ? null : (
+              {J || !noTwoFactor ? null : (
                 <Banner tone="warning">
                   未开启 2FA（两步验证）。
                   <a

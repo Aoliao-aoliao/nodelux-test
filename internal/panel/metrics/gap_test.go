@@ -151,6 +151,27 @@ func TestCompactTraffic(t *testing.T) {
 	}
 }
 
+// 一天里只有一个小时有流量的：合并后那点流量不能丢。
+func TestCompactTrafficLoneHour(t *testing.T) {
+	r, db := testRecorder(t)
+	day := time.Date(2025, 1, 10, 0, 0, 0, 0, Location())
+	for h, rx := range map[int]int{15: 100, 24: 7, 48 + 23: 3} { // 第一天 15 点、第二天 0 点、第三天 23 点
+		if _, err := db.Exec(`INSERT INTO traffic_hourly(sid,ts,rx,tx) VALUES('a',?,?,?)`, day.Add(time.Duration(h)*time.Hour).UnixMilli(), rx, 2*rx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		r.compactTraffic(day.Add(72*time.Hour + 30*time.Minute))
+		if list, sum := hourly(t, db, "a"); sum != 110 || len(list) != 3 {
+			t.Fatalf("合并后总量 %d（应该是 110），每天 %v", sum, list)
+		}
+	}
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM traffic_hourly WHERE (ts+28800000)%86400000<>0`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("合并后都要记在当天 0 点，还有 %d 条不是（%v）", n, err)
+	}
+}
+
 func TestTrafficSkipsMissingNet(t *testing.T) {
 	r, db := testRecorder(t)
 	r.Add("a", netStat(time.Hour, 1000), gapBase)

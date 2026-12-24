@@ -176,7 +176,7 @@ func (s *Server) dropServer(sid string) error {
 	}
 	mtrMu.Unlock()
 	_ = s.store.DeleteSetting("mtr.default." + sid)
-	_ = s.store.DeleteSetting("ipinfo." + sid)
+	_ = s.nq.DropKV("ipinfo." + sid)
 	done := editing("nq.isp")
 	if cfg := s.ispConfig(); cfg.Nodes != nil {
 		if _, has := cfg.Nodes[sid]; has {
@@ -208,11 +208,15 @@ func (s *Server) dropServer(sid string) error {
 
 func (s *Server) autodiscoveryRoutes(a func(string, http.HandlerFunc)) {
 	a("GET /api/admin/autodiscovery/config", func(w http.ResponseWriter, r *http.Request) {
-		ok(w, s.discoveryConfigView(r))
+		lack := unread()
+		if v := s.discoveryConfigView(r); !lacking(w, lack) { // 没读到的是默认值，不能说成设的就是这样
+			ok(w, v)
+		}
 	})
 	a("POST /api/admin/autodiscovery/config", func(w http.ResponseWriter, r *http.Request) {
 		var b map[string]any
 		_ = readJSON(r, &b)
+		lack := unread()
 		defer editing("autodiscovery.config")()
 		c := s.discoveryConfig()
 		if v, okV := b["defaultCommunicationMode"].(string); okV {
@@ -250,7 +254,9 @@ func (s *Server) autodiscoveryRoutes(a func(string, http.HandlerFunc)) {
 		}
 		if v, okV := b["defaultGroup"].(string); okV {
 			if _, okG := s.groupNames()[v]; !okG {
-				fail(w, 400, "INVALID_GROUP", "分组不存在")
+				if !lacking(w, lack) {
+					fail(w, 400, "INVALID_GROUP", "分组不存在")
+				}
 				return
 			}
 			c.DefaultGroup = v
@@ -265,13 +271,23 @@ func (s *Server) autodiscoveryRoutes(a func(string, http.HandlerFunc)) {
 		s.audit(r, "autodiscovery_config_updated", map[string]any{"requireApproval": c.RequireApproval, "defaultGroup": c.DefaultGroup})
 		okMsg(w, "接入设置已保存", s.discoveryConfigView(r))
 	})
-	a("GET /admin/autodiscovery/pending", func(w http.ResponseWriter, r *http.Request) { ok(w, s.discoveryList("pending")) })
-	a("GET /admin/autodiscovery/discovered", func(w http.ResponseWriter, r *http.Request) { ok(w, s.discoveryList("approved")) })
+	list := func(state string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			lack := unread()
+			if v := s.discoveryList(state); !lacking(w, lack) { // 不能显示成没有待审核的节点
+				ok(w, v)
+			}
+		}
+	}
+	a("GET /admin/autodiscovery/pending", list("pending"))
+	a("GET /admin/autodiscovery/discovered", list("approved"))
 	one := func(state string) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			v, err := s.store.Server(r.PathValue("sid"))
-			if err != nil || discoveryState(v) != state {
-				fail(w, 404, "NOT_FOUND", "节点不存在")
+			if err == nil && discoveryState(v) != state {
+				err = store.ErrNotFound
+			}
+			if rowMissing(w, err, "节点不存在") {
 				return
 			}
 			ok(w, s.discoveryItem(v, time.Now()))
@@ -286,9 +302,12 @@ func (s *Server) autodiscoveryRoutes(a func(string, http.HandlerFunc)) {
 			Group2  string `json:"groupId"`
 		}
 		_ = readJSON(r, &b)
+		lack := unread()
 		v, err := s.store.Server(r.PathValue("sid"))
-		if err != nil || discoveryState(v) != "pending" {
-			fail(w, 404, "NOT_FOUND", "待审核节点不存在")
+		if err == nil && discoveryState(v) != "pending" {
+			err = store.ErrNotFound
+		}
+		if rowMissing(w, err, "待审核节点不存在") {
 			return
 		}
 		if n := strings.TrimSpace(b.Name); n != "" {
@@ -304,7 +323,9 @@ func (s *Server) autodiscoveryRoutes(a func(string, http.HandlerFunc)) {
 		}
 		if g != "" {
 			if _, okG := s.groupNames()[g]; !okG {
-				fail(w, 400, "INVALID_GROUP", "分组不存在")
+				if !lacking(w, lack) {
+					fail(w, 400, "INVALID_GROUP", "分组不存在")
+				}
 				return
 			}
 			v.GroupIDs = []string{g}
@@ -320,8 +341,10 @@ func (s *Server) autodiscoveryRoutes(a func(string, http.HandlerFunc)) {
 	})
 	a("POST /admin/autodiscovery/reject/{sid}", func(w http.ResponseWriter, r *http.Request) {
 		v, err := s.store.Server(r.PathValue("sid"))
-		if err != nil || discoveryState(v) != "pending" {
-			fail(w, 404, "NOT_FOUND", "待审核节点不存在")
+		if err == nil && discoveryState(v) != "pending" {
+			err = store.ErrNotFound
+		}
+		if rowMissing(w, err, "待审核节点不存在") {
 			return
 		}
 		if s.dropServer(v.SID) != nil {
@@ -333,8 +356,10 @@ func (s *Server) autodiscoveryRoutes(a func(string, http.HandlerFunc)) {
 	})
 	a("POST /admin/autodiscovery/delete/{sid}", func(w http.ResponseWriter, r *http.Request) {
 		v, err := s.store.Server(r.PathValue("sid"))
-		if err != nil || discoveryState(v) == "" {
-			fail(w, 404, "NOT_FOUND", "节点不存在")
+		if err == nil && discoveryState(v) == "" {
+			err = store.ErrNotFound
+		}
+		if rowMissing(w, err, "节点不存在") {
 			return
 		}
 		if err := s.dropKeepingBill(v); err != nil {

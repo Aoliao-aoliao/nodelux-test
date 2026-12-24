@@ -36,6 +36,13 @@ require('./lib')(async (t) => {
     t.must(r.status() === 404, '关掉后访客还能打开，状态 ' + r.status()); t.must(/访客打不开/.test(x), `访客看到的是 404，说明却写着「${x}」`); await k.set(s, true); await saved(); t.must((await g.goto(t.BASE + '/theme/orbit')).status() === 200, '重新启用后访客打不开'); return x;
   });
 
+  await k.step('新 改完个性化马上去别的页面再回来：看到的是刚改的，接着改别的也不会把它改回去', async () => {
+    const as = () => (k.setting('personalization') || {}).assetPreview || {}, main = k.sw(p, '资产预览'), sw = k.sw(p, '数字滚动动画'), more = async () => { await main.waitFor(); if (!(await sw.count())) await main.locator('xpath=ancestor::*[contains(@class,"admin-sg-cell")][1]').locator('button', { hasText: '细项' }).click(); await sw.waitFor(); };
+    const t0 = Date.now(); await k.go(p, P); await more(); const was = await k.on(sw); await sw.click(); await saved(); t.must(as().enableAnimation === !was, '没有存进数据库：' + JSON.stringify(as()));
+    await p.locator('.admin-sidebar-inner a[href="/admin/scheduled-tasks"]').click(); await p.locator('tr.st-row').first().waitFor(); await p.goBack(); await more(); const ms = Date.now() - t0; t.must(await k.on(sw) === !was, `离开再回来，看到的是改之前的（从打开到回来 ${ms} 毫秒）`);
+    const digits = String(as().decimalPlaces ?? ''), pick = p.locator('[role=radiogroup][aria-label="小数位"] [role=radio][aria-checked=false]').first(); await pick.click(); await saved(); t.must(String(as().decimalPlaces) !== digits, '小数位没有存上：' + JSON.stringify(as())); t.must(as().enableAnimation === !was, '改小数位的时候，把刚才改的动画开关又改回去了'); return `${ms} 毫秒内回来`;
+  });
+
   await k.step('35 启用自制主题后：个性化页说明正在用哪个主题，停用后说明消失', async () => {
     const W = fs.mkdtempSync('/tmp/theme-'), dir = path.join(W, 'demo-theme'), zip = path.join(W, 'demo-theme.zip'); fs.mkdirSync(dir);
     fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ format: 1, type: 'theme', id: 'demo-theme', name: '演示主题', version: '1.2.0', author: '测试', theme: { schema: 1, sdk: 1, entry: 'index.html', pages: ['home'] } }));

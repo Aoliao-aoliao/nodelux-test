@@ -61,6 +61,11 @@ P2=$(apid); PS "Stop-Process -Force -Name nodelux-agent" >/dev/null
 check "5 秒后自动重新运行" 'waitnew "$P2"' "$(apid)"
 
 echo "== 4 卸载"
+PS "New-Item -ItemType Directory -Force '$BASE' | Out-Null; \$f = [IO.File]::Open('$BASE\\hold.txt', 'Create', 'ReadWrite', 'None'); Start-Sleep 40" >/dev/null & HOLD=$!
+for i in $(seq 1 20); do [[ $(PS "Test-Path '$BASE\\hold.txt'") == True ]] && break; sleep 1; done
+R=$(PS "irm '$B/nodelux/install-nodelux-agent.ps1' | iex; Uninstall-NodeluxAgent")
+check "有文件被占用、删不掉：写明没卸载干净和留着的目录，不说已卸载" '[[ $R == *没有卸载干净* && $R == *"$BASE"* && $R != *已卸载* ]]' "$R"
+wait $HOLD
 R=$(PS "irm '$B/nodelux/install-nodelux-agent.ps1' | iex; Uninstall-NodeluxAgent"); sleep 7
 check "进程、目录、计划任务都没了" '[[ -z $(apid) && $(PS "Test-Path \"$BASE\"") == False && -z $(PS "Get-ScheduledTask \"Nodelux Agent\" -ErrorAction SilentlyContinue") ]]' "$R $(apid)"
 echo "== 5 已经发布出去的 0.3.5（当时的安装脚本和代码）装好，再在线升级"

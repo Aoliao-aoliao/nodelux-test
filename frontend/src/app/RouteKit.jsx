@@ -1021,7 +1021,8 @@ function carrierName(e) {
   }
 }
 function mtrText(board_focus, masked) {
-  const c = maskHost(board_focus.targetHost, masked);
+  // 访客看不到域名，写名称
+  const c = maskHost(board_focus.targetHost || board_focus.displayName, masked);
   const o = `Start: ${formatStamp(board_focus.createdAt)}  Target: ${c}`;
   const d = `${"HOST".padEnd(32)} ${"Loss%".padStart(6)} ${"Snt".padStart(3)} ${"Last".padStart(5)} ${"Avg".padStart(5)} ${"Best".padStart(5)} ${"Wrst".padStart(5)} ${"StDev".padStart(5)}`;
   const l = [o, d];
@@ -4302,7 +4303,10 @@ function RouteWorkspace({
     const p = {
       sid: board.sid,
       serverName: board.serverName,
-      target: maskHost(board_focus.targetHost, masked),
+      target: maskHost(
+        board_focus.targetHost || board_focus.displayName,
+        masked,
+      ),
       displayName,
       carrierTag: board_focus.carrierTag,
       createdAt: board_focus.createdAt,

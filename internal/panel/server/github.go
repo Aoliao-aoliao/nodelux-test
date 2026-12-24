@@ -294,6 +294,10 @@ func (s *Server) githubRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 		}
 		g := s.githubConf()
 		if !g.configured() {
+			if s.store.ReadFailed(settingGitHub) {
+				loginDown(w)
+				return
+			}
 			legacyFail(w, 200, "GITHUB_NOT_CONFIGURED", "GitHub 登录未配置")
 			return
 		}
@@ -333,6 +337,10 @@ func (s *Server) githubRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 		}
 		g := s.githubConf()
 		if !g.configured() {
+			if s.store.ReadFailed(settingGitHub) {
+				done(false, dbDownText, "")
+				return
+			}
 			done(false, "GitHub 登录未配置", "")
 			return
 		}
@@ -369,7 +377,11 @@ func (s *Server) githubRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 			return
 		}
 		au, err := s.adminAuth()
-		if err != nil || au.PasswordHash == "" {
+		if err != nil {
+			done(false, dbDownText, "")
+			return
+		}
+		if au.PasswordHash == "" {
 			done(false, "面板还没完成首次登录设置", "")
 			return
 		}

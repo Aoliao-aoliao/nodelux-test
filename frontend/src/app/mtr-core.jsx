@@ -394,6 +394,8 @@ async function runMtr(e, host, count, o, n, addressFamily = "auto") {
     90000;
   n("已入队，等待 Agent 执行");
   let m = false;
+  let got = null; // 已经拿到的结果，只差 IP 归属
+  let geoTries = 0;
   while (true) {
     await waitVisible(o);
     let i = null;
@@ -406,7 +408,11 @@ async function runMtr(e, host, count, o, n, addressFamily = "auto") {
       if (o.aborted) {
         throw error;
       }
-      if (error instanceof HttpError && error.status === 404) {
+      if (got) {
+        return got;
+      }
+      // 面板自己回的 404 才是记录没了；面板重启那一会儿反向代理也会回 404，接着等
+      if (error instanceof HttpError && error.status === 404 && errorCode(error)) {
         throw new NoResultError("任务记录已不存在，无法获取结果，请重新检测");
       }
       if (
@@ -431,10 +437,18 @@ async function runMtr(e, host, count, o, n, addressFamily = "auto") {
       if ((d === "done" || d === "expired") && i.result) {
         const E = asObject(i.result);
         if (Array.isArray(i.hops) && i.hops.length) {
-          return {
+          got = {
             ...E,
             enrichedHops: i.hops,
           };
+          // IP 归属是面板在后台查的，查到了下次才带上：等一下再取，等不到就先这样显示
+          if (geoTries < 3 && i.hops.some((w) => w?.geoPending)) {
+            geoTries += 1;
+            n("检测完成，正在查询 IP 归属");
+            await sleep(2000, o);
+            continue;
+          }
+          return got;
         }
         return E;
       }
@@ -475,6 +489,19 @@ function usePageVisible(e) {
   }, []);
   return e && t;
 }
+// 访客看到的目标可能没有地址，只有名称（「目标 1」）。画图、搜索、导出都要用地址，拿名称顶上；
+// 名称里的半角冒号会被当成 IPv6 地址，换成全角
+function fillTargetHost(t) {
+  if (!t || toText(t.targetHost)) {
+    return t;
+  }
+  const name = toText(t.displayName).trim().replace(/:/g, "：") || "监控目标";
+  return {
+    ...t,
+    displayName: name,
+    targetHost: name,
+  };
+}
 function useMtrBoard(e, t, r = true) {
   const scope = JSON.stringify([e, r]);
   const [n, s] = useState({
@@ -512,7 +539,12 @@ function useMtrBoard(e, t, r = true) {
       return requestMtr(
         `${U}/snapshots/board${u ? `?${u}` : ""}`,
         abortController_signal,
-      );
+      ).then((w) => ({
+        ...w,
+        targets: w.targets.map(fillTargetHost),
+        pendingTargets: w.pendingTargets.map(fillTargetHost),
+        focus: fillTargetHost(w.focus),
+      }));
     };
     (async () => {
       let l = r ? n.source : "schedule";
@@ -556,7 +588,7 @@ function useMtrBoard(e, t, r = true) {
       );
       const H = u.focus?.snapshotId || "";
       const R = `${e}|${H}`;
-      if (r && u.backfillPending && H && !m.current.has(R)) {
+      if (u.backfillPending && H && !m.current.has(R)) {
         m.current.add(R);
         if (m.current.size > 120) {
           const w = m.current.values().next().value;

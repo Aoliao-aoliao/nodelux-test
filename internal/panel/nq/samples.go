@@ -138,18 +138,18 @@ func (e *Engine) dropDead(sid, tid string) {
 // Ingest 写入探针一轮的结果。
 func (e *Engine) Ingest(sid string, rep protocol.ProbeReport, oldNoV6 bool) {
 	ts := rep.Round / 60 * 60
+	var na []string
+	defer func() { // 写在 Rollback 前面，等事务结束了才轮到它：数据库只有一个连接，事务还占着就去清会一直等下去，整个面板跟着卡住
+		for _, tid := range na {
+			e.dropDead(sid, tid)
+		}
+	}()
 	tx, err := e.db.Begin()
 	if err != nil {
 		e.log.Warn("nq write", "err", err)
 		return
 	}
 	defer tx.Rollback()
-	var na []string
-	defer func() { // 等上面的事务结束再清
-		for _, tid := range na {
-			e.dropDead(sid, tid)
-		}
-	}()
 	for _, r := range rep.Results {
 		t := e.Target(r.ID)
 		if t == nil || !e.Applies(t, sid) { // 没让这台测的不收：HTTP 监控的可用率是几台合在一起算的，不能被别的节点改掉
@@ -549,6 +549,7 @@ func (e *Engine) Cleanup() {
 func (e *Engine) Run(stop <-chan struct{}) {
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
+	e.Rollup() // 停机好几天再启动时，停机前那天的分钟数据已经过了保留天数：先汇总再清理，不然那天的数据就没了
 	go func() {
 		e.purge()
 		e.Cleanup()

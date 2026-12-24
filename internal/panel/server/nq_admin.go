@@ -19,26 +19,38 @@ import (
 	"time"
 
 	"nodelux/internal/panel/nq"
+	"nodelux/internal/panel/store"
 	"nodelux/internal/protocol"
 )
 
 // 网络质量：后台接口。
 
 func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
-	a("GET /api/admin/monitor/targets", func(w http.ResponseWriter, r *http.Request) {
+	read := func(get func(r *http.Request) any) http.HandlerFunc { // 设置没读到时不给默认值：照着保存就把原来的冲掉了
+		return func(w http.ResponseWriter, r *http.Request) {
+			lack := unread()
+			if v := get(r); !lacking(w, lack) {
+				ok(w, v)
+			}
+		}
+	}
+	a("GET /api/admin/monitor/targets", read(func(*http.Request) any {
 		out := []map[string]any{}
 		for _, t := range s.nq.Targets() {
 			out = append(out, s.targetJSON(t, false))
 		}
-		ok(w, out)
-	})
+		return out
+	}))
 	a("GET /api/admin/monitor/targets/{id}", func(w http.ResponseWriter, r *http.Request) {
 		t := s.nq.Target(r.PathValue("id"))
 		if t == nil {
 			fail(w, 404, "NOT_FOUND", "监控目标不存在")
 			return
 		}
-		ok(w, s.targetJSON(t, true))
+		lack := unread()
+		if j := s.targetJSON(t, true); !lacking(w, lack) {
+			ok(w, j)
+		}
 	})
 	a("POST /api/admin/monitor/targets", s.apiTargetCreate)
 	a("PUT /api/admin/monitor/targets/{id}", s.apiTargetUpdate)
@@ -114,8 +126,10 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 				NodeID string `json:"node_id"`
 			}
 			_ = readJSON(r, &req)
-			if _, err := s.store.Server(req.NodeID); err != nil {
+			if _, err := s.store.Server(req.NodeID); errors.Is(err, store.ErrNotFound) {
 				fail(w, 400, "NODE_NOT_FOUND", "节点不存在")
+				return
+			} else if rowMissing(w, err, "节点不存在") {
 				return
 			}
 			ids, err := s.nq.Bind(r.PathValue("id"), req.NodeID, on)
@@ -123,8 +137,11 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 				fail(w, 409, "TARGET_ALL_NODES", "这个目标由全部节点探测，先把它改成「指定节点」")
 				return
 			}
-			if err != nil {
+			if errors.Is(err, nq.ErrNotFound) {
 				fail(w, 404, "NOT_FOUND", "监控目标不存在")
+				return
+			}
+			if saveFailed(w, err) {
 				return
 			}
 			ok(w, map[string]any{"node_ids": ids})
@@ -134,7 +151,7 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 	a("POST /api/admin/monitor/targets/{id}/nodes/unbind", bind(false))
 	a("GET /api/admin/monitor/targets/{id}/http-history", s.apiHTTPHistory)
 	a("POST /api/admin/monitor/http-test", s.apiHTTPTest)
-	a("GET /api/admin/monitor/alert-owner", func(w http.ResponseWriter, r *http.Request) { ok(w, s.serviceAlertOwner(r.URL.Query().Get("id"))) })
+	a("GET /api/admin/monitor/alert-owner", read(func(r *http.Request) any { return s.serviceAlertOwner(r.URL.Query().Get("id")) }))
 
 	// 分组
 	a("GET /api/admin/monitor/regions", func(w http.ResponseWriter, r *http.Request) {
@@ -201,9 +218,11 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 	})
 
 	// 调度参数
-	a("GET /api/admin/monitor/schedule-config", func(w http.ResponseWriter, r *http.Request) { ok(w, s.scheduleJSON()) })
+	a("GET /api/admin/monitor/schedule-config", read(func(*http.Request) any { return s.scheduleJSON() }))
 	a("PUT /api/admin/monitor/schedule-config", func(w http.ResponseWriter, r *http.Request) {
+		defer editing("nq.sched")()
 		c := s.nq.Schedule()
+		was := c.IntervalSec
 		_ = readJSON(r, &c)
 		c.IntervalSec = clampInt(c.IntervalSec, 10, 3600)
 		c.ProbeCount = clampInt(c.ProbeCount, 1, 20)
@@ -213,9 +232,12 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 			fail(w, 500, "INTERNAL", "保存探测调度参数失败")
 			return
 		}
+		if c.IntervalSec != was {
+			s.noteInterval(int64(was), int64(c.IntervalSec), time.Now().Unix())
+		}
 		ok(w, s.scheduleJSON())
 	})
-	a("GET /api/admin/monitor/scheduler-settings", func(w http.ResponseWriter, r *http.Request) { ok(w, s.nq.Concurrency()) })
+	a("GET /api/admin/monitor/scheduler-settings", read(func(*http.Request) any { return s.nq.Concurrency() }))
 	a("PUT /api/admin/monitor/scheduler-settings", func(w http.ResponseWriter, r *http.Request) {
 		c := s.nq.Concurrency()
 		_ = readJSON(r, &c)
@@ -227,7 +249,7 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 		}
 		ok(w, c)
 	})
-	a("GET /api/admin/monitor/status-page-settings", func(w http.ResponseWriter, r *http.Request) { ok(w, s.statusPageSettings()) })
+	a("GET /api/admin/monitor/status-page-settings", read(func(*http.Request) any { return s.statusPageSettings() }))
 	a("PUT /api/admin/monitor/status-page-settings", func(w http.ResponseWriter, r *http.Request) {
 		c := s.statusPageSettings()
 		now, was := c.NavMode, c.NavWas
@@ -256,7 +278,12 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 		}
 		ok(w, c)
 	})
-	a("GET /admin/advanced-settings/network-quality", func(w http.ResponseWriter, r *http.Request) { legacyOK(w, s.curveConfig()) })
+	a("GET /admin/advanced-settings/network-quality", func(w http.ResponseWriter, r *http.Request) {
+		lack := unread()
+		if c := s.curveConfig(); !lacking(w, lack) {
+			legacyOK(w, c)
+		}
+	})
 	a("POST /admin/advanced-settings/network-quality", func(w http.ResponseWriter, r *http.Request) {
 		c := s.curveConfig()
 		_ = readJSON(r, &c)
@@ -270,7 +297,12 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 	})
 
 	// 三网
-	a("GET /api/admin/monitor/isp-display-targets", s.apiISPDisplay)
+	a("GET /api/admin/monitor/isp-display-targets", func(w http.ResponseWriter, r *http.Request) {
+		b, lack := &bufWriter{head: http.Header{}}, unread()
+		if s.apiISPDisplay(b, r); !lacking(w, lack) {
+			b.sendTo(w)
+		}
+	})
 	a("PUT /api/admin/monitor/isp-display-targets", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Global      map[string][]string `json:"global"`
@@ -318,18 +350,19 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 	})
 	s.netPrefRoutes(a)
 	a("GET /api/admin/servers/{sid}/isp-targets", func(w http.ResponseWriter, r *http.Request) {
+		lack := unread()
 		v, err := s.store.Server(r.PathValue("sid"))
-		if err != nil {
-			fail(w, 404, "NOT_FOUND", "节点不存在")
+		if rowMissing(w, err, "节点不存在") {
 			return
 		}
 		cfg := s.ispConfig()
-		ok(w, s.nodeISPJSON(&cfg, v.SID, v.Name))
+		if !lacking(w, lack) {
+			ok(w, s.nodeISPJSON(&cfg, v.SID, v.Name))
+		}
 	})
 	a("PUT /api/admin/servers/{sid}/isp-targets", func(w http.ResponseWriter, r *http.Request) {
 		v, err := s.store.Server(r.PathValue("sid"))
-		if err != nil {
-			fail(w, 404, "NOT_FOUND", "节点不存在")
+		if rowMissing(w, err, "节点不存在") {
 			return
 		}
 		var req struct {
@@ -368,6 +401,51 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 }
 
 func clampInt(v, lo, hi int) int { return min(max(v, lo), hi) }
+
+// intervalStep 从 At 起，探测间隔是 Sec 秒。
+type intervalStep struct {
+	At  int64 `json:"at"`
+	Sec int64 `json:"sec"`
+}
+
+// noteInterval 探测间隔改了，记下原来的用到了什么时候。
+func (s *Server) noteInterval(was, sec, now int64) {
+	var log []intervalStep
+	s.nq.GetKV("interval.log", &log)
+	if len(log) == 0 {
+		log = []intervalStep{{0, was}}
+	}
+	log = append(log, intervalStep{now, sec})
+	for log[1].At < now-91*86400 { // 网页监控的记录只留 91 天
+		log = log[1:]
+	}
+	if err := s.nq.SetKV("interval.log", log); err != nil {
+		s.log.Warn("探测间隔的改动没有记下来", "err", err)
+	}
+}
+
+// expectRounds 返回一个函数：一段时间里该检测多少轮。改过探测间隔的，之前那段按当时的间隔算，不然调长过再调短，那些天会一直算成缺数据。
+func (s *Server) expectRounds() func(from, to int64) int {
+	var log []intervalStep
+	s.nq.GetKV("interval.log", &log)
+	if len(log) == 0 {
+		log = []intervalStep{{}}
+	}
+	log[len(log)-1].Sec = s.nq.Interval()
+	return func(from, to int64) int {
+		n := 0.0
+		for i, x := range log {
+			end := to
+			if i+1 < len(log) {
+				end = min(to, log[i+1].At)
+			}
+			if start := max(from, x.At); start < end {
+				n += float64(end-start) / float64(max(60, x.Sec)) // 结果按分钟存，间隔不到一分钟的合成一轮
+			}
+		}
+		return int(n)
+	}
+}
 
 func (s *Server) scheduleJSON() map[string]any {
 	c := s.nq.Schedule()
@@ -1043,7 +1121,10 @@ func (s *Server) apiTargetBatch(w http.ResponseWriter, r *http.Request) {
 	}
 	created, failed, skipped := []any{}, []any{}, []any{}
 	if len(items) == 0 && (len(f.NodeIDs) > 0 || f.GroupID != "") { // 把节点本身加为目标，让其他节点来测它
-		servers, _ := s.store.Servers()
+		servers, err := s.store.Servers()
+		if rowMissing(w, err, "节点不存在") {
+			return
+		}
 		for _, v := range servers {
 			if !slices.Contains(f.NodeIDs, v.SID) && (f.GroupID == "" || !slices.Contains(v.GroupIDs, f.GroupID)) {
 				continue
@@ -1147,8 +1228,13 @@ func (s *Server) apiHTTPTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 选一台在线节点执行
+	lack := unread()
+	nodes := s.nqNodes(true)
+	if lacking(w, lack) {
+		return
+	}
 	var pick, name string
-	for _, n := range s.nqNodes(true) {
+	for _, n := range nodes {
 		if s.agent(n.SID) == nil { // 以探针连接为准，刚连上还没上报指标也能用
 			continue
 		}
@@ -1197,7 +1283,7 @@ func contains(xs []string, x string) bool {
 // httpBuckets 按小时/天统计 HTTP 可用率。
 func (s *Server) httpBuckets(t *nq.Target, from, to, step int64) ([]map[string]any, map[string]any) {
 	m := s.nq.HTTPSums(t.ID, from, to, step)
-	every := max(60, s.nq.Interval()) // 一轮占多久：结果按分钟存，间隔不到一分钟的合成一轮
+	expect := s.expectRounds()
 	var out []map[string]any
 	totExp, totRel, totOK := 0, 0, 0
 	var latSum float64
@@ -1205,11 +1291,7 @@ func (s *Server) httpBuckets(t *nq.Target, from, to, step int64) ([]map[string]a
 	created := t.CreatedAt
 	for b := from; b < to; b += step {
 		end := b + step
-		expStart := max(b, created)
-		exp := 0
-		if expStart < min(end, time.Now().Unix()) {
-			exp = int((min(end, time.Now().Unix()) - expStart) / every)
-		}
+		exp := expect(max(b, created), min(end, time.Now().Unix()))
 		a := m[b]
 		item := map[string]any{"start_at": b, "end_at": end, "state": "no_data", "quality": "no_data", "availability": nil, "coverage": nil,
 			"avg_latency_ms": nil, "latency_count": 0, "expected_rounds": exp, "observed_rounds": 0, "reliable_rounds": 0,
@@ -1282,6 +1364,7 @@ func (s *Server) apiHTTPHistory(w http.ResponseWriter, r *http.Request) {
 		rng, step, gran = "7d", 86400, "day"
 		from = (now+8*3600)/86400*86400 - 8*3600 - 6*86400
 	}
+	lack := unread()
 	buckets, sum := s.httpBuckets(t, from, now+1, step)
 	tj := s.targetJSON(t, false)
 	runs := []map[string]any{}
@@ -1292,13 +1375,16 @@ func (s *Server) apiHTTPHistory(w http.ResponseWriter, r *http.Request) {
 		}
 		name := "全部节点"
 		if rd.OK+rd.Fail > 1 {
-			name = fmt.Sprintf("%d 个节点（%d 正常）", rd.OK+rd.Fail, rd.OK)
+			name = fmt.Sprintf("检测 %d 次（%d 次正常）", rd.OK+rd.Fail, rd.OK) // 间隔不到一分钟时，一台一分钟里会测好几次
 		}
 		runs = append(runs, map[string]any{"checked_at": rd.TS, "success": rd.OK >= rd.Fail && rd.OK > 0, "latency_ms": lat, "node_name": name})
 	}
 	var all nq.HTTPSum
 	for _, x := range s.nq.HTTPSums(t.ID, from, now+1, step) {
 		all.Add(x)
+	}
+	if lacking(w, lack) {
+		return
 	}
 	summary := map[string]any{"total_rounds": all.Obs, "reliable_rounds": all.Obs, "successful_rounds": all.Obs - all.Down - all.Partial, "failed_rounds": all.Down,
 		"no_data_rounds": 0, "partial_failure_rounds": all.Partial, "availability_rate": nil, "avg_latency_ms": nil}
@@ -1320,6 +1406,7 @@ func (s *Server) apiNQHealth(w http.ResponseWriter, r *http.Request) {
 	type lane struct{ want, got int }
 	var ping, web lane
 	var late []string
+	lack := unread()
 	nodes := s.nqNodes(true)
 	targets := s.nq.Targets()
 	for _, t := range targets {
@@ -1422,6 +1509,9 @@ func (s *Server) apiNQHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	if exec.Valid {
 		avgExec = math.Round(exec.Float64*10) / 10
+	}
+	if lacking(w, lack) { // 节点没读出来，不能说成没有节点在探测
+		return
 	}
 	okMsg(w, "获取当前系统健康成功", map[string]any{"asOf": now.UTC().Format(time.RFC3339), "health": health,
 		"metrics":  map[string]any{"window": "1h", "reportSuccessRate": rate, "avgQueueSec": avgQueue, "avgExecutionSec": avgExec},

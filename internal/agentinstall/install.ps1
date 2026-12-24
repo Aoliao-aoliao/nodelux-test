@@ -140,13 +140,21 @@ function Install-NodeluxAgent {
 }
 
 function Uninstall-NodeluxAgent {
+    if ((Test-Path (Get-NodeluxDirs $true).Base) -and -not (Test-NodeluxAdmin)) {
+        throw '这台机器装的是系统级探针，要以管理员身份打开 PowerShell，再运行卸载命令'
+    }
     Stop-NodeluxAgent
     Unregister-ScheduledTask -TaskName $script:NodeluxTask -Confirm:$false -ErrorAction SilentlyContinue
+    $left = @()
+    if (Get-ScheduledTask -TaskName $script:NodeluxTask -ErrorAction SilentlyContinue) { $left += "计划任务「$($script:NodeluxTask)」" }
     foreach ($system in @($false, $true)) {
-        $d = Get-NodeluxDirs $system
-        if (Test-Path $d.Base) {
-            try { Remove-Item -Recurse -Force $d.Base } catch { Write-NodeluxWarn "删不掉 $($d.Base)（系统级安装要以管理员身份卸载）" }
+        $base = (Get-NodeluxDirs $system).Base
+        for ($i = 0; $i -lt 5 -and (Test-Path $base); $i++) { # 刚停掉的探针可能还占着文件，多试几次
+            if ($i -gt 0) { Start-Sleep -Seconds 1 }
+            try { Remove-Item -Recurse -Force $base } catch { }
         }
+        if (Test-Path $base) { $left += "目录 $base" }
     }
+    if ($left) { throw "没有卸载干净，还留着：$($left -join '、')。先关掉正在用这些文件的程序（或重启电脑），再以管理员身份打开 PowerShell，运行一次卸载命令" }
     Write-NodeluxInfo '已卸载（节点和历史数据还在面板上）'
 }

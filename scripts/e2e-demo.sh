@@ -61,6 +61,7 @@ check "终端票据、审计导出" '[[ $(vcode $B/api/admin/v1/auth/ws-ticket) 
 check "审计日志、运行日志、排障文件（里面有别人的 IP）" '[[ $(vcode $B/api/admin/audit/logs) == 403 && $(vcode $B/api/admin/v1/logs/stats) == 403 && $(vcode "$B/api/admin/v1/logs/support-bundle?hours=24") == 403 ]]' ""
 check "WebSocket（终端）连接" '[[ $(vcode -H "Upgrade: websocket" -H "Connection: Upgrade" $B/api/admin/v1/servers/$SID/webssh) == 403 ]]' ""
 check "登录入口设置" '[[ $(vcode $B/admin/login-path/config) == 403 ]]' ""
+check "Webhook 和接收入口的详情（里面有完整的推送、接收地址）" '[[ $(vcode $B/api/admin/v1/notification/webhook/config/x) == 403 && $(vcode $B/api/admin/v1/notification/inbound/endpoints/x) == 403 ]]' ""
 
 echo "== 4 密钥打码"
 R=$(vget $B/api/admin/v1/node-enrollments/$EID)

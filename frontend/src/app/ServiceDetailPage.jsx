@@ -48,6 +48,8 @@ import { LatencyChart } from "./LatencyChart";
 import "./runtime";
 import "./format";
 import "./traffic-libs";
+// 面板自己回的报错都带 errorCode。反向代理、防护页给的 404，面板重启那一会儿的 404，都没有，不能当成「不存在」
+const saidByPanel = (error) => typeof error?.payload?.errorCode === "string";
 function setRangeInUrl(c) {
   const t = new URL(location.href);
   t.searchParams.set("range", c);
@@ -155,7 +157,11 @@ export function ServiceDetailPage({ route }) {
           return;
         }
         l(true);
-        M(error instanceof HttpError && error.status === 404);
+        M(
+          error instanceof HttpError &&
+            error.status === 404 &&
+            saidByPanel(error),
+        );
       } finally {
         if (o.current === abortController) {
           f(false);

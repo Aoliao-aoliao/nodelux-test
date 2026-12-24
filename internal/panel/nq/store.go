@@ -510,6 +510,16 @@ func (e *Engine) SetKV(k string, v any) error {
 	return err
 }
 
+// DropKV 删掉几项存着的内容。
+func (e *Engine) DropKV(ks ...string) error {
+	for _, k := range ks {
+		if _, err := e.db.Exec(`DELETE FROM nq_kv WHERE k=?`, k); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Schedule 探测调度参数。
 type Schedule struct {
 	IntervalSec     int `json:"intervalSec"`

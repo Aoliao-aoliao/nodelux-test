@@ -42,6 +42,7 @@ func pageArgs(r *http.Request) (page, size int) {
 
 func (s *Server) dashboardRoutes(a func(string, http.HandlerFunc)) {
 	a("GET /api/admin/v1/dashboard/idle", func(w http.ResponseWriter, r *http.Request) {
+		lack := unread()
 		servers, _ := s.store.Servers()
 		ign := s.idleIgnores()
 		now := time.Now()
@@ -93,6 +94,9 @@ func (s *Server) dashboardRoutes(a func(string, http.HandlerFunc)) {
 			}
 			items = append(items, it)
 		}
+		if lacking(w, lack) { // 不能说成没有闲置的节点
+			return
+		}
 		slices.SortFunc(items, func(x, y map[string]any) int {
 			return int(x["avgCpu30d"].(float64)*10) - int(y["avgCpu30d"].(float64)*10)
 		})
@@ -114,8 +118,7 @@ func (s *Server) dashboardRoutes(a func(string, http.HandlerFunc)) {
 		}
 		_ = readJSON(r, &b)
 		v, err := s.store.Server(b.SID)
-		if err != nil {
-			fail(w, 404, "NOT_FOUND", "服务器不存在")
+		if rowMissing(w, err, "服务器不存在") {
 			return
 		}
 		defer editing(settingIdleIgnores)()
@@ -141,6 +144,7 @@ func (s *Server) dashboardRoutes(a func(string, http.HandlerFunc)) {
 	})
 
 	a("GET /api/admin/v1/dashboard/disk-forecast", func(w http.ResponseWriter, r *http.Request) {
+		lack := unread()
 		servers, _ := s.store.Servers()
 		now := time.Now().UnixMilli()
 		items := []map[string]any{}
@@ -152,6 +156,9 @@ func (s *Server) dashboardRoutes(a func(string, http.HandlerFunc)) {
 			for _, mnt := range order {
 				items = append(items, diskForecast(v.SID, v.Name, mnt, hist[mnt], now))
 			}
+		}
+		if lacking(w, lack) { // 不能说成没有硬盘数据
+			return
 		}
 		rank := map[string]int{"forecast": 0, "stale": 1, "healthy": 2, "accumulating": 3}
 		slices.SortStableFunc(items, func(x, y map[string]any) int {
@@ -176,8 +183,12 @@ func (s *Server) dashboardRoutes(a func(string, http.HandlerFunc)) {
 // diskForecast 用最小二乘拟合已用空间随时间的增长，估算写满时间。
 func diskForecast(sid, name, mount string, pts []metrics.DiskPoint, now int64) map[string]any {
 	it := map[string]any{"sid": sid, "name": name, "mount": mount, "state": "accumulating"}
+	const hour = 3600 * 1000
+	ready := func(span int64) { // 点数和时长两样都够了才开始预测，都告诉页面，不然点数满了还显示积累中，看不出在等什么
+		it["readyAfter"] = map[string]any{"currentPoints": len(pts), "requiredPoints": 6, "currentHours": int(span / hour), "requiredHours": 48}
+	}
 	if len(pts) == 0 {
-		it["readyAfter"] = map[string]any{"currentPoints": 0, "requiredPoints": 6}
+		ready(0)
 		return it
 	}
 	last := pts[len(pts)-1]
@@ -187,11 +198,11 @@ func diskForecast(sid, name, mount string, pts []metrics.DiskPoint, now int64) m
 	}
 	span := last.T - pts[0].T
 	switch {
-	case now-last.T > 48*3600*1000:
+	case now-last.T > 48*hour:
 		it["state"] = "stale"
 		return it
-	case len(pts) < 6 || span < 48*3600*1000:
-		it["readyAfter"] = map[string]any{"currentPoints": len(pts), "requiredPoints": 6}
+	case len(pts) < 6 || span < 48*hour:
+		ready(span)
 		return it
 	}
 	var sx, sy, sxx, sxy float64

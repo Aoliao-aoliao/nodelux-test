@@ -3,6 +3,7 @@ import { useState, useRef, useMemo, useEffect, Fragment, useCallback } from "rea
 import { createPortal } from "react-dom";
 import { usePopoverPosition as u_1, toast as n_1, Dialog as D_1 } from "../app/ui-core";
 import { Icon as I } from "../app/Icon";
+import { StateLines, StateNote } from "../app/State";
 import {
   useEmerge,
   useAdminLocation,
@@ -47,11 +48,11 @@ function unwrapResponse(t, n) {
 function normalizeTasksResponse(t) {
   return {
     tasks: Array.isArray(t?.tasks) ? t.tasks : [],
-    runs: (Array.isArray(t?.runs) ? t.runs : []).map((r) => ({
-      ...r,
-      taskType: r.type,
-      backupFileName: r.result?.backup,
-    })),
+    runStats: {
+      completed: Number(t?.runStats?.completed) || 0,
+      failed: Number(t?.runStats?.failed) || 0,
+      more: t?.runStats?.more === true,
+    },
     taskTypes:
       Array.isArray(t?.taskTypes) && t.taskTypes.length
         ? t.taskTypes
@@ -70,12 +71,24 @@ function normalizeTasksResponse(t) {
     timezone: typeof t?.timezone === "string" ? t.timezone : "",
   };
 }
-async function fetchTasks(t = 200, n) {
-  const a = await a_1(`${TASKS_API}?runLimit=${encodeURIComponent(String(t))}`, {
+async function fetchTasks(n) {
+  const a = await a_1(`${TASKS_API}?runLimit=1`, {
     cache: "no-store",
     signal: n,
   });
   return normalizeTasksResponse(unwrapResponse(a, "GET"));
+}
+// 运行记录按任务单独读：从所有任务最近的几百条里挑，跑得勤的会把别的挤没
+async function fetchRuns(t, n) {
+  const a = await a_1(`${TASKS_API}/runs?taskId=${encodeURIComponent(t)}`, {
+    cache: "no-store",
+    signal: n,
+  });
+  const s = unwrapResponse(a, "GET");
+  return (Array.isArray(s?.runs) ? s.runs : []).map((r) => ({
+    ...r,
+    backupFileName: r.result?.backup,
+  }));
 }
 async function createTask(t) {
   const n = await a_1(TASKS_API, {
@@ -627,13 +640,6 @@ function triggerLabel(triggerSource) {
   }
   return "定时触发";
 }
-function runTime(t) {
-  const n = Number(t?.finishedAt || t?.startedAt || t?.createdAt);
-  if (Number.isFinite(n) && n > 0) {
-    return n;
-  }
-  return null;
-}
 function upcomingRuns(t, n, a, s) {
   const time = Number(t?.nextRunAt);
   if (!isEnabled(t) || !Number.isFinite(time) || time <= 0 || time > a) {
@@ -709,28 +715,6 @@ function upcomingSchedule(tasks, n, taskTypes) {
     count: r_length,
     nearestText,
     items,
-  };
-}
-function recentRunStats(runs, n) {
-  const a = n - DAY_SEC;
-  let completed = 0;
-  let r = 0;
-  for (const i of runs) {
-    const m = runTime(i);
-    if (m == null || m < a) {
-      continue;
-    }
-    const o = String(i.displayStatus || i.status || "").toLowerCase();
-    if (o === "completed" || o === "success") {
-      completed += 1;
-    } else if (o === "failed" || o === "timeout") {
-      r += 1;
-    }
-  }
-  return {
-    completed,
-    failed: r,
-    total: completed + r,
   };
 }
 function jobStats(t, scheduler) {
@@ -913,7 +897,7 @@ function statusCounts(tasks, n, taskTypes, taskTypeOptions) {
 }
 function TasksOverview({
   tasks,
-  runs,
+  runStats: F,
   scheduler,
   taskTypes,
   activeJobs,
@@ -932,7 +916,6 @@ function TasksOverview({
     [tasks, scheduler, v, taskTypes],
   );
   const E = useMemo(() => upcomingSchedule(tasks, v, taskTypes), [tasks, v, taskTypes]);
-  const F = useMemo(() => recentRunStats(runs, v), [runs, v]);
   const P = useMemo(() => jobStats(activeJobs.values(), scheduler), [activeJobs, scheduler]);
   const H = loaded && E.items.length > 1;
   const M = b && H;
@@ -1048,7 +1031,7 @@ function TasksOverview({
         label="最近 24 小时"
         loading={loading}
         reserveMeta
-        value={C ? "—" : String(F.total)}
+        value={C ? "—" : `${F.completed + F.failed}${F.more ? "+" : ""}`}
         meta={
           C ? (
             "等待重试"
@@ -1057,7 +1040,9 @@ function TasksOverview({
               {F.failed > 0 || F.completed > 0 ? (
                 <span className="st-dot" data-tone={F.failed > 0 ? "danger" : "success"} aria-hidden="true" />
               ) : null}
-              <span>{`成功 ${F.completed} · 失败 ${F.failed}`}</span>
+              <span
+                data-tooltip={F.more ? "每个任务只留最近 200 次记录，跑得勤的实际次数比这个多" : undefined}
+              >{`成功 ${F.completed} · 失败 ${F.failed}`}</span>
             </span>
           )
         }
@@ -1447,7 +1432,54 @@ function hasRunDetail(t) {
   const a = (n?.error || t.error || "").trim();
   return !!(n?.output || n?.hasOutput || n?.truncated || n?.timedOut || n?.message || (a && isLongOutput(a)));
 }
-function RunHistory({ task, runs }) {
+const NO_RUNS = {
+  id: "",
+  runs: [],
+  loaded: false,
+  error: "",
+};
+// 一个任务自己的运行记录，on 时才读；任务又跑过一次就重新读
+function useTaskRuns(task, on) {
+  const id = task?.id ?? "";
+  const key = task ? `${task.lastRunAt}|${task.lastStatus}|${task.runCount}` : "";
+  const [state, setState] = useState(NO_RUNS);
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    if (!on || !id) {
+      return;
+    }
+    const abortController = new AbortController();
+    fetchRuns(id, abortController.signal).then(
+      (runs) =>
+        setState({
+          id,
+          runs,
+          loaded: true,
+          error: "",
+        }),
+      (error) => {
+        const k = d_1(error, "读取运行记录", {
+          read: true,
+          method: "GET",
+          object: "运行记录",
+        });
+        if (k.kind !== "canceled") {
+          setState((v) => ({
+            ...(v.id === id ? v : NO_RUNS),
+            id,
+            error: k.message || "读取运行记录失败",
+          }));
+        }
+      },
+    );
+    return () => abortController.abort();
+  }, [on, id, key, n]);
+  return {
+    ...(state.id === id ? state : NO_RUNS),
+    reload: () => setN((v) => v + 1),
+  };
+}
+function RunHistory({ task, runs, loaded, error, onRetry }) {
   const a = runs.slice(0, 30);
   const s = task?.id ?? "";
   const r = a.find(hasRunDetail)?.id ?? "";
@@ -1549,7 +1581,20 @@ function RunHistory({ task, runs }) {
           </div>
         </div>
       ) : null}
-      {a.length ? (
+      {loaded && error ? <StateNote note="failed" subject="运行记录" onRetry={onRetry} /> : null}
+      {task && !loaded ? (
+        error ? (
+          <EmptyState
+            kind="error"
+            size="compact"
+            title="运行记录加载失败"
+            reason={error}
+            onRetry={onRetry}
+          />
+        ) : (
+          <StateLines />
+        )
+      ) : a.length ? (
         <ol className="st-runs-timeline" aria-label="任务运行记录列表">
           {a.map((c) => {
             const h = c.displayStatus || c.status || "";
@@ -1701,7 +1746,6 @@ function TaskDrawer({
   task,
   initialType,
   allTasks,
-  runs,
   taskTypes,
   taskTypeOptions,
   saving,
@@ -1829,12 +1873,8 @@ function TaskDrawer({
   const Y =
     view === "runs" ? (task ? `${task.name} · 运行记录` : "运行记录") : V ? "编辑定时任务" : "新建定时任务";
   const X = task ?? (C && h.id ? (allTasks.find((f) => f.id === h.id) ?? null) : null);
-  const runs_1 = useMemo(() => {
-    if (X) {
-      return runs.filter((f) => String(f.taskId || "") === String(X.id));
-    }
-    return [];
-  }, [X, runs]);
+  const { runs, loaded, error, reload } = useTaskRuns(X, open && view === "runs");
+  const runCount = Math.max(Number(X?.runCount) || 0, runs.length);
   const footer =
     view === "config" ? (
       <FormDrawerFooter
@@ -1849,7 +1889,13 @@ function TaskDrawer({
       <FormDrawerFooter
         left={
           <span className="st-drawer-status">
-            {runs_1.length ? `共 ${Math.min(runs_1.length, 30)} 条近期记录` : "尚未产生执行记录"}
+            {X && !loaded
+              ? ""
+              : !runs.length
+                ? "尚未产生执行记录"
+                : runCount > runs.length
+                  ? `显示最近 ${runs.length} 条，共保留 ${runCount} 条`
+                  : `共 ${runs.length} 条记录`}
           </span>
         }
         extra={
@@ -1904,7 +1950,7 @@ function TaskDrawer({
                   onClick={() => onViewChange("runs")}
                 >
                   <span>运行记录</span>
-                  {runs_1.length > 0 ? <span className="st-tab-count">{runs_1.length}</span> : null}
+                  {runCount > 0 ? <span className="st-tab-count">{runCount}</span> : null}
                 </button>
               </div>
             ) : (
@@ -1916,7 +1962,7 @@ function TaskDrawer({
       )}
     >
       {view === "runs" ? (
-        <RunHistory task={X} runs={runs_1} />
+        <RunHistory task={X} runs={runs} loaded={loaded} error={error} onRetry={reload} />
       ) : (
         <form id="st-task-editor-form" className="st-form" onSubmit={(f) => void de(f)}>
           <div className="st-field">
@@ -2348,7 +2394,6 @@ function TaskRowMenu({ menu, toggling, onClose, onEdit, onToggle, onViewRuns, on
 }
 function TaskList({
   tasks,
-  runs,
   taskTypes,
   taskTypeOptions,
   loaded,
@@ -2402,16 +2447,6 @@ function TaskList({
       ),
     [tasks, statusFilter, typeFilter, searchQuery, taskTypes, taskTypeOptions],
   );
-  const ae = useMemo(() => {
-    const map = new Map();
-    for (const N of runs) {
-      const w = String(N.taskId || "");
-      if (w) {
-        map.set(w, (map.get(w) ?? 0) + 1);
-      }
-    }
-    return map;
-  }, [runs]);
   const G = useMemo(() => {
     const map = new Map();
     for (const N of activeJobs.values()) {
@@ -2648,7 +2683,7 @@ function TaskList({
                   const re = startingRunIds.has(l.id);
                   const j = G.get(l.id) ?? null;
                   const ee = j?.progress == null ? null : Math.max(0, Math.min(100, Number(j.progress) || 0)); // 后台没给进度就不显示百分比
-                  const runCount = ae.get(l.id) ?? 0;
+                  const runCount = Number(l.runCount) || 0;
                   const he = l.typeLabel || taskTypeLabel(l.type, taskTypes);
                   const $e = taskSubtitle(l, taskTypes, taskTypeOptions);
                   const _e = statusTone(l.lastStatus);
@@ -2877,7 +2912,7 @@ function ScheduledTasksPage(t) {
     const T = ++pe.current;
     b(true);
     try {
-      const y = await fetchTasks(200, abortController.signal);
+      const y = await fetchTasks(abortController.signal);
       if (!B.current || T !== pe.current) {
         return null;
       }
@@ -3003,7 +3038,7 @@ function ScheduledTasksPage(t) {
       u();
       document.removeEventListener("visibilitychange", y);
     };
-  }, [s.runs, s.tasks, D]);
+  }, [s.tasks, D]);
   useEffect(() => {
     const u = (g) => {
       const T = g.detail?.tools;
@@ -3421,7 +3456,7 @@ function ScheduledTasksPage(t) {
       />
       <TasksOverview
         tasks={s.tasks}
-        runs={s.runs}
+        runStats={s.runStats}
         scheduler={s.scheduler}
         taskTypes={s.taskTypes}
         activeJobs={activeJobs}
@@ -3440,7 +3475,6 @@ function ScheduledTasksPage(t) {
       />
       <TaskList
         tasks={s.tasks}
-        runs={s.runs}
         taskTypes={s.taskTypes}
         taskTypeOptions={s.taskTypeOptions}
         loaded={i}
@@ -3476,7 +3510,6 @@ function ScheduledTasksPage(t) {
         task={task}
         initialType={initialType}
         allTasks={s.tasks}
-        runs={s.runs}
         taskTypes={s.taskTypes}
         taskTypeOptions={s.taskTypeOptions}
         saving={saving}
@@ -3514,8 +3547,8 @@ function ScheduledTasksPage(t) {
         >
           <p className="st-confirm-text">
             {q.type === "database_backup"
-              ? `将删除定时任务「${q.name}」，已生成的备份文件不会被删除。`
-              : `将删除定时任务「${q.name}」。`}
+              ? `将删除定时任务「${q.name}」和它的运行记录，已生成的备份文件不会被删除。`
+              : `将删除定时任务「${q.name}」和它的运行记录。`}
           </p>
         </D_1>
       ) : null}
@@ -3523,6 +3556,6 @@ function ScheduledTasksPage(t) {
   );
 }
 export function prefetch(t, n) {
-  return fetchTasks(200).catch(() => null);
+  return fetchTasks().catch(() => null);
 }
 export { ScheduledTasksPage as default, prefetch as prefetchScheduledTasksData };

@@ -139,6 +139,7 @@ function useCaptcha(e) {
               sitekey: e.siteKey,
               callback: (f) => {
                 b = f;
+                u.current = "";
               },
               "expired-callback": () => {
                 b = "";
@@ -146,6 +147,7 @@ function useCaptcha(e) {
               },
               "error-callback": () => {
                 b = "";
+                u.current = CAPTCHA_ERRORS.failed;
                 toast(CAPTCHA_ERRORS.failed, "error");
               },
             });
@@ -697,12 +699,9 @@ function useLoginFlow(e) {
       toast("输入密码", "warning");
       return;
     }
-    if (c && !captchaToken) {
-      if (v) {
-        toast(v, "error");
-      } else {
-        toast("请先完成人机验证", "warning");
-      }
+    // v 是验证组件出的问题：加载不出来、报错时也交上去，设了「跳过验证」的由面板自己确认连不上后放行
+    if (c && !captchaToken && !v) {
+      toast("请先完成人机验证", "warning");
       return;
     }
     const x = L("password");
@@ -711,13 +710,17 @@ function useLoginFlow(e) {
         const N = await postAuth("/login", x, {
           originalPassword,
           rememberDevice: l,
-          ...(c
+          ...(c && captchaToken
             ? {
                 captchaToken,
               }
             : {}),
         });
         const C = dataOf(N);
+        if (!N.status && N.errorCode === "CAPTCHA_REQUIRED" && v) {
+          toast(v, "error");
+          return;
+        }
         if (!N.status && N.errorCode === "CAPTCHA_REQUIRED") {
           toast(messageOf(N, "请先完成人机验证"), "warning");
           await delay(1200, x);

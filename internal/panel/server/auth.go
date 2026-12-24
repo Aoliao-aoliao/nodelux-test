@@ -147,6 +147,7 @@ func ResetAdmin(st *store.Store) error {
 	_ = st.DeleteSetting(settingPasskeys) // 通行密钥也一起清掉
 	_, _ = rescueSplitOff(st)             // 关闭前后台分离，防止域名配错进不了后台
 	_ = RescueHTTPSOff(st)                // 关闭强制 HTTPS，证书坏了也能用 http 地址进来
+	_ = rescueCaptchaOff(st)
 	return st.DeleteAllSessions()
 }
 
@@ -168,6 +169,9 @@ func (s *Server) session(r *http.Request) (*store.Session, error) {
 	}
 	sess, err := s.store.Session(c.Value)
 	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err == nil && sess.Demo && !demoEnabled() { // 演示模式关掉以后没有只读那一层拦着，以前进演示后台的人会变成站长
 		return nil, nil
 	}
 	return sess, err
@@ -430,10 +434,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	if c := s.captchaConf(); c.Enabled {
 		if strings.TrimSpace(req.Captcha) == "" {
-			legacyFail(w, 200, "CAPTCHA_REQUIRED", "请先完成人机验证")
-			return
-		}
-		if !s.captchaCheck(r.Context(), c, req.Captcha, ip, s.capLogin) {
+			if !s.captchaSkip(r.Context(), c, ip) {
+				legacyFail(w, 200, "CAPTCHA_REQUIRED", "请先完成人机验证")
+				return
+			}
+		} else if !s.captchaCheck(r.Context(), c, req.Captcha, ip, s.capLogin) {
 			legacyFail(w, 200, "CAPTCHA_FAILED", "人机验证未通过或已过期，请重新验证")
 			return
 		}
@@ -443,6 +448,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if demoEnabled() && req.Password == demoPassword() {
+		if !s.demoAllow(ip) {
+			legacyFail(w, 429, "TOO_MANY_ATTEMPTS", "请求太频繁，请稍后再试")
+			return
+		}
 		if err := s.startSession(w, r, false, true); err != nil {
 			legacyFail(w, 500, "INTERNAL", "创建会话失败")
 			return

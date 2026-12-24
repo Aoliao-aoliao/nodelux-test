@@ -2,7 +2,9 @@ package server
 
 import (
 	"cmp"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -100,6 +102,7 @@ func incRange(r string) (string, int64) {
 
 func (s *Server) notifyRecordRoutes(a func(string, http.HandlerFunc)) {
 	a("GET /api/admin/v1/notifications/incidents", func(w http.ResponseWriter, r *http.Request) {
+		lack := unread()
 		rng, sec := incRange(r.URL.Query().Get("range"))
 		since := time.Now().Unix() - sec
 		evs := s.eventsSince(since)
@@ -242,6 +245,9 @@ func (s *Server) notifyRecordRoutes(a func(string, http.HandlerFunc)) {
 		if truncated {
 			incidents = incidents[:2000]
 		}
+		if lacking(w, lack) { // 不能显示成「没有通知」
+			return
+		}
 		ok(w, map[string]any{"range": rng, "truncated": truncated, "summary": map[string]any{"alerts": alerts, "firing": firing, "failedDeliveries": failed},
 			"channels": chs, "incidents": nonNilMaps(incidents)})
 	})
@@ -250,7 +256,7 @@ func (s *Server) notifyRecordRoutes(a func(string, http.HandlerFunc)) {
 		err := s.store.DB.QueryRow(`SELECT id,rule_id,target_key,phase,severity,category,title,body,node,mount,payload,created_at FROM notify_events WHERE id=?`, r.PathValue("id")).
 			Scan(&e.ID, &e.RuleID, &e.TargetKey, &e.Phase, &e.Severity, &e.Category, &e.Title, &e.Body, &e.Node, &e.Mount, &e.Payload, &e.At)
 		if err != nil {
-			fail(w, 404, "NOT_FOUND", "通知不存在或已清理")
+			goneOrUnread(w, !errors.Is(err, sql.ErrNoRows), "通知不存在或已清理")
 			return
 		}
 		var pl map[string]any
@@ -264,7 +270,7 @@ func (s *Server) notifyRecordRoutes(a func(string, http.HandlerFunc)) {
 			"deliveries": dl, "attempts": []any{}})
 	})
 	a("GET /api/admin/v1/notifications/deliveries", func(w http.ResponseWriter, r *http.Request) {
-		evs := map[string]evRow{}
+		lack, evs := unread(), map[string]evRow{}
 		for _, e := range s.eventsSince(time.Now().Unix() - 30*86400) {
 			evs[e.ID] = e
 		}
@@ -284,10 +290,14 @@ func (s *Server) notifyRecordRoutes(a func(string, http.HandlerFunc)) {
 			}
 			out = append(out, v)
 		}
+		if lacking(w, lack) {
+			return
+		}
 		okMsg(w, "获取投递记录成功", out)
 	})
 	a("GET /api/admin/v1/notifications/stats", func(w http.ResponseWriter, r *http.Request) {
 		where, args := deliveryFilter(r.URL.Query(), time.Now().Unix()-30*86400)
+		lack := unread()
 		dls := s.deliveriesWhere(where, args...)
 		byStatus, byCh, reasons, daily := map[string]int{}, map[[2]string]int{}, map[[3]string]int{}, map[[3]string]int{}
 		for _, d := range dls {
@@ -314,8 +324,12 @@ func (s *Server) notifyRecordRoutes(a func(string, http.HandlerFunc)) {
 		sort.Slice(a4, func(i, j int) bool {
 			return a4[i].(map[string]any)["day"].(string) < a4[j].(map[string]any)["day"].(string)
 		})
+		unsent, ready := s.unsentEvents(args[0].(int64)), s.anyReady(notifyChannels)
+		if lacking(w, lack) {
+			return
+		}
 		okMsg(w, "获取投递统计成功", map[string]any{"totalsByStatus": a1, "totalsByChannelStatus": a2, "topReasons": a3, "dailyByChannelStatus": a4,
-			"unsentEvents": s.unsentEvents(args[0].(int64)), "channelReady": s.anyReady(notifyChannels)})
+			"unsentEvents": unsent, "channelReady": ready})
 	})
 }
 

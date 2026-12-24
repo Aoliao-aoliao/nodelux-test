@@ -49,4 +49,20 @@ require('./lib')(async (t) => {
     let free, asked = 0; const gate = new Promise((r) => { free = r; }); await p.route(url, async (r) => { asked++; await gate; await r.continue().catch(() => {}); }); await t.hide(p, true); await t.hide(p, false); await t.wait(() => asked, '切回这个标签页没有重新读列表'); const off = await b.isDisabled(); if (!off) await b.click();
     await p.waitForTimeout(800); const early = fs.existsSync(made); free(); await p.unroute(url); t.must(off || early, '列表还在读的时候按钮能点，点了没有反应'); await t.wait(async () => !(await b.isDisabled()), '列表读完了，按钮还是不能点'); await b.click(); await t.wait(() => fs.existsSync(made), async () => '没有建成：' + await state()); await d.waitFor({ state: 'detached' });
   });
+
+  // 打开文件管理，进到 to 这个文件夹
+  const files = async (to) => {
+    await go('terminal', /连接/); await p.locator('button[aria-label="文件管理"]').click(); const s = p.locator('section[aria-label="文件管理"]'), path = s.locator('input[aria-label="目录路径"]'), state = () => s.locator('.sftp-status').innerText(); await t.wait(async () => /\d+ 项/.test(await state()), '目录没有打开', 30000);
+    const got = p.waitForResponse((r) => /\/sftp\/servers\/[^/]+\/list/.test(r.url()) && r.url().includes(encodeURIComponent(to))); await path.fill(to); await path.press('Enter'); await got; await t.wait(async () => /\d+ 项/.test(await state()), async () => `没有进到 ${to}：` + await state()); return s;
+  };
+  await t.step('新 名字后面带空格的文件：删的是它自己，不是同名不带空格的那个', async () => {
+    const to = '/tmp/nlx-space', keep = to + '/记录.txt', gone = to + '/记录.txt '; fs.rmSync(to, { recursive: true, force: true }); fs.mkdirSync(to, { recursive: true }); fs.writeFileSync(keep, '要留着的'); fs.writeFileSync(gone, '要删的');
+    const s = await files(to), box = s.locator('input[type=checkbox][aria-label="选择 记录.txt "]'); await box.check(); await s.locator('button[aria-label="删除选中"]').click(); const d = p.getByRole('dialog').filter({ hasText: '删除 1 个项目' }); await d.waitFor(); await t.btn(d, /^删除$/).click();
+    await t.wait(() => !fs.existsSync(gone), () => '带空格的还在' + (fs.existsSync(keep) ? '' : '，不带空格的那个却没了')); await d.waitFor({ state: 'detached' }); t.must(fs.existsSync(keep) && fs.readFileSync(keep, 'utf8') === '要留着的', '不带空格的那个被删了');
+  });
+  await t.step('新 列表正在刷新的时候选好了文件：照样传上去', async () => {
+    const to = '/tmp/nlx-pick', f = to + '/手机里选的.txt', url = /\/sftp\/servers\/[^/]+\/list/; fs.rmSync(to, { recursive: true, force: true }); fs.mkdirSync(to, { recursive: true }); const s = await files(to);
+    let free, asked = 0; const gate = new Promise((r) => { free = r; }); await p.route(url, async (r) => { asked++; await gate; await r.continue().catch(() => {}); }); await t.hide(p, true); await t.hide(p, false); await t.wait(() => asked, '切回这个标签页没有重新读列表');
+    try { await s.locator('input[type=file][aria-label="上传文件"]').setInputFiles({ name: '手机里选的.txt', mimeType: 'text/plain', buffer: Buffer.from('照片') }); await t.wait(() => fs.existsSync(f) && fs.readFileSync(f, 'utf8') === '照片', async () => '选好的文件没有传上去，状态写的是 ' + await s.locator('.sftp-status').innerText()); } finally { free(); await p.unroute(url); }
+  });
 });

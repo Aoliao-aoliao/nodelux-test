@@ -90,6 +90,47 @@ func (fullConn) QueryContext(context.Context, string, []driver.NamedValue) (driv
 	return nil, errFull
 }
 
+// 面板自己的库没读出来，页面要知道，不能当成没有；预编译的查询也算。写入失败、查别的库不算。
+func TestReadFails(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.DB.Close()
+	other, err := OpenSQLiteRaw(t.TempDir()+"/other.db", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	var n int
+	for _, c := range []struct {
+		name string
+		run  func() error
+		want int64
+	}{
+		{"读得到", func() error { return st.DB.QueryRow(`SELECT COUNT(*) FROM settings`).Scan(&n) }, 0},
+		{"读不到", func() error { return st.DB.QueryRow(`SELECT COUNT(*) FROM nope`).Scan(&n) }, 1},
+		{"预编译的读不到", func() error {
+			q, err := st.DB.Prepare(`SELECT COUNT(*) FROM nope WHERE a=?`)
+			if err != nil {
+				return err
+			}
+			defer q.Close()
+			return q.QueryRow(1).Scan(&n)
+		}, 1},
+		{"写不进去", func() error { _, err := st.DB.Exec(`INSERT INTO nope VALUES(1)`); return err }, 0},
+		{"别的库读不到", func() error { return other.QueryRow(`SELECT COUNT(*) FROM nope`).Scan(&n) }, 0},
+	} {
+		before := ReadFails()
+		if err := c.run(); (err == nil) != (c.name == "读得到") {
+			t.Errorf("%s：%v", c.name, err)
+		}
+		if got := ReadFails() - before; got != c.want {
+			t.Errorf("%s：多记了 %d 次，应为 %d", c.name, got, c.want)
+		}
+	}
+}
+
 // 只有写面板正在用的库才算：压缩数据库要临时占一倍空间，它不够不等于硬盘满了；读数据、写别的库也不算。
 func TestWriteProblemScope(t *testing.T) {
 	defer lastFail.Store(nil)

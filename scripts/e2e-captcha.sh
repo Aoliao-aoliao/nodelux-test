@@ -122,11 +122,24 @@ pkill -f "nlx-cap-ts"; sleep 0.5
 check "连不上 Cloudflare（默认拒绝）→ 登录不了" '[[ $(login good-3) == *CAPTCHA_FAILED* ]]' ""
 post -d '{"failurePolicy":"fail-open"}' $B/api/admin/security/captcha-settings >/dev/null
 check "改成“连不上时放行” → 能登录" '[[ $(login good-4) == *accessToken* ]]' ""
+check "验证组件也加载不出来，没有凭证 → 能登录" '[[ $(login) == *accessToken* ]]' ""
+(exec -a nlx-cap-ts python3 $D/ts.py) & sleep 1
+check "Cloudflare 其实连得上 → 没有凭证不让登录" '[[ $(login) == *CAPTCHA_REQUIRED* ]]' ""
 
 echo "== 5 关闭"
 R=$(post -d '{"enabled":false}' $B/api/admin/security/captcha-settings)
 check "关闭不需要测试，关了直接能登录" '[[ $R == *"\"enabled\":false"* && $(login) == *accessToken* && $(curl -s $B/login) != *cf-turnstile* ]]' "$R"
 check "没登录不能改设置" '[[ $(curl -s -o /dev/null -w "%{http_code}" -H "Content-Type: application/json" -d "{\"enabled\":false}" $B/api/admin/security/captcha-settings) == 401 ]]' ""
+
+echo "== 6 救援命令"
+R=$(post -d '{"provider":"turnstile","turnstileSiteKey":"0xSITE","turnstileSecretKey":"ts-secret","captchaToken":"good-5"}' $B/api/admin/security/captcha-test); TK=$(echo "$R" | J1 'd.get("enableTicket","")')
+post -d "{\"enabled\":true,\"provider\":\"turnstile\",\"turnstileSiteKey\":\"0xSITE\",\"turnstileSecretKey\":\"ts-secret\",\"captchaEnableTicket\":\"$TK\"}" $B/api/admin/security/captcha-settings >/dev/null
+check "重新打开 → 没有凭证不让登录" '[[ $(login) == *CAPTCHA_REQUIRED* && $(/opt/nodelux/nodelux-panel rescue --data $D/data status) == *"人机验证：开启"* ]]' "$R"
+R=$(echo "Test-Pass-123" | /opt/nodelux/nodelux-panel rescue --data $D/data set-password 2>&1)
+check "重置密码时一起关掉，并说清楚" '[[ $R == *已重置管理员密码* && $R == *人机验证也关掉了* && $(/opt/nodelux/nodelux-panel rescue --data $D/data status) == *"人机验证：关闭"* ]]' "$R"
+curl -s -c $J -b $J -H "Content-Type: application/json" -d '{"originalPassword":"Test-Pass-123"}' $B/login >/dev/null; csrf
+R=$(curl -s -b $J $B/api/admin/security/captcha-settings)
+check "不用验证就能登录，填过的密钥还在" '[[ -n $CSRF && $R == *"\"enabled\":false"* && $R == *"\"provider\":\"turnstile\""* && $R == *"\"hasSecretKey\":true"* ]]' "$R"
 
 pkill -f "listen :18113" 2>/dev/null; pkill -f "nlx-cap-ts" 2>/dev/null
 rm -rf $D

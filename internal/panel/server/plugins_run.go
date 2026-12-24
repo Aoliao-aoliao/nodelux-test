@@ -50,6 +50,9 @@ func init() { store.RegisterSchema(pluginDDL...) }
 
 const settingPluginDevMode = "plugins.devMode"
 
+// plugPrev 加在插件编号前面：升级时旧版的目录、迁移前留的那份数据都这样记。插件编号不能以 . 开头，不会撞上。
+const plugPrev = ".prev-"
+
 type plugRec struct {
 	ID, Version, Source, From, DevDir, Digest string
 	Enabled                                   bool
@@ -61,6 +64,7 @@ type plugRec struct {
 
 	State, Failure, Err string
 	Revoked             string
+	ran                 bool // 这一版启动成功过
 }
 
 func (r *plugRec) dev() bool { return r.Source == "dev" }
@@ -100,6 +104,7 @@ type plugMgr struct {
 	devErrs     map[string]string // 开发目录的加载错误
 	retries     map[string]*plugRetry
 	stopAll     atomic.Bool
+	unread      atomic.Bool // 已装的插件还没从数据库里读出来
 }
 
 func (s *Server) plugins() *plugMgr {
@@ -112,7 +117,10 @@ func (s *Server) plugins() *plugMgr {
 
 func (p *plugMgr) dataDir() string         { return filepath.Join(p.s.cfg.DataDir, "plugins") }
 func (p *plugMgr) pkgDir(id string) string { return filepath.Join(p.dataDir(), id) }
-func (p *plugMgr) devRoot() string         { return filepath.Join(p.s.cfg.DataDir, "dev-plugins") }
+
+// prevDir 升级时旧版先挪到这里，新版启动成功后再删
+func (p *plugMgr) prevDir(id string) string { return filepath.Join(p.dataDir(), plugPrev+id) }
+func (p *plugMgr) devRoot() string          { return filepath.Join(p.s.cfg.DataDir, "dev-plugins") }
 
 func (p *plugMgr) devMode() bool {
 	on := false
@@ -120,26 +128,18 @@ func (p *plugMgr) devMode() bool {
 	return on
 }
 
-// load 启动时读出已装的插件
-func (p *plugMgr) load() {
+// load 启动时读出已装的插件；没读全就返回错误，什么都不动
+func (p *plugMgr) load() error {
+	p.pkgMu.Lock()
+	defer p.pkgMu.Unlock()
 	_ = os.MkdirAll(p.dataDir(), 0o755)
-	rows, err := p.s.store.DB.Query(`SELECT id,version,source,install_from,dev_dir,digest,enabled,approved,data_version,flags,installed_at,updated_at FROM plugin_pkgs`)
+	list, err := p.readPkgs()
+	p.unread.Store(err != nil)
 	if err != nil {
 		p.s.log.Error("plugins load", "err", err)
-		return
+		return err
 	}
-	var list []*plugRec
-	for rows.Next() {
-		r := &plugRec{}
-		var en int
-		var appr string
-		if rows.Scan(&r.ID, &r.Version, &r.Source, &r.From, &r.DevDir, &r.Digest, &en, &appr, &r.DataVer, &r.flags, &r.InstalledAt, &r.UpdatedAt) == nil {
-			r.Enabled = en == 1
-			_ = json.Unmarshal([]byte(appr), &r.Approved)
-			list = append(list, r)
-		}
-	}
-	rows.Close()
+	p.restoreLeft()
 	have := map[string]bool{}
 	var lost []*plugRec
 	p.mu.Lock()
@@ -160,6 +160,7 @@ func (p *plugMgr) load() {
 			continue
 		}
 		r.m = m
+		r.Version = m.Version // 以文件为准：退回旧版时，安装信息可能没存进去
 		r.State = "disabled"
 		p.recs[r.ID] = r
 	}
@@ -176,6 +177,29 @@ func (p *plugMgr) load() {
 			_ = os.RemoveAll(filepath.Join(p.dataDir(), e.Name()))
 		}
 	}
+	return nil
+}
+
+// readPkgs 读出全部安装记录。少读到一条都算没读出来：没读到的会被当成已经卸载，通知规则会跟着删掉
+func (p *plugMgr) readPkgs() ([]*plugRec, error) {
+	rows, err := p.s.store.DB.Query(`SELECT id,version,source,install_from,dev_dir,digest,enabled,approved,data_version,flags,installed_at,updated_at FROM plugin_pkgs`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []*plugRec
+	for rows.Next() {
+		r := &plugRec{}
+		var en int
+		var appr string
+		if err := rows.Scan(&r.ID, &r.Version, &r.Source, &r.From, &r.DevDir, &r.Digest, &en, &appr, &r.DataVer, &r.flags, &r.InstalledAt, &r.UpdatedAt); err != nil {
+			return nil, err
+		}
+		r.Enabled = en == 1
+		_ = json.Unmarshal([]byte(appr), &r.Approved)
+		list = append(list, r)
+	}
+	return list, rows.Err()
 }
 
 func (p *plugMgr) readInstalled(id, source string) (*pmManifest, error) {
@@ -220,6 +244,13 @@ func (p *plugMgr) save(r *plugRec) error {
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET version=excluded.version, source=excluded.source, install_from=excluded.install_from,
 		dev_dir=excluded.dev_dir, digest=excluded.digest, enabled=excluded.enabled, approved=excluded.approved, data_version=excluded.data_version,
 		flags=excluded.flags, updated_at=excluded.updated_at`, r.ID, r.Version, r.Source, r.From, r.DevDir, r.Digest, en, string(appr), r.DataVer, r.flags, r.InstalledAt, r.UpdatedAt)
+	return err
+}
+
+// saveSwitch 只存开关和批准。数据版本不能一起写：插件可能正在启动，那边刚存的会被盖回去
+func (p *plugMgr) saveSwitch(r plugRec) error {
+	appr, _ := json.Marshal(nonNil(r.Approved))
+	_, err := p.s.store.DB.Exec(`UPDATE plugin_pkgs SET enabled=?, approved=?, flags=?, updated_at=? WHERE id=?`, boolInt(r.Enabled), string(appr), r.flags, r.UpdatedAt, r.ID)
 	return err
 }
 
@@ -397,7 +428,12 @@ type plugProc struct {
 	cpuPrev  [2]int64     // ticks, 时间戳毫秒
 	cpuPct   atomic.Int64 // 百分比 × 10
 	exiting  atomic.Bool
+	again    atomic.Bool // 没启动成是因为数据库：过一会儿自动再试
 	memMb    int
+
+	dataMu sync.RWMutex // 插件读写自己的数据时读锁；留底、还原时写锁
+	kept   bool         // 迁移前留了一份数据，还没确认新版能用
+	gone   bool         // 进程已经退出，不再收它的数据
 }
 
 type plugRes struct {
@@ -596,12 +632,27 @@ func (p *plugMgr) writeWorker(path string) error {
 	return os.Rename(tmp, path)
 }
 
-// boot 握手 → 数据迁移 → start(ctx)
+// boot 握手 → 数据迁移 → start(ctx)。迁移前先留一份数据，启动成功才算数；中间任何一步没成，进程退出时还原（见 onExit）
 func (p *plugMgr) boot(r *plugRec, pp *plugProc) {
 	defer guard(p.s.log, "插件 boot")
 	fail := func(msg string) {
-		p.setState(pp.id, "failed", "start", msg)
+		p.mu.Lock()
+		if p.procs[pp.id] == pp && r.State == "starting" { // 已经被停用、换掉的，状态由那边写
+			r.State, r.Failure, r.Err = "failed", "start", msg
+		}
+		p.mu.Unlock()
 		p.kill(pp)
+	}
+	dbFail := func(what string, err error) { // 数据库的问题过一会儿自己会好，不是插件坏了
+		if err == errPlugGone { // 进程自己退出了，原因由 onExit 写
+			return
+		}
+		pp.again.Store(true)
+		why := store.WhyNot(err)
+		if why == "" {
+			why = dbDownText
+		}
+		fail(what + "：" + why)
 	}
 	select {
 	case <-pp.ready:
@@ -611,9 +662,16 @@ func (p *plugMgr) boot(r *plugRec, pp *plugProc) {
 		fail("插件运行器 15 秒内没有就绪")
 		return
 	}
+	if err := p.restoreData(pp.id); err != nil {
+		dbFail("上次升级没做完，数据还没有还原", err)
+		return
+	}
 	ctx := context.Background()
+	p.mu.Lock()
+	from := r.DataVer
+	p.mu.Unlock()
 	want := r.m.dataVersion()
-	if r.DataVer != want {
+	if from != want {
 		res, err := pp.request(ctx, "plugin.inspect", map[string]any{}, 15*time.Second)
 		if err != nil {
 			fail(err.Error())
@@ -623,20 +681,25 @@ func (p *plugMgr) boot(r *plugRec, pp *plugProc) {
 			HasMigrate bool `json:"hasMigrate"`
 		}
 		_ = json.Unmarshal(res, &ins)
-		if p.hasData(pp.id) {
+		has, err := p.hasData(pp.id)
+		if err == nil {
+			err = p.keepData(pp)
+		}
+		if err != nil {
+			dbFail("升级前没能留一份数据", err)
+			return
+		}
+		if has {
 			if !ins.HasMigrate {
-				fail(fmt.Sprintf("数据版本从 %d 变为 %d，但插件没有提供 migrate", r.DataVer, want))
+				fail(fmt.Sprintf("数据版本从 %d 变为 %d，但插件没有提供 migrate", from, want))
 				return
 			}
-			if _, err := pp.request(ctx, "plugin.migrate", map[string]any{"from": r.DataVer, "to": want}, 5*time.Minute); err != nil {
+			if _, err := pp.request(ctx, "plugin.migrate", map[string]any{"from": from, "to": want}, 5*time.Minute); err != nil {
+				pp.again.Store(plugDBErr(err))
 				fail("数据迁移失败：" + err.Error())
 				return
 			}
 		}
-		p.mu.Lock()
-		r.DataVer = want
-		p.mu.Unlock()
-		_ = p.save(r)
 	}
 	if _, err := pp.request(ctx, "plugin.start", map[string]any{}, 15*time.Second); err != nil {
 		msg := err.Error()
@@ -644,10 +707,18 @@ func (p *plugMgr) boot(r *plugRec, pp *plugProc) {
 		if errors.As(err, &we) && we.Code == "PLUGIN_TIMEOUT" {
 			msg = "start 15 秒内没有返回"
 		}
+		pp.again.Store(plugDBErr(err))
 		fail(msg)
 		return
 	}
+	if from != want {
+		if err := p.commitData(pp, r, want); err != nil {
+			dbFail("数据升级好了，但没有存进去", err)
+			return
+		}
+	}
 	p.mu.Lock()
+	r.ran = true
 	if p.procs[pp.id] == pp && r.State == "starting" {
 		r.State, r.Failure, r.Err = "enabled", "", ""
 	}
@@ -656,10 +727,121 @@ func (p *plugMgr) boot(r *plugRec, pp *plugProc) {
 	p.s.rulesChanged()
 }
 
-func (p *plugMgr) hasData(id string) bool {
+func (p *plugMgr) hasData(id string) (bool, error) {
 	var n int
-	_ = p.s.store.DB.QueryRow(`SELECT COUNT(*) FROM plugin_kv WHERE plugin=?`, id).Scan(&n)
-	return n > 0
+	_, err := plugRead(p.s.store.DB.QueryRow(`SELECT COUNT(*) FROM plugin_kv WHERE plugin=?`, id).Scan(&n))
+	return n > 0, err
+}
+
+// ---------- 升级时留底、还原 ----------
+
+// plugDataTables 插件自己的数据都在这三张表里
+var plugDataTables = []string{"plugin_kv", "plugin_secrets", "plugin_settings"}
+
+var errPlugGone = &wireErr{Code: "PLUGIN_CHANNEL_CLOSED", Message: "插件进程已退出"}
+
+type plugStmt struct {
+	q    string
+	args []any
+}
+
+// inTx 几句一起提交：要么都做完，要么都没做
+func (p *plugMgr) inTx(list ...plugStmt) error {
+	tx, err := p.s.store.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, x := range list {
+		if _, err := tx.Exec(x.q, x.args...); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func dropPlugData(id string) (list []plugStmt) {
+	for _, t := range plugDataTables {
+		list = append(list, plugStmt{`DELETE FROM ` + t + ` WHERE plugin=?`, []any{id}})
+	}
+	return
+}
+
+// keepData 迁移前把插件的数据留一份。有没有留，看设置表里那一行：插件没存过设置的，补一行修订号为 0 的
+func (p *plugMgr) keepData(pp *plugProc) error {
+	pp.dataMu.Lock()
+	defer pp.dataMu.Unlock()
+	if pp.gone {
+		return errPlugGone
+	}
+	prev, two := plugPrev+pp.id, []any{plugPrev + pp.id, pp.id}
+	err := p.inTx(append(dropPlugData(prev),
+		plugStmt{`INSERT INTO plugin_kv(plugin,coll,k,v,version,sid,bytes,updated_at) SELECT CAST(? AS TEXT),coll,k,v,version,sid,bytes,updated_at FROM plugin_kv WHERE plugin=?`, two},
+		plugStmt{`INSERT INTO plugin_secrets(plugin,name,enc,last4,updated_at) SELECT CAST(? AS TEXT),name,enc,last4,updated_at FROM plugin_secrets WHERE plugin=?`, two},
+		plugStmt{`INSERT INTO plugin_settings(plugin,value,revision,updated_at) SELECT CAST(? AS TEXT),value,revision,updated_at FROM plugin_settings WHERE plugin=?`, two},
+		plugStmt{`INSERT OR IGNORE INTO plugin_settings(plugin,value,revision,updated_at) VALUES(?,'{}',0,0)`, []any{prev}})...)
+	pp.kept = err == nil
+	return err
+}
+
+// commitData 新版启动成功：记下数据版本、删掉留的那份。两样要一起提交，只做成一样的话，下次启动会把迁移过的数据再迁移一遍
+func (p *plugMgr) commitData(pp *plugProc, r *plugRec, ver int) error {
+	pp.dataMu.Lock()
+	defer pp.dataMu.Unlock()
+	if pp.gone {
+		return errPlugGone
+	}
+	if err := p.inTx(append(dropPlugData(plugPrev+pp.id), plugStmt{`UPDATE plugin_pkgs SET data_version=? WHERE id=?`, []any{ver, pp.id}})...); err != nil {
+		return err
+	}
+	pp.kept = false
+	p.mu.Lock()
+	r.DataVer = ver
+	p.mu.Unlock()
+	return nil
+}
+
+// restoreData 留过一份的，换回那一份；没留过的不动
+func (p *plugMgr) restoreData(id string) error {
+	prev, rev := plugPrev+id, 0
+	if found, err := plugRead(p.s.store.DB.QueryRow(`SELECT revision FROM plugin_settings WHERE plugin=?`, prev).Scan(&rev)); !found {
+		return err
+	}
+	list := dropPlugData(id)
+	for _, t := range plugDataTables {
+		list = append(list, plugStmt{`UPDATE ` + t + ` SET plugin=? WHERE plugin=?`, []any{id, prev}})
+	}
+	if rev == 0 { // 原来就没存过设置
+		list = append(list, plugStmt{`DELETE FROM plugin_settings WHERE plugin=?`, []any{id}})
+	}
+	return p.inTx(list...)
+}
+
+// restoreLeft 升级到一半面板断电、被强行关掉的，启动时补上还原。这次没成的，那个插件启动前还会再试
+func (p *plugMgr) restoreLeft() {
+	rows, err := p.s.store.DB.Query(`SELECT plugin FROM plugin_settings WHERE plugin LIKE ?`, plugPrev+"%")
+	if err != nil {
+		return
+	}
+	var ids []string
+	for rows.Next() {
+		var k string
+		if rows.Scan(&k) == nil {
+			ids = append(ids, strings.TrimPrefix(k, plugPrev))
+		}
+	}
+	rows.Close()
+	for _, id := range ids {
+		if err := p.restoreData(id); err != nil {
+			p.s.log.Warn("插件数据没能还原到升级前："+whyText(err), "source", "plugin:"+id)
+		}
+	}
+}
+
+// plugDBErr 插件报的错是不是因为读不到数据库
+func plugDBErr(err error) bool {
+	var we *wireErr
+	return errors.As(err, &we) && we.Code == plugDBDown
 }
 
 func (p *plugMgr) readLoop(pp *plugProc, rd io.ReadCloser) {
@@ -754,21 +936,26 @@ func (p *plugMgr) serveReq(pp *plugProc, m plugMsg) {
 
 func (p *plugMgr) pipeLog(id string, rd io.ReadCloser, level string) {
 	defer guard(p.s.log, "插件 pipeLog")
-	sc := bufio.NewScanner(rd)
-	sc.Buffer(make([]byte, 16<<10), 256<<10)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
+	br := bufio.NewReaderSize(rd, 16<<10)
+	for {
+		b, more, err := br.ReadLine()
+		line := strings.TrimSpace(string(b))
+		for more && err == nil { // 太长的一行只留开头，剩下的也要读掉：不读的话管道塞满，插件会卡在打印上，后面的日志也全没了
+			_, more, err = br.ReadLine()
 		}
-		if strings.Contains(line, "heap out of memory") || strings.Contains(line, "Reached heap limit") {
-			p.mu.Lock()
-			if pp := p.procs[id]; pp != nil {
-				pp.limitMsg.Store("内存超过上限（" + strconv.Itoa(pp.memMb) + " MB）")
+		if line != "" {
+			if strings.Contains(line, "heap out of memory") || strings.Contains(line, "Reached heap limit") {
+				p.mu.Lock()
+				if pp := p.procs[id]; pp != nil {
+					pp.limitMsg.Store("内存超过上限（" + strconv.Itoa(pp.memMb) + " MB）")
+				}
+				p.mu.Unlock()
 			}
-			p.mu.Unlock()
+			p.pluginLog(id, level, cutUTF8(line, 2000), nil)
 		}
-		p.pluginLog(id, level, cutUTF8(line, 2000), nil)
+		if err != nil {
+			return
+		}
 	}
 }
 
@@ -871,6 +1058,15 @@ func (p *plugMgr) onExit(pp *plugProc, err error) {
 	}
 	pp.timers = map[string]*plugTimer{}
 	pp.tmu.Unlock()
+	pp.dataMu.Lock() // 等它最后几次读写做完；之后再来的不收，免得写进还原好的数据里
+	pp.gone = true
+	kept := pp.kept
+	pp.dataMu.Unlock()
+	if kept { // 要赶在从 procs 里拿掉之前：等着它停下来的人，马上会用旧版起新进程
+		if err := p.restoreData(pp.id); err != nil {
+			p.s.log.Warn("插件数据没能还原到升级前，下次启动时再试："+whyText(err), "source", "plugin:"+pp.id)
+		}
+	}
 	p.mu.Lock()
 	if p.procs[pp.id] == pp {
 		delete(p.procs, pp.id)
@@ -929,7 +1125,7 @@ func (p *plugMgr) retryLater(pp *plugProc, r *plugRec) bool {
 		return true // 面板正在关停
 	}
 	rt := p.retries[pp.id]
-	if !r.Enabled || rt == nil && r.Failure == "start" { // 刚开启就起不来，多半是插件或设置有问题，重启没用
+	if !r.Enabled || rt == nil && r.Failure == "start" && !pp.again.Load() { // 刚开启就起不来，多半是插件或设置有问题，重启没用
 		return false
 	}
 	if rt == nil || monoMs()-pp.born > 10*60_000 { // 好好跑过十分钟的，重新从头数
@@ -1270,7 +1466,13 @@ func (s *Server) pluginNodeUpdated(sid string) {
 // RunPlugins 主控启动后运行插件；ctx 结束时停掉全部插件
 func (s *Server) RunPlugins(ctx context.Context) {
 	p := s.plugins()
-	p.load()
+	for p.load() != nil { // 面板刚启动、数据库还连不上：过一会儿再读，不能当成一个插件都没装
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(10 * time.Second):
+		}
+	}
 	go p.housekeep(ctx)
 	go p.devLoop(ctx)
 	p.startAll()

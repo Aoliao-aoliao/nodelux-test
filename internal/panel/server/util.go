@@ -261,6 +261,9 @@ func reqHost(r *http.Request) string {
 
 // origin 返回当前访问的站点地址，例如 https://panel.example.com。
 func origin(r *http.Request) string {
+	if mc := mcpCallerOf(r); mc != nil && mc.Origin != "" { // AI 工具是面板自己转一道再调接口的，那个请求里没有真的地址，用 AI 连进来时的
+		return mc.Origin
+	}
 	scheme := "http"
 	if isHTTPS(r) {
 		scheme = "https"

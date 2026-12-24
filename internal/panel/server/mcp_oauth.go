@@ -15,6 +15,7 @@ import (
 	"html"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +30,7 @@ const (
 	oauthCodeTTL    = 5 * time.Minute
 	oauthAccessPre  = mcpTokenPrefix + "oa_"
 	oauthRefreshPre = "nlx_mcr_"
+	oauthMaxGrants  = 30
 )
 
 type oauthClient struct {
@@ -97,6 +99,29 @@ func (d oauthData) client(id string) (oauthClient, bool) {
 		}
 	}
 	return oauthClient{}, false
+}
+
+// trimGrants 授权超过上限时先清掉闲置过期的，还多就清最久没用的；id 是刚发的这份，不清。返回清掉的。
+func (d *oauthData) trimGrants(days int, now int64, id string) (gone []oauthGrant) {
+	drop := func(i int) {
+		gone = append(gone, d.Grants[i])
+		d.Grants = slices.Delete(d.Grants, i, i+1)
+	}
+	for i := len(d.Grants) - 1; i >= 0 && len(d.Grants) > oauthMaxGrants; i-- {
+		if d.Grants[i].idleExpiresAt(days) < now {
+			drop(i)
+		}
+	}
+	for len(d.Grants) > oauthMaxGrants {
+		old := -1
+		for i, g := range d.Grants {
+			if g.ID != id && (old < 0 || g.idleExpiresAt(days) < d.Grants[old].idleExpiresAt(days)) {
+				old = i
+			}
+		}
+		drop(old)
+	}
+	return gone
 }
 
 // validRedirect 回调地址：https，或本机 http（桌面客户端）；不能带 #
@@ -329,6 +354,9 @@ func (s *Server) oauthRoutes(m *http.ServeMux, a func(string, http.HandlerFunc))
 	parseAuthz := func(get func(string) string) (authzReq, string) {
 		var q authzReq
 		c, okC := s.oauthLoad().client(get("client_id"))
+		if !okC && s.store.ReadFailed(settingMCPOAuth) {
+			return q, dbDownText
+		}
 		if !okC {
 			return q, "面板里没有这个客户端的登记了（恢复过备份，或太久没用被清掉）。请在客户端里清掉旧的授权再连：" +
 				"Claude Code 先运行 claude mcp logout nodelux（换成你起的名字）再 login，Codex 重新运行 codex mcp login nodelux，别的客户端把这个 MCP 删掉再加一次。"
@@ -375,6 +403,9 @@ button{flex:1;padding:10px;border-radius:8px;border:1px solid #333b4d;background
 label{display:block;font-size:14px;margin:16px 0 8px}input[type=password]{width:100%%;box-sizing:border-box;padding:10px;border-radius:8px;border:1px solid #333b4d;background:#0b0d12;color:#fff;font-size:14px}.e{color:#f87171}</style></head><body><div class="c">%s</div></body></html>`,
 			html.EscapeString(s.site().Name), body)
 	}
+	stop := func(w http.ResponseWriter, msg string) { // 客户端或回调地址不可信：不跳转，直接显示错误
+		page(w, map[bool]int{true: 503, false: 400}[msg == dbDownText], `<h1>无法授权</h1><p>`+html.EscapeString(msg)+`</p>`)
+	}
 	// consent 授权页。最近没验证过身份的，要在这里填密码或动态码才能点允许；errMsg 是上次没通过的原因。
 	consent := func(w http.ResponseWriter, r *http.Request, status int, sess *store.Session, q authzReq, get func(string) string, errMsg string) {
 		ru, _ := url.Parse(q.redirect)
@@ -404,11 +435,15 @@ label{display:block;font-size:14px;margin:16px 0 8px}input[type=password]{width:
 		}
 		qv := r.URL.Query()
 		q, msg := parseAuthz(qv.Get)
-		if msg != "" { // 客户端或回调地址不可信：不跳转，直接显示错误
-			page(w, 400, `<h1>无法授权</h1><p>`+html.EscapeString(msg)+`</p>`)
+		if msg != "" {
+			stop(w, msg)
 			return
 		}
-		sess := s.currentSession(r)
+		sess, err := s.session(r)
+		if err != nil {
+			stop(w, dbDownText)
+			return
+		}
 		if sess == nil { // 任何人都能登记回调地址：没登录时一律先去登录，不替别人往外面的网站跳
 			http.Redirect(w, r, "/login?redirect="+url.QueryEscape(r.URL.RequestURI()), http.StatusFound)
 			return
@@ -428,7 +463,11 @@ label{display:block;font-size:14px;margin:16px 0 8px}input[type=password]{width:
 		consent(w, r, 200, sess, q, qv.Get, "")
 	})
 	m.HandleFunc("POST /oauth/authorize", func(w http.ResponseWriter, r *http.Request) {
-		sess := s.currentSession(r)
+		sess, err := s.session(r)
+		if err != nil {
+			stop(w, dbDownText)
+			return
+		}
 		if sess == nil || sess.Demo {
 			page(w, 401, `<h1>请先登录后台</h1>`)
 			return
@@ -444,7 +483,7 @@ label{display:block;font-size:14px;margin:16px 0 8px}input[type=password]{width:
 		}
 		q, msg := parseAuthz(r.PostForm.Get)
 		if msg != "" {
-			page(w, 400, `<h1>无法授权</h1><p>`+html.EscapeString(msg)+`</p>`)
+			stop(w, msg)
 			return
 		}
 		if q.method != "S256" || len(q.challenge) < 43 || len(q.challenge) > 128 {
@@ -521,6 +560,7 @@ label{display:block;font-size:14px;margin:16px 0 8px}input[type=password]{width:
 			g.AccessHash, g.RefreshHash, g.AccessExp = mcpHash(acc), mcpHash(ref), p.exp.UnixMilli()
 			g.LastUsedAt, g.LastIP = now.UnixMilli(), clientIP(r)
 			d := s.oauthLoad()
+			var gone []oauthGrant
 			found := false
 			for i := range d.Grants {
 				if d.Grants[i].ID == g.ID {
@@ -530,13 +570,16 @@ label{display:block;font-size:14px;margin:16px 0 8px}input[type=password]{width:
 			if !found {
 				go s.securityEvent("mcpCredentialCreated", "新的远程 MCP 客户端已授权", "「"+g.ClientName+"」经浏览器授权接入了远程 MCP（来源 IP "+clientIP(r)+"）。不是你本人操作的话，请立即在「安全与访问 → 远程操作」撤销。")
 				d.Grants = append(d.Grants, g)
-				if len(d.Grants) > 30 {
-					d.Grants = d.Grants[len(d.Grants)-30:]
-				}
+				gone = d.trimGrants(c.IdleExpiryDays, now.UnixMilli(), g.ID)
 			}
 			if s.oauthSave(d) != nil {
 				oauthErr(w, 500, "server_error", saveText("保存失败"))
 				return
+			}
+			for _, x := range gone { // 和后台撤销一样，正在执行的命令一起取消
+				mcpCancelCred("oauth:" + x.ID)
+				s.mcpDropNetworks("oauth:" + x.ID)
+				s.log.Info("MCP 授权太多，清掉了最久没用的一个", "client", x.ClientName, "source", "system")
 			}
 			if old != "" {
 				oauthRetry[old] = p
@@ -623,6 +666,11 @@ label{display:block;font-size:14px;margin:16px 0 8px}input[type=password]{width:
 		h := mcpHash(r.PostForm.Get("token"))
 		oauthMu.Lock()
 		d := s.oauthLoad()
+		if s.store.ReadFailed(settingMCPOAuth) { // 没读到授权，不能回「已撤销」
+			oauthMu.Unlock()
+			oauthErr(w, 503, "temporarily_unavailable", dbDownText)
+			return
+		}
 		var keep, gone []oauthGrant
 		for _, g := range d.Grants {
 			if g.AccessHash != h && g.RefreshHash != h {
@@ -664,7 +712,7 @@ label{display:block;font-size:14px;margin:16px 0 8px}input[type=password]{width:
 		}
 		if len(keep) == len(d.Grants) {
 			oauthMu.Unlock()
-			fail(w, 404, "NOT_FOUND", "授权不存在")
+			goneOrUnread(w, s.store.ReadFailed(settingMCPOAuth), "授权不存在")
 			return
 		}
 		d.Grants = keep

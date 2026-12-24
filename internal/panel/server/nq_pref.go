@@ -25,8 +25,7 @@ func (s *Server) netPrefs() map[string]nodeNetPref {
 func (s *Server) netPrefRoutes(a func(string, http.HandlerFunc)) {
 	a("POST /api/admin/servers/{sid}/network-preference", func(w http.ResponseWriter, r *http.Request) {
 		v, err := s.store.Server(r.PathValue("sid"))
-		if err != nil {
-			fail(w, 404, "NOT_FOUND", "节点不存在")
+		if rowMissing(w, err, "节点不存在") {
 			return
 		}
 		var req struct {

@@ -45,7 +45,8 @@ func TestCleanProbe(t *testing.T) {
 	const now = 1_800_000_000
 	r := ProbeReport{Round: now - 60, Results: []ProbeResult{
 		{ID: "a", At: now - 60, Sent: 4, Recv: 3, Avg: f(12.5), Min: f(10), Max: f(20)},
-		{ID: "b", At: now * 100, Sent: 1 << 40, Recv: -5, Avg: f(1.7e308), Min: f(-1), Max: f(1), Error: strings.Repeat("x", 9999)},
+		{ID: "b", At: now * 100, Sent: 1 << 40, Recv: 2, Avg: f(1.7e308), Min: f(-1), Max: f(1), Error: strings.Repeat("x", 9999)},
+		{ID: "c", At: now - 60, Sent: 4, Recv: -5, Avg: f(12.5), Min: f(10), Max: f(20)},
 	}}
 	if !r.Clean(now) {
 		t.Fatal("正常时间的结果被丢了")
@@ -53,8 +54,11 @@ func TestCleanProbe(t *testing.T) {
 	if a := r.Results[0]; a.Sent != 4 || a.Recv != 3 || *a.Avg != 12.5 || *a.Min != 10 || *a.Max != 20 {
 		t.Errorf("正常的结果被改了：%+v", a)
 	}
-	if b := r.Results[1]; b.At != now-60 || b.Sent != 1000 || b.Recv != 0 || b.Avg != nil || b.Min != nil || *b.Max != 1 || len(b.Error) != maxText {
+	if b := r.Results[1]; b.At != now-60 || b.Sent != 1000 || b.Recv != 2 || b.Avg != nil || b.Min != nil || *b.Max != 1 || len(b.Error) != maxText {
 		t.Errorf("离谱的结果没收拾：%+v", b)
+	}
+	if c := r.Results[2]; c.Recv != 0 || c.Avg != nil || c.Min != nil || c.Max != nil {
+		t.Errorf("一次都没通的不该有延迟：%+v", c)
 	}
 	for _, at := range []int64{0, now - 2*86400, now + 3600, 1 << 60} {
 		if (&ProbeReport{Round: at}).Clean(now) {

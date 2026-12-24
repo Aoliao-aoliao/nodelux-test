@@ -29,7 +29,7 @@ var (
 	protectNameRe = regexp.MustCompile(`^pre-(restore|upgrade|switch-database)-\d{8}-\d{6}\.db\.gz$`)
 )
 
-const protectLimit = 3
+const protectLimit = 3 // 升级前的、操作前的各留几份
 
 func (s *Server) dbPath() string     { return filepath.Join(s.cfg.DataDir, "nodelux.db") }
 func (s *Server) backupDir() string  { return filepath.Join(s.cfg.DataDir, "backups") }
@@ -289,7 +289,7 @@ func (s *Server) pruneBackups(keep int, cleanDav, autoOnly bool) (deleted []stri
 	return
 }
 
-// saveProtection 恢复前给当前库存一份保护副本，最多留 protectLimit 份。
+// saveProtection 恢复、切换数据库之前给当前库存一份保护副本。
 func (s *Server) saveProtection(kind string) (string, error) {
 	if err := os.MkdirAll(s.protectDir(), 0o700); err != nil {
 		return "", s.roomErr(err)

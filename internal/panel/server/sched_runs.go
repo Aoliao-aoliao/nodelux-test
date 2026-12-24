@@ -1,6 +1,7 @@
 package server
 
-// 定时任务的执行记录：一次一行，最多留 200 次。脚本输出可能很大，列表里不带，点开某一次才读。
+// 定时任务的执行记录：一次一行。每个任务各留各的（任务最多 50 个，总量有上限），跑得勤的不会把别的挤没。
+// 脚本输出可能很大：每个任务只留最近几次的，列表里不带，点开某一次才读。
 
 import (
 	"database/sql"
@@ -8,8 +9,14 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"strings"
 
 	"nodelux/internal/panel/store"
+)
+
+const (
+	runsKept  = 200 // 每个任务留多少次
+	runsShown = 30  // 页面上每个任务列多少次，也只有这几次留着脚本输出
 )
 
 func init() {
@@ -36,13 +43,32 @@ func (s *Server) addRun(r schedRun) {
 		s.log.Error("定时任务的执行记录没存进去", "task", r.TaskName, "err", err, "source", "system")
 		return
 	}
-	_, _ = s.store.DB.Exec(`DELETE FROM sched_runs WHERE id NOT IN (SELECT id FROM sched_runs ORDER BY id DESC LIMIT 200)`)
+	_, _ = s.store.DB.Exec(`DELETE FROM sched_runs WHERE task_id=? AND id NOT IN (SELECT id FROM sched_runs WHERE task_id=? ORDER BY id DESC LIMIT ?)`,
+		r.TaskID, r.TaskID, runsKept)
+	_, _ = s.store.DB.Exec(`UPDATE sched_runs SET detail='' WHERE task_id=? AND detail<>'' AND id NOT IN (SELECT id FROM sched_runs WHERE task_id=? ORDER BY id DESC LIMIT ?)`,
+		r.TaskID, r.TaskID, runsShown)
+}
+
+// dropRuns 删除任务后，它的执行记录一起删。left 是还在的任务：不在里面的都删，以前删掉的任务留下的也一并清掉。
+func (s *Server) dropRuns(left []*schedTask) {
+	q, args := `DELETE FROM sched_runs`, []any{}
+	for _, t := range left {
+		args = append(args, t.ID)
+	}
+	if len(args) > 0 {
+		q += ` WHERE task_id NOT IN (?` + strings.Repeat(",?", len(args)-1) + `)`
+	}
+	_, _ = s.store.DB.Exec(q, args...)
 }
 
 // loadRuns 最近 n 次执行，新的在前，不带脚本输出。
 func (s *Server) loadRuns(n int) ([]schedRun, error) {
+	return s.runsWhere(`ORDER BY id DESC LIMIT ?`, n)
+}
+
+func (s *Server) runsWhere(where string, args ...any) ([]schedRun, error) {
 	out := []schedRun{}
-	rows, err := s.store.DB.Query(`SELECT data FROM sched_runs ORDER BY id DESC LIMIT ?`, n)
+	rows, err := s.store.DB.Query(`SELECT data FROM sched_runs `+where, args...)
 	if err != nil {
 		return out, err
 	}
@@ -55,6 +81,53 @@ func (s *Server) loadRuns(n int) ([]schedRun, error) {
 		}
 	}
 	return out, rows.Err()
+}
+
+// runCounts 每个任务留着多少条执行记录。
+func (s *Server) runCounts() (map[string]int, error) {
+	out := map[string]int{}
+	rows, err := s.store.DB.Query(`SELECT task_id,COUNT(*) FROM sched_runs GROUP BY task_id`)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var n int
+		if rows.Scan(&id, &n) == nil {
+			out[id] = n
+		}
+	}
+	return out, rows.Err()
+}
+
+// runStats since 以后成功、失败各多少次。more：有任务跑得太勤，留着的记录不够数，实际次数比这个多。
+func (s *Server) runStats(since int64) (map[string]any, error) {
+	rows, err := s.store.DB.Query(`SELECT data FROM sched_runs ORDER BY id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	seen, done, failed, more := map[string]int{}, 0, 0, false
+	for rows.Next() {
+		var d string
+		var r schedRun
+		if rows.Scan(&d) != nil || json.Unmarshal([]byte(d), &r) != nil {
+			continue
+		}
+		if max(r.FinishedAt, r.CreatedAt) < since {
+			break
+		}
+		switch r.Status {
+		case "completed":
+			done++
+		case "failed":
+			failed++
+		}
+		seen[r.TaskID]++
+		more = more || seen[r.TaskID] >= runsKept
+	}
+	return map[string]any{"completed": done, "failed": failed, "more": more}, rows.Err()
 }
 
 // moveRuns 旧版本把执行记录整个存在一行设置里，搬到表里。
@@ -78,13 +151,25 @@ func (s *Server) runDetail(where, id string) (json.RawMessage, error) {
 
 func (s *Server) schedRunRoutes(a func(string, http.HandlerFunc)) {
 	s.moveRuns()
+	a("GET /api/admin/scheduled-tasks/runs", func(w http.ResponseWriter, r *http.Request) {
+		runs, err := s.runsWhere(`WHERE task_id=? ORDER BY id DESC LIMIT ?`, r.URL.Query().Get("taskId"), runsShown)
+		if err != nil {
+			legacyFail(w, 503, "DB_READ_FAILED", dbDownText)
+			return
+		}
+		legacyOK(w, map[string]any{"runs": runs})
+	})
 	a("GET /api/admin/scheduled-tasks/runs/{id}", func(w http.ResponseWriter, r *http.Request) {
 		v, err := s.runDetail("run_id", r.PathValue("id"))
+		var run schedRun
+		if err == nil && json.Unmarshal(v, &run) == nil && run.AgentRun["hasOutput"] == true { // 拿到的是不带输出的那份：输出已经清掉了
+			err = sql.ErrNoRows
+		}
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			legacyFail(w, 404, "NOT_FOUND", "这次执行的记录已经清理")
 		case err != nil:
-			legacyFail(w, 500, "DB_ERROR", "读取失败")
+			legacyFail(w, 503, "DB_READ_FAILED", dbDownText)
 		default:
 			legacyOK(w, v)
 		}
@@ -96,6 +181,9 @@ func (s *Server) mcpSchedList(id string, full bool) (any, error) {
 	schedMu.Lock()
 	tasks := s.loadTasks()
 	schedMu.Unlock()
+	if s.store.ReadFailed("sched.tasks") { // 没读到：不能说成一个任务都没有
+		return nil, mcpError(dbDownText)
+	}
 	out := []any{}
 	for _, t := range tasks {
 		if id != "" && t.ID != id {
@@ -112,7 +200,11 @@ func (s *Server) mcpSchedList(id string, full bool) (any, error) {
 				script, _ := t.Params["script"].(string)
 				m["script"] = maskCommandOutput(script)
 				var run schedRun
-				if b, err := s.runDetail("task_id", id); err == nil && json.Unmarshal(b, &run) == nil {
+				b, err := s.runDetail("task_id", id)
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return nil, mcpError(dbDownText)
+				}
+				if err == nil && json.Unmarshal(b, &run) == nil {
 					o, _ := run.AgentRun["output"].(string)
 					m["lastOutput"], m["lastExitCode"], m["lastOutputTruncated"] = maskCommandOutput(o), run.AgentRun["exitCode"], run.AgentRun["truncated"]
 				}

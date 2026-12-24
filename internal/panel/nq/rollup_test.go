@@ -90,6 +90,42 @@ func TestScheduleReadFail(t *testing.T) {
 	}
 }
 
+// 面板停了好几天再启动：停机前那天的分钟数据已经过了保留天数，要先汇总再清理，那天的按天数据才不会丢。
+func TestRunRollsUpFirst(t *testing.T) {
+	e, now := hourlyEngine(t, 0, 1)
+	day := bucketStart(now-int64(KeepDays(GranM)+2)*86400, 86400)
+	for i := range int64(24) {
+		if _, err := e.db.Exec(`INSERT INTO nq_m(sid,tid,ts,avg,loss,sent,recv) VALUES('sa','ta',?,50,0,8,8)`, day+i*3600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, g := range []Gran{Gran5m, GranH, GranD} {
+		if err := e.SetKV("wm."+g.Name, day); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stop := make(chan struct{})
+	defer close(stop)
+	go e.Run(stop)
+	for i := 0; ; i++ {
+		n := 0
+		if err := e.db.QueryRow(`SELECT COUNT(*) FROM nq_m`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n == 0 {
+			break
+		}
+		if i > 100 {
+			t.Fatalf("过期的分钟数据一直没清，还剩 %d 行", n)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	var sent int
+	if err := e.db.QueryRow(`SELECT sent FROM nq_d WHERE sid='sa' AND tid='ta' AND ts=?`, day).Scan(&sent); err != nil || sent != 24*8 {
+		t.Errorf("停机前那天的按天数据：发包 %d，应该是 %d（%v）", sent, 24*8, err)
+	}
+}
+
 // 汇总进度刚才没读出来（数据库断开了一下）：这次先不汇总，不能从头再来，用只剩一部分的分钟数据盖掉早就汇总好的那一天。
 func TestRollupReadFail(t *testing.T) {
 	e, now := hourlyEngine(t, 1, 1)

@@ -675,7 +675,13 @@ export function BriefDrawers({
             k = ["增长平稳", "success"];
             meta = g || "近期没有持续增长";
           } else if (Number.isFinite(Number(t.readyAfter?.currentPoints))) {
-            meta = `已采样 ${Math.max(0, Math.floor(Number(t.readyAfter?.currentPoints)))}/6 个点`;
+            const points = Math.max(0, Math.floor(Number(t.readyAfter.currentPoints)));
+            const hours = Number(t.readyAfter.currentHours ?? NaN);
+            if (points < 6) {
+              meta = `已采样 ${points}/6 个点`;
+            } else if (Number.isFinite(hours)) {
+              meta = `已积累 ${Math.max(0, Math.floor(hours))}/48 小时`; // 点数够了也要攒满 48 小时才开始预测
+            }
           }
         }
         return {

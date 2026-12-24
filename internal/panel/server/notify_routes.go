@@ -3,6 +3,7 @@ package server
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -14,6 +15,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"nodelux/internal/panel/store"
 )
 
 // ---------- 规则存储 ----------
@@ -51,13 +54,23 @@ func (s *Server) saveRule(r map[string]any) error {
 	return err
 }
 
-func (s *Server) findRule(id string) map[string]any {
-	for _, r := range s.loadRules() {
+func (s *Server) findRule(id string) (map[string]any, error) {
+	list, err := s.readRules()
+	for _, r := range list {
 		if fmt.Sprint(r["id"]) == id {
-			return r
+			return r, nil
 		}
 	}
-	return nil
+	return nil, err
+}
+
+// ruleFor 同上，给接口用：没找到时已经回了页面，返回 nil。
+func (s *Server) ruleFor(w http.ResponseWriter, r *http.Request) map[string]any {
+	rule, err := s.findRule(r.PathValue("id"))
+	if rule == nil {
+		goneOrUnread(w, err != nil, "规则不存在")
+	}
+	return rule
 }
 
 func newRule(name, typ, sourceID string, scope, signal, cond, sup, act map[string]any, enabled bool) map[string]any {
@@ -140,9 +153,21 @@ var ruleTypes = []string{"stats", "traffic-threshold", "service-status", "monito
 func (s *Server) notifyRoutes(m *http.ServeMux) {
 	a := func(p string, h http.HandlerFunc) { m.Handle(p, s.requireAdmin(h)) }
 	const base = "/api/admin/v1/notification"
+	// 读一项设置给页面看。没读出来时不能给默认值：页面会显示成没配置过，照着再存一次，原来的就没了
+	conf := func(path, key string, view func() any) {
+		a("GET "+base+path, func(w http.ResponseWriter, r *http.Request) {
+			v := view()
+			if s.store.ReadFailed(key) {
+				fail(w, 503, "DB_READ_FAILED", dbDownText)
+				return
+			}
+			ok(w, v)
+		})
+	}
 
 	// 规则
 	a("GET "+base+"/alert-rules", func(w http.ResponseWriter, r *http.Request) {
+		lack := unread()
 		list, err := s.readRules()
 		if err != nil {
 			fail(w, 503, "DB_READ_FAILED", dbDownText)
@@ -165,6 +190,9 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 				}
 				out = append(out, v)
 			}
+		}
+		if lacking(w, lack) { // 节点、检测计划没读出来，会说成「范围里没有服务器」
+			return
 		}
 		okMsg(w, "获取规则列表成功", out)
 	})
@@ -197,9 +225,8 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 		okMsg(w, "规则已创建", ruleView(rule))
 	})
 	a("PUT "+base+"/alert-rules/{id}", func(w http.ResponseWriter, r *http.Request) {
-		rule := s.findRule(r.PathValue("id"))
+		rule := s.ruleFor(w, r)
 		if rule == nil {
-			fail(w, 404, "NOT_FOUND", "规则不存在")
 			return
 		}
 		var req map[string]any
@@ -247,9 +274,8 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 		okMsg(w, "规则已保存", ruleView(rule))
 	})
 	a("DELETE "+base+"/alert-rules/{id}", func(w http.ResponseWriter, r *http.Request) {
-		rule := s.findRule(r.PathValue("id"))
+		rule := s.ruleFor(w, r)
 		if rule == nil {
-			fail(w, 404, "NOT_FOUND", "规则不存在")
 			return
 		}
 		if rule["source_id"] != nil {
@@ -266,9 +292,8 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 	for _, act := range []string{"enable", "disable"} {
 		on := act == "enable"
 		a("POST "+base+"/alert-rules/{id}/actions/"+act, func(w http.ResponseWriter, r *http.Request) {
-			rule := s.findRule(r.PathValue("id"))
+			rule := s.ruleFor(w, r)
 			if rule == nil {
-				fail(w, 404, "NOT_FOUND", "规则不存在")
 				return
 			}
 			rule["enabled"], rule["updated_at"] = on, time.Now().Unix()
@@ -283,9 +308,8 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 		})
 	}
 	a("POST "+base+"/alert-rules/{id}/actions/test", func(w http.ResponseWriter, r *http.Request) {
-		rule := s.findRule(r.PathValue("id"))
+		rule := s.ruleFor(w, r)
 		if rule == nil {
-			fail(w, 404, "NOT_FOUND", "规则不存在")
 			return
 		}
 		var req struct {
@@ -301,23 +325,27 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 		okMsg(w, "测试通知已发送", map[string]any{"eventId": id})
 	})
 	a("POST "+base+"/alert-rules/{id}/actions/preview", func(w http.ResponseWriter, r *http.Request) {
-		rule := s.findRule(r.PathValue("id"))
+		rule := s.ruleFor(w, r)
 		if rule == nil {
-			fail(w, 404, "NOT_FOUND", "规则不存在")
 			return
 		}
 		var req struct {
 			SID string `json:"sid"`
 		}
 		_ = readJSON(r, &req)
-		okMsg(w, "", s.previewRule(rule, req.SID, time.Now()))
+		lack := unread()
+		out := s.previewRule(rule, req.SID, time.Now())
+		if lacking(w, lack) { // 节点没读出来，会说成「规则范围里没有服务器」
+			return
+		}
+		okMsg(w, "", out)
 	})
 	a("GET "+base+"/alert-rules/{id}/runtime-targets", func(w http.ResponseWriter, r *http.Request) {
 		okMsg(w, "", s.runtimeTargets(r.PathValue("id")))
 	})
 
 	// 通知设置（默认渠道、免打扰、来源行）
-	a("GET "+base+"/policy", func(w http.ResponseWriter, r *http.Request) { ok(w, s.policy()) })
+	conf("/policy", keyPolicy, func() any { return s.policy() })
 	a("POST "+base+"/policy", func(w http.ResponseWriter, r *http.Request) {
 		var sent json.RawMessage
 		err := readJSON(r, &sent) // 先收完再排队：这个人网络卡住时，别人照样能保存
@@ -357,9 +385,9 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 	})
 
 	// Telegram
-	a("GET "+base+"/telegram/config", func(w http.ResponseWriter, r *http.Request) {
+	conf("/telegram/config", keyTG, func() any {
 		c := s.tgConf()
-		ok(w, map[string]any{"enabled": c.Enabled, "hasToken": c.Token != "", "chatIds": nonNil(c.ChatIDs), "webhook": c.Webhook, "baseApiUrl": c.BaseAPIURL})
+		return map[string]any{"enabled": c.Enabled, "hasToken": c.Token != "", "chatIds": nonNil(c.ChatIDs), "webhook": c.Webhook, "baseApiUrl": c.BaseAPIURL}
 	})
 	a("POST "+base+"/telegram/config", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -459,7 +487,7 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 			"from_name": c.FromName, "from_address": c.FromAddress, "default_to": nonNil(c.DefaultTo), "default_cc": nonNil(c.DefaultCC),
 			"default_bcc": nonNil(c.DefaultBCC), "rate_limit_per_min": c.RatePerMin}
 	}
-	a("GET "+base+"/email/config", func(w http.ResponseWriter, r *http.Request) { ok(w, emailView(s.emailConf())) })
+	conf("/email/config", keyEmail, func() any { return emailView(s.emailConf()) })
 	a("POST "+base+"/email/config", func(w http.ResponseWriter, r *http.Request) {
 		var req emailConfig
 		if readJSON(r, &req) != nil {
@@ -469,7 +497,11 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 		defer editing(keyEmail)()
 		old := s.emailConf()
 		req.Host = strings.TrimSpace(req.Host)
-		if req.AuthPass == "" && req.AuthUser != "" && req.AuthUser == old.AuthUser && old.AuthPass != "" { // 留空表示不修改密码
+		if req.AuthPass == "" && req.AuthUser != "" && old.AuthPass != "" { // 留空表示不修改密码
+			if req.AuthUser != old.AuthUser { // 密码是跟着账号的：不能拿旧的去登录，也不能悄悄清空
+				fail(w, 400, "PASSWORD_REQUIRED", "更换用户名后，请重新填写密码")
+				return
+			}
 			if req.Host != "" && !strings.EqualFold(req.Host, old.Host) {
 				fail(w, 400, "PASSWORD_REQUIRED", "更换 SMTP 服务器后，请重新填写密码")
 				return
@@ -530,13 +562,13 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 	})
 
 	// Webhook
-	a("GET "+base+"/webhook/configs", func(w http.ResponseWriter, r *http.Request) {
+	conf("/webhook/configs", keyWebhooks, func() any {
 		out := []any{}
 		for _, h := range s.webhooks() {
 			out = append(out, map[string]any{"id": h.ID, "name": h.Name, "enabled": h.Enabled, "masked_url": maskURL(h.URL), "method": h.Method,
 				"created_at": h.CreatedAt, "updated_at": h.UpdatedAt})
 		}
-		ok(w, out)
+		return out
 	})
 	a("GET "+base+"/webhook/config/{id}", func(w http.ResponseWriter, r *http.Request) {
 		for _, h := range s.webhooks() {
@@ -545,7 +577,7 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 				return
 			}
 		}
-		fail(w, 404, "NOT_FOUND", "Webhook 不存在")
+		goneOrUnread(w, s.store.ReadFailed(keyWebhooks), "Webhook 不存在")
 	})
 	a("POST "+base+"/webhook/config", func(w http.ResponseWriter, r *http.Request) {
 		var req webhookConfig
@@ -617,7 +649,7 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 				}
 			}
 			if !found {
-				fail(w, 404, "NOT_FOUND", "Webhook 不存在")
+				goneOrUnread(w, s.store.ReadFailed(keyWebhooks), "Webhook 不存在")
 				return
 			}
 		} else if msg := checkWebhook(&h); msg != "" {
@@ -643,7 +675,7 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 	s.inboundRoutes(a, base)
 
 	// 日志记录方式
-	a("GET "+base+"/logs/mode", func(w http.ResponseWriter, r *http.Request) { ok(w, s.logModes()) })
+	conf("/logs/mode", keyLogMode, func() any { return s.logModes() })
 	a("POST "+base+"/logs/mode", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Channel string `json:"channel"`
@@ -703,11 +735,15 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 				nodes[sid] = c
 			}
 		}
+		if s.store.ReadFailed(keyNodeMute) { // 不能显示成都没有静默
+			fail(w, 503, "DB_READ_FAILED", dbDownText)
+			return
+		}
 		okMsg(w, "获取节点静默成功", map[string]any{"key": "notification_node_overrides_v1", "version": 1, "updated_at": time.Now().Unix(), "nodes": nodes})
 	})
 	a("PUT "+base+"/nodes/{sid}/settings", func(w http.ResponseWriter, r *http.Request) {
 		if _, err := s.store.Server(r.PathValue("sid")); err != nil {
-			fail(w, 404, "NOT_FOUND", "服务器不存在")
+			goneOrUnread(w, !errors.Is(err, store.ErrNotFound), "服务器不存在")
 			return
 		}
 		var req map[string]any
@@ -742,9 +778,14 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 			fail(w, 400, "INVALID_MINUTES", "静默分钟数需在 1–525600 之间")
 			return
 		}
-		sids = slices.DeleteFunc(sids, func(sid string) bool { _, err := s.store.Server(sid); return err != nil })
-		if len(sids) == 0 {
-			fail(w, 404, "NOT_FOUND", "选中的节点都不存在，请刷新列表")
+		down := false
+		sids = slices.DeleteFunc(sids, func(sid string) bool {
+			_, err := s.store.Server(sid)
+			down = down || err != nil && !errors.Is(err, store.ErrNotFound)
+			return err != nil
+		})
+		if down || len(sids) == 0 {
+			goneOrUnread(w, down, "选中的节点都不存在，请刷新列表")
 			return
 		}
 		nodeMuteMu.Lock()
@@ -765,7 +806,11 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 
 	// 通知规则页需要的服务器列表
 	a("GET /admin/notification/servers", func(w http.ResponseWriter, r *http.Request) {
-		servers, _ := s.store.Servers()
+		servers, err := s.store.Servers()
+		if err != nil {
+			legacyFail(w, 503, "DB_READ_FAILED", dbDownText)
+			return
+		}
 		out := []any{}
 		for _, v := range servers {
 			out = append(out, map[string]any{"sid": v.SID, "name": v.Name, "group_ids": v.GroupIDs, "group_id": firstOr(v.GroupIDs, "default"),
@@ -872,13 +917,38 @@ func applyRuleBody(rule, req map[string]any) string {
 	}
 	rule["actions_json"] = act
 	cond := mm(rule["condition_json"])
-	for _, t := range nums(cond["thresholds"]) {
+	ths := nums(cond["thresholds"]) // 从小到大
+	for _, t := range ths {
 		if t < 0 || t > 1e7 {
 			return "阈值超出范围"
 		}
 	}
-	if rule["type"] == "stats" && fmt.Sprint(mm(rule["signal_json"])["metric"]) != "combo" && len(nums(cond["thresholds"])) == 0 {
+	metric := fmt.Sprint(mm(rule["signal_json"])["metric"])
+	if rule["type"] != "stats" || metric == "combo" {
+		return ""
+	}
+	if len(ths) == 0 {
 		return "请填写告警阈值"
+	}
+	return checkRecover(metric, cond, ths[0])
+}
+
+// checkRecover 单独填了恢复线的，看填得对不对，line 是最低的告警线。比告警线高的话，还在超标就算恢复，会反复通知。
+func checkRecover(metric string, cond map[string]any, line float64) string {
+	v := cond["recoveryBelow"]
+	if metric == "bandwidth" {
+		v = cond["recoveryMbps"]
+	}
+	if v == nil {
+		return ""
+	}
+	switch rec := fnum(v, math.NaN()); {
+	case math.IsNaN(rec) || rec < 0:
+		return "恢复线要填数字，不能小于 0"
+	case rec == 0 && metric != "bandwidth": // 不会有比 0 还低的，永远不算恢复
+		return "恢复线要大于 0"
+	case rec > line:
+		return "恢复线不能比告警线（" + fmtNum(line) + metricUnit[metric] + "）高"
 	}
 	return ""
 }
@@ -928,7 +998,7 @@ func (s *Server) alertObject(key string) (sid, name string) {
 
 // runtimeTargets 规则当前仍在告警的节点。
 func (s *Server) runtimeTargets(ruleID string) []any {
-	rule := s.findRule(ruleID)
+	rule, _ := s.findRule(ruleID)
 	n := s.nt()
 	n.mu.Lock()
 	type kv struct {

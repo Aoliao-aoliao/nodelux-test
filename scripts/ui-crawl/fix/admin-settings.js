@@ -24,6 +24,12 @@ require('./lib')(async (t) => {
     const s = await t.until(p, /分片上传失败[^。]{0,120}/, 15000); await p.unroute('**/admin/db/restore/upload/chunk*'); t.must(/client_max_body_size 16m/.test(s[0]), '写的是 ' + s[0]); return s[0].slice(0, 90);
   });
 
+  await k.step('新 恢复确认窗口里连点两下「恢复」：只提交一次', async () => {
+    const U = /\/admin\/db\/restore$/; let n = 0, free; const gate = new Promise((r) => { free = r; }); await p.route(U, async (r) => { n++; await gate; await r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: false, error: '测试用，没有真的恢复' }) }); });
+    await open(); await t.api(p, '/api/admin/v1/auth/reauth', { secret: t.PASS }); await k.btn(p, /^备份管理/).click(); await k.dlg(p, '备份管理').locator('button[aria-label=恢复]').first().click(); const c = k.dlg(p, '不可逆替换为所选备份'); await c.waitFor({ timeout: 40000 });
+    await k.btn(c, '恢复').dblclick(); await k.wait(() => n, 15000, '点了恢复没有提交'); await p.waitForTimeout(2500); free(); await p.unroute(U); t.must(n === 1, `提交了 ${n} 次，后一次会被当成预检已失效`);
+  });
+
   // 这个面板没有系统服务看着，恢复时退出后不会自己起来，正好用来看提示。面板停了，所以放最后
   await k.step('27 恢复后面板没再起来：两分钟后写明用 nlx status 和 nlx logs 查', async () => {
     k.expect(/./); await open(); await k.btn(p, /^备份管理/).click(); const d = k.dlg(p, '备份管理'); await d.locator('button[aria-label=恢复]').first().click(); const c = k.dlg(p, '不可逆替换为所选备份'); await c.waitFor({ timeout: 40000 }); await k.btn(c, '恢复').click(); await t.reauth(p, 5000);

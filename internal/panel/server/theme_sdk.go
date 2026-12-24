@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"mime"
 	"net/http"
 	"os"
 	"path"
@@ -122,13 +121,7 @@ func readThemeZip(zr *zip.Reader, root string, maxFile int64) (map[string][]byte
 		if clean == "" || clean != rel || strings.HasPrefix(clean, "../") || strings.Contains(clean, "/../") {
 			return nil, errors.New("主题包里有不安全的路径：" + cutUTF8(n, 80))
 		}
-		hidden := false
-		for _, seg := range strings.Split(clean, "/") {
-			if strings.HasPrefix(seg, ".") {
-				hidden = true
-			}
-		}
-		if hidden {
+		if hiddenPath(clean) {
 			continue
 		}
 		if f.Mode()&os.ModeSymlink != 0 || !f.Mode().IsRegular() {
@@ -533,15 +526,9 @@ func (s *Server) themeSDKRoutes(m *http.ServeMux, a func(string, http.HandlerFun
 			return
 		}
 		clean := path.Clean("/" + file)[1:]
-		if clean != file {
+		if clean != file || hiddenPath(clean) {
 			http.NotFound(w, r)
 			return
-		}
-		for _, seg := range strings.Split(clean, "/") {
-			if strings.HasPrefix(seg, ".") {
-				http.NotFound(w, r)
-				return
-			}
 		}
 		rel := path.Join(path.Dir(meta.Entry), clean)
 		if rel == meta.Entry || rel == "manifest.json" {
@@ -553,17 +540,7 @@ func (s *Server) themeSDKRoutes(m *http.ServeMux, a func(string, http.HandlerFun
 			http.NotFound(w, r)
 			return
 		}
-		fi, err := os.Lstat(p)
-		if err != nil || !fi.Mode().IsRegular() {
-			http.NotFound(w, r)
-			return
-		}
-		if ct := mime.TypeByExtension(path.Ext(clean)); ct != "" {
-			w.Header().Set("Content-Type", ct)
-		}
-		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable") // 路径里带摘要，更新主题会换地址
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		http.ServeFile(w, r, p)
+		serveThemeFile(w, r, p, "public, max-age=31536000, immutable") // 路径里带摘要，更新主题会换地址
 	})
 
 	a("GET /api/admin/frontend-theme/{id}/settings", func(w http.ResponseWriter, r *http.Request) {

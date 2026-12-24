@@ -108,6 +108,9 @@ func (r *ProbeReport) Clean(now int64) bool {
 		x.Sent = min(max(x.Sent, 0), 1000)
 		x.Recv = min(max(x.Recv, 0), x.Sent)
 		x.Avg, x.Min, x.Max = ms(x.Avg), ms(x.Min), ms(x.Max)
+		if x.Recv == 0 { // 一次都没通就没有延迟；留着的话，合并同一分钟的几轮时会除以 0
+			x.Avg, x.Min, x.Max = nil, nil, nil
+		}
 		clean(reflect.ValueOf(x).Elem())
 	}
 	return true

@@ -249,8 +249,12 @@ func (s *Server) boardNodes(admin bool) ([]nqNode, []*nq.Target) {
 }
 
 func (s *Server) nqBoard(w http.ResponseWriter, admin bool, rng string, spec boardSpec) {
+	lack := unread()
 	nodes, targets := s.boardNodes(admin)
 	data := s.board(spec)
+	if lacking(w, lack) {
+		return
+	}
 	tj := make([]map[string]any, 0, len(targets))
 	for i, t := range targets {
 		tj = append(tj, map[string]any{"id": t.ID, "name": targetName(t), "group": s.nq.RegionName(t.RegionID), "isp": ispOf(t), "order": i})
@@ -299,8 +303,12 @@ func (s *Server) nqBoard(w http.ResponseWriter, admin bool, rng string, spec boa
 }
 
 func (s *Server) nqSlots(w http.ResponseWriter, admin bool, rng string, spec boardSpec) {
+	lack := unread()
 	nodes, targets := s.boardNodes(admin)
 	data := s.board(spec)
+	if lacking(w, lack) {
+		return
+	}
 	nj := []map[string]any{}
 	for _, n := range nodes {
 		idx := s.nodeTargetIndex(n.SID, targets)
@@ -336,6 +344,7 @@ func seriesStep(rng string) (int64, nq.Gran) {
 // nqSeries 单节点（sid=）或多节点（sids=，网络质量「卡片」视图）的延迟曲线；多节点时返回 nodes:[{sid,lines}]。
 // minmax：再给出每一格的最低、最高延迟（单线路的区间图用）。
 func (s *Server) nqSeries(w http.ResponseWriter, admin bool, rng string, sids []string, endQ string, spec boardSpec, multi, minmax bool) {
+	lack := unread()
 	visible := map[string]bool{}
 	for _, n := range s.nqNodes(admin) {
 		visible[n.SID] = true
@@ -348,6 +357,9 @@ func (s *Server) nqSeries(w http.ResponseWriter, admin bool, rng string, sids []
 		if len(want) >= 60 {
 			break
 		}
+	}
+	if lacking(w, lack) {
+		return
 	}
 	if len(want) == 0 {
 		fail(w, 404, "NOT_FOUND", "节点不存在")
@@ -369,12 +381,17 @@ func (s *Server) nqSeries(w http.ResponseWriter, admin bool, rng string, sids []
 	if !multi {
 		head["sid"] = want[0]
 		head["lines"] = s.seriesLines(want[0], targets, gran, start, end, step, ts, minmax)
-		ok(w, head)
+		if !lacking(w, lack) {
+			ok(w, head)
+		}
 		return
 	}
 	nodes := make([]map[string]any, 0, len(want))
 	for _, sid := range want {
 		nodes = append(nodes, map[string]any{"sid": sid, "lines": s.seriesLines(sid, targets, gran, start, end, step, ts, minmax)})
+		if lacking(w, lack) {
+			return
+		}
 	}
 	head["nodes"] = nodes
 	ok(w, head)
@@ -456,15 +473,20 @@ func (s *Server) linesHidden(r *http.Request, sid string) bool {
 func (s *Server) apiMonitorTargets(w http.ResponseWriter, r *http.Request) {
 	sid := r.URL.Query().Get("node_id")
 	ext := r.URL.Query().Get("include_external") == "1"
+	lack := unread()
 	admin := s.currentSession(r) != nil
 	out := []map[string]any{}
 	if sid != "" {
 		if s.linesHidden(r, sid) {
-			fail(w, 403, "GUEST_DETAIL_HIDDEN", "节点详情不对访客开放")
+			if !lacking(w, lack) {
+				fail(w, 403, "GUEST_DETAIL_HIDDEN", "节点详情不对访客开放")
+			}
 			return
 		}
 		if _, err := s.visibleNode(r, sid); errors.Is(err, store.ErrNotFound) {
-			okMsg(w, "ok", out)
+			if !lacking(w, lack) {
+				okMsg(w, "ok", out)
+			}
 			return
 		} else if err != nil {
 			nodeErr(w, err)
@@ -474,11 +496,14 @@ func (s *Server) apiMonitorTargets(w http.ResponseWriter, r *http.Request) {
 	targets := s.nq.Targets()
 	if sid == "" && !admin {
 		if s.adminOnly("/network-quality") { // 全站的线路清单和「网络质量」页一起收起来；单台的跟着节点详情的标签走
-			fail(w, 403, "NAV_ADMIN_ONLY", "这项内容只对管理员开放")
+			if !lacking(w, lack) {
+				fail(w, 403, "NAV_ADMIN_ONLY", "这项内容只对管理员开放")
+			}
 			return
 		}
 		targets = s.usedTargets(targets, s.nqNodes(false))
 	}
+	open := s.guestTargets()
 	for i, t := range targets {
 		if sid != "" && !s.nq.Applies(t, sid) {
 			continue
@@ -486,7 +511,7 @@ func (s *Server) apiMonitorTargets(w http.ResponseWriter, r *http.Request) {
 		if t.DualParentID != "" && (sid == "" || s.nq.NotApplicable(t.ID)[sid] != "") { // 没有 IPv6 的节点不列 IPv6 那条
 			continue
 		}
-		if !ext && t.TestType == "http" || !admin && !guestTarget(t) { // 经典页只展示延迟类目标（TCP / Ping）；HTTP 走服务状态
+		if !ext && t.TestType == "http" || !admin && !open(t) { // 经典页只展示延迟类目标（TCP / Ping）；HTTP 走服务状态
 			continue
 		}
 		m := map[string]any{"id": t.ID, "region_id": nilIfEmpty(t.RegionID), "name": safeText(targetName(t)), "description": safeText(t.Description),
@@ -497,7 +522,9 @@ func (s *Server) apiMonitorTargets(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, m)
 	}
-	okMsg(w, "ok", out)
+	if !lacking(w, lack) {
+		okMsg(w, "ok", out)
+	}
 }
 
 func nilIfEmpty(s string) any {
@@ -526,12 +553,17 @@ func dataGran(rng, want string) (nq.Gran, int64) {
 func (s *Server) apiMonitorData(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	sid, tid := q.Get("node_id"), q.Get("target_id")
+	lack := unread()
 	if s.linesHidden(r, sid) {
-		fail(w, 403, "GUEST_DETAIL_HIDDEN", "节点详情不对访客开放")
+		if !lacking(w, lack) {
+			fail(w, 403, "GUEST_DETAIL_HIDDEN", "节点详情不对访客开放")
+		}
 		return
 	}
 	if _, err := s.visibleNode(r, sid); err != nil {
-		nodeErr(w, err)
+		if !lacking(w, lack) {
+			nodeErr(w, err)
+		}
 		return
 	}
 	rng := q.Get("time_range")
@@ -554,13 +586,20 @@ func (s *Server) apiMonitorData(w http.ResponseWriter, r *http.Request) {
 			"reason": "请求范围超出该粒度的网络历史保留窗口，无法计算完整周期统计"}})
 		return
 	}
-	rows, _ := s.nq.Fetch(g, sid, tid, from, now+1)
+	rows, err := s.nq.Fetch(g, sid, tid, from, now+1)
 	names := map[string]string{}
 	allowed := map[string]bool{}
-	admin := s.currentSession(r) != nil
+	admin, open := s.currentSession(r) != nil, s.guestTargets()
+	if err != nil {
+		nodeErr(w, err)
+		return
+	}
+	if lacking(w, lack) {
+		return
+	}
 	for _, t := range s.nq.Targets() {
 		names[t.ID] = targetName(t)
-		allowed[t.ID] = s.nq.Applies(t, sid) && (t.TestType != "http" || q.Get("include_external") == "1" || tid != "") && (admin || guestTarget(t))
+		allowed[t.ID] = s.nq.Applies(t, sid) && (t.TestType != "http" || q.Get("include_external") == "1" || tid != "") && (admin || open(t))
 	}
 	data := []map[string]any{}
 	var latSum, srSum float64
@@ -609,6 +648,7 @@ func (s *Server) apiBatchNetworkSummary(w http.ResponseWriter, r *http.Request) 
 	}
 	_ = readJSON(r, &req)
 	ids := uniqIDs(append(req.ServerIDs, req.NodeIDs...), 1000)
+	lack := unread()
 	admin := s.currentSession(r) != nil
 	avgOnly := !admin && s.adminOnly("/network-quality")
 	visible := map[string]bool{}
@@ -628,6 +668,9 @@ func (s *Server) apiBatchNetworkSummary(w http.ResponseWriter, r *http.Request) 
 	from := hour - 24*3600 // 24 个完整小时，加上这一小时到现在
 	out := map[string]any{}
 	cfg, prefs := s.ispConfig(), s.netPrefs()
+	if lacking(w, lack) { // 少给一台，首页会当成这台不给看
+		return
+	}
 	for _, sid := range ids {
 		if !visible[sid] {
 			continue
@@ -639,6 +682,9 @@ func (s *Server) apiBatchNetworkSummary(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 		m := s.nodeSummary(&cfg, prefs[sid], sid, mine, now, from, req.ISP && !avgOnly, req.ISPTrend)
+		if lacking(w, lack) {
+			return
+		}
 		if avgOnly {
 			hideLines(m)
 		}

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -314,7 +315,8 @@ func (s *Server) RunUnlockScheduler(ctx context.Context) {
 
 func (s *Server) streamingRoutes(a func(string, http.HandlerFunc), m *http.ServeMux) {
 	a("GET /api/admin/streaming-unlock/nodes", func(w http.ResponseWriter, r *http.Request) {
-		list, _ := s.store.Servers()
+		lack := unread()
+		list, err := s.store.Servers()
 		plans, black := s.unlockPlans(), s.unlockBlacklist()
 		nodes := []map[string]any{}
 		for _, v := range list {
@@ -323,15 +325,21 @@ func (s *Server) streamingRoutes(a func(string, http.HandlerFunc), m *http.Serve
 			}
 			nodes = append(nodes, s.unlockNodeView(v, plans, black))
 		}
+		if err != nil || lack() { // 不能显示成一个计划都没有、一次都没检测过
+			fail(w, 503, "DB_READ_FAILED", dbDownText)
+			return
+		}
 		ok(w, map[string]any{"nodes": nodes, "groups": unlockGroups, "timezone": "Asia/Shanghai"})
 	})
 	a("GET /api/admin/streaming-unlock/nodes/{sid}/reports", func(w http.ResponseWriter, r *http.Request) {
-		out := []map[string]any{}
+		lack, out := unread(), []map[string]any{}
 		for _, rep := range s.unlockReports(r.PathValue("sid"), "", 20) {
 			rep := rep
 			out = append(out, reportSummary(&rep))
 		}
-		ok(w, out)
+		if !lacking(w, lack) {
+			ok(w, out)
+		}
 	})
 	a("GET /api/admin/streaming-unlock/schedule-preview", func(w http.ResponseWriter, r *http.Request) {
 		c, err := parseCron(r.URL.Query().Get("cronExpr"))
@@ -347,14 +355,25 @@ func (s *Server) streamingRoutes(a func(string, http.HandlerFunc), m *http.Serve
 		ok(w, map[string]any{"nextRunAt": n.Unix(), "timezone": "Asia/Shanghai"})
 	})
 	type idsBody struct {
-		IDs     []string    `json:"ids"`
-		Remove  []string    `json:"remove"` // 编辑方案时取消勾选的节点：不再定时检测
-		Plan    *unlockPlan `json:"plan"`
-		Enabled *bool       `json:"enabled"`
+		IDs    []string `json:"ids"`
+		Remove []string `json:"remove"` // 编辑方案时取消勾选的节点：不再定时检测
+		Plan   *struct {
+			Groups   []string `json:"groups"`
+			Enabled  *bool    `json:"enabled"` // 没传：原来有计划的节点保持原来的开关，新加的默认开
+			CronExpr string   `json:"cronExpr"`
+		} `json:"plan"`
+		Enabled *bool `json:"enabled"`
 		Changes []struct {
 			SID      string `json:"sid"`
 			Excluded bool   `json:"excluded"`
 		} `json:"changes"`
+	}
+	// 节点不在了，和数据库这会儿读不到，要分开说
+	noNode := func(err error) string {
+		if errors.Is(err, store.ErrNotFound) {
+			return "节点不存在"
+		}
+		return dbDownText
 	}
 	a("POST /api/admin/streaming-unlock/plans", func(w http.ResponseWriter, r *http.Request) {
 		var b idsBody
@@ -377,10 +396,16 @@ func (s *Server) streamingRoutes(a func(string, http.HandlerFunc), m *http.Serve
 		out := []map[string]any{}
 		for _, id := range b.IDs {
 			if _, err := s.store.Server(id); err != nil {
-				out = append(out, map[string]any{"sid": id, "success": false, "error": "节点不存在"})
+				out = append(out, map[string]any{"sid": id, "success": false, "error": noNode(err)})
 				continue
 			}
-			plans[id] = &unlockPlan{Groups: g, Enabled: b.Plan.Enabled, CronExpr: cronExpr, SavedAt: time.Now().Unix()}
+			on := true
+			if b.Plan.Enabled != nil {
+				on = *b.Plan.Enabled
+			} else if p := plans[id]; p != nil {
+				on = p.Enabled
+			}
+			plans[id] = &unlockPlan{Groups: g, Enabled: on, CronExpr: cronExpr, SavedAt: time.Now().Unix()}
 			out = append(out, map[string]any{"sid": id, "success": true})
 		}
 		for _, id := range b.Remove {
@@ -459,7 +484,7 @@ func (s *Server) streamingRoutes(a func(string, http.HandlerFunc), m *http.Serve
 	runOne := func(id string) error {
 		v, err := s.store.Server(id)
 		if err != nil {
-			return err
+			return errString(noNode(err))
 		}
 		if s.unlockBlacklist()[id] {
 			return errString("节点在黑名单中")
@@ -496,6 +521,7 @@ func (s *Server) streamingRoutes(a func(string, http.HandlerFunc), m *http.Serve
 			nodeErr(w, err)
 			return
 		}
+		lack := unread()
 		hist := s.unlockReports(v.SID, "ipv4", 7)
 		if len(hist) == 0 {
 			hist = s.unlockReports(v.SID, "", 7)
@@ -513,6 +539,10 @@ func (s *Server) streamingRoutes(a func(string, http.HandlerFunc), m *http.Serve
 			delete(last, "error") // 出错原因只给管理员看
 			delete(last, "source")
 		}
-		ok(w, map[string]any{"report": rep, "history": hv, "families": s.unlockFamilies(v.SID, 7), "lastAttempt": last})
+		families := s.unlockFamilies(v.SID, 7)
+		if lacking(w, lack) { // 不能说成还没检测过
+			return
+		}
+		ok(w, map[string]any{"report": rep, "history": hv, "families": families, "lastAttempt": last})
 	})
 }

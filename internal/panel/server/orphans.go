@@ -1,6 +1,10 @@
 package server
 
-import "net/http"
+import (
+	"fmt"
+	"net/http"
+	"strings"
+)
 
 // 服务器列表「维护 → 清理遗留数据」：已删除节点还留在各表里的记录。
 // key 尽量用后台认得的名字（显示成中文）；后台不认得的直接用中文当 key，显示出来也是中文。
@@ -30,17 +34,54 @@ var orphanTables = []struct{ table, key string }{
 // 入站地址（inbound_endpoints）是用户自己的配置，不在清理范围内。
 const orphanWhere = ` WHERE sid NOT IN ('', '` + siteSID + `') AND sid NOT IN (SELECT sid FROM servers)`
 
+// noTable 这张表没建过（比如 PostgreSQL 上没建）：没有东西要统计、要清理，不算出错。
+func noTable(err error) bool {
+	return err != nil && (strings.Contains(err.Error(), "no such table") || strings.Contains(err.Error(), "42P01"))
+}
+
+// orphanIPInfo 已删除的节点还留着的 IP 信息，返回它们的键。和网络监控的设置存在一张表里，没有单独的节点编号列。
+func (s *Server) orphanIPInfo() ([]string, error) {
+	rows, err := s.store.DB.Query(`SELECT k FROM nq_kv WHERE k LIKE 'ipinfo.%' AND substr(k,8) NOT IN (SELECT sid FROM servers)`)
+	if noTable(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			return nil, err
+		}
+		out = append(out, k)
+	}
+	return out, rows.Err()
+}
+
+// orphanCounts 各处有多少条遗留数据。有一处没读出来就返回 nil，不能说成没有。
 func (s *Server) orphanCounts(includeBilling bool) map[string]any {
 	out := map[string]any{}
 	total := 0
+	add := func(key string, n int) {
+		if n > 0 {
+			out[key] = n
+			total += n
+		}
+	}
 	for _, t := range orphanTables {
 		var n int
-		if err := s.store.DB.QueryRow(`SELECT COUNT(*) FROM ` + t.table + orphanWhere).Scan(&n); err != nil || n == 0 {
-			continue // 表不存在（比如 PostgreSQL 上没建）就跳过
+		if err := s.store.DB.QueryRow(`SELECT COUNT(*) FROM ` + t.table + orphanWhere).Scan(&n); err != nil && !noTable(err) {
+			return nil
 		}
-		out[t.key] = n
-		total += n
+		add(t.key, n)
 	}
+	ips, err := s.orphanIPInfo()
+	if err != nil {
+		return nil
+	}
+	add("IP 信息", len(ips))
 	if includeBilling {
 		n := 0
 		for _, h := range s.billingHistory() {
@@ -48,10 +89,10 @@ func (s *Server) orphanCounts(includeBilling bool) map[string]any {
 				n++
 			}
 		}
-		if n > 0 {
-			out["billing_records"] = n
-			total += n
+		if s.store.ReadFailed("billing.history") {
+			return nil
 		}
+		add("billing_records", n)
 	}
 	out["total"] = total
 	out["includeBilling"] = includeBilling
@@ -64,7 +105,12 @@ func (s *Server) orphanRoutes(a func(string, http.HandlerFunc)) {
 			IncludeBilling bool `json:"includeBilling"`
 		}
 		_ = readJSON(r, &req)
-		ok(w, s.orphanCounts(req.IncludeBilling))
+		v := s.orphanCounts(req.IncludeBilling)
+		if v == nil {
+			fail(w, 503, "DB_READ_FAILED", dbDownText)
+			return
+		}
+		ok(w, v)
 	})
 	a("POST /admin/servers/cleanup-orphans", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -72,13 +118,24 @@ func (s *Server) orphanRoutes(a func(string, http.HandlerFunc)) {
 		}
 		_ = readJSON(r, &req)
 		total := 0
+		var failed []string // 没清理成的
 		_, _ = s.store.DB.Exec(`DELETE FROM share_access_logs WHERE token_id IN (SELECT id FROM share_tokens` + orphanWhere + `)`)
 		for _, t := range orphanTables {
-			if res, err := s.store.DB.Exec(`DELETE FROM ` + t.table + orphanWhere); err == nil {
-				if n, e := res.RowsAffected(); e == nil {
-					total += int(n)
+			res, err := s.store.DB.Exec(`DELETE FROM ` + t.table + orphanWhere)
+			if err != nil {
+				if !noTable(err) {
+					failed = append(failed, t.table)
 				}
+				continue
 			}
+			if n, e := res.RowsAffected(); e == nil {
+				total += int(n)
+			}
+		}
+		if ips, err := s.orphanIPInfo(); err != nil || len(ips) > 0 && s.nq.DropKV(ips...) != nil {
+			failed = append(failed, "ipinfo")
+		} else {
+			total += len(ips)
 		}
 		if req.IncludeBilling {
 			defer editing("billing.history")()
@@ -92,11 +149,22 @@ func (s *Server) orphanRoutes(a func(string, http.HandlerFunc)) {
 				keep = append(keep, it)
 			}
 			if err := s.store.SetSetting("billing.history", keep); err != nil {
-				fail(w, 500, "SAVE_FAILED", "账单记录没有清理成功")
-				return
+				total -= len(h) - len(keep)
+				failed = append(failed, "billing.history")
 			}
 		}
-		s.audit(r, "orphans_cleaned", map[string]any{"total": total, "includeBilling": req.IncludeBilling})
+		if total > 0 || failed == nil {
+			s.audit(r, "orphans_cleaned", map[string]any{"total": total, "includeBilling": req.IncludeBilling})
+		}
+		if failed != nil {
+			s.log.Error("清理遗留数据没有做完", "cleaned", total, "failed", failed)
+			msg := "遗留数据没有清理成功，请稍后再试"
+			if total > 0 {
+				msg = fmt.Sprintf("已清理 %d 条，还有一部分没有清理成功，请稍后再试", total)
+			}
+			fail(w, 500, "CLEANUP_FAILED", msg)
+			return
+		}
 		okMsg(w, "已清理", map[string]any{"total": total})
 	})
 }

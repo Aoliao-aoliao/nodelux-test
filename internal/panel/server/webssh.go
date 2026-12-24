@@ -34,8 +34,7 @@ func (s *Server) websshRoutes(a func(string, http.HandlerFunc)) {
 	}
 	srv := func(w http.ResponseWriter, r *http.Request, sid string) *store.Server {
 		v, err := s.store.Server(sid)
-		if err != nil {
-			fail(w, 404, "NOT_FOUND", "节点不存在")
+		if rowMissing(w, err, "节点不存在") {
 			return nil
 		}
 		return v

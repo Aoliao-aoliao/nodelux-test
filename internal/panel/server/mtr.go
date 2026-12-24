@@ -133,9 +133,66 @@ func lookupGeo(ctx context.Context, ips []string) map[string]*hopGeo {
 	return out
 }
 
-// enrichHops 把探针的原始跳点加上归属信息，字段名和前端一致。
+var (
+	geoAsked = map[string]time.Time{} // 什么时候放到后台去查的，归 geoMu 管
+	geoQueue []string                 // 后台等着查的
+	geoBusy  bool                     // 后台正在查
+)
+
+const geoAgain = 5 * time.Minute // 没查到的隔这么久再查，不然每打开一次页面都要查一遍
+
+// geoSoon 已经查过的归属；没查过的放到后台查，不让打开页面的人等着，下次再来就有了。wait 是刚去查、还没回来的。
+func geoSoon(ips []string) (out map[string]*hopGeo, wait []string) {
+	out, need := geoCached(ips)
+	now := time.Now()
+	geoMu.Lock()
+	defer geoMu.Unlock()
+	if len(geoAsked) > 20000 {
+		geoAsked = map[string]time.Time{}
+	}
+	for _, ip := range need {
+		if now.Sub(geoAsked[ip]) >= geoAgain {
+			geoAsked[ip] = now
+			geoQueue = append(geoQueue, ip)
+		}
+		if now.Sub(geoAsked[ip]) < 20*time.Second { // 排队加上查询，一般不会超过这么久
+			wait = append(wait, ip)
+		}
+	}
+	if len(geoQueue) > 0 && !geoBusy {
+		geoBusy = true
+		go geoWork()
+	}
+	return out, wait
+}
+
+// geoWork 把排队的查完，一次最多 100 个。
+func geoWork() {
+	for {
+		geoMu.Lock()
+		if len(geoQueue) == 0 {
+			geoQueue, geoBusy = nil, false
+			geoMu.Unlock()
+			return
+		}
+		n := min(len(geoQueue), 100)
+		ips := geoQueue[:n:n]
+		geoQueue = geoQueue[n:]
+		geoMu.Unlock()
+		lookupGeo(context.Background(), ips)
+	}
+}
+
+// enrichHops 把探针的原始跳点加上归属信息，字段名和前端一致。没查过归属的标上 geoPending，页面过两秒再来取。
 func (s *Server) enrichHops(hops []protocol.MTRHop) []map[string]any {
-	return decorateHops(hops, lookupGeo(context.Background(), hopIPs(hops)))
+	geo, wait := geoSoon(hopIPs(hops))
+	out := decorateHops(hops, geo)
+	for _, h := range out {
+		if slices.Contains(wait, h["host"].(string)) {
+			h["geoPending"] = true
+		}
+	}
+	return out
 }
 
 func hopIPs(hops []protocol.MTRHop) []string {
@@ -726,6 +783,7 @@ func snapName(m *mtrSnap) string {
 }
 
 // boardTarget 一个目标在看板上的样子（取最近一次快照，结合历史算变更与稳定时长）。
+// masked 时跳点已经打码；目标地址还是原样，要等比完默认目标，再由 mtrBoard 隐藏。
 func (s *Server) boardTarget(sid, key string, masked bool) map[string]any {
 	hist := s.snaps(`sid=? AND target_key=? ORDER BY created_at DESC LIMIT 24`, sid, key)
 	if len(hist) == 0 {
@@ -786,9 +844,7 @@ func (s *Server) boardTarget(sid, key string, masked bool) map[string]any {
 		anomaly = at.Int64
 	}
 	hops := m.Hops
-	host := m.TargetHost
 	if masked { // 访客看到的跳点 IP 打码
-		host, label = maskHost(host), maskHost(label)
 		hops = maskHops(hops)
 	}
 	if hops == nil {
@@ -797,7 +853,7 @@ func (s *Server) boardTarget(sid, key string, masked bool) map[string]any {
 	if stops == nil {
 		stops = []map[string]any{}
 	}
-	return map[string]any{"targetKey": key, "targetHost": host, "displayName": label, "carrierTag": lineTag(carrier, m.Hops), "isp": carrier,
+	return map[string]any{"targetKey": key, "targetHost": m.TargetHost, "displayName": label, "carrierTag": lineTag(carrier, m.Hops), "isp": carrier,
 		"addressFamily": m.Family, "createdAt": m.CreatedAt, "snapshotId": m.ID, "endpointAvgMs": m.EndpointAvg,
 		"endpointLossPct": m.EndpointLoss, "destinationReached": m.Reached, "hops": hops, "summaryStops": stops,
 		"changeCount30d": changes, "stableSinceAt": stable, "probeCountInRun": run, "bottleneck": bottleneck,
@@ -899,6 +955,23 @@ func maskHost(h string) string {
 	return h
 }
 
+// hideTargets 访客看不到路由目标的地址：IP 打码；域名不返回，名称是管理员起的可以看，没有名称的按计划的顺序写「目标 1」「目标 2」。
+func hideTargets(list []map[string]any) {
+	n := 0
+	for _, t := range list {
+		host, name := fmtStr(t["targetHost"]), fmtStr(t["displayName"])
+		if net.ParseIP(host) != nil {
+			t["targetHost"], t["displayName"] = maskHost(host), maskHost(strings.ReplaceAll(name, host, maskHost(host)))
+			continue
+		}
+		t["targetHost"], t["displayName"] = "", maskHost(name)
+		if name == "" || strings.Contains(strings.ToLower(name), strings.ToLower(host)) { // 没有名称时显示的就是地址；名称里带着地址的也不能给
+			n++
+			t["displayName"] = fmt.Sprintf("目标 %d", n)
+		}
+	}
+}
+
 func (s *Server) mtrBoard(v *store.Server, trigger, focusKey string, masked bool) map[string]any {
 	keys := map[string]bool{}
 	var order []string
@@ -923,23 +996,20 @@ func (s *Server) mtrBoard(v *store.Server, trigger, focusKey string, masked bool
 		}
 	}
 	targets := []map[string]any{}
+	var all []map[string]any // 有结果的和还没有结果的，按计划的顺序
 	for _, k := range order {
 		if t := s.boardTarget(v.SID, k, masked); t != nil {
-			targets = append(targets, t)
+			targets, all = append(targets, t), append(all, t)
 		} else if trigger != "manual" {
 			for _, sc := range s.mtrSchedules(v.SID) {
 				if "sch:"+sc.ID == k {
-					host, name := sc.TargetHost, cmp.Or(sc.Label, mtrLabel(sc.TargetHost))
-					if masked {
-						host, name = maskHost(host), maskHost(name)
-					}
-					p := map[string]any{"targetKey": k, "targetHost": host, "displayName": name}
+					p := map[string]any{"targetKey": k, "targetHost": sc.TargetHost, "displayName": cmp.Or(sc.Label, mtrLabel(sc.TargetHost))}
 					if !masked { // 为什么还没有结果，只写给管理员看
 						if p["reason"] = s.planWhy(v.SID, sc); !sc.Enabled {
 							p["reason"] = "计划已暂停"
 						}
 					}
-					pending = append(pending, p)
+					pending, all = append(pending, p), append(all, p)
 				}
 			}
 		}
@@ -948,7 +1018,7 @@ func (s *Server) mtrBoard(v *store.Server, trigger, focusKey string, masked bool
 	_, _ = s.store.GetSetting("mtr.default."+v.SID, &def)
 	defKey := ""
 	for _, t := range targets {
-		if def != "" && (t["targetHost"] == def || masked && t["targetHost"] == maskHost(def)) {
+		if def != "" && t["targetHost"] == def {
 			defKey = t["targetKey"].(string)
 		}
 	}
@@ -961,22 +1031,26 @@ func (s *Server) mtrBoard(v *store.Server, trigger, focusKey string, masked bool
 		fk = defKey
 	}
 	for _, t := range targets {
-		if t["targetKey"] == fk || focus == nil && fk != "" && strings.EqualFold(fmtStr(t["targetHost"]), fk) { // 快速检测后点「查看快照」传的是地址
+		// 快速检测后点「查看快照」传的是地址。访客传地址不算，不然能一个个试出来
+		if t["targetKey"] == fk || !masked && focus == nil && fk != "" && strings.EqualFold(fmtStr(t["targetHost"]), fk) {
 			focus = t
 		}
+	}
+	if masked {
+		hideTargets(all)
 	}
 	var manualN, schedN int
 	_ = s.store.DB.QueryRow(`SELECT count(*) FROM mtr_snapshots WHERE sid=? AND trigger_type='manual'`, v.SID).Scan(&manualN)
 	schedN = len(s.mtrSchedules(v.SID))
 	var origin any
-	if ip := nodeIP(v.Host, v.IPv6); ip != "" {
-		if g := lookupGeo(context.Background(), []string{ip})[ip]; g != nil && (g.Lat != 0 || g.Lon != 0) {
-			origin = map[string]any{"lat": g.Lat, "lon": g.Lon, "country": g.Country, "city": safeText(g.City)}
-		}
+	ip := nodeIP(v.Host, v.IPv6)
+	geo, wait := geoSoon([]string{ip})
+	if g := geo[ip]; g != nil && (g.Lat != 0 || g.Lon != 0) {
+		origin = map[string]any{"lat": g.Lat, "lon": g.Lon, "country": g.Country, "city": safeText(g.City)}
 	}
 	return map[string]any{"sid": v.SID, "triggerType": trigger, "defaultTargetKey": defKey, "nodeOrigin": origin,
 		"hasManualSnapshots": manualN > 0, "hasScheduleTargets": schedN > 0, "targets": targets, "pendingTargets": pending,
-		"focus": focus, "serverName": v.Name, "backfillPending": false}
+		"focus": focus, "serverName": v.Name, "backfillPending": len(wait) > 0} // 起点的位置还在查，页面过两秒再取一次
 }
 
 // ---------- 路由 ----------
@@ -985,11 +1059,13 @@ func (s *Server) mtrRoutes(a func(string, http.HandlerFunc), m *http.ServeMux) {
 	srv := func(w http.ResponseWriter, r *http.Request) *store.Server {
 		v, err := s.store.Server(r.PathValue("sid"))
 		if err != nil {
-			fail(w, 404, "NOT_FOUND", "节点不存在")
+			nodeErr(w, err)
 			return nil
 		}
 		return v
 	}
+	// noPlan 没找到要改的计划
+	noPlan := func(w http.ResponseWriter) { goneOrUnread(w, s.store.ReadFailed("mtr.schedules"), "计划不存在") }
 	a("POST /api/admin/v1/servers/{sid}/mtr/diagnose", func(w http.ResponseWriter, r *http.Request) {
 		v := srv(w, r)
 		if v == nil {
@@ -1022,9 +1098,12 @@ func (s *Server) mtrRoutes(a func(string, http.HandlerFunc), m *http.ServeMux) {
 	})
 	a("GET /api/admin/v1/servers/{sid}/mtr/schedules", func(w http.ResponseWriter, r *http.Request) {
 		sid := r.PathValue("sid")
-		list := []map[string]any{}
+		lack, list := unread(), []map[string]any{}
 		for _, sc := range s.mtrSchedules(sid) {
 			list = append(list, s.scheduleView(sid, sc))
+		}
+		if lacking(w, lack) { // 不能显示成一个计划都没有
+			return
 		}
 		ok(w, map[string]any{"schedules": list, "quota": map[string]any{"max": mtrMaxSchedules, "used": len(list), "remaining": mtrMaxSchedules - len(list)}})
 	})
@@ -1115,7 +1194,11 @@ func (s *Server) mtrRoutes(a func(string, http.HandlerFunc), m *http.ServeMux) {
 					return
 				}
 				if sc.TargetHost != b.TargetHost || sc.AddressFamily != b.AddressFamily { // 换了目标：专属告警不再适用，历史也分开记
+					lack := unread()
 					rules := s.scheduleRules(sc.ID)
+					if lacking(w, lack) { // 不知道有没有专属告警，不能当成没有
+						return
+					}
 					var on []map[string]any
 					for _, r := range rules {
 						if ruleEnabled(r) {
@@ -1149,7 +1232,7 @@ func (s *Server) mtrRoutes(a func(string, http.HandlerFunc), m *http.ServeMux) {
 			ok(w, s.scheduleView(v.SID, sc))
 			return
 		}
-		fail(w, 404, "NOT_FOUND", "计划不存在")
+		noPlan(w)
 	})
 	a("DELETE /api/admin/v1/servers/{sid}/mtr/schedules/{id}", func(w http.ResponseWriter, r *http.Request) {
 		sid := r.PathValue("sid")
@@ -1163,13 +1246,18 @@ func (s *Server) mtrRoutes(a func(string, http.HandlerFunc), m *http.ServeMux) {
 			}
 		}
 		if len(out) == len(list) {
-			fail(w, 404, "NOT_FOUND", "计划不存在")
+			noPlan(w)
+			return
+		}
+		lack := unread()
+		rules := s.scheduleRules(r.PathValue("id"))
+		if lacking(w, lack) { // 计划删了，专属告警却留了下来
 			return
 		}
 		if saveFailed(w, s.saveMTRSchedules(sid, out)) {
 			return
 		}
-		for _, x := range s.scheduleRules(r.PathValue("id")) {
+		for _, x := range rules {
 			_, _ = s.store.DB.Exec(`DELETE FROM notify_rules WHERE id=?`, x["id"])
 			s.resetRuleState(fmt.Sprint(x["id"]))
 		}
@@ -1188,6 +1276,10 @@ func (s *Server) mtrRoutes(a func(string, http.HandlerFunc), m *http.ServeMux) {
 		for _, sc := range s.mtrSchedules(sid) {
 			cands = append(cands, sc.TargetHost)
 			valid = valid || sc.TargetHost == def
+		}
+		if s.store.ReadFailed("mtr.default."+sid, "mtr.schedules") {
+			fail(w, 503, "DB_READ_FAILED", dbDownText)
+			return
 		}
 		var th any
 		if def != "" && valid {
@@ -1213,6 +1305,7 @@ func (s *Server) mtrRoutes(a func(string, http.HandlerFunc), m *http.ServeMux) {
 	})
 	board := func(admin bool) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
+			lack := unread()
 			var v *store.Server
 			if admin {
 				if v = srv(w, r); v == nil {
@@ -1229,7 +1322,11 @@ func (s *Server) mtrRoutes(a func(string, http.HandlerFunc), m *http.ServeMux) {
 			if !admin || trig != "manual" {
 				trig = "schedule"
 			}
-			okMsg(w, "获取路由看板成功", s.mtrBoard(v, trig, r.URL.Query().Get("targetKey"), !admin && s.currentSession(r) == nil))
+			out := s.mtrBoard(v, trig, r.URL.Query().Get("targetKey"), !admin && s.currentSession(r) == nil)
+			if lacking(w, lack) { // 不能显示成没有监控目标
+				return
+			}
+			okMsg(w, "获取路由看板成功", out)
 		}
 	}
 	a("GET /api/admin/v1/servers/{sid}/mtr/snapshots/board", board(true))
@@ -1266,7 +1363,7 @@ func (s *Server) mtrRoutes(a func(string, http.HandlerFunc), m *http.ServeMux) {
 		if t := s.nq.Target(r.URL.Query().Get("targetId")); t != nil {
 			host = strings.ToLower(t.Host)
 		}
-		items := []map[string]any{}
+		lack, items := unread(), []map[string]any{}
 		byKey := map[string]map[string]any{}
 		for _, m := range s.snaps(`sid=? AND trigger_type='schedule' AND created_at BETWEEN ? AND ? ORDER BY ABS(created_at-?) LIMIT 200`,
 			r.PathValue("sid"), at-86400, at+86400, at) {
@@ -1286,6 +1383,9 @@ func (s *Server) mtrRoutes(a func(string, http.HandlerFunc), m *http.ServeMux) {
 					"displayName": snapName(m), "carrierTag": lineTag(carrierOf(snapName(m), m.TargetHost), m.Hops), "createdAt": m.CreatedAt, "endpointAvgMs": m.EndpointAvg,
 					"endpointLossPct": m.EndpointLoss, "destinationReached": m.Reached, "hops": m.Hops}
 			}
+		}
+		if lacking(w, lack) { // 不能说成这段时间没有检测过
+			return
 		}
 		sort.SliceStable(items, func(i, j int) bool { return items[i]["matched"] == true && items[j]["matched"] != true })
 		okMsg(w, "获取同期路由快照成功", map[string]any{"items": items})

@@ -24,6 +24,7 @@ type Store struct {
 	Kind string // sqlite / postgresql
 	Dir  string
 
+	pg     PGConfig // 打开时连的是哪个 PostgreSQL
 	unread Unread
 }
 
@@ -79,7 +80,7 @@ func Open(dir string) (*Store, error) {
 		return nil, err
 	}
 	_ = os.Chmod(dir, 0o700)
-	if err := checkDBConfig(dir); err != nil {
+	if err := CheckDBConfig(dir); err != nil {
 		return nil, err
 	}
 	if Mode(dir) == KindPG {
@@ -129,7 +130,16 @@ func openPG(dir string) (*Store, error) {
 		return nil, err
 	}
 	hashOldSessions(db)
-	return &Store{DB: db, Kind: KindPG, Dir: dir}, nil
+	return &Store{DB: db, Kind: KindPG, Dir: dir, pg: p}, nil
+}
+
+// InUse 面板现在连着的 PostgreSQL。存了新的连接信息、还没重启时，ActivePG 给的已经是另一个库，备份和切换要读的是现在这个；
+// 库没变、只改了账号密码的用新的，不然连不上。
+func (s *Store) InUse() PGConfig {
+	if p, _ := ActivePG(s.Dir); p.Host == s.pg.Host && p.Port == s.pg.Port && p.Database == s.pg.Database {
+		return p
+	}
+	return s.pg
 }
 
 var (

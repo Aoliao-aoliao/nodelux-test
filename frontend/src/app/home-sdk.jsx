@@ -539,9 +539,17 @@ function createRequester(e) {
         d?.status === "fail"
       ) {
         const P = d?.error;
+        // 面板自己回的 401、403、404 都带 errorCode，没带的是反向代理、防护页给的
+        const foreign =
+          [401, 403, 404].includes(c.status) &&
+          typeof d?.errorCode !== "string";
         throw {
           code:
-            (c.status === 404 ? "NOT_FOUND" : undefined) ??
+            (foreign
+              ? `HTTP_${c.status}`
+              : c.status === 404
+                ? "NOT_FOUND"
+                : undefined) ??
             d?.code ??
             d?.errorCode ??
             (typeof d?.error === "string" &&
@@ -549,11 +557,7 @@ function createRequester(e) {
               ? d.error
               : undefined) ??
             P?.code ??
-            (c.status === 403 || c.status === 401
-              ? "DENIED"
-              : c.ok
-                ? "REQUEST_FAILED"
-                : `HTTP_${c.status}`),
+            (c.ok ? "REQUEST_FAILED" : `HTTP_${c.status}`),
           message: d?.message ?? P?.message ?? "请求失败",
         };
       }
@@ -3240,6 +3244,7 @@ function createNetworkStore(e, t, { isp = false, probeIsp = false } = {}) {
   };
   const map_1 = new Map();
   const map_2 = new Map();
+  const shut = new Set(); // 面板写明不给看的节点，不再去读
   const g = Object.create(null);
   const values = createStore({});
   const h = createRefCache();
@@ -3263,6 +3268,7 @@ function createNetworkStore(e, t, { isp = false, probeIsp = false } = {}) {
         delete g[b];
       }
       map_2.clear();
+      shut.clear();
       values.set(
         Object.fromEntries(
           [...map_1.keys()].map((b) => [b, loadingResource(t.get())]),
@@ -3288,9 +3294,7 @@ function createNetworkStore(e, t, { isp = false, probeIsp = false } = {}) {
     const abortController = new AbortController();
     p = abortController;
     const T = P;
-    const O = [...map_1.keys()]
-      .filter((M) => !values.get()[M] || values.get()[M].availability === "ok")
-      .sort();
+    const O = [...map_1.keys()].filter((M) => !shut.has(M)).sort();
     if (O.length) {
       clearTimeout(y);
       d = (async () => {
@@ -3348,7 +3352,8 @@ function createNetworkStore(e, t, { isp = false, probeIsp = false } = {}) {
           if (T !== P) {
             return;
           }
-          if (X && (ue || ye)) {
+          // 一台都没回来是这次没读到，看不出有没有三网数据
+          if (X && (ue || ye) && serverIds.some((I) => X[I])) {
             const I = Object.values(X).some(
               (te) => Object.keys(te?.isps ?? {}).length > 0,
             );
@@ -3369,6 +3374,10 @@ function createNetworkStore(e, t, { isp = false, probeIsp = false } = {}) {
               delete g[I];
               map_2.delete(I);
               be[I] = loadingResource(q !== "ok" ? q : "denied");
+              // 只是没带回这一台的，下次照样读：数据库断一下也会这样，读到了就接着显示
+              if (q !== "ok") {
+                shut.add(I);
+              }
               continue;
             }
             const ge =
@@ -3501,6 +3510,7 @@ function createNetworkStore(e, t, { isp = false, probeIsp = false } = {}) {
         map_1.delete(b);
         delete g[b];
         map_2.delete(b);
+        shut.delete(b);
         map.delete(b);
         const M = {
           ...values.get(),
@@ -3584,6 +3594,7 @@ function createNetworkStore(e, t, { isp = false, probeIsp = false } = {}) {
     values,
     retain,
     load,
+    stop: C,
     refresh,
     setIsp,
     invalidateIspTrends,
@@ -5100,6 +5111,8 @@ function homeSdk() {
       if (e_detail?.scope === "isp") {
         sdkInstance?.internal.networkSource.invalidateIspTrends(e_detail.sid);
       }
+      // 正在读的那次可能还是改之前的目标，丢掉重新读，不然要等下一轮才变
+      sdkInstance?.internal.networkSource.stop();
       sdkInstance?.network.refresh();
     });
   }

@@ -74,8 +74,7 @@ func (s *Server) tagRoutes(m *http.ServeMux) {
 	a := func(pattern string, h http.HandlerFunc) { m.Handle(pattern, s.requireAdmin(h)) }
 	load := func(w http.ResponseWriter, r *http.Request) *store.Server {
 		v, err := s.store.Server(r.PathValue("sid"))
-		if err != nil {
-			fail(w, 404, "NOT_FOUND", "服务器不存在")
+		if rowMissing(w, err, "服务器不存在") {
 			return nil
 		}
 		return v

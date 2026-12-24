@@ -103,6 +103,27 @@ func apiResult(code int, out map[string]any) (any, error) {
 	return res, nil
 }
 
+// only 从 m 里取出 keys 这几项，空的不带。
+func only(m map[string]any, keys ...string) map[string]any {
+	out := map[string]any{}
+	for _, k := range keys {
+		if v := m[k]; v != nil && v != "" {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// apiBrief 同 apiResult，data 只留 keys 这几项。改配置的接口会把整份配置带回来，里面有脚本正文、通知对象这些，
+// 只有「启停」权限的客户端不该看到。
+func apiBrief(code int, out map[string]any, keys ...string) (any, error) {
+	res, err := apiResult(code, out)
+	if m := mm(res); err == nil {
+		m["data"] = only(mm(m["data"]), keys...)
+	}
+	return res, err
+}
+
 // ---------- 工具权限 ----------
 
 type mcpGroupDef struct {
@@ -187,7 +208,10 @@ func widerGroups(was, now map[string]bool) bool {
 	return false
 }
 
-var errNotVerified = errors.New("需要重新验证身份")
+var (
+	errNotVerified = errors.New("需要重新验证身份")
+	errNoCred      = errors.New("授权不存在")
+)
 
 // mcpSetCredGroups 设置单个凭据的自定义权限：mode=default 改回默认；否则在当前（自定义或默认）基础上合并。
 // 权限变宽时先调 ask：返回 true 表示还没验证身份（已经回复了页面），不保存。
@@ -253,7 +277,7 @@ func (s *Server) mcpSetCredGroups(kind, id string, mode string, patch map[string
 			}
 		}
 	}
-	return nil, errors.New("授权不存在")
+	return nil, errNoCred
 }
 
 var mcpTokMu, mcpSetMu sync.Mutex
@@ -967,13 +991,7 @@ func mcpPluginList(code int, raw map[string]any) (any, error) {
 	rows, _ := res.(map[string]any)["data"].([]any)
 	out := []any{}
 	for _, x := range rows {
-		p, row := mm(x), map[string]any{}
-		for _, k := range []string{"id", "name", "description", "enabled", "state", "version", "official", "error"} {
-			if v := p[k]; v != nil && v != "" {
-				row[k] = v
-			}
-		}
-		out = append(out, row)
+		out = append(out, only(mm(x), "id", "name", "description", "enabled", "state", "version", "official", "error"))
 	}
 	return map[string]any{"plugins": out}, nil
 }
@@ -1265,7 +1283,11 @@ func (s *Server) mcpCallOp(ctx context.Context, mc *mcpCaller, name string, a ma
 	case "idle_servers":
 		return apiResult(s.mcpAPI(ctx, mc, "GET", "/api/admin/v1/dashboard/idle?pageSize=100", nil))
 	case "list_discoveries":
+		lack := unread()
 		list := s.discoveryList("pending")
+		if lack() { // 没读到：不能说成没有待审核的
+			return nil, mcpError(dbDownText)
+		}
 		if !mc.Groups["nodes"] { // 待审核节点的 IP 和名称（默认就是主机名）只给能管理节点的客户端
 			for i, v := range list {
 				list[i] = map[string]any{"sid": v["sid"], "system": v["system"], "stat": v["stat"], "last_online_time": v["last_online_time"]}
@@ -1636,7 +1658,8 @@ func (s *Server) mcpCallOp(ctx context.Context, mc *mcpCaller, name string, a ma
 		if !okB {
 			return nil, mcpError("enabled 需要 true / false")
 		}
-		res, err := api("POST", "/api/admin/v1/notification/alert-rules/"+pid("id")+"/actions/"+map[bool]string{true: "enable", false: "disable"}[on], map[string]any{})
+		code, raw := s.mcpAPI(ctx, mc, "POST", "/api/admin/v1/notification/alert-rules/"+pid("id")+"/actions/"+map[bool]string{true: "enable", false: "disable"}[on], map[string]any{})
+		res, err := apiBrief(code, raw, "id", "name", "enabled")
 		rec("", map[bool]string{true: "启用", false: "停用"}[on]+"规则 "+argStr(a, "id"), err)
 		return res, err
 	case "test_alert_rule":
@@ -1664,7 +1687,12 @@ func (s *Server) mcpCallOp(ctx context.Context, mc *mcpCaller, name string, a ma
 		rec(argStr(a, "sid"), "流媒体解锁检测", err)
 		return res, err
 	case "run_scheduled_task":
-		res, err := api("POST", "/api/admin/scheduled-tasks/"+pid("id")+"/run-now", map[string]any{})
+		code, raw := s.mcpAPI(ctx, mc, "POST", "/api/admin/scheduled-tasks/"+pid("id")+"/run-now", map[string]any{})
+		d := mm(raw["data"])
+		if d["job"] != nil {
+			d["job"] = only(mm(d["job"]), "id", "taskId", "taskName", "status", "startedAt")
+		}
+		res, err := apiBrief(code, raw, "jobId", "job")
 		rec("", "立即执行任务 "+argStr(a, "id"), err)
 		return res, err
 	case "set_scheduled_task":
@@ -1672,7 +1700,8 @@ func (s *Server) mcpCallOp(ctx context.Context, mc *mcpCaller, name string, a ma
 		if !okB {
 			return nil, mcpError("enabled 需要 true / false")
 		}
-		res, err := api("PATCH", "/api/admin/scheduled-tasks/"+pid("id"), map[string]any{"enabled": on})
+		code, raw := s.mcpAPI(ctx, mc, "PATCH", "/api/admin/scheduled-tasks/"+pid("id"), map[string]any{"enabled": on})
+		res, err := apiBrief(code, raw, "id", "name", "enabled", "nextRunAt")
 		rec("", map[bool]string{true: "启用", false: "停用"}[on]+"任务 "+argStr(a, "id"), err)
 		return res, err
 	case "renew_server":
@@ -1685,7 +1714,8 @@ func (s *Server) mcpCallOp(ctx context.Context, mc *mcpCaller, name string, a ma
 		if !okB {
 			return nil, mcpError("enabled 需要 true / false")
 		}
-		res, err := api("PUT", "/api/admin/plugins/"+pid("id"), map[string]any{"enabled": on})
+		code, raw := s.mcpAPI(ctx, mc, "PUT", "/api/admin/plugins/"+pid("id"), map[string]any{"enabled": on})
+		res, err := apiBrief(code, raw, "id", "name", "enabled", "state", "version", "error")
 		rec("", map[bool]string{true: "启用", false: "停用"}[on]+"插件 "+argStr(a, "id"), err)
 		return res, err
 	}

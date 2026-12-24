@@ -119,6 +119,8 @@ import {
 } from "./catalog";
 import "./traffic-libs";
 import "./shared-libs";
+// 面板自己回的报错都带 errorCode。反向代理、防护页给的 403，面板重启那一会儿的 404，都没有，不能当成「没有权限」「不存在」
+const saidByPanel = (error) => typeof error?.payload?.errorCode === "string";
 function formatSpeed(t, speedUnit) {
   const s = Number.isFinite(t) ? Math.max(0, t) : 0;
   const a = speedUnit === "bytes" ? 1024 : 1000;
@@ -507,7 +509,12 @@ function createPoller(t, n) {
           typeof error === "object" &&
           "kind" in error &&
           error.kind === "network";
-        if (abortController.signal.aborted || p || isReadFailure(error)) {
+        if (
+          abortController.signal.aborted ||
+          p ||
+          isReadFailure(error) ||
+          (error instanceof HttpError && !saidByPanel(error))
+        ) {
           f = true;
           n_intervalMs = r + Math.random() * 1000;
           r = Math.min(r * 2, 60000);
@@ -6799,6 +6806,27 @@ function billingCycleName(t) {
       return "";
   }
 }
+// 流量上限后面写的周期。用面板算好的那个：跟随账单、没填起始日就按月，都已经算进去了
+function trafficCycleSuffix(stats) {
+  switch (stats?.period_type) {
+    case "quarterly":
+      return "/季";
+    case "semiannual":
+      return "/半年";
+    case "yearly":
+      return "/年";
+    case "two_yearly":
+      return "/两年";
+    case "three_yearly":
+      return "/三年";
+    case "custom":
+      return `/${stats.period_days} 天`;
+    case "one_time":
+      return "（累计，不清零）";
+    default:
+      return "/月";
+  }
+}
 function OsBadge({ display }) {
   const n = osIconKey(display);
   return (
@@ -6870,7 +6898,9 @@ function SpecList({ aff, node, stat }) {
     a.push(formatBytesFixed(r.disk));
   }
   if (r.trafficLimit) {
-    a.push(`${formatBytesFixed(r.trafficLimit, i)}/月`);
+    a.push(
+      `${formatBytesFixed(r.trafficLimit, i)}${trafficCycleSuffix(node.traffic_stats)}`,
+    );
   }
   const { days, hours } = r;
   const alt = node.location?.code;
@@ -7644,7 +7674,7 @@ function loadOrder(t = false) {
         return;
       }
       const c = l instanceof HttpError ? l.status : l?.status;
-      if (c === 401 || c === 403) {
+      if ((c === 401 || c === 403) && saidByPanel(l)) {
         setSwitcherState({
           status: "denied",
           refreshFailed: false,
@@ -9595,7 +9625,7 @@ function StatLoader({ sid }) {
     const f = pendingPageData();
     (f
       ? f.catch((u) => {
-          if (u instanceof HttpError && u.status === 404) {
+          if (u instanceof HttpError && u.status === 404 && saidByPanel(u)) {
             return Promise.reject(u);
           }
           return fetchStatDetail(sid, abortController.signal);
@@ -9610,7 +9640,7 @@ function StatLoader({ sid }) {
       .catch((u) => {
         if (!d) {
           r(
-            u instanceof HttpError && u.status === 404
+            u instanceof HttpError && u.status === 404 && saidByPanel(u)
               ? "missing"
               : u?.payload?.errorCode === "GUEST_DETAIL_HIDDEN"
                 ? "denied"

@@ -406,6 +406,9 @@ func (s *Server) checkWrites(why string, now time.Time) {
 func (s *Server) checkStorage(now time.Time) {
 	marks := map[string]string{}
 	_, _ = s.store.GetSetting("notify.storage_marks", &marks)
+	if s.store.ReadFailed("notify.storage_marks") { // 不知道今天提醒过没有，下一分钟再看
+		return
+	}
 	day := now.In(cst).Format("2006-01-02")
 	th := s.storageThresholds()
 	changed := false

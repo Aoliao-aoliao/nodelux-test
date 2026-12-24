@@ -31,6 +31,12 @@ require('./lib')(async (t) => {
     const g = await open({ guest: true }); await g.goto(`${t.BASE}/stats/${S}/#terminal`); await t.until(g, /这个标签未对访客开放/, 20000); await set(true); await p.goto('about:blank'); await p.goto(`${t.BASE}/stats/${S}/#terminal`); await p.locator('.terminal-conn-status').waitFor({ timeout: 20000 });
   });
 
+  await t.step('新 面板重启那一会反向代理回 404：节点详情写「加载失败」，点重试能打开，不说页面不存在', async (open) => {
+    t.expect(/404/); const g = await open({ guest: true }), url = /\/api\/stats\/[^/]+\/detail/, name = t.rows(`select name from servers where sid='${S}'`)[0].name; await g.goto(t.BASE + '/'); const x = g.locator(`[data-sid="${S}"] a.card-title-link:visible,[data-sid="${S}"] .ds-list-title a:visible`).first(); await x.waitFor(); await g.waitForTimeout(1500);
+    let n = 0; await g.route(url, (r) => { n++; return r.fulfill({ status: 404, contentType: 'text/plain', body: '404 page not found' }); }); await x.click(); await t.wait(() => n, '点进去没有读节点详情'); await t.until(g, /节点详情加载失败/); await g.unroute(url);
+    await t.btn(g, /重试/).click(); await t.wait(async () => { const s = await t.text(g); return !/加载失败/.test(s) && s.includes(name) && /处理器/.test(s); }, async () => '点了重试还是打不开：' + (await t.text(g)).slice(0, 300), 30000);
+  });
+
   await t.step('25 选了 7 天但还没有历史：写「采集一段时间后显示」', async () => {
     await p.goto('about:blank'); await p.goto(`${t.BASE}/stats/${S}/#status`); await t.until(p, /平均负载/, 30000); sql(`delete from metrics_h where sid='${S}'`); const h = (await json(`/api/stats/${S}/bandwidth/history?range=7d&fields=load1`)).data; t.must(!(h.load1 || []).some((x) => x != null), '7 天里已经有数据了，没法看空的时候');
     await p.locator('[aria-label="图表时段"] button').filter({ hasText: '7天' }).first().click(); const m = await t.until(p, /暂无平均负载记录，[^ ]{2,20}/); t.must(!/主控/.test(m[0]) && /采集一段时间后显示/.test(m[0]), '写的是「' + m[0] + '」'); return m[0];

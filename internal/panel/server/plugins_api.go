@@ -26,10 +26,24 @@ import (
 
 const settingPluginDataVer = "plugins.dataVersions" // 只卸载、留着数据的插件：数据是第几版格式
 
+const plugFilesLeft = "PLUGIN_FILES_LEFT"
+
 type installOpts struct {
 	source, from, devDir string
 	topDir               string
 	acceptPerms          bool
+}
+
+var errPlugRead = &pmError{Code: "DB_READ_FAILED", Message: dbDownText, Status: 503}
+
+// notSaved 没存进数据库。msg 要写清楚现在是什么样：还是原来的版本、插件还在
+func (p *plugMgr) notSaved(id, msg string, err error) error {
+	p.s.log.Error("插件的改动没有存进数据库", "source", "plugin:"+id, "err", err)
+	text := saveText(msg, err)
+	if text == msg {
+		text += "，请稍后再试"
+	}
+	return &pmError{Code: "SAVE_FAILED", Message: text, Status: 500}
 }
 
 // install 装新包或升级；升级时新版启动失败自动退回旧版
@@ -39,6 +53,9 @@ func (p *plugMgr) install(files pkgFS, o installOpts) (*plugRec, string, error) 
 	m, err := parseManifest(files, o.topDir, o.source != "dev")
 	if err != nil {
 		return nil, "", err
+	}
+	if p.unread.Load() { // 装过没有、批准过哪些权限都还不知道
+		return nil, "", errPlugRead
 	}
 	old := p.get(m.ID)
 	if old == nil && len(p.list()) >= pluginMaxInst {
@@ -95,11 +112,18 @@ func (p *plugMgr) install(files pkgFS, o installOpts) (*plugRec, string, error) 
 		}
 	} else {
 		rec.Enabled = *m.Defaults.Fresh
-		if p.hasData(m.ID) {
+		has, err := p.hasData(m.ID)
+		if has {
 			rec.DataVer = p.keptDataVer(m.ID)
 		}
+		if err != nil || rec.DataVer == 0 { // 不知道留着的数据是第几版，装上会跳过迁移
+			return nil, "", errPlugRead
+		}
 	}
-	if pre := p.takePreApproval(m.ID); pre != nil && coversHigh(pre, m.grants()) {
+	p.mu.Lock()
+	pre := p.preApproved[m.ID]
+	p.mu.Unlock()
+	if pre != nil && coversHigh(pre, m.grants()) {
 		rec.Approved = m.grants()
 	}
 	if old != nil && o.source != "dev" && action == "upgraded" && !old.userSet() {
@@ -111,59 +135,116 @@ func (p *plugMgr) install(files pkgFS, o installOpts) (*plugRec, string, error) 
 		_ = os.RemoveAll(stage)
 		return nil, "", fmt.Errorf("写入插件目录失败：%w", err)
 	}
-	dst := p.pkgDir(m.ID)
-	prev := filepath.Join(p.dataDir(), ".prev-"+m.ID)
+	dst, prev := p.pkgDir(m.ID), p.prevDir(m.ID)
 	_ = os.RemoveAll(prev)
 	if old != nil {
 		p.stop(m.ID, "upgrade")
-		if err := os.Rename(dst, prev); err != nil && !os.IsNotExist(err) {
-			_ = os.RemoveAll(stage)
-			p.apply(m.ID)
-			return nil, "", fmt.Errorf("替换插件目录失败：%w", err)
-		}
-	} else {
-		_ = os.RemoveAll(dst) // 损坏的插件留下的目录
+		p.mu.Lock()
+		rec.flags, rec.DataVer = old.flags, old.DataVer // 停下来以后再抄：旧版可能刚好在这时候启动完
+		p.mu.Unlock()
 	}
-	if err := os.Rename(stage, dst); err != nil {
+	undo := func() { // 没装成：旧版的目录换回来，原来在跑的接着跑
 		_ = os.RemoveAll(stage)
-		if old != nil {
+		if _, err := os.Stat(prev); err == nil {
+			_ = os.RemoveAll(dst)
 			_ = os.Rename(prev, dst)
-			p.apply(m.ID)
 		}
+		p.apply(m.ID)
+	}
+	err = os.Rename(dst, prev) // 旧版，或者损坏的插件留下的目录
+	if err == nil || os.IsNotExist(err) {
+		err = os.Rename(stage, dst)
+	}
+	if err != nil {
+		undo()
 		return nil, "", fmt.Errorf("替换插件目录失败：%w", err)
 	}
-	if old != nil {
-		rec.flags = old.flags
+	if err := p.save(rec); err != nil {
+		_ = os.RemoveAll(dst)
+		undo()
+		if old == nil {
+			return nil, "", p.notSaved(m.ID, "插件没有装上", err)
+		}
+		return nil, "", p.notSaved(m.ID, "没有更新成功，还是原来的 v"+old.Version, err)
 	}
 	p.mu.Lock()
 	p.recs[m.ID] = rec
 	delete(p.broken, m.ID)
+	delete(p.preApproved, m.ID)
 	p.mu.Unlock()
-	if err := p.save(rec); err != nil {
-		return nil, "", err
-	}
 	p.s.ensurePluginRule(rec)
 	p.apply(m.ID)
-	cur := p.waitSettled(m.ID)
-	if old != nil && action != "reinstalled" && cur != nil && cur.State == "failed" && old.Enabled {
-		// 新版启动失败：退回旧版
-		why := cur.Err
-		p.stop(m.ID, "retry")
-		_ = os.RemoveAll(dst)
-		if err := os.Rename(prev, dst); err == nil {
-			p.mu.Lock()
-			old.State, old.Failure, old.Err = "disabled", "", ""
-			p.recs[m.ID] = old
-			p.mu.Unlock()
-			_ = p.save(old)
-			p.apply(m.ID)
-			p.waitSettled(m.ID)
-			return nil, "", &pmError{Code: "PLUGIN_UPGRADE_FAILED", Message: fmt.Sprintf("v%s 启动失败，已退回 v%s：%s", m.Version, old.Version, why), Status: 409}
+	p.waitSettled(m.ID)
+	p.s.rulesChanged()
+	if old == nil || action == "reinstalled" || !old.Enabled { // 没有能退回去的旧版
+		_ = os.RemoveAll(prev)
+		return p.get(m.ID), action, nil
+	}
+	done, err := p.finishUpgrade(rec, old)
+	if err != nil {
+		return nil, "", err
+	}
+	if !done { // 迁移数据可能要几分钟，不让页面一直等
+		go p.watchUpgrade(rec, old)
+	}
+	return p.get(m.ID), action, nil
+}
+
+// finishUpgrade 看新版起来了没有：起来了删掉旧版；起不来就退回旧版，返回原因；还在迁移、启动的返回 false，先什么都不动。
+// 调用时已持有 pkgMu。
+func (p *plugMgr) finishUpgrade(rec, old *plugRec) (done bool, _ error) {
+	id := rec.ID
+	p.mu.Lock()
+	cur, st, why, ran := p.recs[id], rec.State, rec.Err, rec.ran
+	p.mu.Unlock()
+	switch {
+	case cur != rec: // 等的时候又装了一次，或者卸载了，那边会收拾
+		return true, nil
+	case !ran && (st == "starting" || st == "stopping"):
+		return false, nil
+	case ran || st != "failed": // 启动成功过的不退：数据已经是新版的格式，旧版读不了
+		_ = os.RemoveAll(p.prevDir(id))
+		return true, nil
+	}
+	p.stop(id, "retry") // 等新版的进程退干净，它迁移过的数据在那时还原
+	dst := p.pkgDir(id)
+	err := os.RemoveAll(dst)
+	if err == nil {
+		err = os.Rename(p.prevDir(id), dst)
+	}
+	if err != nil {
+		p.setState(id, "failed", "start", why)
+		return true, &pmError{Code: "PLUGIN_UPGRADE_FAILED", Status: 500,
+			Message: fmt.Sprintf("v%s 启动失败：%s。旧版 v%s 也没能换回来（%s），请重新上传插件包", rec.Version, why, old.Version, whyText(err))}
+	}
+	p.mu.Lock()
+	old.State, old.Failure, old.Err = "disabled", "", ""
+	p.recs[id] = old
+	p.mu.Unlock()
+	if err := p.save(old); err != nil { // 不耽误旧版接着跑；重启后以文件里的版本为准，见 load
+		p.s.log.Warn("退回旧版时，插件的安装信息没有存进数据库", "source", "plugin:"+id, "err", err)
+	}
+	p.apply(id)
+	p.waitSettled(id)
+	return true, &pmError{Code: "PLUGIN_UPGRADE_FAILED", Message: fmt.Sprintf("v%s 启动失败，已退回 v%s：%s", rec.Version, old.Version, why), Status: 409}
+}
+
+// watchUpgrade 在后台等新版有结果。页面早就回过了，退回旧版的话要另外说一声
+func (p *plugMgr) watchUpgrade(rec, old *plugRec) {
+	defer guard(p.s.log, "插件升级收尾")
+	for {
+		time.Sleep(time.Second)
+		p.pkgMu.Lock()
+		done, err := p.finishUpgrade(rec, old)
+		p.pkgMu.Unlock()
+		if err != nil {
+			p.s.log.Warn("插件升级失败："+err.Error(), "source", "plugin:"+rec.ID)
+			p.s.pluginStatusAlert(rec.ID, old.m.Name, "插件「"+old.m.Name+"」升级失败："+err.Error())
+		}
+		if done {
+			return
 		}
 	}
-	_ = os.RemoveAll(prev)
-	p.s.rulesChanged()
-	return p.get(m.ID), action, nil
 }
 
 func coversHigh(have, want []string) bool {
@@ -177,14 +258,6 @@ func coversHigh(have, want []string) bool {
 		}
 	}
 	return true
-}
-
-func (p *plugMgr) takePreApproval(id string) []string {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	g := p.preApproved[id]
-	delete(p.preApproved, id)
-	return g
 }
 
 func grantTitles(m *pmManifest, keys []string) []string {
@@ -237,7 +310,7 @@ func (p *plugMgr) waitSettled(id string) *plugRec {
 	return p.get(id)
 }
 
-// uninstall 停插件 → 按 data 处理存储与密钥 → 删目录
+// uninstall 停插件 → 删安装记录，按 data 处理存储与密钥 → 删目录。先删数据库：没删成的话文件还在，插件接着跑
 func (p *plugMgr) uninstall(id, data string) error {
 	p.pkgMu.Lock()
 	defer p.pkgMu.Unlock()
@@ -252,18 +325,12 @@ func (p *plugMgr) uninstall(id, data string) error {
 	if data == "" && r != nil {
 		data = firstNonEmpty(r.m.Data.OnUninstall, "keep")
 	}
-	vers := map[string]int{}
-	_, _ = p.s.store.GetSetting(settingPluginDataVer, &vers)
-	if data == "delete" {
-		p.clearData(id)
-		_, _ = p.s.store.DB.Exec(`DELETE FROM plugin_settings WHERE plugin=?`, id)
-		delete(vers, id)
-	} else {
-		vers[id] = p.keptDataVer(id)
+	if err := p.dropPkg(id, data == "delete"); err != nil {
+		p.apply(id)
+		return p.notSaved(id, "没有卸载成功，插件和数据都还在", err)
 	}
-	_ = p.s.store.SetSetting(settingPluginDataVer, vers)
-	_ = os.RemoveAll(p.pkgDir(id))
-	_, _ = p.s.store.DB.Exec(`DELETE FROM plugin_pkgs WHERE id=?`, id)
+	err := os.RemoveAll(p.pkgDir(id))
+	_ = os.RemoveAll(p.prevDir(id))
 	p.mu.Lock()
 	delete(p.recs, id)
 	delete(p.broken, id)
@@ -271,24 +338,56 @@ func (p *plugMgr) uninstall(id, data string) error {
 	p.mu.Unlock()
 	p.s.dropPluginRules(func(x string) bool { return x == id })
 	p.s.rulesChanged()
+	if err != nil {
+		return &pmError{Code: plugFilesLeft, Message: "插件已经卸载，但它的文件没删干净（" + whyText(err) + "），请手动删除数据目录里的 plugins/" + id, Status: 500}
+	}
 	return nil
 }
 
-// keptDataVer 留着的数据是第几版格式：安装记录还在看记录，卸载过的看卸载时记下的，都没有算第 1 版
+// dropPkg 删掉插件的安装记录；data 为 true 时连数据、密钥、设置一起删，否则记下留着的数据是第几版。没删成时什么都没动
+func (p *plugMgr) dropPkg(id string, data bool) error {
+	if err := p.restoreData(id); err != nil { // 升级没做完的先还原：版本号对应的是还原后的数据
+		return err
+	}
+	vers := map[string]int{}
+	if _, err := p.s.store.GetSetting(settingPluginDataVer, &vers); err != nil {
+		return err
+	}
+	drop := []plugStmt{{`DELETE FROM plugin_pkgs WHERE id=?`, []any{id}}}
+	if data {
+		drop = append(drop, dropPlugData(id)...)
+		delete(vers, id)
+	} else if vers[id] = p.keptDataVer(id); vers[id] == 0 {
+		return errPlugRead
+	}
+	if err := p.s.store.SetSetting(settingPluginDataVer, vers); err != nil {
+		return err
+	}
+	return p.inTx(drop...)
+}
+
+// keptDataVer 留着的数据是第几版格式：安装记录还在看记录，卸载过的看卸载时记下的，都没有算第 1 版。0 表示数据库读不到
 func (p *plugMgr) keptDataVer(id string) int {
 	v := 0
-	_ = p.s.store.DB.QueryRow(`SELECT data_version FROM plugin_pkgs WHERE id=?`, id).Scan(&v)
+	if _, err := plugRead(p.s.store.DB.QueryRow(`SELECT data_version FROM plugin_pkgs WHERE id=?`, id).Scan(&v)); err != nil {
+		return 0
+	}
 	if v == 0 {
 		vers := map[string]int{}
-		_, _ = p.s.store.GetSetting(settingPluginDataVer, &vers)
+		if _, err := p.s.store.GetSetting(settingPluginDataVer, &vers); err != nil {
+			return 0
+		}
 		v = vers[id]
 	}
 	return max(v, 1)
 }
 
-func (p *plugMgr) clearData(id string) {
-	_, _ = p.s.store.DB.Exec(`DELETE FROM plugin_kv WHERE plugin=?`, id)
-	_, _ = p.s.store.DB.Exec(`DELETE FROM plugin_secrets WHERE plugin=?`, id)
+// clearData 清空插件存的数据和密钥，设置留着
+func (p *plugMgr) clearData(id string) error {
+	if err := p.restoreData(id); err != nil { // 升级没做完、还留着一份的，不还原的话下次启动又冒出来
+		return err
+	}
+	return p.inTx(plugStmt{`DELETE FROM plugin_kv WHERE plugin=?`, []any{id}}, plugStmt{`DELETE FROM plugin_secrets WHERE plugin=?`, []any{id}})
 }
 
 // ---------- 开关与批准 ----------
@@ -307,20 +406,39 @@ func (p *plugMgr) setEnabled(id string, on bool) (*plugRec, error) {
 	if on && r.dev() && !p.devMode() {
 		return nil, &pmError{Code: "PLUGIN_DEV_MODE_OFF", Message: "开发者模式关着：开发包不能运行", Status: 409}
 	}
-	p.mu.Lock()
-	p.dropRetry(id)
-	r.Enabled = on
-	r.flags |= 1
-	r.UpdatedAt = time.Now().UnixMilli()
-	p.mu.Unlock()
-	if err := p.save(r); err != nil {
-		return nil, err
+	next := p.copyRec(r)
+	next.Enabled, next.UpdatedAt = on, time.Now().UnixMilli()
+	if err := p.switchTo(r, next); err != nil {
+		msg := "没有停用成功，插件还开着"
+		if on {
+			msg = "没有启用成功，插件还关着"
+		}
+		return nil, p.notSaved(id, msg, err)
 	}
 	if !on {
 		p.stop(id, "disabled")
 	}
 	p.apply(id)
 	return p.waitSettled(id), nil
+}
+
+func (p *plugMgr) copyRec(r *plugRec) plugRec {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return *r
+}
+
+// switchTo 改开关、批准：存进数据库才算数，没存进去的话什么都不变
+func (p *plugMgr) switchTo(r *plugRec, next plugRec) error {
+	next.flags |= 1
+	if err := p.saveSwitch(next); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.dropRetry(r.ID)
+	r.Enabled, r.Approved, r.flags, r.UpdatedAt = next.Enabled, next.Approved, next.flags, next.UpdatedAt
+	return nil
 }
 
 func (p *plugMgr) approve(id string, grants []string, pending bool) (*plugRec, error) {
@@ -344,14 +462,10 @@ func (p *plugMgr) approve(id string, grants []string, pending bool) (*plugRec, e
 	if !coversHigh(grants, r.m.grants()) {
 		return nil, &pmError{Code: "PLUGIN_GRANTS_MISMATCH", Message: "申请清单已变化，请刷新后重新批准", Status: 409}
 	}
-	p.mu.Lock()
-	p.dropRetry(id)
-	r.Approved = r.m.grants()
-	r.Enabled = true
-	r.flags |= 1
-	p.mu.Unlock()
-	if err := p.save(r); err != nil {
-		return nil, err
+	next := p.copyRec(r)
+	next.Approved, next.Enabled = r.m.grants(), true
+	if err := p.switchTo(r, next); err != nil {
+		return nil, p.notSaved(id, "没有批准成功，权限还没生效", err)
 	}
 	p.apply(id)
 	return p.waitSettled(id), nil
@@ -526,7 +640,7 @@ func (s *Server) servePluginAsset(w http.ResponseWriter, r *http.Request) {
 	}
 	clean, okP := cleanPkgPath(rest)
 	assets := rec.m.assetsDir()
-	if !okP || !strings.HasPrefix(clean, assets+"/") {
+	if rel, okA := strings.CutPrefix(clean, assets+"/"); !okP || !okA || hiddenPath(rel) {
 		http.NotFound(w, r)
 		return
 	}
@@ -1177,7 +1291,11 @@ func (s *Server) pluginExtRoutes(m *http.ServeMux, a func(string, http.HandlerFu
 		}
 		var we *wireErr
 		if errors.As(err, &we) {
-			writeJSON(w, 400, map[string]any{"success": false, "errorCode": we.Code, "message": we.Message})
+			st := 400
+			if we.Code == plugDBDown {
+				st = 503
+			}
+			writeJSON(w, st, map[string]any{"success": false, "errorCode": we.Code, "message": we.Message})
 			return
 		}
 		fail(w, 500, "INTERNAL", def+"："+whyText(err))
@@ -1192,12 +1310,15 @@ func (s *Server) pluginExtRoutes(m *http.ServeMux, a func(string, http.HandlerFu
 	}
 
 	a("GET /api/admin/plugins/{$}", func(w http.ResponseWriter, r *http.Request) {
-		list := []any{}
+		lack, list := unread(), []any{}
 		for _, x := range builtinPlugins {
 			list = append(list, s.pluginView(x))
 		}
 		for _, rec := range p.list() {
 			list = append(list, p.view(rec))
+		}
+		if lacking(w, func() bool { return lack() || p.unread.Load() }) { // 没读到装了哪些、开没开，不能说成没装、已停用
+			return
 		}
 		broken := []any{}
 		p.mu.Lock()
@@ -1266,7 +1387,11 @@ func (s *Server) pluginExtRoutes(m *http.ServeMux, a func(string, http.HandlerFu
 			fail(w, 404, "PLUGIN_NOT_FOUND", "插件不存在")
 			return
 		}
-		v, rev := p.settings(rec.ID)
+		v, rev, err := p.settings(rec.ID)
+		if err != nil {
+			failPM(w, err, "读取失败")
+			return
+		}
 		resolved := map[string]any{}
 		if props, ok := rec.m.settingsSchema["properties"].(map[string]any); ok {
 			for k, x := range props {
@@ -1295,7 +1420,11 @@ func (s *Server) pluginExtRoutes(m *http.ServeMux, a func(string, http.HandlerFu
 			return
 		}
 		// 表单只管简单字段：数组 / 对象沿用已保存的值
-		cur, _ := p.settings(rec.ID)
+		cur, _, err := p.settings(rec.ID)
+		if err != nil {
+			failPM(w, err, "保存失败")
+			return
+		}
 		if props, okP := rec.m.settingsSchema["properties"].(map[string]any); okP {
 			for k, x := range props {
 				t, _ := x.(map[string]any)["type"].(string)
@@ -1327,18 +1456,14 @@ func (s *Server) pluginExtRoutes(m *http.ServeMux, a func(string, http.HandlerFu
 			return
 		}
 		var recs int
-		_ = s.store.DB.QueryRow(`SELECT COUNT(*) FROM plugin_kv WHERE plugin=?`, id).Scan(&recs)
-		secrets := []any{}
-		rows, err := s.store.DB.Query(`SELECT name,last4 FROM plugin_secrets WHERE plugin=? ORDER BY name`, id)
-		if err == nil {
-			for rows.Next() {
-				var n, l4 string
-				_ = rows.Scan(&n, &l4)
-				secrets = append(secrets, map[string]any{"name": n, "last4": l4})
-			}
-			rows.Close()
+		_, err := plugRead(s.store.DB.QueryRow(`SELECT COUNT(*) FROM plugin_kv WHERE plugin=?`, id).Scan(&recs))
+		used, err2 := p.storageUsed(id)
+		secrets, err3 := p.secretList(id)
+		if err := errors.Join(err, err2, err3); err != nil { // 写成 0 条的话，会让人以为数据没了
+			failPM(w, err, "读取失败")
+			return
 		}
-		ok(w, map[string]any{"records": recs, "bytes": p.storageUsed(id), "quotaMb": rec.m.storageMb(), "secrets": secrets,
+		ok(w, map[string]any{"records": recs, "bytes": used, "quotaMb": rec.m.storageMb(), "secrets": secrets,
 			"onUninstall": firstNonEmpty(rec.m.Data.OnUninstall, "keep"), "retentionDays": rec.m.Data.RetentionDays})
 	})
 	a("DELETE /api/admin/plugins/{id}/data", func(w http.ResponseWriter, r *http.Request) {
@@ -1351,11 +1476,14 @@ func (s *Server) pluginExtRoutes(m *http.ServeMux, a func(string, http.HandlerFu
 		p.mu.Lock()
 		st := rec.State
 		p.mu.Unlock()
-		if st == "enabled" || st == "starting" {
+		if st == "enabled" || st == "starting" || st == "stopping" {
 			fail(w, 409, "PLUGIN_RUNNING", "先停用插件再清空数据")
 			return
 		}
-		p.clearData(id)
+		if err := p.clearData(id); err != nil {
+			failPM(w, p.notSaved(id, "没有清空成功，数据都还在", err), "清空失败")
+			return
+		}
 		s.audit(r, "plugin_data_clear", map[string]any{"plugin": id})
 		okMsg(w, "已清空", map[string]any{"records": 0})
 	})
@@ -1458,11 +1586,15 @@ func (s *Server) pluginExtRoutes(m *http.ServeMux, a func(string, http.HandlerFu
 			fail(w, 400, "BAD_REQUEST", "data 只能是 keep 或 delete")
 			return
 		}
-		if err := p.uninstall(id, data); err != nil {
+		err := p.uninstall(id, data)
+		var pe *pmError
+		if err == nil || errors.As(err, &pe) && pe.Code == plugFilesLeft { // 卸载掉了，只是文件没删干净
+			s.audit(r, "plugin_uninstall", map[string]any{"plugin": id, "data": firstNonEmpty(data, "keep")})
+		}
+		if err != nil {
 			failPM(w, err, "卸载失败")
 			return
 		}
-		s.audit(r, "plugin_uninstall", map[string]any{"plugin": id, "data": firstNonEmpty(data, "keep")})
 		okMsg(w, "已卸载", map[string]any{"id": id})
 	})
 	a("GET /api/admin/packages/dev-mode", func(w http.ResponseWriter, r *http.Request) {

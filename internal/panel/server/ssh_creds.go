@@ -271,7 +271,7 @@ func (s *Server) credFromForm(v *store.Server, ssh map[string]any) (func() error
 	if src != "" && src != v.SID { // 复用其他节点的私钥：服务端复制，不经过浏览器
 		sv, err := s.store.Server(src)
 		if err != nil {
-			return nil, errors.New("复用私钥的节点不存在")
+			return nil, goneErr(err, "复用私钥的节点不存在")
 		}
 		sa, okA := s.savedAuth(sv)
 		if !okA || sa.PrivateKey == "" {
@@ -602,8 +602,7 @@ func (s *Server) sshCredRoutes(a func(string, http.HandlerFunc)) {
 			return
 		}
 		v, err := s.store.Server(r.PathValue("sid"))
-		if err != nil {
-			fail(w, 404, "NOT_FOUND", "节点不存在")
+		if rowMissing(w, err, "节点不存在") {
 			return
 		}
 		a, okA := s.savedAuth(v)

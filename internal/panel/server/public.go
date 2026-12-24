@@ -243,7 +243,12 @@ func (s *Server) liveNode(v *store.Server, admin bool) map[string]any {
 }
 
 func (s *Server) apiAllNodeStatus(w http.ResponseWriter, r *http.Request) {
-	f := s.buildFrame(s.currentSession(r) != nil, false)
+	sess, err := s.session(r)
+	if err != nil { // 不知道登没登录：按访客给的话，站长的首页会少掉私有节点
+		dbDown(w, r)
+		return
+	}
+	f := s.buildFrame(sess != nil, false)
 	if f == nil {
 		fail(w, 503, "DB_READ_FAILED", dbDownText)
 		return
@@ -258,13 +263,13 @@ func (s *Server) apiPublicBootstrap(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiGroups(w http.ResponseWriter, r *http.Request) {
+	lack := unread()
 	gs, err := s.store.Groups()
-	if err != nil {
-		fail(w, 500, "INTERNAL", "读取分组失败")
-		return
-	}
 	admin := s.currentSession(r) != nil
 	used := usedGroups(s.nqNodes(admin))
+	if lacking(w, func() bool { return err != nil || lack() }) { // 不能说成没有分组
+		return
+	}
 	out := make([]map[string]any, 0, len(gs))
 	for _, g := range gs {
 		if !admin && !used[g.ID] { // 只有私有节点在用的分组，名称不告诉访客
@@ -280,9 +285,13 @@ func (s *Server) apiGroups(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiServersBilling(w http.ResponseWriter, r *http.Request) {
-	servers, _ := s.store.Servers()
+	lack := unread()
+	servers, err := s.store.Servers()
 	admin := s.currentSession(r) != nil
 	amount, premium := s.moneyVisible(admin)
+	if lacking(w, func() bool { return err != nil || lack() }) { // 不能说成没有账单、不让看金额
+		return
+	}
 	out := []map[string]any{}
 	for _, v := range servers {
 		if v.Status == 0 || (v.Status == 2 && !admin) {
@@ -464,8 +473,8 @@ func (s *Server) wsStats(w http.ResponseWriter, r *http.Request) {
 // GET /ws/stats/{sid}?enc=deflate：节点详情页的实时通道，只推这一台（格式同首页通道，多一个 node_id）。
 func (s *Server) wsStatsNode(w http.ResponseWriter, r *http.Request) {
 	sid := r.PathValue("sid")
-	if _, okV := s.statVisible(r, sid); !okV {
-		http.NotFound(w, r)
+	if _, err := s.visibleNode(r, sid); err != nil {
+		nodeErr(w, err)
 		return
 	}
 	ip := clientIP(r)
@@ -687,6 +696,39 @@ func (s *Server) trafficRaw(v *store.Server, now time.Time) int64 {
 // trafficUsed 页面上显示的本周期已用量。
 func (s *Server) trafficUsed(v *store.Server, now time.Time) int64 {
 	return int64(shownUsed(v, s.trafficOne(v, now), trafficStart(v, now)))
+}
+
+// moveBaseline 改了重置日、账期，本周期就换了起点。校准、重置基线时记下的用量是从旧起点数的，换成从新起点数，
+// 不然校准之后的用量会少算或多算。old 是改之前的节点；要在改流量方向之前调。用量没读出来时返回 false，这次不能保存。
+func (s *Server) moveBaseline(old, v *store.Server) bool {
+	read := true
+	use := func(from time.Time) metrics.Traffic {
+		m := s.metrics.UsageAll(map[string]time.Time{v.SID: from})
+		read = read && m != nil
+		return m[v.SID]
+	}
+	starts := func(at int64) (from, to time.Time, moved bool) { // at 那一刻所在的周期，原来和现在各从什么时候算起
+		if at <= 0 {
+			return
+		}
+		from, to = trafficStart(old, time.Unix(at, 0)), trafficStart(v, time.Unix(at, 0))
+		return from, to, !from.Equal(to)
+	}
+	at := resetAt(v)
+	if from, to, moved := starts(at); moved {
+		was, now := use(from), use(to)
+		m, _ := v.Data2("traffic_reset")
+		in, _ := bnum(m, "in")
+		out, _ := bnum(m, "out")
+		v.SetData("traffic_reset", map[string]any{"at": at,
+			"in": max(int64(in)+int64(now.In)-int64(was.In), 0), "out": max(int64(out)+int64(now.Out)-int64(was.Out), 0)})
+	}
+	_, date, base := v.Calibration()
+	if from, to, moved := starts(date); moved {
+		base += int64(dirUsed(v, sinceReset(v, use(to), to))) - int64(dirUsed(old, sinceReset(old, use(from), from)))
+		v.SetData("traffic_calibration_base", base)
+	}
+	return read
 }
 
 // redact 访客看不到进程列表（进程名可能暴露服务器上跑了什么）。

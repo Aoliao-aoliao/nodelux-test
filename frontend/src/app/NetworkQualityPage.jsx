@@ -116,6 +116,8 @@ import "./world-map";
 import "./traffic-libs";
 import "./shared-utils";
 import "./shared-libs";
+// 面板自己回的报错都带 errorCode。反向代理、防护页给的 403，面板重启那一会儿的 404，都没有，不能当成「没有权限」「不存在」
+const saidByPanel = (error) => typeof error?.payload?.errorCode === "string";
 const SORT_OPTIONS = [
   {
     key: "x:all",
@@ -340,9 +342,15 @@ function boardStats(nodes, mode, a) {
       (acc, item) => acc + lossySlots(item, mode, a).length,
       0,
     ),
+    // 一条线路都没有丢包数据时，不能说成「无丢包」
+    sampled: o.some((r) =>
+      cellSlots(r).some(
+        (c) => (cellValue(r, c, mode, a)?.loss ?? null) !== null,
+      ),
+    ),
   };
 }
-function filterColumns(n, t, a, o, r, mode, c) {
+function filterColumns(n, t, a, r) {
   const l = t.trim().toLowerCase();
   const i = r
     ? n.targets
@@ -355,11 +363,7 @@ function filterColumns(n, t, a, o, r, mode, c) {
         .filter((d) => d >= 0)
     : null;
   return n.nodes.filter((d) => {
-    if (
-      (!a && !d.online) ||
-      (i && !i.some((u) => d.cells.has(u))) ||
-      (o && !(d.online && lossySlots(d, mode, c).length))
-    ) {
+    if ((!a && !d.online) || (i && !i.some((u) => d.cells.has(u)))) {
       return false;
     }
     return (
@@ -954,7 +958,7 @@ const OverviewCards = memo(function (t) {
                   {" 条丢包"}
                 </button>
               </>
-            ) : t.lines > 0 ? (
+            ) : t.sampled ? (
               <>
                 <span className="sep">·</span>
                 <span className="nqb-issue ok">
@@ -1849,16 +1853,21 @@ function cellInfo(node, t, ctx) {
     };
   }
   const o = lastBadSlot(node);
+  const known = node.health.some((r) => r !== null);
   return {
     tier: -1,
     hot: false,
     body: (
       <div className="nqb-cell">
         <span className={`nqb-ms${o === null ? " none" : ""} nq-weight-500`}>
-          {o === null ? "无" : ctx.slotAgo(o)}
+          {o !== null ? ctx.slotAgo(o) : known ? "无" : "—"}
         </span>
         <span className="nqb-sub">
-          {o === null ? "统计时段内" : `${ctx.slotTime(o)} 起`}
+          {o !== null
+            ? `${ctx.slotTime(o)} 起`
+            : known
+              ? "统计时段内"
+              : "没有数据"}
         </span>
       </div>
     ),
@@ -2479,6 +2488,14 @@ function NodeDetail(n) {
     }
     return [];
   }, [l, I]);
+  const sampled = useMemo(
+    () =>
+      !!I &&
+      [...I.values()].some((p) =>
+        [...p.lat, ...p.loss].some((C) => typeof C === "number"),
+      ),
+    [I],
+  );
   const X = useCallback(
     (p) => {
       if (l && I) {
@@ -2804,6 +2821,9 @@ function NodeDetail(n) {
   const Ze = N.map((p) => cellValue(node, p, mode, slots)).filter(
     (p) => p && p.loss !== null && p.loss >= LOSS_WARNING,
   );
+  const hasLoss = N.some(
+    (p) => (cellValue(node, p, mode, slots)?.loss ?? null) !== null,
+  );
   const dn = mode.kind === "slot" && !slots;
   const Sn = Ze.reduce((acc, item) => Math.max(acc, item.loss ?? 0), 0);
   const Be =
@@ -2828,11 +2848,13 @@ function NodeDetail(n) {
                 {Ze.length}
                 {" 条线路丢包偏高"}
               </span>
-            ) : (
+            ) : hasLoss ? (
               <span className="nqd-pill good">
                 <Icon name="healthy" />
                 丢包正常
               </span>
+            ) : (
+              <span className="nqd-pill">没有数据</span>
             )}
           </span>
         </div>
@@ -3191,6 +3213,7 @@ function NodeDetail(n) {
       <section className="nqd-sec nqd-net-inc">
         <AnomalyPanel
           incidents={incidents}
+          sampled={sampled}
           loaded={!!l}
           failed={!!c.error && !l}
           error={c.error}
@@ -3442,6 +3465,17 @@ function AnomalyPanel(n) {
     );
   }
   const n_incidents = n.incidents;
+  if (!n.sampled) {
+    return (
+      <>
+        {t(<span className="nqd-pill">没有数据</span>)}
+        <div className="nqd-empty-row">
+          <Icon name="info" />
+          这段时间没有数据，看不出有没有异常
+        </div>
+      </>
+    );
+  }
   if (!n_incidents.length) {
     return (
       <>
@@ -3591,7 +3625,8 @@ function IpSection({ node, isAdmin }) {
     fetchStreamingUnlock(r, m),
   );
   const d = l && !isPluginDisabledError(i.error);
-  const u = c.error?.status === 404 || (d && i.error?.status === 404);
+  const missing = (error) => error?.status === 404 && saidByPanel(error);
+  const u = missing(c.error) || (d && missing(i.error));
   const now = Date.now();
   if (o) {
     if (u) {
@@ -5641,28 +5676,37 @@ export function NetworkQualityPage() {
     s?.board.range,
     s ? s.nodes.length > 0 : false,
   ]);
+  // 顺序只在改了筛选或排序时重排，免得数据一刷新行就跳来跳去
   const Xe = useRef({
     key: "",
     ids: [],
   });
   if (s && Xe.current.key !== $n) {
-    const h = filterColumns(s, Fe, ce, O, N, mode, f);
+    const h = filterColumns(s, Fe, ce, N);
     Xe.current = {
       key: $n,
       ids: sortNodes(h, G, Me, mode, f).map((w) => w.id),
     };
   }
-  const rows = useMemo(() => {
+  const listed = useMemo(() => {
     if (!s) {
       return [];
     }
     const h = new Set(Xe.current.ids);
     const w = Xe.current.ids.map((K) => s.byId.get(K)).filter((K) => !!K);
     const z = s.nodes.filter(
-      (K) => !h.has(K.id) && (ce || K.online) && !Fe && !O && !N,
+      (K) => !h.has(K.id) && (ce || K.online) && !Fe && !N,
     );
     return [...w, ...z];
   }, [s, Xe.current.ids]);
+  // 哪些节点在丢包，每次都按眼前的数据重新挑：刷新、回放换了时段都会变。回放的数据还没读到时，先照回放之前的挑
+  const rows = useMemo(() => {
+    if (!O) {
+      return listed;
+    }
+    const h = D && !f ? { kind: k ? "peak" : "all" } : mode;
+    return listed.filter((w) => w.online && lossySlots(w, h, f).length > 0);
+  }, [listed, O, D?.k, k, f]);
   const _ = useMemo(() => {
     if (!s) {
       return {
@@ -5671,6 +5715,7 @@ export function NetworkQualityPage() {
         lines: 0,
         issues: 0,
         offline: 0,
+        sampled: false,
       };
     }
     const h = boardStats(s.nodes, mode, f);
@@ -5680,6 +5725,7 @@ export function NetworkQualityPage() {
       offline: h.offline,
       lines: h.lineCount,
       issues: h.issueLineCount,
+      sampled: h.sampled,
     };
   }, [s, D?.k, k, f]);
   const fleet = useMemo(() => {
@@ -5894,12 +5940,19 @@ export function NetworkQualityPage() {
       : k
         ? "高亮为晚高峰时段"
         : `过去 ${rangeLabel(s?.board.range ?? o)}`;
+  const noIssues = _.sampled
+    ? "当前无丢包节点"
+    : !D || f
+      ? "在线节点这段时间没有数据"
+      : v
+        ? "回看数据加载失败"
+        : "正在读取回看数据";
   const Pn = s
     ? s.nodes.length
       ? Fe || N
         ? "没有匹配的节点"
         : O
-          ? "当前无丢包节点"
+          ? noIssues
           : "没有匹配的节点"
       : "暂无监控数据"
     : "";
@@ -5925,6 +5978,7 @@ export function NetworkQualityPage() {
         total={_.total}
         lines={_.lines}
         issues={_.issues}
+        sampled={_.sampled}
         onlyIssues={O}
         range={o}
         deniedRanges={g}

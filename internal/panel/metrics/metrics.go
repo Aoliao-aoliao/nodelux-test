@@ -638,7 +638,7 @@ func (r *Recorder) compactTraffic(before time.Time) {
 	defer tx.Rollback()
 	for _, q := range []string{
 		`INSERT INTO traffic_hourly(sid,ts,rx,tx)
-			SELECT sid, (ts+28800000)/86400000*86400000-28800000 AS d, SUM(rx), SUM(tx) FROM traffic_hourly WHERE ts<? GROUP BY sid, d HAVING COUNT(*)>1
+			SELECT sid, (ts+28800000)/86400000*86400000-28800000 AS d, SUM(rx), SUM(tx) FROM traffic_hourly WHERE ts<? GROUP BY sid, d HAVING COUNT(*)>1 OR (MIN(ts)+28800000)%86400000<>0
 			ON CONFLICT(sid,ts) DO UPDATE SET rx=excluded.rx, tx=excluded.tx`,
 		`DELETE FROM traffic_hourly WHERE ts<? AND (ts+28800000)%86400000<>0`,
 	} {

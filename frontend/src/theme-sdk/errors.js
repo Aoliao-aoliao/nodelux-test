@@ -156,14 +156,16 @@ function createRequest(n) {
         e?.status === "fail"
       ) {
         let g = e?.error;
+        // 面板自己回的 401、403、404 都带 errorCode，没带的是反向代理、防护页给的
+        let foreign = [401, 403, 404].includes(s.status) && typeof e?.errorCode !== "string";
         throw {
           code:
-            (s.status === 404 ? "NOT_FOUND" : undefined) ??
+            (foreign ? `HTTP_${s.status}` : s.status === 404 ? "NOT_FOUND" : undefined) ??
             e?.code ??
             e?.errorCode ??
             (typeof e?.error === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(e.error) ? e.error : undefined) ??
             g?.code ??
-            (s.status === 403 || s.status === 401 ? "DENIED" : s.ok ? "REQUEST_FAILED" : `HTTP_${s.status}`),
+            (s.ok ? "REQUEST_FAILED" : `HTTP_${s.status}`),
           message: e?.message ?? g?.message ?? "请求失败",
         };
       }

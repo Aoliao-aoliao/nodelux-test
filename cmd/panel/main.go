@@ -85,6 +85,11 @@ func main() {
 			os.Exit(1)
 		}
 		defer runtime.KeepAlive(lock) // 文件一关锁就放开了，要留到退出
+		// 要在恢复和备份之前看：不知道该用哪个库时，每重启一次都会给旧的 SQLite 多存一份副本
+		if cerr := store.CheckDBConfig(*dataDir); cerr != nil {
+			fmt.Fprintln(os.Stderr, "打开数据库失败:", cerr)
+			os.Exit(1)
+		}
 		rid, rb, rerr := server.ApplyPendingRestore(*dataDir)
 		if rerr != nil {
 			log.Error("数据库恢复失败，继续使用原数据库", "err", rerr, "source", "system")
@@ -137,6 +142,12 @@ func main() {
 		_ = st.DeleteAllSessions() // 备份里的登录会话不能跟着复活，恢复后重新登录
 	}
 
+	captchaOn := cmd != "serve" && server.CaptchaOn(st)
+	captchaNote := func() { // 救援时顺带关掉的，原来开着才说
+		if captchaOn && !server.CaptchaOn(st) {
+			fmt.Println("登录时的人机验证也关掉了，登录后可以在「安全与访问」里重新打开")
+		}
+	}
 	switch cmd {
 	case "login":
 		if server.HasPassword(st) { // 设过密码以后，登录页不收登录码
@@ -156,6 +167,7 @@ func main() {
 			os.Exit(1)
 		}
 		fmt.Println("已清空管理员密码、两步验证和通行密钥，解除了 GitHub 绑定。执行 nlx login 获取登录码重新登录。")
+		captchaNote()
 		return
 	case "demo-seed":
 		// 演示站模拟节点：建 / 更新 15 台演示节点，把模拟上报清单（含通信密钥）打到标准输出。
@@ -188,6 +200,7 @@ func main() {
 			} else {
 				fmt.Println("已重置管理员密码，密码登录已启用")
 			}
+			captchaNote()
 		case "login-path-off":
 			split, err := server.RescueLoginPathOff(st)
 			if err != nil {
@@ -198,12 +211,14 @@ func main() {
 			if split {
 				fmt.Println("前后台域名分离也关掉了，几秒后用前台域名或 IP 都能打开后台")
 			}
+			captchaNote()
 		case "disable-2fa":
 			if err := server.RescueDisable2FA(st); err != nil {
 				fmt.Fprintln(os.Stderr, "关闭失败:", err)
 				os.Exit(1)
 			}
 			fmt.Println("已关闭全部两步验证，清空已记住的浏览器，备用码全部作废")
+			captchaNote()
 		case "https-off":
 			if err := server.RescueHTTPSOff(st); err != nil {
 				fmt.Fprintln(os.Stderr, "关闭失败:", err)

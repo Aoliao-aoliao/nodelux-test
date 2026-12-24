@@ -138,10 +138,10 @@ func (s *Server) inboundByToken(tok string) (*inboundEP, error) {
 	return scanInbound(s.store.DB.QueryRow(`SELECT `+inboundCols+` FROM inbound_endpoints WHERE token_hash=?`, inboundHash(tok)))
 }
 
-func (s *Server) inboundList() []*inboundEP {
+func (s *Server) inboundList() ([]*inboundEP, error) {
 	rows, err := s.store.DB.Query(`SELECT ` + inboundCols + ` FROM inbound_endpoints ORDER BY created_at DESC`)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer rows.Close()
 	var out []*inboundEP
@@ -150,7 +150,7 @@ func (s *Server) inboundList() []*inboundEP {
 			out = append(out, e)
 		}
 	}
-	return out
+	return out, rows.Err()
 }
 
 func (s *Server) inboundSave(e *inboundEP) error {
@@ -361,19 +361,27 @@ func (s *Server) eventResults(ids []string) map[string][3]string {
 }
 
 // inboundTold 这个故障的告警到底有没有通知到人。
-func (s *Server) inboundTold(e *inboundEP, key string) bool {
+func (s *Server) inboundTold(e *inboundEP, key string) (bool, error) {
 	var id string
-	if s.store.DB.QueryRow(`SELECT id FROM notify_events WHERE target_key=? AND phase='triggered' ORDER BY created_at DESC LIMIT 1`, "inbound:"+e.ID+":key:"+key).Scan(&id) != nil {
-		return true // 记录已经清理，按通知过算
+	err := s.store.DB.QueryRow(`SELECT id FROM notify_events WHERE target_key=? AND phase='triggered' ORDER BY created_at DESC LIMIT 1`, "inbound:"+e.ID+":key:"+key).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true, nil // 记录已经清理，按通知过算
 	}
+	if err != nil {
+		return false, err
+	}
+	lack := unread()
 	st, has := s.eventResults([]string{id})[id]
-	return !has || st[0] != "failed" && st[0] != "skipped"
+	if !has && lack() {
+		return false, errUnread
+	}
+	return !has || st[0] != "failed" && st[0] != "skipped", nil
 }
 
-// inboundOpen 接收入口里还没恢复的告警（通知记录里的对象键）。
+// inboundOpen 接收入口里还没恢复的告警（通知记录里的对象键）。停用的不算：收不到恢复消息，会一直显示「正在告警」。
 func (s *Server) inboundOpen() map[string]bool {
 	out := map[string]bool{}
-	rows, err := s.store.DB.Query(`SELECT endpoint_id,biz_key FROM inbound_incidents`)
+	rows, err := s.store.DB.Query(`SELECT i.endpoint_id,i.biz_key FROM inbound_incidents i JOIN inbound_endpoints e ON e.id=i.endpoint_id WHERE e.enabled=1`)
 	if err != nil {
 		return out
 	}
@@ -510,20 +518,39 @@ func (s *Server) inboundView(r *http.Request, e *inboundEP, detail bool) map[str
 func (s *Server) inboundRoutes(a func(string, http.HandlerFunc), base string) {
 	s.inboundInitDB()
 	a("GET "+base+"/inbound/sources", func(w http.ResponseWriter, r *http.Request) { ok(w, inboundSources) })
+	// wrong 填的内容不对，或者关联的服务器没读出来；返回 true 表示已经回了页面
+	wrong := func(w http.ResponseWriter, msg string, err error) bool {
+		if err != nil {
+			fail(w, 503, "DB_READ_FAILED", dbDownText)
+		} else if msg != "" {
+			fail(w, 400, "INVALID_ENDPOINT", msg)
+		}
+		return err != nil || msg != ""
+	}
 	a("GET "+base+"/inbound/endpoints", func(w http.ResponseWriter, r *http.Request) {
-		list := []any{}
-		for _, e := range s.inboundList() {
+		lack, list := unread(), []any{}
+		eps, err := s.inboundList()
+		for _, e := range eps {
 			list = append(list, s.inboundView(r, e, false))
+		}
+		if err != nil || lack() { // 不能显示成一个入口都没有
+			fail(w, 503, "DB_READ_FAILED", dbDownText)
+			return
 		}
 		ok(w, list)
 	})
 	a("GET "+base+"/inbound/endpoints/{id}", func(w http.ResponseWriter, r *http.Request) {
+		lack := unread()
 		e, err := s.inboundGet(r.PathValue("id"))
 		if err != nil {
-			fail(w, 404, "NOT_FOUND", "入口不存在")
+			goneOrUnread(w, !errors.Is(err, sql.ErrNoRows), "入口不存在")
 			return
 		}
-		ok(w, s.inboundView(r, e, true))
+		v := s.inboundView(r, e, true)
+		if lacking(w, lack) { // 不能显示成没收到过消息
+			return
+		}
+		ok(w, v)
 	})
 	a("POST "+base+"/inbound/endpoints", func(w http.ResponseWriter, r *http.Request) {
 		var b struct {
@@ -541,8 +568,7 @@ func (s *Server) inboundRoutes(a func(string, http.HandlerFunc), base string) {
 		now := time.Now()
 		e := &inboundEP{ID: randHex(10), Name: strings.TrimSpace(b.Name), Kind: b.Kind, Source: b.Source, Enabled: true,
 			Created: now.UnixMilli(), Updated: now.UnixMilli(), HBStatus: "pending"}
-		if msg := s.inboundApply(e, b.Name, b.SID, b.Schedule, b.GraceSec, true); msg != "" {
-			fail(w, 400, "INVALID_ENDPOINT", msg)
+		if msg, err := s.inboundApply(e, b.Name, b.SID, b.Schedule, b.GraceSec, true); wrong(w, msg, err) {
 			return
 		}
 		if e.Kind == "heartbeat" {
@@ -552,7 +578,12 @@ func (s *Server) inboundRoutes(a func(string, http.HandlerFunc), base string) {
 			fail(w, 400, "INVALID_ENDPOINT", "接收类型只能是 通用 JSON、宝塔面板 或 定时任务")
 			return
 		}
-		if n := len(s.inboundList()); n >= 200 {
+		eps, err := s.inboundList()
+		if err != nil {
+			fail(w, 503, "DB_READ_FAILED", dbDownText)
+			return
+		}
+		if len(eps) >= 200 {
 			fail(w, 400, "TOO_MANY", "接收入口最多 200 个")
 			return
 		}
@@ -560,19 +591,13 @@ func (s *Server) inboundRoutes(a func(string, http.HandlerFunc), base string) {
 			fail(w, 500, "KEY_UNAVAILABLE", "凭据主密钥不可用，无法生成地址")
 			return
 		}
-		if err := s.inboundSave(e); err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+		if saveFailed(w, s.inboundSave(e)) {
 			return
 		}
 		s.audit(r, "notification_inbound_endpoint_created", map[string]any{"id": e.ID, "name": e.Name, "kind": e.Kind, "source": e.Source})
 		ok(w, s.inboundView(r, e, true))
 	})
 	a("PATCH "+base+"/inbound/endpoints/{id}", func(w http.ResponseWriter, r *http.Request) {
-		e, err := s.inboundGet(r.PathValue("id"))
-		if err != nil {
-			fail(w, 404, "NOT_FOUND", "入口不存在")
-			return
-		}
 		var b struct {
 			Name     *string          `json:"name"`
 			Enabled  *bool            `json:"enabled"`
@@ -580,77 +605,82 @@ func (s *Server) inboundRoutes(a func(string, http.HandlerFunc), base string) {
 			Schedule *inboundSchedule `json:"schedule"`
 			GraceSec int64            `json:"graceSec"`
 		}
-		raw, _ := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 64<<10)) // 先收完再排队：这个人网络卡住时，别的上报照常
 		if json.Unmarshal(raw, &b) != nil {
 			fail(w, 400, "BAD_REQUEST", "请求格式错误")
 			return
 		}
 		var has map[string]json.RawMessage
 		_ = json.Unmarshal(raw, &has)
-		name := e.Name
-		if b.Name != nil {
-			name = *b.Name
-		}
-		oldSch, oldSID, oldGrace, wasOn := e.Schedule, e.SID, e.GraceSec, e.Enabled
 		sid := b.SID
 		if _, okS := has["sid"]; okS && sid == nil {
 			empty := ""
 			sid = &empty
 		}
-		if msg := s.inboundApply(e, name, sid, b.Schedule, b.GraceSec, false); msg != "" {
-			fail(w, 400, "INVALID_ENDPOINT", msg)
-			return
-		}
-		if b.Enabled != nil {
-			e.Enabled = *b.Enabled
-		}
-		now := time.Now()
-		// 新建、重新启用或修改计划后，从下一个截止时间开始判定
-		if e.Kind == "heartbeat" && ((e.Enabled && !wasOn) || e.Schedule != oldSch || e.SID != oldSID || e.GraceSec != oldGrace) {
-			e.DueAt, e.HBState, e.RegraceUntil = nextDue(e.Schedule, now).UnixMilli(), "", 0
-			if e.LastReceived > 0 {
-				e.HBStatus = "ok"
-			} else {
-				e.HBStatus = "pending"
+		e := s.inboundEdit(w, r.PathValue("id"), func(e *inboundEP) bool {
+			name := e.Name
+			if b.Name != nil {
+				name = *b.Name
 			}
-			_, _ = s.store.DB.Exec(`DELETE FROM inbound_incidents WHERE endpoint_id=? AND biz_key='__heartbeat'`, e.ID)
-		}
-		e.Updated = now.UnixMilli()
-		if err := s.inboundSave(e); err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+			oldSch, oldSID, oldGrace, wasOn := e.Schedule, e.SID, e.GraceSec, e.Enabled
+			if msg, err := s.inboundApply(e, name, sid, b.Schedule, b.GraceSec, false); wrong(w, msg, err) {
+				return false
+			}
+			if b.Enabled != nil {
+				e.Enabled = *b.Enabled
+			}
+			now := time.Now()
+			// 新建、重新启用或修改计划后，从下一个截止时间开始判定
+			restart := e.Kind == "heartbeat" && ((e.Enabled && !wasOn) || e.Schedule != oldSch || e.SID != oldSID || e.GraceSec != oldGrace)
+			if restart {
+				e.DueAt, e.HBState, e.RegraceUntil = nextDue(e.Schedule, now).UnixMilli(), "", 0
+				if e.LastReceived > 0 {
+					e.HBStatus = "ok"
+				} else {
+					e.HBStatus = "pending"
+				}
+			}
+			e.Updated = now.UnixMilli()
+			if saveFailed(w, s.inboundSave(e)) {
+				return false
+			}
+			if restart || e.Enabled != wasOn { // 停用期间收不到恢复消息：没恢复的都算结束，不然重新启用后，同一个故障会被当成已经通知过
+				_, _ = s.store.DB.Exec(`DELETE FROM inbound_incidents WHERE endpoint_id=?`, e.ID)
+			}
+			return true
+		})
+		if e == nil {
 			return
 		}
 		s.audit(r, "notification_inbound_endpoint_updated", map[string]any{"id": e.ID, "name": e.Name, "enabled": e.Enabled})
 		ok(w, s.inboundView(r, e, true))
 	})
 	a("DELETE "+base+"/inbound/endpoints/{id}", func(w http.ResponseWriter, r *http.Request) {
-		e, err := s.inboundGet(r.PathValue("id"))
-		if err != nil {
-			fail(w, 404, "NOT_FOUND", "入口不存在")
-			return
-		}
-		for _, q := range []string{`DELETE FROM inbound_messages WHERE endpoint_id=?`, `DELETE FROM inbound_incidents WHERE endpoint_id=?`,
-			`DELETE FROM inbound_endpoints WHERE id=?`} {
-			if _, err := s.store.DB.Exec(q, e.ID); saveFailed(w, err) {
-				return
+		e := s.inboundEdit(w, r.PathValue("id"), func(e *inboundEP) bool {
+			for _, q := range []string{`DELETE FROM inbound_messages WHERE endpoint_id=?`, `DELETE FROM inbound_incidents WHERE endpoint_id=?`,
+				`DELETE FROM inbound_endpoints WHERE id=?`} {
+				if _, err := s.store.DB.Exec(q, e.ID); saveFailed(w, err) {
+					return false
+				}
 			}
+			return true
+		})
+		if e == nil {
+			return
 		}
 		s.audit(r, "notification_inbound_endpoint_deleted", map[string]any{"id": e.ID, "name": e.Name})
 		okMsg(w, "入口已删除", nil)
 	})
 	a("POST "+base+"/inbound/endpoints/{id}/actions/regenerate-token", func(w http.ResponseWriter, r *http.Request) {
-		e, err := s.inboundGet(r.PathValue("id"))
-		if err != nil {
-			fail(w, 404, "NOT_FOUND", "入口不存在")
-			return
-		}
-		if err := s.inboundNewToken(e); err != nil {
-			fail(w, 500, "KEY_UNAVAILABLE", "凭据主密钥不可用，无法生成地址")
-			return
-		}
-		e.Updated = time.Now().UnixMilli()
-		if err := s.inboundSave(e); err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+		e := s.inboundEdit(w, r.PathValue("id"), func(e *inboundEP) bool {
+			if err := s.inboundNewToken(e); err != nil {
+				fail(w, 500, "KEY_UNAVAILABLE", "凭据主密钥不可用，无法生成地址")
+				return false
+			}
+			e.Updated = time.Now().UnixMilli()
+			return !saveFailed(w, s.inboundSave(e))
+		})
+		if e == nil {
 			return
 		}
 		s.audit(r, "notification_inbound_token_regenerated", map[string]any{"id": e.ID, "name": e.Name})
@@ -658,20 +688,41 @@ func (s *Server) inboundRoutes(a func(string, http.HandlerFunc), base string) {
 	})
 }
 
-// inboundApply 校验并写入名称 / 关联服务器 / 计划 / 宽限。
-func (s *Server) inboundApply(e *inboundEP, name string, sid *string, sch *inboundSchedule, grace int64, create bool) string {
+// inboundEdit 改一个入口，和心跳上报、收消息排队：两边都是把整条读出来改完再存，同时来的话，
+// 刚删掉的会被存回去，刚换的地址、刚停用的会变回原来的。change 返回 false 表示没改成、已经回了页面，这时返回 nil。
+// 两把锁都要拿时，先 inboundHBMu 再 inboundMsgMu。
+func (s *Server) inboundEdit(w http.ResponseWriter, id string, change func(*inboundEP) bool) *inboundEP {
+	inboundHBMu.Lock()
+	defer inboundHBMu.Unlock()
+	inboundMsgMu.Lock()
+	defer inboundMsgMu.Unlock()
+	e, err := s.inboundGet(id)
+	if err != nil {
+		goneOrUnread(w, !errors.Is(err, sql.ErrNoRows), "入口不存在")
+		return nil
+	}
+	if !change(e) {
+		return nil
+	}
+	return e
+}
+
+// inboundApply 校验并写入名称 / 关联服务器 / 计划 / 宽限。返回哪里填得不对；数据库没读到时返回错误。
+func (s *Server) inboundApply(e *inboundEP, name string, sid *string, sch *inboundSchedule, grace int64, create bool) (string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" || utf8.RuneCountInString(name) > 64 {
-		return "名称不能为空，最多 64 个字"
+		return "名称不能为空，最多 64 个字", nil
 	}
 	e.Name = safeText(name)
 	if e.Kind != "heartbeat" {
-		return ""
+		return "", nil
 	}
 	if sid != nil {
 		if *sid != "" {
-			if _, err := s.store.Server(*sid); err != nil {
-				return "关联的服务器不存在"
+			if _, err := s.store.Server(*sid); errors.Is(err, store.ErrNotFound) {
+				return "关联的服务器不存在", nil
+			} else if err != nil {
+				return "", err
 			}
 		}
 		e.SID = *sid
@@ -679,7 +730,7 @@ func (s *Server) inboundApply(e *inboundEP, name string, sid *string, sch *inbou
 	if sch != nil {
 		n, okS := normSchedule(*sch)
 		if !okS {
-			return "截止时间格式不对：每天固定时间填 HH:MM，固定周期 5 分钟到 30 天"
+			return "截止时间格式不对：每天固定时间填 HH:MM，固定周期 5 分钟到 30 天", nil
 		}
 		e.Schedule = n
 	} else if create {
@@ -690,11 +741,11 @@ func (s *Server) inboundApply(e *inboundEP, name string, sid *string, sch *inbou
 			grace = inboundDefaultGrace
 		}
 		if grace < 60 || grace > 86400 {
-			return "宽限时间 1 分钟到 24 小时"
+			return "宽限时间 1 分钟到 24 小时", nil
 		}
 		e.GraceSec = grace
 	}
-	return ""
+	return "", nil
 }
 
 // ---------- 公开接收地址 ----------
@@ -765,11 +816,14 @@ func (s *Server) handleInbound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if e.Kind == "heartbeat" {
-		if err := s.inboundHeartbeat(e, now); err != nil {
+		switch err := s.inboundHeartbeat(e, now); {
+		case errors.Is(err, sql.ErrNoRows): // 正好被停用、删掉或换了地址
+			inboundReply(w, 404, "not_found", "地址无效或已停用")
+		case err != nil:
 			inboundReply(w, 503, "unavailable", saveText("没有存下来", err))
-			return
+		default:
+			inboundReply(w, 200, "received", "已接收")
 		}
-		inboundReply(w, 200, "received", "已接收")
 		return
 	}
 	code, st, msg := s.inboundWebhook(e, r, body, now)
@@ -875,24 +929,31 @@ func (s *Server) inboundWebhook(e *inboundEP, r *http.Request, body []byte, now 
 	}
 	inboundMsgMu.Lock() // 两条一样的消息同时到，只能有一条去发通知
 	defer inboundMsgMu.Unlock()
+	var same int
+	var inc inboundInc
+	var err error
+	if key == "" {
+		err = s.store.DB.QueryRow(`SELECT COUNT(*) FROM inbound_messages WHERE endpoint_id=? AND kind='message' AND title=? AND summary=? AND status NOT IN ('dropped','skipped','failed','merged') AND received_at>?`,
+			e.ID, title, content, now.Add(-inboundDedupWindow).UnixMilli()).Scan(&same)
+	} else {
+		inc, err = s.inboundIncident(e, key)
+	}
+	if err != nil { // 不能当成没有：同一个故障会再通知一遍，恢复消息会被丢掉。请对方重发
+		return 503, "unavailable", dbDownText
+	}
 	switch {
 	case key == "":
-		var n int
-		_ = s.store.DB.QueryRow(`SELECT COUNT(*) FROM inbound_messages WHERE endpoint_id=? AND kind='message' AND title=? AND summary=? AND status NOT IN ('dropped','skipped','failed','merged') AND received_at>?`,
-			e.ID, title, content, now.Add(-inboundDedupWindow).UnixMilli()).Scan(&n)
-		if n > 0 {
+		if same > 0 {
 			m.Status, m.Reason = "merged", "duplicate"
 		} else {
 			s.inboundEmit(m, inboundRuleWebhook, e, "notice", severity, title, body2, "msg:"+randHex(4))
 		}
 	case resolved:
 		m.Kind = "resolved"
-		var notified int
-		err := s.store.DB.QueryRow(`SELECT notified FROM inbound_incidents WHERE endpoint_id=? AND biz_key=?`, e.ID, key).Scan(&notified)
 		switch {
-		case err != nil:
+		case !inc.open:
 			m.Status, m.Reason = "skipped", "no_open_incident"
-		case notified == 0 || !s.inboundTold(e, key):
+		case !inc.told:
 			_, _ = s.store.DB.Exec(`DELETE FROM inbound_incidents WHERE endpoint_id=? AND biz_key=?`, e.ID, key)
 			m.Status, m.Reason = "skipped", "firing_not_notified"
 		default:
@@ -903,14 +964,11 @@ func (s *Server) inboundWebhook(e *inboundEP, r *http.Request, body []byte, now 
 		}
 	default:
 		m.Kind = "firing"
-		var told, open int
-		err := s.store.DB.QueryRow(`SELECT notified FROM inbound_incidents WHERE endpoint_id=? AND biz_key=?`, e.ID, key).Scan(&told)
-		_ = s.store.DB.QueryRow(`SELECT COUNT(*) FROM inbound_incidents WHERE endpoint_id=?`, e.ID).Scan(&open)
 		switch {
-		case err == nil && told == 1 && s.inboundTold(e, key):
+		case inc.told:
 			_, _ = s.store.DB.Exec(`UPDATE inbound_incidents SET count=count+1 WHERE endpoint_id=? AND biz_key=?`, e.ID, key)
 			m.Status, m.Reason = "merged", "incident_open"
-		case err != nil && open >= inboundMaxOpenKeys:
+		case !inc.open && inc.all >= inboundMaxOpenKeys:
 			s.inboundEmit(m, inboundRuleWebhook, e, "notice", severity, title, body2, "msg:"+randHex(4))
 			if m.Reason == "" {
 				m.Reason = "too_many_open_keys"
@@ -936,7 +994,30 @@ func (s *Server) inboundWebhook(e *inboundEP, r *http.Request, body []byte, now 
 	return 200, m.Status, "已接收"
 }
 
+// inboundInc 一个故障现在的情况：还没恢复、通知到人了没有；all 是这个入口一共有几个没恢复的。
+type inboundInc struct {
+	open, told bool
+	all        int
+}
+
+func (s *Server) inboundIncident(e *inboundEP, key string) (c inboundInc, err error) {
+	var notified int
+	err = s.store.DB.QueryRow(`SELECT notified FROM inbound_incidents WHERE endpoint_id=? AND biz_key=?`, e.ID, key).Scan(&notified)
+	if c.open = err == nil; !c.open && !errors.Is(err, sql.ErrNoRows) {
+		return c, err
+	}
+	if notified == 1 {
+		if c.told, err = s.inboundTold(e, key); err != nil {
+			return c, err
+		}
+	}
+	err = s.store.DB.QueryRow(`SELECT COUNT(*) FROM inbound_incidents WHERE endpoint_id=?`, e.ID).Scan(&c.all)
+	return c, err
+}
+
 func (s *Server) inboundReject(e *inboundEP, sample, reason string, now time.Time) (int, string, string) {
+	inboundMsgMu.Lock()
+	defer inboundMsgMu.Unlock()
 	m := &inboundMsg{EndpointID: e.ID, Kind: "message", Status: "dropped", Reason: reason, At: now.UnixMilli()}
 	s.inboundAddMsg(m)
 	_, _ = s.store.DB.Exec(`UPDATE inbound_endpoints SET last_message_id=?, sample=? WHERE id=?`, m.ID, sample, e.ID)
@@ -948,12 +1029,17 @@ func (s *Server) inboundReject(e *inboundEP, sample, reason string, now time.Tim
 
 var inboundHBMu sync.Mutex
 
-// inboundHeartbeat 记一次上报。没存下来就当没收到，返回错误，让对方再报一次。
+// inboundHeartbeat 记一次上报。没存下来就当没收到，返回错误，让对方再报一次；这个地址已经不能用了返回 sql.ErrNoRows。
 func (s *Server) inboundHeartbeat(e *inboundEP, now time.Time) error {
 	inboundHBMu.Lock()
 	defer inboundHBMu.Unlock()
-	if x, err := s.inboundGet(e.ID); err == nil {
-		e = x
+	tok := e.TokenHash
+	e, err := s.inboundGet(e.ID)
+	if err != nil {
+		return err
+	}
+	if !e.Enabled || e.TokenHash != tok { // 等的时候被停用、换了地址：照原来的存回去，刚改的就没了
+		return sql.ErrNoRows
 	}
 	t := now.UnixMilli()
 	reason := "ontime"
@@ -993,16 +1079,24 @@ func (s *Server) inboundHeartbeat(e *inboundEP, now time.Time) error {
 func (s *Server) inboundCheck(now time.Time) {
 	inboundHBMu.Lock()
 	defer inboundHBMu.Unlock()
+	eps, err := s.inboundList()
+	if err != nil {
+		return
+	}
 	var live map[string]bool
-	for _, e := range s.inboundList() {
+	for _, e := range eps {
 		if e.Kind != "heartbeat" || !e.Enabled || e.DueAt == 0 {
 			continue
 		}
 		t := now.UnixMilli()
 		changed := false
+		var v *store.Server
 		if e.SID != "" {
-			if _, err := s.store.Server(e.SID); errors.Is(err, store.ErrNotFound) { // 关联的服务器已经删掉，按没有关联继续判定
+			v, err = s.store.Server(e.SID)
+			if errors.Is(err, store.ErrNotFound) { // 关联的服务器已经删掉，按没有关联继续判定
 				e.SID, e.HBState, e.RegraceUntil, changed = "", "", 0, true
+			} else if err != nil { // 没读到，不知道这台服务器现在怎样，下一轮再看
+				continue
 			}
 		}
 		if e.SID != "" {
@@ -1013,16 +1107,12 @@ func (s *Server) inboundCheck(now time.Time) {
 				}
 			}
 			on, known := live[e.SID]
-			if !known {
-				if v, err := s.store.Server(e.SID); err != nil || v.LastOnline == 0 {
-					if e.HBState != "waiting" {
-						e.HBState, changed = "waiting", true
-					}
-					if changed {
-						_ = s.inboundSave(e)
-					}
-					continue
+			if !known && v.LastOnline == 0 {
+				if e.HBState != "waiting" {
+					e.HBState = "waiting"
+					_ = s.inboundSave(e)
 				}
+				continue
 			}
 			switch {
 			case !on && e.HBState != "paused":

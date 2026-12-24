@@ -1,0 +1,457 @@
+package server
+
+// 插件、主题：隐藏文件不给下载；更新没成时数据和旧版都要回来；没存进去、没删成要照实说；没读到不能当成没有。
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"nodelux/internal/panel/store"
+)
+
+// plugMux 插件、主题的全部接口，不经过登录检查。
+func plugMux(s *Server) http.HandlerFunc {
+	mux := http.NewServeMux()
+	s.pluginThemeRoutes(mux, func(p string, h http.HandlerFunc) { mux.HandleFunc(p, h) })
+	return mux.ServeHTTP
+}
+
+// .git、.vscode 这类隐藏文件夹：装主题时不带进来，以前装进来的也不给下载；子文件夹里的 index.html 要能直接打开。
+func TestPackageHiddenFiles(t *testing.T) {
+	s := plugServer(t)
+	set(t, s, settingPluginDevMode, true)
+	const page = "<html>子页面</html>"
+	_, _, err := s.installTheme(zipOf(t, "theme.json", `{"id":"nlx-old","name":"O"}`, "index.html", "<html></html>", "sub/index.html", page,
+		".git/config", "token", "a/.vscode/x.json", "token"), "")
+	mustDo(t, err)
+	meta, _, err := s.installTheme(zipOf(t, "manifest.json", themeManifestJSON(">=0.1.0"), "s.json", `{"type":"object","properties":{}}`,
+		"dist/index.html", themeHTML, "dist/sub/index.html", page, "dist/a/.git/config", "token"), "")
+	mustDo(t, err)
+	for _, f := range []string{"nlx-old/.git/config", "nlx-old/a/.vscode/x.json", "nlx-th/dist/a/.git/config"} {
+		f = filepath.Join(s.themeDir(), filepath.FromSlash(f))
+		if _, err := os.Stat(f); err == nil {
+			t.Errorf("不该装进来：%s", f)
+		}
+		mustDo(t, os.MkdirAll(filepath.Dir(f), 0o755)) // 以前装的主题里还留着
+		mustDo(t, os.WriteFile(f, []byte("token"), 0o644))
+	}
+	files := testPkg("1.0.0", 1)
+	files["ui/index.html"], files["ui/a/.git/config"] = []byte(page), []byte("token")
+	rec, _, err := s.plugins().install(files, installOpts{source: "dev"})
+	mustDo(t, err)
+
+	h := plugMux(s)
+	sdk, ui := "/_t/nlx-th/"+meta.Digest+"/", "/_plugin/nlx-t/"+rec.Digest[:12]+"/ui/"
+	for p, want := range map[string]int{
+		"/theme-assets/nlx-old/sub/index.html":   200,
+		"/theme-assets/nlx-old/.git/config":      404,
+		"/theme-assets/nlx-old/a/.vscode/x.json": 404,
+		sdk + "sub/index.html":                   200,
+		sdk + "a/.git/config":                    404,
+		ui + "index.html":                        200,
+		ui + "a/.git/config":                     404,
+	} {
+		w := httptest.NewRecorder()
+		h(w, httptest.NewRequest("GET", p, nil))
+		if w.Code != want || want == 200 && w.Body.String() != page {
+			t.Errorf("%s：%d %q，应该是 %d", p, w.Code, w.Body.String(), want)
+		}
+	}
+}
+
+// 读不到登录状态时预览主题：说连不上，也不能拿着锁出错，不然以后谁都预览不了。读不到正在用哪套主题，不能说成在用官方页面。
+func TestThemeDBDown(t *testing.T) {
+	s := plugServer(t)
+	_, _, err := s.installTheme(zipOf(t, "theme.json", `{"id":"nlx-old","name":"O"}`, "index.html", "<html></html>"), "")
+	mustDo(t, err)
+	mustDo(t, s.store.CreateSession(store.Session{ID: "raw", CSRF: "c", ExpiresAt: time.Now().Add(time.Hour).Unix()}, "", ""))
+	h := plugMux(s)
+	preview := func(cookie, body string, want int) {
+		t.Helper()
+		r := httptest.NewRequest("PUT", "/api/admin/frontend-theme/preview", strings.NewReader(body))
+		r.AddCookie(&http.Cookie{Name: sessionCookie, Value: cookie})
+		w := httptest.NewRecorder()
+		h(w, r)
+		if w.Code != want {
+			t.Errorf("预览 %s：%d %s，应该是 %d", body, w.Code, w.Body.String(), want)
+		}
+		if !themePrevMu.TryLock() {
+			t.Fatal("锁没有放开，以后谁都预览不了")
+		}
+		themePrevMu.Unlock()
+	}
+	preview("raw", `{"id":"nlx-old"}`, 200)
+	preview("raw", `{"id":"nlx-none"}`, 404)
+	preview("raw", `{"id":null}`, 200)
+	preview("logged-out", `{"id":"nlx-old"}`, 401)
+	withoutTable(t, s, "sessions", func() { preview("raw", `{"id":"nlx-old"}`, 503) })
+
+	withoutTable(t, s, "settings", func() {
+		for _, p := range []string{"/api/admin/frontend-theme", "/api/admin/themes"} {
+			if r := do(h, "GET", p, ""); r["_status"] != 503 {
+				t.Errorf("%s：%v", p, r)
+			}
+		}
+		// 不知道它是不是正在用，先不删
+		if r := do(h, "DELETE", "/api/admin/frontend-theme/nlx-old", ""); r["_status"] != 503 || !s.themeExists("nlx-old") {
+			t.Errorf("卸载主题：%v", r)
+		}
+	})
+}
+
+// 插件一次打印很长的一行：这一行截短，后面的日志照常收。
+func TestPluginLongLine(t *testing.T) {
+	s := plugServer(t)
+	p := s.plugins()
+	pp := &plugProc{id: "x", memMb: 64}
+	p.procs["x"] = pp
+	src := strings.NewReader(strings.Repeat("a", 300<<10) + "\nFATAL ERROR: heap out of memory")
+	p.pipeLog("x", io.NopCloser(src), "warn")
+	if msg, _ := pp.limitMsg.Load().(string); msg != "内存超过上限（64 MB）" || src.Len() != 0 {
+		t.Errorf("长行后面的日志没收到：%q，还有 %d 字节没读", msg, src.Len())
+	}
+}
+
+// 插件来读数据时数据库断了：告诉它没读到。说成没有的话，它会以为密钥、节点都没了。
+func TestPluginHostDBDown(t *testing.T) {
+	s := fullServer(t)
+	s.cfg.DataDir = t.TempDir()
+	p := s.plugins()
+	saveNode(t, s, &store.Server{SID: "a", Status: 1})
+	p.recs["x"] = &plugRec{ID: "x", State: "enabled", m: &pmManifest{ID: "x", Name: "X", Permissions: []string{"storage", "secrets", "nodes:read", "metrics:read"}}}
+	call := func(method string, args map[string]any) (any, error) {
+		return p.hostCall(context.Background(), &plugProc{id: "x"}, method, args)
+	}
+	none := map[string]any{}
+	key, token := map[string]any{"collection": "c", "key": "k"}, map[string]any{"name": "token"}
+	for method, args := range map[string]map[string]any{"storage.get": key, "secrets.get": token, "nodes.get": {"sid": "gone"}} {
+		if v, err := call(method, args); v != nil || err != nil {
+			t.Errorf("%s 真没有的：%v %v", method, v, err)
+		}
+	}
+	for _, c := range []struct {
+		table, method string
+		args          map[string]any
+	}{
+		{"plugin_kv", "storage.put", map[string]any{"collection": "c", "key": "k", "value": "v"}},
+		{"plugin_kv", "storage.get", key},
+		{"plugin_kv", "storage.list", key},
+		{"plugin_kv", "storage.count", key},
+		{"plugin_secrets", "secrets.set", map[string]any{"name": "token", "value": "abcdef"}},
+		{"plugin_secrets", "secrets.get", token},
+		{"plugin_secrets", "secrets.status", token},
+		{"plugin_settings", "settings.set", map[string]any{"value": map[string]any{"a": 1.0}}},
+		{"plugin_settings", "settings.get", none},
+		{"plugin_settings", "settings.getWithRevision", none},
+		{"servers", "nodes.get", map[string]any{"sid": "a"}},
+		{"servers", "nodes.list", none},
+		{"servers", "metrics.traffic", none},
+		{"servers", "metrics.uptime", map[string]any{"from": 1.0, "to": 3600000.0}},
+	} {
+		withoutTable(t, s, c.table, func() {
+			_, err := call(c.method, c.args)
+			var we *wireErr
+			if !errors.As(err, &we) || we.Code != plugDBDown {
+				t.Errorf("%s 应该说没读到：%v", c.method, err)
+			}
+		})
+		if v, err := call(c.method, c.args); v == nil || err != nil {
+			t.Errorf("%s 恢复以后：%v %v", c.method, v, err)
+		}
+	}
+	withoutTable(t, s, "plugin_secrets", func() {
+		if r := do(plugMux(s), "GET", "/api/admin/plugins/x/data", ""); r["_status"] != 503 {
+			t.Errorf("数据没读到，不能写成 0 条：%v", r)
+		}
+	})
+}
+
+// 面板启动时数据库还连不上：不能当成一个插件都没装，也不能在这时候再装；连上以后照常读出来。
+func TestPluginLoadDBDown(t *testing.T) {
+	s := plugServer(t)
+	p := s.plugins()
+	set(t, s, settingPluginDevMode, true)
+	dev := installOpts{source: "dev"}
+	_, _, err := p.install(testPkg("1.0.0", 1), dev)
+	mustDo(t, err)
+	h := plugMux(s)
+	list := func(want int) {
+		t.Helper()
+		r := do(h, "GET", "/api/admin/plugins/", "")
+		if r["_status"] != want || want == 200 && !strings.Contains(fmt.Sprint(r["data"]), "nlx-t") {
+			t.Errorf("插件列表：%v，应该是 %d", r, want)
+		}
+	}
+	list(200)
+	rules := len(s.loadRules())
+
+	p.recs = map[string]*plugRec{} // 和面板刚启动时一样
+	withoutTable(t, s, "plugin_pkgs", func() {
+		if p.load() == nil {
+			t.Error("没读出来要报错，过一会儿再读")
+		}
+		list(503)
+	})
+	list(503)
+	if _, _, err := p.install(testPkg("1.1.0", 1), dev); err != errPlugRead {
+		t.Errorf("还不知道装过什么，不能装：%v", err)
+	}
+	if n := len(s.loadRules()); n != rules {
+		t.Errorf("通知规则从 %d 条变成 %d 条", rules, n)
+	}
+	// 退回旧版时安装信息没存进去的，以文件里的版本为准
+	_, err = s.store.DB.Exec(`UPDATE plugin_pkgs SET version='2.0.0' WHERE id='nlx-t'`)
+	mustDo(t, err)
+	mustDo(t, p.load())
+	list(200)
+	if r := p.get("nlx-t"); r == nil || r.Version != "1.0.0" {
+		t.Errorf("%+v", r)
+	}
+	withoutTable(t, s, "settings", func() { list(503) }) // 内置插件开没开也没读到
+}
+
+// 存不进数据库：如实说没成功，插件、数据、开关都还是原来的样子。
+func TestPluginSaveFail(t *testing.T) {
+	s := plugServer(t)
+	p := s.plugins()
+	set(t, s, settingPluginDevMode, true)
+	dev := installOpts{source: "dev"}
+	_, _, err := p.install(testPkg("1.0.0", 1), dev)
+	mustDo(t, err)
+	_, err = s.store.DB.Exec(`INSERT INTO plugin_kv(plugin,coll,k,v,version,sid,bytes,updated_at) VALUES('nlx-t','c','k','1',1,'',1,1)`)
+	mustDo(t, err)
+	h := plugMux(s)
+	rows := func() int { return count(t, s, `SELECT COUNT(*) FROM plugin_kv`) }
+
+	store.PauseWrites(true)
+	defer store.PauseWrites(false)
+	other := testPkg("1.0.0", 1)
+	other["manifest.json"] = bytes.ReplaceAll(other["manifest.json"], []byte("nlx-t"), []byte("nlx-u"))
+	for _, c := range []struct {
+		files pkgFS
+		want  string
+	}{{testPkg("1.1.0", 1), "没有更新成功，还是原来的 v1.0.0"}, {other, "插件没有装上"}} {
+		var pe *pmError
+		if _, _, err := p.install(c.files, dev); !errors.As(err, &pe) || pe.Code != "SAVE_FAILED" || !strings.HasPrefix(pe.Message, c.want) {
+			t.Errorf("应该说「%s」：%v", c.want, err)
+		}
+	}
+	for _, c := range [][4]string{
+		{"PUT", "/api/admin/plugins/nlx-t", `{"enabled":true}`, "没有启用成功，插件还关着"},
+		{"PUT", "/api/admin/plugins/nlx-t/approve", `{"grants":["notify"]}`, "没有批准成功，权限还没生效"},
+		{"DELETE", "/api/admin/plugins/nlx-t/data", "", "没有清空成功，数据都还在"},
+		{"DELETE", "/api/admin/packages/plugin/nlx-t?data=delete", "", "没有卸载成功，插件和数据都还在"},
+	} {
+		if r := do(h, c[0], c[1], c[2]); r["_status"] != 500 || !strings.HasPrefix(fmt.Sprint(r["message"]), c[3]) {
+			t.Errorf("%s %s 应该说「%s」：%v", c[0], c[1], c[3], r)
+		}
+	}
+	r := p.get("nlx-t")
+	if r == nil || r.Version != "1.0.0" || r.Enabled || r.userSet() || len(r.Approved) != 0 || rows() != 1 {
+		t.Errorf("应该什么都没变：%+v，数据 %d 条", r, rows())
+	}
+	if m, err := p.readInstalled("nlx-t", "dev"); err != nil || m.Version != "1.0.0" {
+		t.Errorf("文件也要是原来的：%+v %v", m, err)
+	}
+	if ents, _ := os.ReadDir(p.dataDir()); len(ents) != 1 || p.get("nlx-u") != nil {
+		t.Errorf("没装上的不能留下文件：%v", ents)
+	}
+
+	store.PauseWrites(false)
+	if r := do(h, "DELETE", "/api/admin/plugins/nlx-t/data", ""); r["_status"] != 200 || rows() != 0 {
+		t.Errorf("清空：%v，还有 %d 条", r, rows())
+	}
+	if r, _, err := p.install(testPkg("1.1.0", 1), dev); err != nil || r.Version != "1.1.0" {
+		t.Errorf("更新：%+v %v", r, err)
+	}
+	if r := do(h, "DELETE", "/api/admin/packages/plugin/nlx-t?data=delete", ""); r["_status"] != 200 || p.get("nlx-t") != nil {
+		t.Errorf("卸载：%v", r)
+	}
+	if ents, _ := os.ReadDir(p.dataDir()); len(ents) != 0 {
+		t.Errorf("卸载后文件还在：%v", ents)
+	}
+}
+
+// 更新插件前先留一份数据：新版没起来就换回去，起来了才算数；面板中途断电的，下次启动补上。
+func TestPluginDataKept(t *testing.T) {
+	s := plugServer(t)
+	p := s.plugins()
+	set(t, s, settingPluginDevMode, true)
+	const id = "nlx-t"
+	_, _, err := p.install(testPkg("1.0.0", 1), installOpts{source: "dev"})
+	mustDo(t, err)
+	run := func(list ...string) {
+		t.Helper()
+		for _, q := range list {
+			_, err := s.store.DB.Exec(q)
+			mustDo(t, err)
+		}
+	}
+	dump := func() string {
+		t.Helper()
+		var out []string
+		for _, q := range []string{`SELECT plugin, k, v FROM plugin_kv ORDER BY 1, 2`, `SELECT plugin, name, enc FROM plugin_secrets ORDER BY 1, 2`,
+			`SELECT plugin, value, CAST(revision AS TEXT) FROM plugin_settings ORDER BY 1, 2`} {
+			rows, err := s.store.DB.Query(q)
+			mustDo(t, err)
+			for rows.Next() {
+				var a, b, c string
+				mustDo(t, rows.Scan(&a, &b, &c))
+				out = append(out, a+"/"+b+"="+c)
+			}
+			mustDo(t, rows.Err())
+			rows.Close()
+		}
+		return strings.Join(out, "\n")
+	}
+	// 留底，再像新版迁移数据那样改一遍
+	migrate := func() *plugProc {
+		t.Helper()
+		pp := &plugProc{id: id}
+		mustDo(t, p.keepData(pp))
+		run(`UPDATE plugin_kv SET v='new' WHERE plugin='nlx-t'`,
+			`INSERT INTO plugin_kv(plugin,coll,k,v,version,sid,bytes,updated_at) VALUES('nlx-t','c','more','1',1,'',1,1)`,
+			`DELETE FROM plugin_secrets WHERE plugin='nlx-t'`,
+			`INSERT INTO plugin_settings(plugin,value,revision,updated_at) VALUES('nlx-t','{"a":2}',8,1)
+				ON CONFLICT(plugin) DO UPDATE SET value=excluded.value, revision=excluded.revision`)
+		return pp
+	}
+
+	run(`INSERT INTO plugin_kv(plugin,coll,k,v,version,sid,bytes,updated_at) VALUES('nlx-t','c','k','old',1,'',3,1)`,
+		`INSERT INTO plugin_secrets(plugin,name,enc,last4,updated_at) VALUES('nlx-t','token','enc','1234',1)`)
+	for _, has := range []bool{false, true} { // 插件存过设置和没存过的
+		if has {
+			run(`INSERT INTO plugin_settings(plugin,value,revision,updated_at) VALUES('nlx-t','{"a":1}',3,1)`)
+		}
+		before := dump()
+		p.onExit(migrate(), nil)
+		if got := dump(); got != before {
+			t.Errorf("新版没起来，数据要换回去：\n%s\n应该是：\n%s", got, before)
+		}
+		migrate()
+		mustDo(t, p.load())
+		if got := dump(); got != before {
+			t.Errorf("下次启动要补上还原：\n%s\n应该是：\n%s", got, before)
+		}
+	}
+
+	pp := migrate()
+	mustDo(t, p.commitData(pp, p.get(id), 2))
+	p.onExit(pp, nil)
+	done := dump()
+	if strings.Contains(done, plugPrev) || !strings.Contains(done, "nlx-t/k=new") || p.get(id).DataVer != 2 || count(t, s, `SELECT data_version FROM plugin_pkgs WHERE id='nlx-t'`) != 2 {
+		t.Errorf("新版起来了，留的那份要删掉、记下数据版本：\n%s\n%+v", done, p.get(id))
+	}
+	// 进程退出以后才到的读写不收，不然会写进还原好的数据里
+	_, err = p.hostCall(context.Background(), pp, "storage.put", map[string]any{"collection": "c", "key": "k", "value": "late"})
+	if err != errPlugGone || p.keepData(pp) != errPlugGone || p.commitData(pp, p.get(id), 3) != errPlugGone || dump() != done {
+		t.Errorf("退出以后还在写：%v\n%s", err, dump())
+	}
+
+	migrate() // 更新到一半就卸载：留的那份也要一起删
+	mustDo(t, p.uninstall(id, "delete"))
+	if got := dump(); got != "" {
+		t.Errorf("卸载后还留着：\n%s", got)
+	}
+}
+
+// fakeNode 假的插件进程，按面板的报文格式应答：迁移时把那条记录改成 new；包里有 bad 这个文件的，启动会失败。
+const fakeNode = `#!/bin/sh
+gen=${NLX_PLUGIN#*\"gen\":}
+gen=${gen%%[!0-9]*}
+ans() { printf '{"t":"res","id":%s,"gen":%s,%s}\n' "$id" "$gen" "$1" >&4; }
+printf '{"t":"__ready__"}\n' >&4
+while read -r line <&3; do
+	id=${line#*\"id\":}
+	id=${id%%[!0-9]*}
+	case $line in
+	*'"plugin.inspect"'*) ans '"result":{"hasMigrate":true}' ;;
+	*'"plugin.migrate"'*)
+		printf '{"t":"req","id":1,"gen":%s,"method":"storage.put","params":{"collection":"c","key":"k","value":"new"}}\n' "$gen" >&4
+		read -r line <&3
+		ans '"result":{}' ;;
+	*'"plugin.start"'*)
+		if [ -e bad ]; then ans '"error":{"code":"X","message":"boom"}'; else ans '"result":{}'; fi ;;
+	*'"plugin.stop"'*) ans '"result":{}' ;;
+	esac
+done
+`
+
+// 更新后起不来、没存进数据库、没卸载掉：都要回到原来的版本和数据，并且接着跑；新版起来了才删旧版。
+func TestPluginUpgradeRollback(t *testing.T) {
+	needShell(t)
+	s := plugServer(t)
+	p := s.plugins()
+	p.nodeBin = filepath.Join(t.TempDir(), "node")
+	mustDo(t, os.WriteFile(p.nodeBin, []byte(fakeNode), 0o755))
+	t.Cleanup(p.shutdown)
+	set(t, s, settingPluginDevMode, true)
+	const id = "nlx-t"
+	install := func(ver string, dataVer int, more ...string) error {
+		files := testPkg(ver, dataVer)
+		files["manifest.json"] = []byte(strings.NewReplacer(`"fresh":false`, `"fresh":true`, `["notify"]`, `["notify","storage"]`).Replace(string(files["manifest.json"])))
+		for _, x := range more {
+			files[x] = []byte("1")
+		}
+		_, _, err := p.install(files, installOpts{source: "dev"})
+		return err
+	}
+	check := func(what, ver, value string, dataVer int) {
+		t.Helper()
+		r := p.waitSettled(id)
+		if r == nil {
+			t.Fatalf("%s：插件没了", what)
+		}
+		m, err := p.readInstalled(id, "dev")
+		mustDo(t, err)
+		var v string
+		mustDo(t, s.store.DB.QueryRow(`SELECT v FROM plugin_kv WHERE plugin='nlx-t' AND coll='c' AND k='k'`).Scan(&v))
+		saved, left := count(t, s, `SELECT data_version FROM plugin_pkgs WHERE id='nlx-t'`), count(t, s, `SELECT COUNT(*) FROM plugin_settings WHERE plugin LIKE '.prev-%'`)
+		_, prev := os.Stat(p.prevDir(id))
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if r.Version != ver || m.Version != ver || r.State != "enabled" || v != `"`+value+`"` || r.DataVer != dataVer || saved != dataVer || left != 0 || prev == nil {
+			t.Errorf("%s：v%s（文件 v%s）%s %s，数据 %s 第 %d 版（库里第 %d 版），留底 %d 份，旧目录 %v", what, r.Version, m.Version, r.State, r.Err, v, r.DataVer, saved, left, prev)
+		}
+	}
+	failed := func(what string, err error, code, text string) {
+		t.Helper()
+		var pe *pmError
+		if !errors.As(err, &pe) || pe.Code != code || !strings.Contains(pe.Message, text) {
+			t.Errorf("%s 应该说「%s」：%v", what, text, err)
+		}
+	}
+
+	mustDo(t, install("1.0.0", 1))
+	_, err := p.hostCall(context.Background(), &plugProc{id: id}, "storage.put", map[string]any{"collection": "c", "key": "k", "value": "old"})
+	mustDo(t, err)
+	check("刚装好", "1.0.0", "old", 1)
+
+	failed("新版起不来", install("2.0.0", 2, "bad"), "PLUGIN_UPGRADE_FAILED", "已退回 v1.0.0：boom")
+	check("新版起不来", "1.0.0", "old", 1)
+
+	store.PauseWrites(true)
+	defer store.PauseWrites(false)
+	failed("没存进去", install("1.1.0", 1), "SAVE_FAILED", "还是原来的 v1.0.0")
+	check("没存进去", "1.0.0", "old", 1)
+	failed("没卸载掉", p.uninstall(id, "delete"), "SAVE_FAILED", "插件和数据都还在")
+	check("没卸载掉", "1.0.0", "old", 1)
+	store.PauseWrites(false)
+
+	mustDo(t, install("2.0.0", 2))
+	check("更新好了", "2.0.0", "new", 2)
+	mustDo(t, p.uninstall(id, "delete"))
+	if _, err := os.Stat(p.pkgDir(id)); err == nil || p.get(id) != nil || count(t, s, `SELECT COUNT(*) FROM plugin_kv`) != 0 {
+		t.Error("卸载后文件、记录、数据都该没了")
+	}
+}

@@ -464,7 +464,8 @@ var tplVar = regexp.MustCompile(`\{\{\s*([^{}]+?)\s*\}\}`)
 
 // renderTemplate 把 {{title}} 等占位符换成内容；JSON 模板里的值会转义，表单模板里会 URL 编码。
 func renderTemplate(tpl string, vars map[string]string, contentType string) string {
-	isJSON := strings.HasPrefix(strings.TrimSpace(tpl), "{") || strings.HasPrefix(strings.TrimSpace(tpl), "[")
+	t := strings.TrimSpace(tpl) // 「{{title}} …」「[告警] {{title}}」是普通文字，不是 JSON
+	isJSON := strings.HasPrefix(t, "{") && !strings.HasPrefix(t, "{{") || strings.HasPrefix(t, "[") && json.Valid([]byte(t))
 	isForm := strings.Contains(strings.ToLower(contentType), "x-www-form-urlencoded")
 	return tplVar.ReplaceAllStringFunc(tpl, func(m string) string {
 		k := strings.TrimSpace(tplVar.FindStringSubmatch(m)[1])

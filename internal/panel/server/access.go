@@ -6,6 +6,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"net"
@@ -670,7 +671,7 @@ func (s *Server) accessRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 	a("POST /api/admin/v1/stats-share-tokens/{id}/actions/revoke", func(w http.ResponseWriter, r *http.Request) {
 		t, err := s.shareByID(r.PathValue("id"))
 		if err != nil {
-			fail(w, 404, "NOT_FOUND", "分享链接不存在")
+			goneOrUnread(w, !errors.Is(err, sql.ErrNoRows), "分享链接不存在")
 			return
 		}
 		if t.RevokedAt == 0 {
@@ -704,7 +705,10 @@ func (s *Server) accessRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 	sessHash := func(id string) string { h := sha256.Sum256([]byte("sess:" + id)); return hex.EncodeToString(h[:12]) }
 	a("GET /api/admin/v1/security/sessions", func(w http.ResponseWriter, r *http.Request) {
 		cur := s.currentSession(r)
-		list, _ := s.store.ListSessions()
+		list, err := s.store.ListSessions()
+		if lacking(w, func() bool { return err != nil }) {
+			return
+		}
 		out := []map[string]any{}
 		for _, v := range list {
 			out = append(out, map[string]any{"sessionId": sessHash(v.ID), "ip": v.IP, "userAgent": v.UA, "createdAt": v.CreatedAt * 1000,
@@ -718,7 +722,10 @@ func (s *Server) accessRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 	})
 	a("POST /api/admin/v1/security/sessions/{id}/revoke", func(w http.ResponseWriter, r *http.Request) {
 		cur := s.currentSession(r)
-		list, _ := s.store.ListSessions()
+		list, err := s.store.ListSessions()
+		if lacking(w, func() bool { return err != nil }) {
+			return
+		}
 		for _, v := range list {
 			if sessHash(v.ID) == r.PathValue("id") {
 				if saveFailed(w, s.store.DeleteSession(v.ID)) {
@@ -825,15 +832,7 @@ func (s *Server) dropSessionSecrets(prefix string) {
 		}
 	}
 	sessCredMu.Unlock()
-	sftpMu.Lock()
-	for k, c := range sftpPool {
-		if strings.HasPrefix(k, prefix) {
-			_ = c.sftp.Close()
-			_ = c.ssh.Close()
-			delete(sftpPool, k)
-		}
-	}
-	sftpMu.Unlock()
+	closeSFTP(func(k string, _ *sftpConn) bool { return strings.HasPrefix(k, prefix) })
 }
 
 // dropSessionSecretsExcept 清掉全部，keep 前缀（当前会话）除外；keep 为空即全部清掉。
@@ -846,13 +845,5 @@ func (s *Server) dropSessionSecretsExcept(keep string) {
 		}
 	}
 	sessCredMu.Unlock()
-	sftpMu.Lock()
-	for k, c := range sftpPool {
-		if keep == "" || !strings.HasPrefix(k, keep) {
-			_ = c.sftp.Close()
-			_ = c.ssh.Close()
-			delete(sftpPool, k)
-		}
-	}
-	sftpMu.Unlock()
+	closeSFTP(func(k string, _ *sftpConn) bool { return keep == "" || !strings.HasPrefix(k, keep) })
 }

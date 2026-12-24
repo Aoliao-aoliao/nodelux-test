@@ -532,6 +532,10 @@ function splitSpentNodes(t) {
     history,
   };
 }
+// 外币又没有汇率，折算不出人民币，各项合计里都没有它
+function missingRate(t) {
+  return t.costs.currentPeriodCNY == null;
+}
 function forecastForRange(t, nowSec, horizonEndSec) {
   const t_billing = t.billing;
   if (!t_billing || !t.forecastEligible || t_billing.cycle === "one_time") {
@@ -598,7 +602,8 @@ function buildOverview(t, forecastMode, nowSec) {
     0,
   );
   const length = forecast.filter((f) => f.expireIn30Days).length;
-  const _ = [...spent].sort((f, S) => (S.costs.currentPeriodCNY || 0) - (f.costs.currentPeriodCNY || 0))[0];
+  const counted = spent.filter((f) => !missingRate(f));
+  const _ = [...counted].sort((f, S) => (S.costs.currentPeriodCNY || 0) - (f.costs.currentPeriodCNY || 0))[0];
   const overdue = forecast.filter((f) => !!(f.expireTime && f.expireTime < d));
   const upcoming = forecast.filter((f) => !!(f.expireTime && f.expireTime >= d && f.expireTime <= o));
   const y = overdue.length ? overdue : upcoming;
@@ -612,7 +617,8 @@ function buildOverview(t, forecastMode, nowSec) {
   return {
     updatedAtText: formatDateTime(d * 1000, true),
     currentPeriodTotal,
-    spentCount: spent.length,
+    spentCount: counted.length,
+    noRateCount: spent.length - counted.length,
     forecast30d,
     forecast12m,
     expire30dCount: length,
@@ -637,7 +643,12 @@ function dataQuality(t) {
   const spentNodes = Number(n.spent_nodes ?? n.billedNodes) || 0;
   const d = Number(n.forecast_nodes) || 0;
   const missingForecast = Math.max(0, spentNodes - d);
+  const { spent } = splitSpentNodes(t); // 台数只算填了价格的，举的例子也只从这些里挑
+  const noRate = spent.filter(missingRate);
   const l = [];
+  if (noRate.length > 0) {
+    l.push(`没有汇率 ${noRate.length}`);
+  }
   if (missingExpire > 0) {
     l.push(`缺到期 ${missingExpire}`);
   }
@@ -653,14 +664,15 @@ function dataQuality(t) {
       .map((N) => N.name || N.sid)
       .filter(Boolean)
       .join("、");
-  const { spent } = splitSpentNodes(t); // 台数只算填了价格的，举的例子也只从这些里挑
   return {
-    spentNodes,
+    spentNodes: Math.max(0, spentNodes - noRate.length),
+    noRate: noRate.length,
     missingExpire,
     missingStart,
     missingForecast,
     gapSummary: l.length ? `数据缺口：${l.join(" · ")}` : "数据缺口：无",
     hasGaps: l.length > 0,
+    rateSample: c(noRate),
     expireSample: c(spent.filter((m) => !m.expireTime && !m.isOneTime)),
     startSample: c(spent.filter((m) => !m.historyStartTime)),
   };
@@ -1486,10 +1498,12 @@ function periodCostText({ billingSummary, billing }) {
     ? `基础 ${formatAmount((Number(billingSummary.base_fee_cents) || 0) / 100)} / 流量 ${formatAmount((Number(billingSummary.traffic_fee_cents) || 0) / 100)} / 调整 ${formatAmount((Number(billingSummary.adjustment_cents) || 0) / 100)}`
     : "—";
   const fxNote =
-    !billingSummary && billing && billing.currency !== "CNY"
+    billing && billing.currency !== "CNY"
       ? billing.fx
-        ? `≈ ${formatCny(billing.priceCNY)}`
-        : "≈ 汇率不可用"
+        ? billingSummary
+          ? ""
+          : `≈ ${formatCny(billing.priceCNY)}`
+        : "无汇率，未计入"
       : "";
   return {
     periodText,
@@ -2489,7 +2503,11 @@ function BillingReportPage(t) {
                 icon="asset-value"
                 tone="accent"
                 value={p ? formatCny(p.currentPeriodTotal) : undefined}
-                meta={p ? `已纳入 ${p.spentCount} 个节点` : undefined}
+                meta={
+                  p
+                    ? `已纳入 ${p.spentCount} 个节点${p.noRateCount > 0 ? ` · ${p.noRateCount} 个没有汇率，没算进来` : ""}`
+                    : undefined
+                }
               />
               <StatCard
                 surface="tile"
@@ -2568,6 +2586,16 @@ function BillingReportPage(t) {
                       <strong className="text-theme-main tabular-nums">{f.spentNodes}</strong>
                       <span>纳入统计</span>
                     </span>
+                    {f.noRate > 0 ? (
+                      <span
+                        className="inline-flex items-center gap-1.5"
+                        data-tooltip={`没有汇率，折算不出人民币，上面的金额都没算：${f.rateSample}`}
+                      >
+                        <span className="admin-dot" data-tone="warning" aria-hidden="true" />
+                        <strong className="text-theme-main tabular-nums">{f.noRate}</strong>
+                        <span>没有汇率</span>
+                      </span>
+                    ) : null}
                     <span
                       className="inline-flex items-center gap-1.5"
                       data-tooltip={f.expireSample ? `缺到期时间：${f.expireSample}` : undefined}

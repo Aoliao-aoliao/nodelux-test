@@ -446,6 +446,15 @@ func (s *Server) stopNodeTasks(sid string) {
 	}
 }
 
+// taskGone 没找到要改的任务：任务列表没读出来的，不能说成不存在。
+func (s *Server) taskGone(w http.ResponseWriter) {
+	if s.store.ReadFailed("sched.tasks") {
+		legacyFail(w, 503, "DB_READ_FAILED", dbDownText)
+		return
+	}
+	legacyFail(w, 404, "NOT_FOUND", "任务不存在")
+}
+
 // startRun 起一次执行（同一任务同时只跑一个）。
 func (s *Server) startRun(t schedTask, trigger string) (*schedRun, error) {
 	schedMu.Lock()
@@ -512,33 +521,38 @@ func (s *Server) schedRoutes(a func(string, http.HandlerFunc)) {
 		if limit <= 0 || limit > 200 {
 			limit = 200
 		}
+		lack := unread()
 		schedMu.Lock()
 		tasks := s.loadTasks()
 		inFl := len(schedInFl)
 		lastTick := schedLastTik
 		schedMu.Unlock()
 		runs, err := s.loadRuns(limit)
-		if err != nil {
-			legacyFail(w, 500, "DB_ERROR", "读取执行记录失败")
-			return
-		}
+		counts, err1 := s.runCounts()
+		stats, err2 := s.runStats(time.Now().Unix() - 86400)
 		tv := []map[string]any{}
 		due := 0
 		for _, t := range tasks {
-			tv = append(tv, taskView(t))
+			v := taskView(t)
+			v["runCount"] = counts[t.ID]
+			tv = append(tv, v)
 			if t.Enabled && t.NextRunAt != nil && *t.NextRunAt <= time.Now().Unix() {
 				due++
 			}
 		}
 		names := map[string]string{}
-		if list, err := s.store.Servers(); err == nil {
-			for _, v := range list {
-				names[v.SID] = v.Name
-			}
+		list, err3 := s.store.Servers()
+		for _, v := range list {
+			names[v.SID] = v.Name
 		}
-		legacyOK(w, map[string]any{"tasks": tv, "runs": runs, "taskTypes": taskTypes,
-			"taskTypeOptions": map[string]any{"database_backup": map[string]any{"webdavEnabled": s.webdavCfg().on()},
-				"agent_script": map[string]any{"nodes": s.scriptNodes(), "serverNames": names, "available": true}},
+		davOn, nodes := s.webdavCfg().on(), s.scriptNodes()
+		if errors.Join(err, err1, err2, err3) != nil || lack() || s.store.ReadFailed("sched.tasks") { // 没读全：不能显示成没有任务、没有节点
+			legacyFail(w, 503, "DB_READ_FAILED", dbDownText)
+			return
+		}
+		legacyOK(w, map[string]any{"tasks": tv, "runs": runs, "runStats": stats, "taskTypes": taskTypes,
+			"taskTypeOptions": map[string]any{"database_backup": map[string]any{"webdavEnabled": davOn},
+				"agent_script": map[string]any{"nodes": nodes, "serverNames": names, "available": true}},
 			"scheduler": map[string]any{"running": true, "inFlight": inFl > 0, "paused": false, "intervalMs": 30000, "maxPerTick": 20,
 				"lastTickAt": lastTick, "dueCount": due, "oldestDueAt": nil, "backlogLagSec": 0, "inFlightTasks": inFl,
 				"lastRunSummary": map[string]any{"processed": 0, "completed": 0, "failed": 0, "skipped": 0, "queued": 0}},
@@ -620,7 +634,7 @@ func (s *Server) schedRoutes(a func(string, http.HandlerFunc)) {
 			}
 		}
 		if t == nil {
-			legacyFail(w, 404, "NOT_FOUND", "任务不存在")
+			s.taskGone(w)
 			return
 		}
 		nt := *t
@@ -675,13 +689,14 @@ func (s *Server) schedRoutes(a func(string, http.HandlerFunc)) {
 			out = append(out, x)
 		}
 		if !found {
-			legacyFail(w, 404, "NOT_FOUND", "任务不存在")
+			s.taskGone(w)
 			return
 		}
 		if err := s.saveTasks(out); err != nil {
 			legacyFail(w, 500, "SAVE_FAILED", "删除失败，请重试")
 			return
 		}
+		s.dropRuns(out)
 		s.audit(r, "scheduled_task_deleted", map[string]any{"id": r.PathValue("id")})
 		legacyOK(w, map[string]any{"deleted": true})
 	})
@@ -695,7 +710,7 @@ func (s *Server) schedRoutes(a func(string, http.HandlerFunc)) {
 		}
 		schedMu.Unlock()
 		if t == nil {
-			legacyFail(w, 404, "NOT_FOUND", "任务不存在")
+			s.taskGone(w)
 			return
 		}
 		run, err := s.startRun(*t, "manual")

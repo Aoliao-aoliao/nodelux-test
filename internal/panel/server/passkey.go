@@ -57,6 +57,7 @@ type passkeyChal struct {
 	sessID  string
 	rpID    string
 	origin  string
+	ip      string
 	exp     time.Time
 }
 
@@ -132,20 +133,10 @@ func newPasskeyChal(r *http.Request, purpose, sessID string) string {
 	rp, org := rpOf(r)
 	c := randHex(32)
 	ch := b64u.EncodeToString([]byte(c))
+	ip := limitKey(clientIP(r))
 	pkMu.Lock()
-	now := time.Now()
-	for k, v := range pkChals {
-		if now.After(v.exp) {
-			delete(pkChals, k)
-		}
-	}
-	if len(pkChals) > 2000 { // 防止被刷爆内存
-		for k := range pkChals {
-			delete(pkChals, k)
-			break
-		}
-	}
-	pkChals[ch] = passkeyChal{purpose: purpose, sessID: sessID, rpID: rp, origin: org, exp: now.Add(passkeyChalTTL)}
+	evictOldest(pkChals, ip, 20, 2000, func(v passkeyChal) (string, time.Time) { return v.ip, v.exp })
+	pkChals[ch] = passkeyChal{purpose: purpose, sessID: sessID, rpID: rp, origin: org, ip: ip, exp: time.Now().Add(passkeyChalTTL)}
 	pkMu.Unlock()
 	return ch
 }
@@ -641,7 +632,7 @@ func (s *Server) passkeyRoutes(m *http.ServeMux, a func(string, http.HandlerFunc
 			}
 		}
 		if !found {
-			fail(w, 404, "NOT_FOUND", "通行密钥不存在")
+			goneOrUnread(w, s.store.ReadFailed(settingPasskeys), "通行密钥不存在")
 			return
 		}
 		if saveFailed(w, s.savePasskeys(p)) {
@@ -659,7 +650,7 @@ func (s *Server) passkeyRoutes(m *http.ServeMux, a func(string, http.HandlerFunc
 			}
 		}
 		if len(keep) == len(p.Creds) {
-			fail(w, 404, "NOT_FOUND", "通行密钥不存在")
+			goneOrUnread(w, s.store.ReadFailed(settingPasskeys), "通行密钥不存在")
 			return
 		}
 		p.Creds = keep
@@ -674,6 +665,10 @@ func (s *Server) passkeyRoutes(m *http.ServeMux, a func(string, http.HandlerFunc
 	// 身份再验证
 	a("POST /api/admin/v1/auth/reauth/passkey/options", func(w http.ResponseWriter, r *http.Request) {
 		if !s.hasPasskeys() {
+			if s.store.ReadFailed(settingPasskeys) {
+				fail(w, 503, "DB_READ_FAILED", dbDownText)
+				return
+			}
 			fail(w, 400, "PASSKEY_NONE", "还没有添加通行密钥")
 			return
 		}
@@ -705,6 +700,10 @@ func (s *Server) passkeyRoutes(m *http.ServeMux, a func(string, http.HandlerFunc
 			return
 		}
 		if err := passkeyUsable(r); err != nil || !s.hasPasskeys() {
+			if err == nil && s.store.ReadFailed(settingPasskeys) {
+				loginDown(w)
+				return
+			}
 			legacyFail(w, 200, "PASSKEY_UNAVAILABLE", "暂时无法使用通行密钥登录，请用密码登录")
 			return
 		}
@@ -731,7 +730,11 @@ func (s *Server) passkeyRoutes(m *http.ServeMux, a func(string, http.HandlerFunc
 			return
 		}
 		a, err := s.adminAuth()
-		if err != nil || a.PasswordHash == "" {
+		if err != nil {
+			loginDown(w)
+			return
+		}
+		if a.PasswordHash == "" {
 			legacyFail(w, 200, "FIRST_LOGIN_REQUIRED", "首次登录需使用登录码")
 			return
 		}
@@ -740,6 +743,11 @@ func (s *Server) passkeyRoutes(m *http.ServeMux, a func(string, http.HandlerFunc
 			return
 		}
 		if _, err := s.passkeyAssert("login", "", resp); err != nil {
+			if s.store.ReadFailed(settingPasskeys) { // 没读到存着的通行密钥，不是这把不对，不计入失败次数
+				s.loginLimit.refund(ip)
+				loginDown(w)
+				return
+			}
 			s.loginFailed(ip)
 			s.audit(r, "passkey_login_failed", map[string]any{"reason": err.Error()})
 			legacyFail(w, 200, "PASSKEY_INVALID", err.Error())

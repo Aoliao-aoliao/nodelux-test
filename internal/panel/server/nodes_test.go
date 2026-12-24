@@ -361,6 +361,7 @@ func TestSaveDeletedServer(t *testing.T) {
 		Tags: []store.Tag{{ID: "t1", Name: "一"}, {ID: "t2", Name: "二"}}}
 	v.SetData("traffic_calibration_value", 1)
 	v.SetData("discovery", map[string]any{"state": "pending"})
+	v.SetData("merchant_id", json.Number(e.ids["merchant"])) // 绑了商家又还没有标签，补标签时才会去存它
 	mustDo(t, e.s.store.SaveServer(v))
 	mustDo(t, e.s.store.CreateEnrollment(store.Enrollment{ID: "eg", Token: "tok-gone", GroupID: "default", TargetSID: "gone", CreatedAt: 1}))
 	if e.s.store.IsPG() { // 让改节点的语句都落空，和节点刚被删掉一样

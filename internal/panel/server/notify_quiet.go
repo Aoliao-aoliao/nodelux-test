@@ -67,6 +67,15 @@ func recoverLine(metric string, line float64) float64 {
 	return line / 2
 }
 
+// recoverAt 这条规则的恢复线，line 是最低的告警线。以前存下来的规则可能填得比告警线还高，
+// 照着用会一边超标一边算恢复，每一轮都通知，所以最高只到告警线。
+func recoverAt(metric string, cond map[string]any, line float64) float64 {
+	if metric == "bandwidth" {
+		return min(line, fnum(cond["recoveryMbps"], line))
+	}
+	return min(line, fnum(cond["recoveryBelow"], recoverLine(metric, line)))
+}
+
 // quietFor 这个告警现在是不是处于静默：规则的静默时段，或节点被静默。
 func (s *Server) quietFor(r map[string]any, key string, now time.Time) bool {
 	return inQuiet(mm(mm(r["suppression_json"])["quietHours"]), now) || s.muted(keySID(key), now)

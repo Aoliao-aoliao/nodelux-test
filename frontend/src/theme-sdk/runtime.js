@@ -8319,6 +8319,7 @@ function createNetworkStore(e, t, { isp = false, probeIsp = false } = {}) {
   };
   let cache = new Map();
   let inflight = new Map();
+  let shut = new Set(); // 面板写明不给看的节点，不再去读
   let d = Object.create(null);
   let f = createStore({});
   let h = createRefCache();
@@ -8342,6 +8343,7 @@ function createNetworkStore(e, t, { isp = false, probeIsp = false } = {}) {
         delete d[S];
       }
       inflight.clear();
+      shut.clear();
       f.set(Object.fromEntries([...cache.keys()].map((S) => [S, loadingResource(t.get())])));
     } else {
       if (!document.hidden && cache.size) {
@@ -8363,7 +8365,7 @@ function createNetworkStore(e, t, { isp = false, probeIsp = false } = {}) {
     let abortController = new AbortController();
     p = abortController;
     let T = k;
-    let D = [...cache.keys()].filter((O) => !f.get()[O] || f.get()[O].availability === "ok").sort();
+    let D = [...cache.keys()].filter((O) => !shut.has(O)).sort();
     if (D.length) {
       clearTimeout(w);
       y = (async () => {
@@ -8421,7 +8423,8 @@ function createNetworkStore(e, t, { isp = false, probeIsp = false } = {}) {
           if (T !== k) {
             return;
           }
-          if (X && (ue || ye)) {
+          // 一台都没回来是这次没读到，看不出有没有三网数据
+          if (X && (ue || ye) && serverIds.some((I) => X[I])) {
             let I = Object.values(X).some((te) => Object.keys(te?.isps ?? {}).length > 0);
             if (I || ispAvailable.get() === null) {
               ispAvailable.set(I || ispAvailable.get() === true);
@@ -8440,6 +8443,10 @@ function createNetworkStore(e, t, { isp = false, probeIsp = false } = {}) {
               delete d[I];
               inflight.delete(I);
               be[I] = loadingResource(q !== "ok" ? q : "denied");
+              // 只是没带回这一台的，下次照样读：数据库断一下也会这样，读到了就接着显示
+              if (q !== "ok") {
+                shut.add(I);
+              }
               continue;
             }
             let ge = !te || te.readStatus?.current === "error" || te.readStatus?.current === "timeout";
@@ -8558,6 +8565,7 @@ function createNetworkStore(e, t, { isp = false, probeIsp = false } = {}) {
         cache.delete(S);
         delete d[S];
         inflight.delete(S);
+        shut.delete(S);
         map.delete(S);
         let O = {
           ...f.get(),

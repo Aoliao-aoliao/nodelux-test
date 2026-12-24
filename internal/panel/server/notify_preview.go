@@ -130,7 +130,7 @@ func (s *Server) testEvent(rule map[string]any, sid, stage string) nEvent {
 		ev.Mount = "/"
 		if stage == "recovered" {
 			ev.Title = "测试通知：" + node + "：硬盘（/）已恢复"
-			ev.Body = "硬盘（/） 已降到 " + fmtNum(fnum(cond["recoveryBelow"], recoverLine("disk", line))) + "%，持续 12 分钟（这是测试消息）"
+			ev.Body = "硬盘（/） 已降到 " + fmtNum(recoverAt("disk", cond, line)) + "%，持续 12 分钟（这是测试消息）"
 		} else {
 			ev.Title = "测试通知：" + node + "：硬盘（/）达到告警线"
 			ev.Body = "硬盘（/） " + fmtNum(math.Min(100, line+3)) + "%（告警线 " + fmtNum(line) + "%）（这是测试消息）"

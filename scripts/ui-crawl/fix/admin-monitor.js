@@ -25,6 +25,11 @@ require('./lib')(async (t) => {
     const C = sidOf('东京机'); await k.check(d.locator(`[data-picker-sid="${C}"] label`)); const rq = p.waitForRequest((q) => q.method() === 'POST' && q.url().endsWith('/api/admin/streaming-unlock/runs'), { timeout: 15000 }); await k.btn(d, '保存并立即检测').click(); const ids = (await rq).postDataJSON().ids.map(String).sort().join(), need = [HK, C].sort().join(); t.must(ids === need, `要测的应该是 ${need}，提交的是 ${ids}`); await k.toast(p, /东京机/, 20000);
     await k.go(p, '/admin/monitor#monitor-streaming'); await t.until(p, /已启用自动巡检|自动/);
   });
+  await k.step('新 流媒体方案里单独关掉一台，再改检测范围：关着的那台还是关着，别的照常开着', async () => {
+    const plan = (s) => (k.setting('unlock.plans') || {})[s] || {}, off = await t.api(p, '/api/admin/streaming-unlock/enabled', { ids: [HK], enabled: false }, 'PATCH'); t.must(off.success && plan(HK).enabled === false && plan(t.SID).enabled === true, '准备时没关掉：' + JSON.stringify(k.setting('unlock.plans')).slice(0, 300)); const was = plan(t.SID).groups.join();
+    await view('按方案'); const d = await edit(p.locator('tr[data-scheme-method=streaming]').first()); await d.locator('.mon-check-pill label').last().click(); await k.btn(d, '仅保存计划').click(); await k.toast(p, /已为 \d+ 台节点保存/); await closed(d);
+    t.must(plan(t.SID).groups.join() !== was && plan(HK).groups.join() === plan(t.SID).groups.join(), `检测范围没有存上，还是 ${plan(HK).groups}`); t.must(plan(HK).enabled === false, '单独关掉的那台又被打开了'); t.must(plan(t.SID).enabled === true, '原来开着的那台被关掉了');
+  });
 
   let v4;
   await k.step('3 新建公共 DNS 双栈：列表里只有一行', async () => {
@@ -47,7 +52,13 @@ require('./lib')(async (t) => {
     t.must(t.rows(`select name from nq_regions where id='${reg.id}'`)[0].name === '机房互测改名', '组名没改'); const now = own(); t.must(now === before, `原来 ${before}，现在 ${now}`); await rowOf('机房互测改名').waitFor(); return now;
   });
   await k.step('20 往方案里加一个别处已有的目标：说明没加进去', async () => {
-    await view('按方案'); const d = await edit(rowOf('机房互测')); await d.locator('#mon-unified-paste').fill('127.0.0.1:18141'); await k.btn(d, '加入列表').click(); await k.btn(d, '保存修改').click(); await k.toast(p, '新加的目标有 1 个已存在或添加失败，没有加入'); t.must(target(`region_id='${reg.id}'`).length === 2, '组里的目标数变了');
+    await view('按方案'); const d = await edit(rowOf('机房互测')); await d.locator('#mon-unified-paste').fill('127.0.0.1:18141'); await k.btn(d, '加入列表').click(); await k.btn(d, '保存修改').click(); await k.toast(p, '新加的目标有 1 个已经存在，没有重复添加'); t.must(target(`region_id='${reg.id}'`).length === 2, '组里的目标数变了');
+  });
+  await k.step('新 编辑一组 TCP 监控，新加的那个没建成：要去掉的原来那个还在；再点一次保存才真的换过去', async () => {
+    await view('按方案'); const BATCH = /\/api\/admin\/monitor\/targets\/batch$/, d = await edit(rowOf('机房互测')), chips = d.locator('[data-unified-target-chips]'); await chips.locator('button[aria-label="移除 乙"]').click(); await d.locator('#mon-unified-paste').fill('127.0.0.1:18155'); await k.btn(d, '加入列表').click();
+    let asked = 0; await p.route(BATCH, (r) => { asked++; return r.abort(); }); await k.btn(d, '保存修改').click(); await k.wait(() => asked, 15000, '没有去建新加的目标'); await p.waitForTimeout(2500); await p.unroute(BATCH);
+    t.must(target(`id='${b.id}'`).length === 1 && binds(b.id) === HK, '新加的没建成，原来的却已经删了'); t.must(await d.isVisible(), '没有存成功，窗口却关了');
+    await k.btn(d, '保存修改').click(); await k.toast(p, '监控方案已更新', 40000); await closed(d); const now = target(`region_id='${reg.id}'`); t.must(now.length === 2 && now.some((x) => x.id === a.id) && now.some((x) => x.port === 18155) && !target(`id='${b.id}'`).length, '最后组里是 ' + JSON.stringify(now.map((x) => `${x.name} ${x.host}:${x.port}`)));
   });
 
   const wreg = await add('/regions', { name: '两个网页', description: '' });

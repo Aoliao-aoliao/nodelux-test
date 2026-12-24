@@ -18,15 +18,18 @@ var (
 	sixDigits = regexp.MustCompile(`^\d{6}$`)
 )
 
-func (s *Server) reauthMethods() []string {
-	m := []string{"password"}
-	if a, err := s.adminAuth(); err == nil && a.TOTPEnabled {
-		m = append(m, "code")
+// reauthView 验证身份能用哪些方式。twoFactor 是开没开两步验证：只开了 Telegram 或邮件的，在这里用不上，但不能说成没开。
+func (s *Server) reauthView() map[string]any {
+	m, two := []string{"password"}, false
+	if a, err := s.adminAuth(); err == nil {
+		if two = a.anyTwoFA(); a.TOTPEnabled {
+			m = append(m, "code")
+		}
 	}
 	if s.hasPasskeys() {
 		m = append(m, "passkey")
 	}
-	return m
+	return map[string]any{"methods": m, "twoFactor": two}
 }
 
 // reauthFresh 当前会话是否在有效期内验证过。
@@ -53,7 +56,7 @@ func (s *Server) needReauth(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	writeJSON(w, 403, map[string]any{"success": false, "errorCode": "REAUTH_REQUIRED", "message": "需要重新验证身份",
-		"data": map[string]any{"methods": s.reauthMethods()}})
+		"data": s.reauthView()})
 	return true
 }
 
@@ -105,7 +108,9 @@ func (s *Server) reauthRoutes(a func(string, http.HandlerFunc)) {
 		if fresh {
 			e = exp.UTC().Format(time.RFC3339)
 		}
-		ok(w, map[string]any{"fresh": fresh, "methods": s.reauthMethods(), "expiresAt": e})
+		v := s.reauthView()
+		v["fresh"], v["expiresAt"] = fresh, e
+		ok(w, v)
 	})
 	a("POST /api/admin/v1/auth/reauth", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {

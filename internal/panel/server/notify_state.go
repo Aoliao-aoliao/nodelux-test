@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"nodelux/internal/panel/nq"
 	"nodelux/internal/panel/store"
 )
 
@@ -100,7 +101,12 @@ func (s *Server) pruneAlertState(rules []map[string]any, servers []*store.Server
 		v := nodes[sid]
 		return v != nil && v.Status != 0 && inScope(mm(r["scope_json"]), v)
 	}
-	target := func(tid string) bool { return s.nq != nil && s.nq.Target(tid) != nil }
+	target := func(tid string) *nq.Target {
+		if s.nq == nil {
+			return nil
+		}
+		return s.nq.Target(tid)
+	}
 	gone := func(k string) bool {
 		id, key, _ := strings.Cut(k, "|")
 		r := byID[id]
@@ -111,12 +117,14 @@ func (s *Server) pruneAlertState(rules []map[string]any, servers []*store.Server
 		switch kind {
 		case "sid":
 			sid, _, _ := strings.Cut(rest, ":")
-			return !covers(r, sid) || takenOver(rules, r, nodes[sid])
+			v := nodes[sid]
+			return !covers(r, sid) || takenOver(rules, r, v) || r["type"] == "traffic-threshold" && v.TrafficLimit <= 0 // 改成不限流量了
 		case "monitor": // 按监控目标分开算，和判断告警时一致
 			tid, sid, _ := strings.Cut(rest, ":")
-			return !target(tid) || !covers(r, sid) || monitorTaken(rules, r, nodes[sid], tid)
+			return !s.probes(nodes[sid], target(tid)) || !covers(r, sid) || monitorTaken(rules, r, nodes[sid], tid)
 		case "target":
-			return !target(rest)
+			t := target(rest)
+			return t == nil || !watchesService(rules, r, rest) || !slices.ContainsFunc(servers, func(v *store.Server) bool { return s.probes(v, t) })
 		case "route":
 			sid, _, _ := strings.Cut(rest, "|")
 			return nodes[sid] == nil

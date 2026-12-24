@@ -47,9 +47,17 @@ func (s *Server) probeConfigFor(sid string) protocol.ProbeConfig {
 // pushProbes 把最新任务发给某个（或全部）在线探针。
 func (s *Server) pushProbes(sid string) {
 	send := func(id string) {
-		if a := s.agent(id); a != nil {
-			_ = a.Send("probes", s.probeConfigFor(id))
+		a := s.agent(id)
+		if a == nil {
+			return
 		}
+		lack := unread()
+		cfg := s.probeConfigFor(id)
+		if lack() { // 没读到节点时任务是空的，发过去这台会停掉全部探测：先不发，过一会儿再来
+			time.AfterFunc(10*time.Second, func() { s.pushProbes(id) })
+			return
+		}
+		_ = a.Send("probes", cfg)
 	}
 	if sid != "" {
 		send(sid)
@@ -80,6 +88,18 @@ func (s *Server) setAgent(sid string, a *agentConn) {
 	} else {
 		s.agents[sid] = a
 	}
+}
+
+// dropAgent 连接断开时拿掉它；已经被这台节点的新连接顶替的不动，返回 false。
+// 核对和删除在同一次加锁里做：分开做的话，新连接正好夹在中间接进来，会被当成旧的删掉，页面上就一直显示离线。
+func (s *Server) dropAgent(sid string, a *agentConn) bool {
+	s.agentsMu.Lock()
+	defer s.agentsMu.Unlock()
+	if s.agents[sid] != a {
+		return false
+	}
+	delete(s.agents, sid)
+	return true
 }
 
 // ---------- 立即测试：等探针回传 ----------
@@ -147,6 +167,12 @@ func (s *Server) publicServices() []*nq.Target {
 func guestTarget(t *nq.Target) bool {
 	on, _ := t.ProbeConfig["publicStatusEnabled"].(bool)
 	return t.TestType != "http" || on
+}
+
+// guestTargets 按节点查监控数据的接口用：「服务状态」只给管理员看时，网页监控在这里也不给访客，不然换个地址就查到了。
+func (s *Server) guestTargets() func(*nq.Target) bool {
+	hide := s.adminOnly("/service-status")
+	return func(t *nq.Target) bool { return guestTarget(t) && !(hide && t.TestType == "http") }
 }
 
 var stateLabels = map[string][2]string{
@@ -251,6 +277,7 @@ func pickIncidents(all []map[string]any, now int64) (current map[string]any, rec
 }
 
 func (s *Server) apiServiceStatus(w http.ResponseWriter, r *http.Request) {
+	lack := unread()
 	svcs := s.publicServices()
 	now := time.Now().Unix()
 	list, incidents := []map[string]any{}, []map[string]any{}
@@ -285,6 +312,9 @@ func (s *Server) apiServiceStatus(w http.ResponseWriter, r *http.Request) {
 		overall["title"], overall["message"] = "已检测的服务运行正常", "有服务还没有观测结果"
 	}
 	current, recent, active := pickIncidents(incidents, now)
+	if lacking(w, lack) {
+		return
+	}
 	ok(w, map[string]any{"site": map[string]any{"name": s.site().Name}, "generated_at": now, "interval_sec": s.nq.Schedule().IntervalSec,
 		"overall": overall,
 		"summary": map[string]any{"total_services": len(svcs), "operational_services": counts["operational"], "degraded_services": counts["degraded"],
@@ -306,6 +336,7 @@ func (s *Server) apiServiceDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rng := r.URL.Query().Get("range")
+	lack := unread()
 	now := time.Now().Unix()
 	var from, step int64
 	gran := "day"
@@ -325,6 +356,10 @@ func (s *Server) apiServiceDetail(w http.ResponseWriter, r *http.Request) {
 	delete(svc, "availability_90d")
 	delete(svc, "coverage_90d")
 	delete(svc, "avg_latency_90d")
+	incidents := s.serviceIncidents(t, svc["state"].(string), now)
+	if lacking(w, lack) {
+		return
+	}
 	ok(w, map[string]any{"generated_at": now, "range": rng, "granularity": gran, "service": svc, "summary": sum, "history": buckets,
-		"incidents": s.serviceIncidents(t, svc["state"].(string), now), "has_data": hasData})
+		"incidents": incidents, "has_data": hasData})
 }

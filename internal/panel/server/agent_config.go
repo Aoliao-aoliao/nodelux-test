@@ -383,8 +383,7 @@ func (s *Server) agentConfView(r *http.Request, v *store.Server) map[string]any 
 func (s *Server) agentConfRoutes(a func(string, http.HandlerFunc)) {
 	load := func(w http.ResponseWriter, r *http.Request) (*store.Server, string) {
 		v, err := s.store.Server(r.PathValue("sid"))
-		if err != nil {
-			fail(w, 404, "NOT_FOUND", "服务器不存在")
+		if rowMissing(w, err, "服务器不存在") {
 			return nil, ""
 		}
 		var b struct {
@@ -441,15 +440,13 @@ func (s *Server) agentConfRoutes(a func(string, http.HandlerFunc)) {
 			s.audit(r, "agent_report_server_change", map[string]any{"sid": sid, "cancel": true})
 		}
 		v, err := s.store.Server(sid)
-		if err != nil {
-			fail(w, 404, "NOT_FOUND", "服务器不存在")
+		if rowMissing(w, err, "服务器不存在") {
 			return
 		}
 		okMsg(w, "已取消切换", s.agentConfView(r, v))
 	})
 	a("POST /admin/servers/{sid}/rotate-api-key", func(w http.ResponseWriter, r *http.Request) {
-		if _, err := s.store.Server(r.PathValue("sid")); err != nil {
-			fail(w, 404, "NOT_FOUND", "服务器不存在")
+		if _, err := s.store.Server(r.PathValue("sid")); rowMissing(w, err, "服务器不存在") {
 			return
 		}
 		legacyOK(w, map[string]any{"apiKey": randHex(24)}) // 只生成，保存节点时才换上

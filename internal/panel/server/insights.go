@@ -53,14 +53,15 @@ func (s *Server) apiDashboardTimeline(w http.ResponseWriter, r *http.Request) {
 	if daily {
 		res = "day"
 	}
+	lack := unread()
 	servers, err := s.store.Servers()
 	if err != nil {
-		fail(w, 500, "INTERNAL", "读取节点失败")
+		fail(w, 503, "DB_READ_FAILED", dbDownText)
 		return
 	}
 	live := s.hub.Snapshot()
 	lanes := []map[string]any{}
-	var total, abnormal, onN, offN, flapN, reN int
+	var total, abnormal, onN, offN, unkN, flapN, reN int
 	var onS, offS int64
 	fms, tms := from*1000, to*1000
 	for _, v := range servers {
@@ -83,6 +84,9 @@ func (s *Server) apiDashboardTimeline(w http.ResponseWriter, r *http.Request) {
 		down, blank := overlapSec(off, fms, tms), overlapSec(unk, fms, tms)
 		up := max(0, to-from-down-blank)
 		onS, offS, reN = onS+up, offS+down, reN+len(reboots)
+		if !online && up+down == 0 { // 不在线，这段时间也一点数据没有：下面会跳过它，要在这里数
+			unkN++
+		}
 		if len(off) == 0 && len(reboots) == 0 {
 			if q.Get("from") == "" || blank == 0 { // 放大看某一段时，这段没有数据的节点也要返回，不然会被当成一直在线
 				continue
@@ -139,6 +143,9 @@ func (s *Server) apiDashboardTimeline(w http.ResponseWriter, r *http.Request) {
 		}
 		lanes = append(lanes, lane)
 	}
+	if lacking(w, lack) { // 不能把没读到的说成没有数据
+		return
+	}
 	var rate any
 	if onS+offS > 0 {
 		rate = float64(onS) / float64(onS+offS)
@@ -147,7 +154,7 @@ func (s *Server) apiDashboardTimeline(w http.ResponseWriter, r *http.Request) {
 		"degradation": map[string]any{"reasons": []any{}}, "lanes": lanes,
 		"coverage": map[string]any{"onlineSeconds": onS, "offlineSeconds": offS, "unknownSeconds": 0, "effectiveSeconds": onS + offS, "rate": rate},
 		"summary": map[string]any{"totalHosts": total, "abnormalHosts": abnormal, "currentOnlineHosts": onN, "currentOfflineHosts": offN,
-			"currentUnknownHosts": 0, "downtimeSeconds": offS, "rebootCount": reN, "flappingHosts": flapN}})
+			"currentUnknownHosts": unkN, "downtimeSeconds": offS, "rebootCount": reN, "flappingHosts": flapN}})
 }
 
 // ---------- 图表上的告警标记 ----------

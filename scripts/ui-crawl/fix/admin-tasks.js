@@ -33,6 +33,12 @@ require('./lib')(async (t) => {
     await k.wait(() => byName('慢脚本').lastStatus !== 'running', 30000, '脚本一直没跑完'); await k.wait(async () => /最近成功/.test(await row('慢脚本').innerText()), 12000, async () => '跑完 12 秒后页面还是：' + (await row('慢脚本').innerText()).replace(/\s+/g, ' '));
   });
 
+  await k.step('新 运行记录按任务单独列：条数和菜单里写的一样，没跑过的写还没有记录', async () => {
+    const n = (id) => t.rows(`select count(*) n from sched_runs where task_id='${id}'`)[0].n, see = async (name) => { await k.go(p, P); await row(name).waitFor(); await row(name).locator('button[aria-label$="更多操作"]').click(); const i = p.locator('[role=menuitem]:visible', { hasText: '运行记录' }).first(), says = (await i.innerText()).trim(); await i.click(); const d = k.dlg(p, name + ' · 运行记录'); await d.waitFor(); await k.wait(async () => /共 \d+ 条|尚未产生执行记录/.test(await d.innerText()), 10000, '一直在读取'); return { says, list: await d.locator('ol[aria-label="任务运行记录列表"] > li').count(), foot: (await d.innerText()).match(/共 \d+ 条记录|尚未产生执行记录/)?.[0] }; };
+    const want = n(byName('慢脚本').id), a = await see('慢脚本'); t.must(want >= 2, `慢脚本只有 ${want} 次记录，没法看`); t.must(a.list === want && a.says === `运行记录（${want}）` && a.foot === `共 ${want} 条记录`, `数据库里 ${want} 次，页面上是 ${JSON.stringify(a)}`);
+    t.must(n(byName('每天备份').id) === 0, '每天备份已经跑过了'); const b = await see('每天备份'); t.must(b.list === 0 && b.says === '运行记录' && b.foot === '尚未产生执行记录', '没跑过的任务，页面上是 ' + JSON.stringify(b)); return a.says;
+  });
+
   const run = async (n, ok) => { await k.btn(row(n), '立即执行').click(); await k.wait(() => ['running', 'completed', 'failed'].includes(byName(n).lastStatus), 8000, '没开始'); await k.wait(async () => new RegExp(ok ? '最近成功' : '最近失败').test(await row(n).innerText()), 30000, async () => '列表里是 ' + (await row(n).innerText()).replace(/\s+/g, ' ')); };
   await k.step('42 失败的任务重跑成功后，「需处理」回到 0', async () => {
     let d = await newTask(); await d.locator('#st-task-name-input').fill('会失败'); await d.locator('#st-agent-script-input').fill('exit 3'); await k.set(k.sw(d, '启用定时调度'), true); await save(d, '已保存节点脚本任务'); t.must(/需处理 0/.test(await card('需处理')), '一开始就是 ' + await card('需处理'));

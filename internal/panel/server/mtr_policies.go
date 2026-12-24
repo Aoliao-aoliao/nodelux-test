@@ -302,6 +302,9 @@ func (s *Server) resyncPolicies() {
 	}
 	var all map[string][]*mtrSchedule
 	_, _ = s.store.GetSetting("mtr.schedules", &all)
+	if s.store.ReadFailed("mtr.schedules") { // 当成一个计划都没有的话，会全部重新建一遍
+		return
+	}
 	if all == nil {
 		all = map[string][]*mtrSchedule{}
 	}
@@ -375,15 +378,19 @@ func (s *Server) policyView(p *mtrPolicy, all map[string][]*mtrSchedule, servers
 }
 
 func (s *Server) mtrPolicyRoutes(a func(string, http.HandlerFunc)) {
-	// 读写都在 mtrMu 里，避免与调度器同时改计划
-	load := func() (map[string][]*mtrSchedule, []*store.Server) {
-		var all map[string][]*mtrSchedule
+	// 读写都在 mtrMu 里，避免与调度器同时改计划。有一样没读出来就不能往下做（会说方案不存在、一台节点都不匹配）：
+	// 已经回了页面，good 是 false
+	load := func(w http.ResponseWriter) (pols []*mtrPolicy, all map[string][]*mtrSchedule, servers []*store.Server, good bool) {
+		pols = s.mtrPolicies()
 		_, _ = s.store.GetSetting("mtr.schedules", &all)
 		if all == nil {
 			all = map[string][]*mtrSchedule{}
 		}
-		servers, _ := s.store.Servers()
-		return all, servers
+		servers, err := s.store.Servers()
+		if good = err == nil && !s.store.ReadFailed("mtr.policies", "mtr.schedules"); !good {
+			fail(w, 503, "DB_READ_FAILED", dbDownText)
+		}
+		return pols, all, servers, good
 	}
 	result := func(p *mtrPolicy, servers []*store.Server, st syncStat, matched, windows int, dry bool) map[string]any {
 		out := map[string]any{"matchedNodeCount": matched, "windowsNodeCount": windows, "totalTargets": len(p.Targets), "willCreate": st.Created, "willUpdate": st.Updated,
@@ -404,11 +411,15 @@ func (s *Server) mtrPolicyRoutes(a func(string, http.HandlerFunc)) {
 		q := r.URL.Query()
 		var presets any
 		_ = json.Unmarshal(mtrPresets, &presets)
+		lack := unread()
 		mtrMu.Lock()
-		all, servers := load()
+		pols, all, servers, good := load(w)
 		mtrMu.Unlock()
+		if !good {
+			return
+		}
 		items := []map[string]any{}
-		for _, p := range s.mtrPolicies() {
+		for _, p := range pols {
 			if k := strings.ToLower(q.Get("search")); k != "" && !strings.Contains(strings.ToLower(p.Name), k) &&
 				!slices.ContainsFunc(p.Targets, func(t polTarget) bool {
 					return strings.Contains(t.Host, k) || strings.Contains(strings.ToLower(t.Label), k)
@@ -422,6 +433,9 @@ func (s *Server) mtrPolicyRoutes(a func(string, http.HandlerFunc)) {
 				continue
 			}
 			items = append(items, s.policyView(p, all, servers))
+		}
+		if lacking(w, lack) { // 不能显示成都还没有结果
+			return
 		}
 		okMsg(w, "获取路由监控方案成功", map[string]any{"items": items, "total": len(items), "limit": 100, "offset": 0, "presets": presets})
 	})
@@ -440,14 +454,16 @@ func (s *Server) mtrPolicyRoutes(a func(string, http.HandlerFunc)) {
 		dry := isDry(r, b)
 		mtrMu.Lock()
 		defer mtrMu.Unlock()
-		pols := s.mtrPolicies()
+		pols, all, servers, good := load(w)
+		if !good {
+			return
+		}
 		if !dry && len(pols) >= 50 {
 			fail(w, 400, "TOO_MANY_POLICIES", "最多 50 个方案")
 			return
 		}
 		now := time.Now().Unix()
 		p.ID, p.CreatedAt, p.UpdatedAt = "pol_"+randHex(6), now, now
-		all, servers := load()
 		st, matched := s.syncPolicy(p, false, dry, all, servers)
 		win := polWindows(p, servers)
 		if !dry && matched == 0 && win > 0 {
@@ -474,7 +490,10 @@ func (s *Server) mtrPolicyRoutes(a func(string, http.HandlerFunc)) {
 		}
 		mtrMu.Lock()
 		defer mtrMu.Unlock()
-		pols := s.mtrPolicies()
+		pols, all, servers, good := load(w)
+		if !good {
+			return
+		}
 		i := slices.IndexFunc(pols, func(p *mtrPolicy) bool { return p.ID == r.PathValue("id") })
 		if i < 0 {
 			fail(w, 404, "POLICY_NOT_FOUND", "方案不存在")
@@ -487,7 +506,6 @@ func (s *Server) mtrPolicyRoutes(a func(string, http.HandlerFunc)) {
 		}
 		dry := isDry(r, b)
 		p.UpdatedAt = time.Now().Unix()
-		all, servers := load()
 		st, matched := s.syncPolicy(p, false, dry, all, servers)
 		win := polWindows(p, servers)
 		if !dry && b["scope"] != nil && matched == 0 && win > 0 {
@@ -513,14 +531,16 @@ func (s *Server) mtrPolicyRoutes(a func(string, http.HandlerFunc)) {
 		keepHist := r.URL.Query().Get("retainHistory") != "false"
 		mtrMu.Lock()
 		defer mtrMu.Unlock()
-		pols := s.mtrPolicies()
+		pols, all, servers, good := load(w)
+		if !good {
+			return
+		}
 		i := slices.IndexFunc(pols, func(p *mtrPolicy) bool { return p.ID == r.PathValue("id") })
 		if i < 0 {
 			fail(w, 404, "POLICY_NOT_FOUND", "方案不存在")
 			return
 		}
 		p := pols[i]
-		all, servers := load()
 		var ids []string
 		for sid, l := range all {
 			for _, sc := range l {
@@ -558,8 +578,10 @@ func (s *Server) mtrPolicyRoutes(a func(string, http.HandlerFunc)) {
 		}
 		mtrMu.Lock()
 		defer mtrMu.Unlock()
-		pols := s.mtrPolicies()
-		all, servers := load()
+		pols, all, servers, good := load(w)
+		if !good {
+			return
+		}
 		windows := 0
 		if b.Mode != "remove" { // Windows 探针测不了路由，不加入
 			n := len(b.SIDs)
@@ -648,8 +670,12 @@ func (s *Server) mtrPolicyRoutes(a func(string, http.HandlerFunc)) {
 		}
 		mtrMu.Lock()
 		defer mtrMu.Unlock()
-		all, _ := load()
+		_, all, _, good := load(w)
+		if !good {
+			return
+		}
 		upd, skip, del := 0, 0, 0
+		var old [][2]string // 要一起删的历史：节点、计划
 		for _, sid := range b.SIDs {
 			list := all[sid]
 			if b.Action == "delete" {
@@ -657,7 +683,7 @@ func (s *Server) mtrPolicyRoutes(a func(string, http.HandlerFunc)) {
 				if !b.DryRun {
 					if b.RetainHistory != nil && !*b.RetainHistory {
 						for _, sc := range list {
-							_, _ = s.store.DB.Exec(`DELETE FROM mtr_snapshots WHERE sid=? AND target_key=?`, sid, "sch:"+sc.ID)
+							old = append(old, [2]string{sid, "sch:" + sc.ID})
 						}
 					}
 					delete(all, sid)
@@ -680,6 +706,9 @@ func (s *Server) mtrPolicyRoutes(a func(string, http.HandlerFunc)) {
 		if !b.DryRun {
 			if saveFailed(w, s.store.SetSetting("mtr.schedules", all)) {
 				return
+			}
+			for _, x := range old { // 计划存好了才删，没存上时历史还在
+				_, _ = s.store.DB.Exec(`DELETE FROM mtr_snapshots WHERE sid=? AND target_key=?`, x[0], x[1])
 			}
 			s.audit(r, "mtr_schedules_batch", map[string]any{"action": b.Action, "nodes": len(b.SIDs), "updated": upd, "deleted": del})
 		}

@@ -15,6 +15,12 @@ require('./lib')(async (t) => {
     const w = JSON.stringify(k.setting('notify.webhooks')); t.must(/"retry_count":5\b/.test(w), '数据库里是 ' + w.slice(0, 300)); await k.go(p, N); await p.locator('[data-notif-channel=webhook] [data-open-channel-drawer]').click(); d = k.dlg(p, 'Webhook 端点管理'); await k.btn(d, '编辑').click(); await d.locator('summary', { hasText: '高级配置' }).click(); t.must(await d.locator('#notif-wh-retryCount').inputValue() === '5', '刷新后不是 5');
   });
 
+  await k.step('新 Webhook 正文以变量开头（{{title}}）能保存；没写完的 JSON 还是不让存', async () => {
+    const body = () => JSON.stringify(k.setting('notify.webhooks')), i = () => k.dlg(p, 'Webhook 端点管理').locator('#notif-wh-body'); await k.go(p, N); await p.locator('[data-notif-channel=webhook] [data-open-channel-drawer]').click(); const d = k.dlg(p, 'Webhook 端点管理'); await k.btn(d, '编辑').click(); await d.locator('summary', { hasText: '高级配置' }).click(); await i().waitFor(); const old = await i().inputValue();
+    await i().fill('{"t":"{{title}}"'); await k.btn(d, '保存端点').click(); await k.wait(async () => /消息体模板不是合法 JSON/.test(await d.innerText()), 8000, '没写完的 JSON 没有提醒'); await i().fill('{{title}}：{{message}}'); await k.btn(d, '保存端点').click(); await t.reauth(p, 1500); await k.toast(p, 'Webhook 已保存'); t.must(body().includes('{{title}}：{{message}}'), '数据库里是 ' + body().slice(0, 300));
+    await k.go(p, N); await p.locator('[data-notif-channel=webhook] [data-open-channel-drawer]').click(); await k.btn(k.dlg(p, 'Webhook 端点管理'), '编辑').click(); await k.dlg(p, 'Webhook 端点管理').locator('summary', { hasText: '高级配置' }).click(); await i().fill(old); await k.btn(k.dlg(p, 'Webhook 端点管理'), '保存端点').click(); await t.reauth(p, 1500); await k.toast(p, 'Webhook 已保存');
+  });
+
   await k.step('30 规则里选渠道：填好没启用的写「未启用」，没填的写「未配置」', async () => {
     await rules(); await k.btn(rule('CPU 测试'), '编辑').click(); const d = k.dlg(p, 'CPU 测试'); const box = d.locator('[aria-label=发送渠道方式]'); await box.waitFor().catch(() => {}); if (!(await box.count())) t.must(false, '没找到发送渠道：' + (await flat(d)).slice(0, 300));
     const chip = async (n) => (await d.locator('label.admin-checkbox', { hasText: n }).last().innerText()).replace(/\s+/g, ''); const mail = await chip('邮件'), tg = await chip('Telegram'); t.must(/未启用/.test(mail) && !/未配置/.test(mail), '邮件写的是 ' + mail); t.must(/未配置/.test(tg), 'Telegram 写的是 ' + tg); return `${mail}、${tg}`;

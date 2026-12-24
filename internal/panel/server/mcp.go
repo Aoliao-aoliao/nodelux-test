@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -161,6 +162,10 @@ func (s *Server) mcpRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)) {
 
 	a("GET /api/admin/v1/mcp", func(w http.ResponseWriter, r *http.Request) {
 		v := s.mcpView(r)
+		if s.store.ReadFailed(settingMCP, settingMCPTokens, settingMCPOAuth) { // 不能显示成没启用、一个授权都没有
+			fail(w, 503, "DB_READ_FAILED", dbDownText)
+			return
+		}
 		if sess := s.currentSession(r); sess == nil || sess.Demo { // 演示站的访客看不到站长自己的凭据
 			v["tokens"], v["oauthGrants"] = []any{}, []any{}
 		}
@@ -259,7 +264,7 @@ func (s *Server) mcpRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)) {
 			out = append(out, t)
 		}
 		if !found {
-			fail(w, 404, "NOT_FOUND", "Token 不存在")
+			goneOrUnread(w, s.store.ReadFailed(settingMCPTokens), "Token 不存在")
 			return
 		}
 		if err := s.store.SetSetting(settingMCPTokens, out); err != nil {
@@ -284,8 +289,12 @@ func (s *Server) mcpRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)) {
 		if errors.Is(err, errNotVerified) {
 			return
 		}
+		if errors.Is(err, errNoCred) {
+			goneOrUnread(w, s.store.ReadFailed(settingMCPTokens, settingMCPOAuth), err.Error())
+			return
+		}
 		if err != nil {
-			fail(w, 404, "NOT_FOUND", err.Error())
+			saveFailed(w, err)
 			return
 		}
 		s.audit(r, "mcp_credential_tool_groups", map[string]any{"kind": r.PathValue("kind"), "id": r.PathValue("id"), "mode": b.Mode, "toolGroups": b.ToolGroups})
@@ -306,7 +315,12 @@ func (s *Server) mcpRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)) {
 			fail(w, 404, "NOT_FOUND", "授权不存在")
 			return
 		}
-		ok(w, map[string]any{"records": s.mcpRecords(cred, r.URL.Query().Get("sid"), 20)})
+		lack := unread()
+		list := s.mcpRecords(cred, r.URL.Query().Get("sid"), 20)
+		if lacking(w, lack) {
+			return
+		}
+		ok(w, map[string]any{"records": list})
 	})
 
 	// ---------- MCP 端点 ----------
@@ -645,6 +659,9 @@ func mcpRow(v map[string]any, sid string, live *hub.Live, now time.Time) map[str
 	if lo, okL := v["last_online"].(int64); okL && lo > 0 {
 		row["lastOnline"] = lo * 1000
 	}
+	if names := groupsOf(v); len(names) > 1 { // group 只是排第一的那个
+		row["groups"] = names
+	}
 	if ts, okT := v["traffic_stats"].(map[string]any); okT {
 		row["traffic"] = map[string]any{"used": ts["used"], "limit": ts["limit"], "ratioPct": ts["ratio"], "status": ts["status"], "nextReset": ts["next_reset"]}
 	}
@@ -661,6 +678,20 @@ func mcpRow(v map[string]any, sid string, live *hub.Live, now time.Time) map[str
 		row["os"] = strings.TrimSpace(st.Host.Platform + " " + st.Host.PlatformVersion)
 	}
 	return row
+}
+
+// groupsOf 节点所在的全部分组名；没分组的算在默认分组里
+func groupsOf(v map[string]any) []string {
+	out := []string{}
+	gl, _ := v["groups"].([]map[string]any)
+	for _, g := range gl {
+		n, _ := g["name"].(string)
+		out = append(out, n)
+	}
+	if n, _ := v["group_name"].(string); len(out) == 0 && n != "" {
+		out = append(out, n)
+	}
+	return out
 }
 
 func (s *Server) mcpNodes() ([]map[string]any, map[string]*hub.Live, []string, error) {
@@ -690,7 +721,7 @@ func (s *Server) mcpCall(name string, a map[string]any) (any, error) {
 	if a == nil {
 		a = map[string]any{}
 	}
-	now := time.Now()
+	now, lack := time.Now(), unread()
 	switch name {
 	case "status":
 		views, lives, order, err := s.mcpNodes()
@@ -704,6 +735,9 @@ func (s *Server) mcpCall(name string, a map[string]any) (any, error) {
 			}
 		}
 		alerts := len(s.eventsSince(now.Add(-24 * time.Hour).Unix()))
+		if lack() { // 没读到告警记录：不能说成一条告警都没有
+			return nil, mcpError(dbDownText)
+		}
 		return map[string]any{"panel": s.site().Name, "version": AppVersion, "nodes": len(views), "online": on, "offline": len(views) - on,
 			"alerts24h": alerts, "now": now.UnixMilli()}, nil
 	case "servers":
@@ -712,7 +746,7 @@ func (s *Server) mcpCall(name string, a map[string]any) (any, error) {
 			return nil, err
 		}
 		want := argStr(a, "status")
-		group := argStr(a, "group")
+		group := safeText(argStr(a, "group")) // 节点数据里的分组名，尖括号、引号已经换成全角
 		kw := strings.ToLower(argStr(a, "keyword"))
 		rows := []map[string]any{}
 		for i, v := range views {
@@ -721,7 +755,7 @@ func (s *Server) mcpCall(name string, a map[string]any) (any, error) {
 			if (want == "online" && !on) || (want == "offline" && on) {
 				continue
 			}
-			if group != "" && row["group"] != group {
+			if group != "" && !slices.Contains(groupsOf(v), group) { // 一台节点可以在好几个分组里
 				continue
 			}
 			if kw != "" {
@@ -770,6 +804,9 @@ func (s *Server) mcpCall(name string, a map[string]any) (any, error) {
 		hours := argInt(a, "hours", 24, 1, 720)
 		limit := argInt(a, "limit", 50, 1, 200)
 		evs := s.eventsSince(now.Add(-time.Duration(hours) * time.Hour).Unix())
+		if lack() {
+			return nil, mcpError(dbDownText)
+		}
 		sort.SliceStable(evs, func(i, j int) bool { return evs[i].At > evs[j].At })
 		out := []map[string]any{}
 		for _, e := range evs {
@@ -785,7 +822,10 @@ func (s *Server) mcpCall(name string, a map[string]any) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		gs, _ := s.store.Groups()
+		gs, err := s.store.Groups()
+		if err != nil {
+			return nil, mcpError(dbDownText)
+		}
 		type cnt struct{ n, on int }
 		c := map[string]*cnt{}
 		for i, v := range views {

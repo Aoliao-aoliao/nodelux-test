@@ -277,7 +277,7 @@ func (s *Server) evaluate(now time.Time) {
 		case bk == "node-status":
 			s.evalOffline(r, servers, live, now)
 		case bk == "service-status" || r["type"] == "service-status":
-			s.evalService(rules, r, now)
+			s.evalService(rules, r, servers, now)
 		case r["type"] == "stats":
 			s.evalStats(rules, r, servers, live, now)
 		case r["type"] == "monitor":
@@ -395,11 +395,13 @@ func (s *Server) evalOffline(r map[string]any, servers []*store.Server, live map
 		}
 		l, has := live[v.SID]
 		online := has && l.Online(now)
-		since, seen := s.nt().watchedSince(v.SID), v.LastOnline
-		if has && l.UpdatedAt > 0 && l.UpdatedAt/1000 <= now.Unix()+60 { // 记在将来的，是系统时间跳过以后留下的，不能算
-			since, seen = max(since, l.UpdatedAt/1000), max(seen, l.UpdatedAt/1000)
+		seen := int64(0) // 最后一次上报：换密钥、重新安装时实时数据会清掉，那时看存下来的最后在线时间
+		for _, at := range []int64{v.LastOnline, l.UpdatedAt / 1000} {
+			if at <= now.Unix()+60 { // 记在将来的，是系统时间跳过以后留下的，不能算
+				seen = max(seen, at)
+			}
 		}
-		off := now.Unix() - since // 用来判断：面板自己没在运行的时间不算
+		off := now.Unix() - max(s.nt().watchedSince(v.SID), seen) // 用来判断：面板自己没在运行的时间不算
 		phase, st := s.step(r, "sid:"+v.SID, !online && off >= delay, 1, float64(off), online, now)
 		if seen > 0 { // 通知里写的：从最后一次上报算起
 			off = max(off, now.Unix()-seen)
@@ -542,11 +544,8 @@ func (s *Server) evalStat(r map[string]any, v *store.Server, l *hub.Live, key st
 					met, level = true, t
 				}
 			}
-			if metric == "bandwidth" {
-				rec = val < fnum(cond["recoveryMbps"], ths[0])
-			} else {
-				rec = val < fnum(cond["recoveryBelow"], recoverLine(metric, ths[0]))
-				// 要连续低于恢复线这么久才算恢复，免得在告警线附近反复通知
+			rec = val < recoverAt(metric, cond, ths[0])
+			if metric != "bandwidth" { // 要连续低于恢复线这么久才算恢复，免得在告警线附近反复通知
 				rec = s.nt().holdRecover(fmt.Sprint(r["id"])+"|"+key, rec, int64(fnum(mm(r["suppression_json"])["sustainSec"], 0)), now.Unix())
 			}
 		}
@@ -702,6 +701,9 @@ func (s *Server) evalTraffic(rules []map[string]any, servers []*store.Server, no
 	}
 	marks, mute := map[string]trafficMark{}, s.mutedNodes(now)
 	_, _ = s.store.GetSetting("notify.traffic_marks", &marks)
+	if s.store.ReadFailed("notify.traffic_marks") { // 同上，不能当成一次都没提醒过
+		return
+	}
 	changed := false
 	for _, r := range rules {
 		// 静默时段里、没有能用的渠道时先不判断，之后照常
@@ -816,25 +818,36 @@ func humanBytes(b int64, base float64) string {
 	return ""
 }
 
-func (s *Server) evalService(rules []map[string]any, r map[string]any, now time.Time) {
+// watchesService 这个 HTTP 服务归不归规则 r 管。单独设了规则的服务，内置规则不再重复通知。
+func watchesService(rules []map[string]any, r map[string]any, tid string) bool {
+	scope := mm(r["scope_json"])
+	if slices.Contains(strs(scope["excludeTargetIds"]), tid) {
+		return false
+	}
+	if r["type"] != "builtin" {
+		return slices.Contains(strs(scope["targetIds"]), tid)
+	}
+	return !slices.ContainsFunc(rules, func(o map[string]any) bool {
+		return o["type"] == "service-status" && ruleEnabled(o) && slices.Contains(strs(mm(o["scope_json"])["targetIds"]), tid)
+	})
+}
+
+// probes 这台节点现在还检测这个目标：节点和目标都没停用，目标也还分配给它。
+func (s *Server) probes(v *store.Server, t *nq.Target) bool {
+	if v == nil || v.Status == 0 || t == nil || t.TestType == "http" && t.ProbeConfig["enabled"] == false {
+		return false
+	}
+	return s.nq.Applies(t, v.SID)
+}
+
+func (s *Server) evalService(rules []map[string]any, r map[string]any, servers []*store.Server, now time.Time) {
 	if s.nq == nil {
 		return
 	}
 	cond := mm(r["condition_json"])
 	mins := fnum(mm(cond["params"])["failureMinutes"], fnum(cond["failureMinutes"], 5))
-	scope := mm(r["scope_json"])
-	only := strs(scope["targetIds"])
-	excl := strs(scope["excludeTargetIds"])
-	owned := []string{} // 单独设了规则的服务，内置规则不再重复通知
-	if r["type"] == "builtin" {
-		for _, o := range rules {
-			if o["type"] == "service-status" && ruleEnabled(o) {
-				owned = append(owned, strs(mm(o["scope_json"])["targetIds"])...)
-			}
-		}
-	}
 	for _, t := range s.nq.Targets() {
-		if t.TestType != "http" || slices.Contains(owned, t.ID) || slices.Contains(excl, t.ID) || (r["type"] != "builtin" && !slices.Contains(only, t.ID)) {
+		if t.TestType != "http" || !watchesService(rules, r, t.ID) {
 			continue
 		}
 		key := "target:" + t.ID
@@ -847,8 +860,9 @@ func (s *Server) evalService(rules []map[string]any, r map[string]any, now time.
 			continue
 		}
 		okAny, fresh := false, false
-		for _, l := range lat {
-			if now.Unix()-l.At > alertFresh(s.nq) {
+		for _, v := range servers {
+			l := lat[v.SID]
+			if l == nil || now.Unix()-l.At > alertFresh(s.nq) || !s.probes(v, t) {
 				continue
 			}
 			fresh = true
@@ -903,7 +917,7 @@ func (s *Server) evalMonitor(rules []map[string]any, r map[string]any, servers [
 		lat := s.nq.LatestFor(tid)
 		for _, v := range servers {
 			l := lat[v.SID]
-			if l == nil || v.Status == 0 || !inScope(scope, v) || monitorTaken(rules, r, v, tid) {
+			if l == nil || !s.probes(v, t) || !inScope(scope, v) || monitorTaken(rules, r, v, tid) {
 				continue
 			}
 			if now.Unix()-l.At > alertFresh(s.nq) { // 很久没有新结果，「持续多久」重新算
@@ -981,11 +995,17 @@ func (s *Server) runSummary(r map[string]any, now time.Time) {
 	}
 	marks := map[string]string{}
 	_, _ = s.store.GetSetting("notify.summary_marks", &marks)
+	if s.store.ReadFailed("notify.summary_marks") { // 不知道今天发过没有，下一分钟再看
+		return
+	}
 	if !summaryDue(strs(mm(cond["params"])["times"]), marks, int64(fnum(r["updated_at"], 0)), now) || !s.reachable(r) { // 没有能用的渠道时不记「发过」
 		return
 	}
+	servers, err := s.store.Servers()
+	if err != nil { // 没读出来，不能说成一台都没有
+		return
+	}
 	_ = s.store.SetSetting("notify.summary_marks", marks)
-	servers, _ := s.store.Servers()
 	live := s.hub.Snapshot()
 	on, off, offNames := 0, 0, []string{}
 	for _, v := range servers {
@@ -1027,6 +1047,9 @@ func (s *Server) runRenewal(r map[string]any, now time.Time) {
 	rules := s.rulesCached()
 	marks := map[string]bool{}
 	_, _ = s.store.GetSetting("notify.renewal_marks", &marks)
+	if s.store.ReadFailed("notify.renewal_marks") { // 不知道提醒过没有，下一分钟再看
+		return
+	}
 	changed := false
 	for _, v := range servers {
 		if v.ExpireTime <= 0 || !inScope(scope, v) || takenOver(rules, r, v) { // 停用的只是不监控，照样提醒

@@ -452,6 +452,9 @@ func (s *Server) billingReportRoutes(m *http.ServeMux) {
 	})
 	a("GET /api/admin/billing-report/history", func(w http.ResponseWriter, r *http.Request) {
 		h := s.billingHistory()
+		if lacking(w, func() bool { return s.store.ReadFailed("billing.history") }) {
+			return
+		}
 		if h == nil {
 			h = []histItem{}
 		}
@@ -467,7 +470,7 @@ func (s *Server) billingReportRoutes(m *http.ServeMux) {
 			}
 		}
 		if len(out) == len(h) {
-			fail(w, 404, "NOT_FOUND", "历史账单不存在")
+			goneOrUnread(w, s.store.ReadFailed("billing.history"), "历史账单不存在")
 			return
 		}
 		if saveFailed(w, s.store.SetSetting("billing.history", out)) {
@@ -484,8 +487,7 @@ func (s *Server) billingReportRoutes(m *http.ServeMux) {
 	})
 	a("POST /api/admin/servers/{sid}/renew", func(w http.ResponseWriter, r *http.Request) {
 		v, err := s.store.Server(r.PathValue("sid"))
-		if err != nil {
-			fail(w, 404, "NOT_FOUND", "服务器不存在")
+		if rowMissing(w, err, "服务器不存在") {
 			return
 		}
 		var req struct {

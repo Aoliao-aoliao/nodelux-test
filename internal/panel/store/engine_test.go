@@ -100,7 +100,7 @@ func TestBrokenDBConfig(t *testing.T) {
 // 面板自己写的 database.json、以前手动改过也一直能用的写法，都不能拦。
 func TestGoodDBConfig(t *testing.T) {
 	dir := t.TempDir()
-	if err := checkDBConfig(dir); err != nil {
+	if err := CheckDBConfig(dir); err != nil {
 		t.Errorf("新装的没有这个文件：%v", err)
 	}
 	pg := PGConfig{Enabled: true, Host: "db", Port: 5433, Database: "nodelux", Username: "u", Password: "p\"\\/@#% 密码"}
@@ -112,7 +112,7 @@ func TestGoodDBConfig(t *testing.T) {
 		if err := SaveDBConfig(dir, c); err != nil {
 			t.Fatal(err)
 		}
-		if err := checkDBConfig(dir); err != nil || Mode(dir) != c.Type {
+		if err := CheckDBConfig(dir); err != nil || Mode(dir) != c.Type {
 			t.Errorf("面板自己写的 %s：%v，读出来是 %s", c.Type, err, Mode(dir))
 		}
 	}
@@ -124,7 +124,7 @@ func TestGoodDBConfig(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, dbConfName), []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := checkDBConfig(dir); err != nil || Mode(dir) != KindPG || LoadDBConfig(dir).PG.Port != 5432 {
+		if err := CheckDBConfig(dir); err != nil || Mode(dir) != KindPG || LoadDBConfig(dir).PG.Port != 5432 {
 			t.Errorf("以前能用的写法：%v", err)
 		}
 	}
@@ -140,11 +140,11 @@ func TestBrokenDBConfigText(t *testing.T) {
 	old := containerMarks
 	defer func() { containerMarks = old }()
 	containerMarks = nil
-	if err := checkDBConfig(dir); err == nil || !strings.Contains(err.Error(), "第 5 行") || !strings.Contains(err.Error(), p) {
+	if err := CheckDBConfig(dir); err == nil || !strings.Contains(err.Error(), "第 5 行") || !strings.Contains(err.Error(), p) {
 		t.Errorf("直接装的：%v", err)
 	}
 	containerMarks = []string{p}
-	if err := checkDBConfig(dir); err == nil || !strings.Contains(err.Error(), "/opt/nodelux/data/database.json") || strings.Contains(err.Error(), dir) {
+	if err := CheckDBConfig(dir); err == nil || !strings.Contains(err.Error(), "/opt/nodelux/data/database.json") || strings.Contains(err.Error(), dir) {
 		t.Errorf("容器里：%v", err)
 	}
 }

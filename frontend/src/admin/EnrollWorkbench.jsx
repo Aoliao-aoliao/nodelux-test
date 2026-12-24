@@ -1174,7 +1174,8 @@ function EnrollWorkbench({
           try {
             return (await getEnrollment(e))?.usable === false;
           } catch (err) {
-            if (err instanceof H && err.status === 404) {
+            // 面板自己说没有了才算撤销了；面板重启那一会儿反向代理也会回 404
+            if (err instanceof H && err.status === 404 && err.payload?.errorCode) {
               return true;
             }
             throw err;

@@ -66,6 +66,8 @@ function taskError(i, l, overrides) {
 }
 const isTimeout = (signal) =>
   signal.aborted && signal.reason?.name === "TimeoutError";
+// 面板自己回的报错都带 errorCode。反向代理、防护页给的 404，面板重启那一会儿的 404，都没有，不能当成「不存在」
+const saidByPanel = (error) => typeof error?.payload?.errorCode === "string";
 function createDiagnosisTask(i, l) {
   const f = `/api/admin/v1/servers/${encodeURIComponent(i)}`;
   let t = {
@@ -222,7 +224,11 @@ function createDiagnosisTask(i, l) {
           object: "任务状态",
           read: true,
         });
-        if (error instanceof HttpError && error.status === 404) {
+        if (
+          error instanceof HttpError &&
+          error.status === 404 &&
+          saidByPanel(error)
+        ) {
           d = false;
           o({
             busy: false,
@@ -255,7 +261,7 @@ function createDiagnosisTask(i, l) {
         t.taskId &&
         a === u &&
         !t.canceling &&
-        !abortController.signal.aborted
+        (!abortController.signal.aborted || isTimeout(abortController.signal))
       ) {
         w = setTimeout(() => {
           w = undefined;

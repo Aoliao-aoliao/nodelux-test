@@ -23,6 +23,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"nodelux/internal/panel/store"
 )
 
 const settingCaptcha = "security.captcha"
@@ -235,6 +237,36 @@ func turnstileVerify(ctx context.Context, c captchaConf, token, ip string) (bool
 		return false, false
 	}
 	return r.Success, true
+}
+
+// captchaSkip 没有验证凭证的登录能不能放行：选了「跳过验证」，并且面板自己也连不上 Cloudflare。
+// 光凭访客没带凭证不能放行，不然谁都能不做验证。
+func (s *Server) captchaSkip(ctx context.Context, c captchaConf, ip string) bool {
+	if c.Provider != "turnstile" || c.FailurePolicy != "fail-open" {
+		return false
+	}
+	if _, reachable := turnstileVerify(ctx, c, "none", ip); reachable {
+		return false
+	}
+	s.log.Warn("连不上 Cloudflare Turnstile", "policy", c.FailurePolicy, "source", "system")
+	return true
+}
+
+// CaptchaOn 登录时要不要过人机验证。
+func CaptchaOn(st *store.Store) bool {
+	var c captchaConf
+	_, _ = st.GetSetting(settingCaptcha, &c)
+	return c.Enabled
+}
+
+// rescueCaptchaOff 救援时一起关掉人机验证，填好的参数留着：验证组件加载不出来的话，密码对了也登录不了。
+func rescueCaptchaOff(st *store.Store) error {
+	c := defaultCaptcha()
+	if found, err := st.GetSetting(settingCaptcha, &c); err != nil || !found || !c.Enabled {
+		return err
+	}
+	c.Enabled = false
+	return st.SetSetting(settingCaptcha, c)
 }
 
 // captchaCheck 校验一个人机验证凭证（登录 / 测试共用）。

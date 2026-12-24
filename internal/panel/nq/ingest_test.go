@@ -136,6 +136,36 @@ func TestNotApplicable(t *testing.T) {
 	}
 }
 
+// 写库失败时不能卡住：数据库只有一个连接，事务还没放开就去清假记录的话会互相等，整个面板跟着停。
+func TestIngestWriteFail(t *testing.T) {
+	e, _ := hourlyEngine(t, 0, 0)
+	v6 := &Target{Name: "v6", Host: "2606:4700:4700::1111", Port: 443, TestType: "tcping", AddressFamily: "ipv6", Mode: "all"}
+	v4 := &Target{Name: "v4", Host: "1.1.1.1", Port: 443, TestType: "tcping", Mode: "all"}
+	for _, x := range []*Target{v6, v4} {
+		if err := e.SaveTarget(x, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := e.db.Exec(`ALTER TABLE nq_m RENAME TO nq_m2`); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Unix()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		e.Ingest("a", protocol.ProbeReport{Round: now, Results: []protocol.ProbeResult{
+			{ID: v6.ID, At: now, FailureKind: "no_ipv6"}, {ID: v4.ID, At: now, Sent: 4, Recv: 4, Avg: f64(10)}}}, false)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("写不进去时卡住了，数据库的连接一直没放开")
+	}
+	if _, err := e.db.Exec(`ALTER TABLE nq_m2 RENAME TO nq_m`); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // 探针没有 Ping 权限：按不适用处理，不算丢包；同样是报错，真发不出去的还是故障。TCPing 不受影响。
 func TestPingPermission(t *testing.T) {
 	e, _ := hourlyEngine(t, 0, 0)

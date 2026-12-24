@@ -1623,24 +1623,37 @@ function SiteTokensPanel({ mode, reloadSignal = 0, allowQueryPrefill = true }) {
     },
     [be],
   );
-  const Ee = useCallback(async (E) => {
+  const filterNow = useRef(l);
+  filterNow.current = l;
+  const listReq = useRef(0);
+  const Ee = useCallback(async () => {
+    const ticket = ++listReq.current; // 只认最后一次：连着换筛选时，前一次的结果可能更晚才回来
     m(true);
     w("");
     try {
-      b(await fetchShareTokens(E));
+      const E = await fetchShareTokens(filterNow.current);
+      if (ticket === listReq.current) {
+        b(E);
+      }
     } catch (error) {
+      if (ticket !== listReq.current) {
+        return;
+      }
       const re = d_1(error, "加载分享链接列表", {
         read: true,
         method: "GET",
         object: "分享链接列表",
       });
+      b([]); // 表格有内容时不显示出错提示，留着会把上一个筛选的当成现在的
       w(re.message || "分享链接列表读取失败");
     } finally {
-      m(false);
+      if (ticket === listReq.current) {
+        m(false);
+      }
     }
   }, []);
   useEffect(() => {
-    Ee(l);
+    Ee();
   }, [l, reloadSignal, Ee]);
   const Pe = useRef(false);
   const C = useRef(true);
@@ -1794,13 +1807,13 @@ function SiteTokensPanel({ mode, reloadSignal = 0, allowQueryPrefill = true }) {
       } else {
         n_2("已生成分享链接", "success");
       }
-      await Ee(l);
+      await Ee();
     } catch (error) {
       const re = d_1(error, "创建分享链接", {
         method: "POST",
       });
       if (re.kind === "unknown") {
-        await Ee(l);
+        await Ee();
         N("未收到结果，链接可能已创建，已刷新列表");
       } else {
         N(re.message || "创建分享链接失败");
@@ -1822,7 +1835,7 @@ function SiteTokensPanel({ mode, reloadSignal = 0, allowQueryPrefill = true }) {
         try {
           await revokeShareToken(E.id);
           n_2("已撤销分享链接", "success");
-          await Ee(l);
+          await Ee();
         } catch (error) {
           const ke = await c_1(error, "撤销分享链接", {
             method: "POST",
@@ -1839,20 +1852,28 @@ function SiteTokensPanel({ mode, reloadSignal = 0, allowQueryPrefill = true }) {
           } else {
             n_2(ke.message || "撤销失败", ke.kind === "unknown" ? "warning" : "error");
           }
-          await Ee(l);
+          await Ee();
         }
       }
     },
-    [confirm, Ee, ye, l],
+    [confirm, Ee, ye],
   );
+  const logReq = useRef(0);
   const Me = useCallback(async (E) => {
+    const ticket = ++logReq.current; // 关掉再点另一条时，前一条的日志可能更晚才回来
     _(E);
     Y([]);
     xe("");
     Ne(true);
     try {
-      Y(await fetchShareAccessLogs(E.id));
+      const ce = await fetchShareAccessLogs(E.id);
+      if (ticket === logReq.current) {
+        Y(ce);
+      }
     } catch (error) {
+      if (ticket !== logReq.current) {
+        return;
+      }
       const re = d_1(error, "读取访问日志", {
         read: true,
         method: "GET",
@@ -1860,7 +1881,9 @@ function SiteTokensPanel({ mode, reloadSignal = 0, allowQueryPrefill = true }) {
       });
       xe(re.message || "访问日志读取失败");
     } finally {
-      Ne(false);
+      if (ticket === logReq.current) {
+        Ne(false);
+      }
     }
   }, []);
   const He = useMemo(
@@ -1987,7 +2010,7 @@ function SiteTokensPanel({ mode, reloadSignal = 0, allowQueryPrefill = true }) {
         icon="share"
         actions={
           <div className="admin-inline-row">
-            <Button size="sm" icon="refresh" onClick={() => void Ee(l)}>
+            <Button size="sm" icon="refresh" onClick={() => void Ee()}>
               刷新
             </Button>
             <Button variant="primary" size="sm" icon="add" onClick={onClick}>
@@ -2028,7 +2051,7 @@ function SiteTokensPanel({ mode, reloadSignal = 0, allowQueryPrefill = true }) {
             skeletonCount={3}
             error={g}
             errorTitle={g}
-            onRetry={() => void Ee(l)}
+            onRetry={() => void Ee()}
             empty={{
               kind: "empty",
               title: r.trim() ? "没有匹配的分享链接" : "当前筛选下没有分享链接",
@@ -3246,13 +3269,17 @@ function McpCredentialRow({
   const F = !!customToolGroups;
   const G = customToolGroups ?? defaultToolGroups;
   const ne = useMemo(() => toolGroupRows.filter((N) => !N.locked), [toolGroupRows]);
+  const recordReq = useRef(0);
   const S = useCallback(
     async (N) => {
+      const ticket = ++recordReq.current; // 只认最后一次：连着换服务器时，前一次的结果可能更晚才回来
       L(true);
       B("");
       try {
         const q = await fetchMcpRecords(kind, id, N || undefined);
-        V(q);
+        if (ticket === recordReq.current) {
+          V(q);
+        }
         if (!X.current && !N) {
           X.current = true;
           const $ = new Set();
@@ -3274,14 +3301,20 @@ function McpCredentialRow({
           W(Z);
         }
       } catch (error) {
+        if (ticket !== recordReq.current) {
+          return;
+        }
         const $ = d_1(error, "读取调用记录", {
           read: true,
           method: "GET",
           object: "调用记录",
         });
+        V([]);
         B($.message || "读取调用记录失败");
       } finally {
-        L(false);
+        if (ticket === recordReq.current) {
+          L(false);
+        }
       }
     },
     [id, kind],
@@ -5028,6 +5061,7 @@ function assetPath(t) {
   }
   return t;
 }
+const TURNSTILE_SRC = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
 function loadScript(t, n) {
   if (!t) {
     return Promise.reject(new Error("missing script src"));
@@ -5069,9 +5103,16 @@ function loadScript(t, n) {
         once: true,
       },
     );
-    scriptElement.addEventListener("error", () => reject(new Error(`script load failed: ${t}`)), {
-      once: true,
-    });
+    scriptElement.addEventListener(
+      "error",
+      () => {
+        scriptElement.remove(); // 留着坏掉的标签，下次会一直等它，点「刷新组件」就没反应
+        reject(new Error(`script load failed: ${t}`));
+      },
+      {
+        once: true,
+      },
+    );
     document.head.appendChild(scriptElement);
   });
 }
@@ -5293,7 +5334,7 @@ function CaptchaDrawer({ open, onClose, onUpdated }) {
         X_current.appendChild(E);
         try {
           if (!_window.turnstile || typeof _window.turnstile.render !== "function") {
-            await loadScript("https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit", {
+            await loadScript(TURNSTILE_SRC, {
               async: true,
               defer: true,
             });
@@ -5302,6 +5343,8 @@ function CaptchaDrawer({ open, onClose, onUpdated }) {
             return;
           }
           if (!_window.turnstile?.render) {
+            // 收到的不是组件（多半被网络拦了），去掉标签，再点「刷新组件」才会重新下载
+            document.querySelector(`script[data-captcha-test-src="${TURNSTILE_SRC}"]`)?.remove();
             throw new Error("turnstile SDK 未就绪");
           }
           F.current = _window.turnstile.render(E, {
@@ -5337,7 +5380,7 @@ function CaptchaDrawer({ open, onClose, onUpdated }) {
         } catch {
           if (!pe) {
             H({
-              text: "Turnstile 验证组件加载失败，检查能否访问 challenges.cloudflare.com 后重试",
+              text: "Turnstile 验证组件加载失败，检查能否访问 challenges.cloudflare.com，再点「刷新组件」重试",
               tone: "danger",
             });
           }
@@ -6415,36 +6458,29 @@ function CspDrawer({ open, onClose }) {
   );
 }
 function SshEncryptionDrawer({ open, onClose }) {
-  const [r, c] = useState(null);
-  const [T, m] = useState(false);
-  const w = useCallback(async () => {
-    m(true);
-    try {
-      c(await fetchSshEncryptionStatus());
-    } catch (error) {
-      n_2(
-        d_1(error, "读取 SSH 加密状态", {
-          read: true,
-          method: "GET",
-        }).message || "读取失败",
-        "error",
-      );
-    } finally {
-      m(false);
-    }
-  }, []);
-  useEffect(() => {
-    if (open) {
-      w();
-    }
-  }, [open, w]);
-  const total = r?.stats?.withSsh || 0;
-  const broken = r?.stats?.broken || 0;
+  const { data, loading, error, reload } = useDrawerData(
+    open,
+    fetchSshEncryptionStatus,
+    "读取 SSH 凭据加密状态",
+  );
+  const total = data?.stats?.withSsh || 0;
+  const broken = data?.stats?.broken || 0;
   return (
     <Drawer open={open} title="SSH 凭据加密" size="normal" onClose={onClose}>
-      {T && !r ? (
+      {loading && !data ? (
         <CA_1 count={3} />
-      ) : r ? (
+      ) : error ? (
+        <EmptyState
+          kind="error"
+          title="SSH 凭据加密状态读取失败"
+          reason={error}
+          action={{
+            label: "重试",
+            onClick: () => void reload(),
+          }}
+          size="compact"
+        />
+      ) : data ? (
         <div className="admin-form-stack">
           <div className="sec-surface-box">
             <KeyValueGrid
@@ -6452,20 +6488,24 @@ function SshEncryptionDrawer({ open, onClose }) {
                 {
                   key: "alg",
                   label: "加密方式",
-                  value: r.algorithm || "—",
+                  value: data.algorithm || "—",
                   mono: true,
                 },
                 {
                   key: "src",
                   label: "密钥文件",
                   value:
-                    r.keySource === "file" ? r.keyFile : <Badge tone="warning">读不到密钥文件</Badge>,
+                    data.keySource === "file" ? (
+                      data.keyFile
+                    ) : (
+                      <Badge tone="warning">读不到密钥文件</Badge>
+                    ),
                   mono: true,
                 },
                 {
                   key: "fp",
                   label: "密钥指纹",
-                  value: r.keyFingerprint || "—",
+                  value: data.keyFingerprint || "—",
                   mono: true,
                 },
                 {

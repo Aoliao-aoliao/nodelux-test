@@ -13,7 +13,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"mime"
 	"net/http"
 	"os"
 	"path"
@@ -185,6 +184,29 @@ func (s *Server) activeTheme() string {
 	return ""
 }
 
+// hiddenPath 路径里有一段以 . 开头就算隐藏。.git、.vscode 这类文件夹里常有仓库地址、令牌，不装，已经装进去的也不对外提供。
+func hiddenPath(p string) bool {
+	return strings.HasPrefix(p, ".") || strings.Contains(p, "/.") || strings.Contains(p, "\\.")
+}
+
+// serveThemeFile 发主题包里的一个文件。不用 http.ServeFile：碰到 index.html 它会跳转到所在的文件夹，子目录里的页面就打不开了。
+func serveThemeFile(w http.ResponseWriter, r *http.Request, p, cache string) {
+	fi, err := os.Lstat(p)
+	if err != nil || !fi.Mode().IsRegular() {
+		http.NotFound(w, r)
+		return
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	w.Header().Set("Cache-Control", cache)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	http.ServeContent(w, r, fi.Name(), fi.ModTime(), f)
+}
+
 // serveThemeHome 用主题的 index.html 作首页；资源路径以 /theme-assets/<id>/ 为基准
 func (s *Server) serveThemeHome(w http.ResponseWriter, r *http.Request, id string) bool {
 	b, err := os.ReadFile(filepath.Join(s.themeDir(), id, "index.html"))
@@ -240,8 +262,8 @@ func (s *Server) installTheme(data []byte, replaceActive string) (themeMeta, str
 		}
 		rel := strings.TrimPrefix(n, root)
 		clean := path.Clean("/" + rel)[1:]
-		if clean == "" || clean != rel || strings.HasPrefix(clean, "../") || strings.Contains(clean, "/../") || strings.HasPrefix(path.Base(clean), ".") {
-			continue // 跳过隐藏文件和可疑路径
+		if clean == "" || clean != rel || hiddenPath(clean) {
+			continue // 跳过隐藏的文件、文件夹和可疑路径
 		}
 		if f.Mode()&os.ModeSymlink != 0 || !f.Mode().IsRegular() {
 			return themeMeta{}, "", errors.New("主题包里不能有链接文件")
@@ -356,11 +378,18 @@ func (s *Server) pluginThemeRoutes(m *http.ServeMux, a func(string, http.Handler
 		}
 		return map[string]any{"active": act, "preview": prev, "themes": themes, "broken": broken}
 	}
-	a("GET /api/admin/frontend-theme", func(w http.ResponseWriter, r *http.Request) { ok(w, frontView(r)) })
+	a("GET /api/admin/frontend-theme", func(w http.ResponseWriter, r *http.Request) {
+		lack := unread()
+		if v := frontView(r); !lacking(w, lack) { // 没读到正在用哪套主题，不能说成在用官方页面
+			ok(w, v)
+		}
+	})
 	// 插件页「已安装 → 主题」列表：已安装的前台主题（启用 / 停用 / 预览 / 设置都在这里）
 	a("GET /api/admin/themes", func(w http.ResponseWriter, r *http.Request) {
-		v := frontView(r)
-		writeJSON(w, 200, map[string]any{"success": true, "data": v["themes"], "broken": v["broken"]})
+		lack := unread()
+		if v := frontView(r); !lacking(w, lack) {
+			writeJSON(w, 200, map[string]any{"success": true, "data": v["themes"], "broken": v["broken"]})
+		}
 	})
 	a("PUT /api/admin/frontend-theme", func(w http.ResponseWriter, r *http.Request) {
 		var b struct {
@@ -387,16 +416,24 @@ func (s *Server) pluginThemeRoutes(m *http.ServeMux, a func(string, http.Handler
 			ID *string `json:"id"`
 		}
 		_ = readJSON(r, &b)
-		sess := s.currentSession(r)
+		sess, err := s.session(r) // 预览按登录会话记，先认出是谁再加锁
+		if err != nil {
+			fail(w, 503, "DB_READ_FAILED", dbDownText)
+			return
+		}
+		if sess == nil { // 刚在别处退出登录
+			fail(w, 401, "AUTH_REQUIRED", "未授权")
+			return
+		}
+		if b.ID != nil && *b.ID != "" && !s.themeExists(*b.ID) {
+			fail(w, 404, "THEME_NOT_FOUND", "主题不存在")
+			return
+		}
 		themePrevMu.Lock()
 		if b.ID == nil || *b.ID == "" {
 			delete(themePrev, sess.ID)
-		} else if s.themeExists(*b.ID) {
-			themePrev[sess.ID] = *b.ID
 		} else {
-			themePrevMu.Unlock()
-			fail(w, 404, "THEME_NOT_FOUND", "主题不存在")
-			return
+			themePrev[sess.ID] = *b.ID
 		}
 		themePrevMu.Unlock()
 		ok(w, frontView(r))
@@ -445,22 +482,11 @@ func (s *Server) pluginThemeRoutes(m *http.ServeMux, a func(string, http.Handler
 			return
 		}
 		clean := path.Clean("/" + file)[1:]
-		if clean != file || strings.HasPrefix(path.Base(clean), ".") {
+		if clean != file || hiddenPath(clean) {
 			http.NotFound(w, r)
 			return
 		}
-		p := filepath.Join(s.themeDir(), id, filepath.FromSlash(clean))
-		fi, err := os.Lstat(p)
-		if err != nil || !fi.Mode().IsRegular() {
-			http.NotFound(w, r)
-			return
-		}
-		if ct := mime.TypeByExtension(path.Ext(clean)); ct != "" {
-			w.Header().Set("Content-Type", ct)
-		}
-		w.Header().Set("Cache-Control", "public, max-age=300")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		http.ServeFile(w, r, p)
+		serveThemeFile(w, r, filepath.Join(s.themeDir(), id, filepath.FromSlash(clean)), "public, max-age=300")
 	})
 }
 
@@ -470,7 +496,12 @@ func (s *Server) deleteThemeHandler(w http.ResponseWriter, r *http.Request, id s
 		fail(w, 404, "THEME_NOT_FOUND", "主题不存在")
 		return
 	}
-	if s.chosenTheme() == id {
+	cur := s.chosenTheme()
+	if s.store.ReadFailed(settingFrontTheme) { // 不知道它是不是正在用：先不删，不然访客看到的首页会突然换掉
+		fail(w, 503, "DB_READ_FAILED", dbDownText)
+		return
+	}
+	if cur == id {
 		if err := s.store.SetSetting(settingFrontTheme, frontTheme{}); err != nil {
 			fail(w, 500, "INTERNAL", "没能换回官方页面，主题没有删除")
 			return

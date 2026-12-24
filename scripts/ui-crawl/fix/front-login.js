@@ -118,6 +118,18 @@ require('./lib')(async (t) => {
     await t.btn(d, /^通行密钥$/).click(); await h.sent('/api/admin/v1/auth/passkey-login/options', '通行密钥'); await entered(p, '用通行密钥验证后');
   });
 
+  // 验证服务的假接口开在 18117（面板启动时指到这里，见 front-login.sh）；浏览器这边一律下载不到验证组件
+  await t.step('新 人机验证组件加载不出来、又选了「跳过验证」：面板连得上验证服务时不放行，也连不上才放行', async (open) => {
+    t.expect(/\/login/); const T = '/api/admin/security/captcha-', key = { provider: 'turnstile', turnstileSiteKey: '0xSITE', turnstileSecretKey: 'ts-secret' }, srv = http.createServer(async (q, w) => { const f = new URLSearchParams(await body(q)); w.setHeader('Content-Type', 'application/json'); w.end(JSON.stringify(f.get('secret') === 'ts-secret' && f.get('response') === 'good' ? { success: true } : { success: false, 'error-codes': ['invalid-input-response'] })); });
+    await new Promise((r) => { srv.listen(18117, '127.0.0.1', r); }); const k = await t.api(a, T + 'test', { ...key, captchaToken: 'good' }), tk = k.enableTicket || k.data?.enableTicket; t.must(tk, '测试没过：' + JSON.stringify(k)); good(await t.api(a, T + 'settings', { enabled: true, ...key, captchaEnableTicket: tk }), '开启人机验证');
+    try {
+      good(await t.api(a, T + 'settings', { failurePolicy: 'fail-open' }), '改成跳过验证'); const p = await open({ guest: true }), d = p.getByRole('dialog'); await p.route(/challenges\.cloudflare\.com/, (r) => r.abort()); await p.goto(t.BASE + '/login'); await t.until(p, /人机验证组件加载失败/, 20000);
+      const pw = t.btn(p, /^使用密码登录$/); if (await pw.count()) await pw.click(); await p.fill('#password', t.PASS); const go = p.locator('form button[type=submit]:visible').first(), sent = () => p.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname === '/login', { timeout: 20000 }).catch(() => { throw new Error('点了登录没有交给面板，一直进不去'); });
+      let r = sent(); await go.click(); await r; await p.waitForTimeout(1500); t.must(!(await d.count()) && new URL(p.url()).pathname === '/login', '面板连得上验证服务，没做验证却放行了');
+      await new Promise((ok) => { srv.close(ok); srv.closeAllConnections(); }); r = sent(); await go.click(); await r; await d.waitFor({ timeout: 20000 }).catch(async () => { throw new Error('面板也连不上验证服务了，还是进不去：' + (await t.text(p)).slice(-260)); });
+    } finally { srv.close(() => {}); good(await t.api(a, T + 'settings', { enabled: false }), '关掉人机验证'); }
+  });
+
   // 放最后：开了人机验证，后面的登录都要先过它
   await t.step('10 人机验证 + 两步验证：取消后重新登录不会说验证已过期', async (open) => {
     const T = '/api/admin/security/captcha-', q = { capChallengeCount: 5, capChallengeDifficulty: 2 }, c = await t.api(a, T + 'cap-test/challenge', q), v = await t.api(a, T + 'cap-test/redeem', solve(c)); t.must(v.token, '解题没过：' + JSON.stringify(v));

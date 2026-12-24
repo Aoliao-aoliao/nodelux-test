@@ -25,7 +25,7 @@ import { jsx as u_1 } from "react/jsx-runtime";
 import { MoneyFormat as M_1 } from "../app/shared-utils";
 import { useEmerge, useGlideIndicator, GlideIndicator, readInitialPageData } from "./admin-router";
 import { Icon as I_1 } from "../app/Icon";
-import { StateView as S_3, ErrorState as R } from "../app/State";
+import { StateView as S_3, ErrorState as R, StateNote, staleText } from "../app/State";
 import { BusinessTime as B } from "../app/business-time";
 import { toast as n } from "../app/ui-core";
 import { LazyChart as C_1, ChartTooltip as CA_1, lineSeriesStyle as b_1 } from "../app/chart-base";
@@ -2176,7 +2176,7 @@ function PulseCard({ pulse, loading = false, hideEmpty = false, onRefreshAll, re
     );
   }
   // 没读到就说没读到，不能说成「暂无服务器」
-  if (!pulse && error && !hideEmpty) {
+  if (error && !hideEmpty && !(pulse?.total > 0)) {
     return (
       <section className="glass-card p-4" aria-label="节点状态" data-pulse-error="true">
         <R error={error} fallbackTitle="节点状态读取失败" onRetry={onRetry} size="compact" />
@@ -2275,6 +2275,12 @@ function PulseCard({ pulse, loading = false, hideEmpty = false, onRefreshAll, re
           <Badge tone={m.tone} dot className={l ? "ds-value-emerge" : undefined}>
             {m.text}
           </Badge>
+          <StateNote
+            note={error ? "failed" : null}
+            subject="节点状态"
+            failedText={staleText(error)}
+            onRetry={onRetry}
+          />
         </div>
         <div className="flex items-center gap-1.5">
           {onRefreshAll ? (

@@ -2680,7 +2680,7 @@ function IspTargetEditor({ admin }) {
     mobile: false,
   });
   const R = useRef(null);
-  const O = useRef(null);
+  const O = useRef(new Map()); // 还没存上的选择：节点 → 最新的一份。关掉弹层、换一台节点也留着，存上了才拿掉
   const D = useRef(false);
   const L = useRef(null);
   const U = useRef(null);
@@ -2698,7 +2698,6 @@ function IspTargetEditor({ admin }) {
     if (!n) {
       U.current = null;
       L.current = null;
-      O.current = null;
       r(null);
       d("");
       T("");
@@ -2720,17 +2719,18 @@ function IspTargetEditor({ admin }) {
         mobile: false,
       });
       const Y = cachedIspTargets(n_sid);
+      const unsaved = O.current.get(n_sid);
       if (Y) {
         L.current = Y;
         r(Y);
-        o(normalizeIspTargets(Y.overrides));
+        o(unsaved ?? normalizeIspTargets(Y.overrides));
         if (!n.carrier) {
           c(hasOverrides(Y));
         }
       } else {
         L.current = null;
         r(null);
-        o(emptyIspTargets());
+        o(unsaved ?? emptyIspTargets());
         if (!n.carrier) {
           c("telecom");
         }
@@ -2738,12 +2738,14 @@ function IspTargetEditor({ admin }) {
     }
     const abortController = new AbortController();
     if (!B) {
+      const before = L.current;
       fetchJSON(`/api/admin/servers/${encodeURIComponent(n_sid)}/isp-targets`, {
         signal: abortController.signal,
         cache: "no-store",
       })
         .then((Y) => {
-          if (abortController.signal.aborted) {
+          // 读的时候已经存过新的，读回来的就是旧的了
+          if (abortController.signal.aborted || L.current !== before) {
             return;
           }
           if (!Y?.success || !Y.data) {
@@ -2760,7 +2762,7 @@ function IspTargetEditor({ admin }) {
           const Be = L.current?.sid === n_sid;
           L.current = Y.data;
           r(Y.data);
-          if (!D.current && !O.current) {
+          if (!O.current.has(n_sid)) {
             o(normalizeIspTargets(Y.data.overrides));
           }
           if (!Be && !n.carrier) {
@@ -2815,16 +2817,14 @@ function IspTargetEditor({ admin }) {
     if (!D.current) {
       D.current = true;
       x(true);
-      while (O.current) {
-        const $ = O.current;
-        O.current = null;
-        T("保存中…");
+      while (O.current.size) {
+        const [sid, payload] = O.current.entries().next().value;
         try {
           const B = await fetchJSON(
-            `/api/admin/servers/${encodeURIComponent($.sid)}/isp-targets`,
+            `/api/admin/servers/${encodeURIComponent(sid)}/isp-targets`,
             {
               method: "PUT",
-              body: JSON.stringify($.payload),
+              body: JSON.stringify(payload),
             },
           );
           if (!B?.success || !B.data) {
@@ -2833,11 +2833,15 @@ function IspTargetEditor({ admin }) {
               payload: B,
             });
           }
-          storeIspTargets($.sid, B.data);
-          if (U.current === $.sid) {
+          storeIspTargets(sid, B.data);
+          const newest = O.current.get(sid) === payload;
+          if (newest) {
+            O.current.delete(sid);
+          }
+          if (U.current === sid) {
             L.current = B.data;
             r(B.data);
-            if (!O.current) {
+            if (newest) {
               o(normalizeIspTargets(B.data.overrides));
               T("已生效");
             }
@@ -2845,14 +2849,18 @@ function IspTargetEditor({ admin }) {
           document.dispatchEvent(
             new CustomEvent("network-target-preference:changed", {
               detail: {
-                sid: $.sid,
+                sid,
                 scope: "isp",
               },
             }),
           );
         } catch (error) {
-          O.current = null;
-          if (U.current === $.sid && L.current) {
+          // 存的时候又点了别的：新的那份包含这次的改动，直接接着存它
+          if (O.current.get(sid) !== payload) {
+            continue;
+          }
+          O.current.delete(sid);
+          if (U.current === sid && L.current) {
             o(normalizeIspTargets(L.current.overrides));
             T("");
           }
@@ -2872,10 +2880,7 @@ function IspTargetEditor({ admin }) {
     }
     const B = normalizeIspTargets($);
     o(B);
-    O.current = {
-      sid: n.sid,
-      payload: B,
-    };
+    O.current.set(n.sid, B);
     V();
   }
   function H($, B) {

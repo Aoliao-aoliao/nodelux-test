@@ -206,6 +206,12 @@ func (e *secEnv) seed(mode string) {
 	s.audit(nil, "zzleak_audit", map[string]any{"detail": "zzleak-audit"})
 	e.exec(`INSERT INTO ssh_scripts(name,content,created_at,updated_at) VALUES('zzleak-script-name','echo zzsecret-script-body',?,?)`, now, now)
 
+	// 接收入口：地址里带着密钥
+	in := &inboundEP{ID: "in1", Name: "zzleak-inbound", Kind: "webhook", Source: "json", TokenHash: inboundHash("zzsecret-inbound-token"), Created: now, Updated: now}
+	in.TokenEnc, err = s.seal("zzsecret-inbound-token")
+	mustDo(t, err)
+	mustDo(t, s.inboundSave(in))
+
 	// 分享链接、临时访问令牌
 	sh, msg := s.createShare(secPub, 3600, "zzleak-share-remark")
 	if msg != "" {
@@ -305,6 +311,10 @@ func (e *secEnv) secURL(path string) string {
 				return e.ids["merchant"]
 			case strings.Contains(path, "share-tokens/"):
 				return e.ids["share"]
+			case strings.Contains(path, "/webhook/config/"):
+				return "w1"
+			case strings.Contains(path, "/inbound/endpoints/"):
+				return "in1"
 			}
 			return "1"
 		case "key":

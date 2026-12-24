@@ -250,6 +250,7 @@ func (s *Server) domainSplitRoutes(a func(string, http.HandlerFunc)) {
 			SourceOrigin   string `json:"sourceOrigin"`
 		}
 		_ = readJSON(r, &b)
+		defer editing(settingDomainSplit)()
 		cur := s.splitConf()
 		c := cur
 		if act != "disable" {

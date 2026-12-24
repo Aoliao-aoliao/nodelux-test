@@ -234,6 +234,12 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	// WebDAV
 	const dp = davKey
+	for k := range body {
+		if strings.HasPrefix(k, dp) { // 存完要连一下对方试试，只有动了 WebDAV 的才排队，别的设置不用跟着等
+			defer editing("backup.webdav")()
+			break
+		}
+	}
 	dav := s.webdavCfg()
 	oldDav, davChanged, davOn := dav, false, false // davOn：这次动了开关或地址
 	if v, okk := bln(dp + "enabled"); okk {

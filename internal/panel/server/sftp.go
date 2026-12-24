@@ -31,7 +31,17 @@ type sftpConn struct {
 	busy int // 正在进行的操作，大文件传输超过 5 分钟也不能断
 }
 
-var errWebSSHOff = errors.New("网页终端与文件管理已在系统设置里关闭")
+// close 先断 SSH 再关文件管理：反过来的话要等对方回话，节点断了网就得等到系统放弃（十几分钟）。
+func (c *sftpConn) close() {
+	c.ssh.Close()
+	c.sftp.Close()
+}
+
+var (
+	errWebSSHOff = errors.New("网页终端与文件管理已在系统设置里关闭")
+	errNodeFull  = errors.New("节点的硬盘满了，没有传上去，节点上的文件没有变化")
+	errNodeWrite = errors.New("写到一半失败了，没有传上去，节点上的文件没有变化。常见的是硬盘满了，或超过了账号能用的空间")
+)
 
 var (
 	sftpMu   sync.Mutex
@@ -41,40 +51,32 @@ var (
 func init() {
 	go func() {
 		for range time.Tick(time.Minute) {
-			sftpMu.Lock()
-			for k, c := range sftpPool {
-				if c.busy == 0 && time.Since(c.used) > 5*time.Minute {
-					c.sftp.Close()
-					c.ssh.Close()
-					delete(sftpPool, k)
-				}
-			}
-			sftpMu.Unlock()
+			closeSFTP(func(_ string, c *sftpConn) bool { return c.busy == 0 && time.Since(c.used) > 5*time.Minute })
 		}
 	}()
 }
 
-func dropSFTP(key string) {
+// closeSFTP 断开符合条件的连接。先从池子里拿出来、放开锁再断：断得慢也不会挡住别的节点的文件管理和退出登录。
+func closeSFTP(match func(key string, c *sftpConn) bool) {
+	var out []*sftpConn
 	sftpMu.Lock()
-	if c := sftpPool[key]; c != nil {
-		c.sftp.Close()
-		c.ssh.Close()
-		delete(sftpPool, key)
-	}
-	sftpMu.Unlock()
-}
-
-// dropSFTPNode 节点的连接方式改了：所有会话的文件管理都重新连。
-func dropSFTPNode(sid string) {
-	sftpMu.Lock()
-	defer sftpMu.Unlock()
 	for k, c := range sftpPool {
-		if strings.HasSuffix(k, "|"+sid) {
-			c.sftp.Close()
-			c.ssh.Close()
+		if match(k, c) {
+			out = append(out, c)
 			delete(sftpPool, k)
 		}
 	}
+	sftpMu.Unlock()
+	for _, c := range out {
+		c.close()
+	}
+}
+
+func dropSFTP(key string) { closeSFTP(func(k string, _ *sftpConn) bool { return k == key }) }
+
+// dropSFTPNode 节点的连接方式改了：所有会话的文件管理都重新连。
+func dropSFTPNode(sid string) {
+	closeSFTP(func(k string, _ *sftpConn) bool { return strings.HasSuffix(k, "|"+sid) })
 }
 
 func sftpBusy(key string, n int) {
@@ -91,7 +93,7 @@ func (s *Server) sftpClient(r *http.Request, sid string) (*sftp.Client, string, 
 	}
 	v, err := s.store.Server(sid)
 	if err != nil {
-		return nil, "", errors.New("节点不存在")
+		return nil, "", goneErr(err, "节点不存在")
 	}
 	key := sessCredKey(r, s, sid)
 	sftpMu.Lock()
@@ -121,24 +123,22 @@ func (s *Server) sftpClient(r *http.Request, sid string) (*sftp.Client, string, 
 		cli.Close()
 		return nil, "", errors.New("节点不支持 SFTP（sshd 未启用 sftp 子系统）")
 	}
+	c := &sftpConn{ssh: cli, sftp: sc, used: time.Now()}
 	sftpMu.Lock()
-	defer sftpMu.Unlock()
-	if old := sftpPool[key]; old != nil { // 同时来了两个请求，都去连了：留先连好的那条
-		sc.Close()
-		cli.Close()
+	old := sftpPool[key]
+	if old == nil {
+		sftpPool[key] = c
+	}
+	sftpMu.Unlock()
+	if old != nil { // 同时来了两个请求，都去连了：留先连好的那条
+		c.close()
 		return old.sftp, key, nil
 	}
-	sftpPool[key] = &sftpConn{ssh: cli, sftp: sc, used: time.Now()}
 	return sc, key, nil
 }
 
-func cleanRemote(p string) string {
-	p = strings.TrimSpace(p)
-	if p == "" {
-		return "/"
-	}
-	return path.Clean("/" + p)
-}
+// cleanRemote 不去掉首尾的空格和换行：文件名里可以有，去掉就成了另一个文件。
+func cleanRemote(p string) string { return path.Clean("/" + p) }
 
 func fileView(p string, fi fs.FileInfo) map[string]any {
 	m := map[string]any{"name": fi.Name(), "path": p, "isDirectory": fi.IsDir(), "size": fi.Size(),
@@ -156,12 +156,16 @@ func sftpErr(err error) (int, string, string) {
 		return 400, "SSH_CONFIG_MISSING", "该节点还没有 SSH 认证"
 	case errors.Is(err, errWebSSHOff):
 		return 403, "WEBSSH_DISABLED", err.Error()
+	case errors.Is(err, errUnread):
+		return 503, "DB_READ_FAILED", dbDownText
 	case errors.Is(err, fs.ErrNotExist):
 		return 404, "NOT_FOUND", "文件或目录不存在"
 	case errors.Is(err, fs.ErrPermission):
 		return 403, "PERMISSION_DENIED", "没有权限"
 	case errors.Is(err, fs.ErrExist):
 		return 409, "ALREADY_EXISTS", "同名文件已存在"
+	case errors.Is(err, errNodeFull), errors.Is(err, errNodeWrite):
+		return 400, "SFTP_FAILED", err.Error()
 	}
 	var se *sftp.StatusError
 	if errors.As(err, &se) {
@@ -171,10 +175,22 @@ func sftpErr(err error) (int, string, string) {
 		case sftp.ErrSSHFxPermissionDenied:
 			return 403, "PERMISSION_DENIED", "没有权限"
 		case sftp.ErrSSHFxFailure:
-			return 400, "SFTP_FAILED", "操作失败（目录非空或目标已存在）"
+			return 400, "SFTP_FAILED", "操作失败，节点没有说明原因。常见的是同名的已经存在、目录里还有东西、硬盘满了或只能读不能写"
 		}
 	}
 	return 424, "SFTP_FAILED", err.Error()
+}
+
+// writeFail 文件写到一半失败：节点只回一句「失败」，看一眼硬盘还剩多少才知道是不是满了。要在删掉没传完的文件之前看。
+func writeFail(c *sftp.Client, dir string, err error) error {
+	var se *sftp.StatusError
+	if !errors.As(err, &se) || se.FxCode() != sftp.ErrSSHFxFailure {
+		return err
+	}
+	if v, e := c.StatVFS(dir); e == nil && v.Bavail*v.Frsize < 1<<20 {
+		return errNodeFull
+	}
+	return errNodeWrite
 }
 
 // 系统关键目录：不允许整个删除或改名，避免误操作把节点弄坏
@@ -212,7 +228,7 @@ func (s *Server) sftpRoutes(a func(string, http.HandlerFunc)) {
 	}
 	a("GET "+base+"list", with(func(w http.ResponseWriter, r *http.Request, c *sftp.Client) error {
 		p := r.URL.Query().Get("path")
-		if strings.TrimSpace(p) == "" {
+		if p == "" {
 			if wd, err := c.Getwd(); err == nil {
 				p = wd
 			}
@@ -365,10 +381,11 @@ func (s *Server) sftpRoutes(a func(string, http.HandlerFunc)) {
 		}
 		if _, err = f.Write(data); err != nil {
 			f.Close()
-			_ = c.Remove(tmp)
-			return err
+		} else {
+			err = f.Close()
 		}
-		if err = f.Close(); err != nil {
+		if err != nil {
+			err = writeFail(c, path.Dir(tmp), err)
 			_ = c.Remove(tmp)
 			return err
 		}

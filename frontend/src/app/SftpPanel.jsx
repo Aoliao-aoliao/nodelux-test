@@ -9,8 +9,9 @@ import { saveBlob } from "./save-blob";
 import "./runtime";
 import "./format";
 import "./traffic-libs";
+// 不去掉首尾的空格和回车：文件名里可以有，去掉就成了另一个文件。手填的路径和名字在填的地方去
 const normalizePath = (e) =>
-  `/${e.trim() || "/"}`.replace(/\/+/g, "/").replace(/\/+$/, "") || "/";
+  `/${e}`.replace(/\/+/g, "/").replace(/\/+$/, "") || "/";
 const joinPath = (e, t) =>
   normalizePath(`${normalizePath(e)}/${t.replace(/^\/+/, "")}`);
 const isValidName = (e) => {
@@ -243,8 +244,14 @@ function useSftp(e) {
   const [r, u] = useState("/");
   const l = useRef("/");
   const [g, D] = useState([]);
+  const [listed, setListed] = useState(false); // 列表读到过，才能说是空目录
   const [selected, S] = useState(new Set());
-  const [status, h] = useState("");
+  const [status, setStatus] = useState("");
+  const said = useRef(""); // 状态栏上最后一句，重新读列表时接着显示
+  const h = (text) => {
+    said.current = text;
+    setStatus(text);
+  };
   const [loading, L] = useState(false);
   const [busy, p] = useState(false);
   const [uploading, I] = useState(false);
@@ -253,6 +260,7 @@ function useSftp(e) {
   const d = useRef(false);
   const b = useRef(new DirCache());
   const v = useRef(null);
+  const opening = useRef("/"); // 正在读的是哪个目录
   const x = useRef(null);
   const H = useRef(null);
   const m = (o) => d.current && !o.aborted;
@@ -279,6 +287,7 @@ function useSftp(e) {
   function lt(o) {
     const i = sortEntries(o);
     D(i);
+    setListed(true);
     b.current.set(l.current, i);
   }
   function Z(o) {
@@ -305,7 +314,8 @@ function useSftp(e) {
     toast(y, kind === "unknown" ? "warning" : "error");
     return y;
   }
-  async function navigate(o, i = false, c = "") {
+  // did 刚做完的那步操作的结果：目录没读成也要一起说，免得以为操作也失败了
+  async function navigate(o, i = false, c = "", did = "") {
     if (!d.current || x.current) {
       return;
     }
@@ -314,6 +324,7 @@ function useSftp(e) {
     v.current = abortController;
     const { signal } = abortController;
     const y = normalizePath(o);
+    opening.current = y;
     S(new Set());
     L(true);
     h(i ? "正在刷新" : "正在加载");
@@ -332,8 +343,8 @@ function useSftp(e) {
       u(l.current);
       lt(F.items || []);
       h(
-        c
-          ? `${c}（${F.items.length} 项）`
+        c || did
+          ? `${c || did}（${F.items.length} 项）`
           : `${F.items.length} 项${F.items.length >= 5000 ? "（太多，只显示前 5000 项）" : ""}${E ? " · 缓存" : ""}`,
       );
     } catch (error) {
@@ -344,6 +355,7 @@ function useSftp(e) {
         G(error, "加载目录", {
           object: "目录",
           read: true,
+          prefix: did && `${did}。`,
         });
       }
     } finally {
@@ -355,11 +367,24 @@ function useSftp(e) {
       }
     }
   }
-  // 做成了返回 true
+  // 做成了返回 true。正在刷新列表时先停下刷新，做完再重新读：手机选完文件回到页面会自动刷新，不能因此把选好的文件丢掉
   async function z(o, i) {
-    if (!d.current || x.current || v.current) {
+    if (!d.current) {
       return false;
     }
+    if (x.current) {
+      toast(`上一个操作还没做完，${o.action}没有执行，请稍后再试`, "warning");
+      return false;
+    }
+    if (v.current && opening.current !== l.current) {
+      toast(`正在打开别的目录，${o.action}没有执行，请打开后再试`, "warning");
+      return false;
+    }
+    const reload = !!v.current;
+    v.current?.abort();
+    v.current = null;
+    L(false);
+    said.current = "";
     const abortController = new AbortController();
     x.current = abortController;
     p(true);
@@ -385,6 +410,8 @@ function useSftp(e) {
         H.current = null;
         if (s && d.current) {
           navigate(l.current, true, s);
+        } else if (reload && d.current) {
+          navigate(l.current, true, "", said.current);
         }
       }
     }
@@ -505,7 +532,7 @@ function useSftp(e) {
     );
   }
   async function rename(o, i) {
-    if (!i.trim() || i.trim() === o.name) {
+    if (!i.trim() || i === o.name || i.trim() === o.name) {
       return true;
     }
     if (!isValidName(i)) {
@@ -638,6 +665,7 @@ function useSftp(e) {
   return {
     path: r,
     items: g,
+    listed,
     selected,
     setSelected: S,
     status,
@@ -755,7 +783,7 @@ function SftpView(e) {
         autoCorrect="off"
         onSubmit={(n) => {
           n.preventDefault();
-          t.navigate(r);
+          t.navigate(r === t.path ? r : r.trim());
         }}
       >
         <ToolButton
@@ -874,7 +902,7 @@ function SftpView(e) {
         }}
         onDragOver={(n) => {
           n.preventDefault();
-          if (!disabled) {
+          if (!t.busy) {
             M(true);
           }
         }}
@@ -886,12 +914,10 @@ function SftpView(e) {
         onDrop={(n) => {
           n.preventDefault();
           M(false);
-          if (!disabled) {
-            t.upload(Array.from(n.dataTransfer.files));
-          }
+          t.upload(Array.from(n.dataTransfer.files));
         }}
       >
-        {t.items.length === 0 && !t.loading && (
+        {t.listed && t.items.length === 0 && !t.loading && (
           <div className="sftp-empty">空目录</div>
         )}
         <div
@@ -983,9 +1009,7 @@ function SftpView(e) {
         onChange={(n) => {
           const d = Array.from(n.target.files || []);
           n.target.value = "";
-          if (!disabled) {
-            t.upload(d);
-          }
+          t.upload(d);
         }}
       />
       {e.active && l && (

@@ -3208,6 +3208,15 @@ function keepOwnHttp(cfg, target, first) {
   }
   return out;
 }
+// 网址对应已有的哪一条：先找一模一样的，再忽略大小写和结尾的斜杠。没有就是 -1
+function httpTargetIndex(list, url) {
+  const urlOf = (t) => (parseJsonObject(t.probe_config).url || `https://${t.host}`).trim();
+  const loose = (t) => t.replace(/\/+$/, "").toLowerCase();
+  const same = list.findIndex((t) => urlOf(t) === url);
+  return same === -1 ? list.findIndex((t) => loose(urlOf(t)) === loose(url)) : same;
+}
+// 没建成的说清有几个、第一个是哪个、为什么
+const failedText = (failed) => `${failed.length} 个没建成（「${failed[0].name}」${failed[0].error}）`;
 function parseHostPort(a) {
   const d = a.trim();
   if (!d) {
@@ -3326,7 +3335,6 @@ function SchemeEditorDrawer({
   initialPreset = null,
   preselectedSids = [],
   streamingPluginEnabled,
-  allTargets = [],
   regions,
   nodes,
   nodesError,
@@ -3336,6 +3344,7 @@ function SchemeEditorDrawer({
   mtrNodes = [],
   streamingNodes,
   streamingGroups,
+  streamingError,
   reusablePacks,
   defaultIntervalSec = 60,
   onConfirm,
@@ -3346,6 +3355,7 @@ function SchemeEditorDrawer({
 }) {
   const pe = !!(editingScheme || editingTarget);
   const nodesUnread = !!nodesError && nodes.length === 0; // 没读到节点：照实说，不写成「0 台」「没有匹配的节点」
+  const streamUnread = !!streamingError && streamingNodes.length === 0; // 流媒体能测哪些节点没读到，同上
   const nodesRetry = useAsyncAction();
   const [te, q] = useState(false);
   const [K, Ae] = useState(false);
@@ -3395,7 +3405,9 @@ function SchemeEditorDrawer({
   });
   const G = useRef(false);
   const scopeTouched = useRef(false); // 改过「适用节点」没有
+  const autoTouched = useRef(false); // 动过流媒体的自动巡检开关没有
   const copyFrom = useRef(null); // 复制方案时，从哪条 HTTP 监控带请求头和请求体
+  const half = useRef(null); // 编辑方案存到一半失败时，已经建好的目标、改过名或新建的分组。再点保存时接着用
   const [O, le] = useState(["globe"]);
   const [Se, g] = useState({
     preset: "interval",
@@ -3530,7 +3542,12 @@ function SchemeEditorDrawer({
     la.current = false;
     G.current = false;
     scopeTouched.current = false;
+    autoTouched.current = false;
     copyFrom.current = null;
+    half.current = {
+      made: [],
+      group: null,
+    };
     b.current = {
       countries: [],
       excludeSids: [],
@@ -4282,9 +4299,12 @@ function SchemeEditorDrawer({
     x(null);
     try {
       const m = ["POST", "PUT", "PATCH", "DELETE"].includes(j) && qt && !kt;
+      // 编辑一组时，请求头、请求体用这个网址自己存着的；新填的网址用第一个网址的，和保存时一样
+      const raw = editingScheme?.rawTargets || [];
+      const own = raw[httpTargetIndex(raw, s)];
       const M = await runTargetTest({
-        target_id: editingTarget?.id || copyFrom.current,
-        probe_config: $n(s, editingTarget),
+        target_id: editingTarget?.id || own?.id || raw[0]?.id || copyFrom.current,
+        probe_config: own ? keepOwnHttp($n(s, own), own, raw[0]) : $n(s, editingTarget),
         ...(m
           ? {
               clearBody: true,
@@ -4323,44 +4343,72 @@ function SchemeEditorDrawer({
       l(false);
     }
   };
-  const cs = async () => {
-    if (!editingScheme) {
-      return we;
+  // 编辑方案每次保存前都重新读一遍目标：上次存到一半时建好的接着用，已经删掉的不再删，不然会一直存不上
+  const loadScheme = async () => {
+    const all = groupDualTargets((await loadMonitorBundle()).targets);
+    const ids = new Set([
+      ...(editingScheme.rawTargets || []).map((s) => String(s.id)),
+      ...half.current.made,
+    ]);
+    return {
+      all,
+      mine: all.filter((s) => ids.has(String(s.id))),
+    };
+  };
+  // 有一个没建成就停下：要去掉的还没删，改对了再点保存能接着来。返回因为已经存在而跳过的个数
+  const addTargets = async (s) => {
+    if (s.items.length === 0) {
+      return 0;
     }
-    let s = we;
+    const m = await batchCreateTargets(s);
+    half.current.made.push(...m.created.map((M) => String(M.id)));
+    if (m.failed.length > 0) {
+      throw Object.assign(new Error(failedText(m.failed)), {
+        kind: "failed",
+      });
+    }
+    return m.skipped.length;
+  };
+  // 改了方案名：分组里只有这个方案的目标就改分组名，不然新建一个分组。返回目标要放的分组
+  const cs = async ({ all, mine }) => {
     const m = se.trim();
     const M = editingScheme.groupName || editingScheme.name || "";
     if (
-      editingScheme.kind === "target-group" &&
-      s === (editingScheme.regionId || "") &&
-      la.current &&
-      m &&
-      m !== M
+      editingScheme.kind !== "target-group" ||
+      we !== (editingScheme.regionId || "") ||
+      !la.current ||
+      !m
     ) {
-      const Y = allTargets.length > 0 ? allTargets : editingScheme.rawTargets || [];
-      const ge = groupDualTargets(Y);
-      const _ = (editingScheme.rawTargets || []).map((Pe) => String(Pe.id));
-      const Z = new Set(withDualCompanions(_, ge));
-      if (
-        editingScheme.regionId &&
-        !Y.some(
-          (Pe) => String(Pe.region_id || "") === String(editingScheme.regionId) && !Z.has(String(Pe.id)),
-        )
-      ) {
-        await updateMonitorGroup(editingScheme.regionId, {
-          name: m,
-        });
-      } else {
-        const Pe = await createMonitorGroup({
-          name: m,
-          description: "",
-        });
-        if (Pe?.id) {
-          s = String(Pe.id);
-        }
-      }
+      return we;
     }
-    return s;
+    const { group } = half.current; // 上次存到一半时已经改过名、建过分组的，接着用，不再建一个同名的
+    if (group?.name === m) {
+      return group.id;
+    }
+    if (m === M && group?.id !== we) {
+      return we;
+    }
+    const ge = new Set(mine.map((s) => String(s.id)));
+    let id = group?.id || we;
+    if (id && !all.some((s) => String(s.region_id || "") === id && !ge.has(String(s.id)))) {
+      await updateMonitorGroup(id, {
+        name: m,
+      });
+    } else {
+      const s = await createMonitorGroup({
+        name: m,
+        description: "",
+      });
+      if (!s?.id) {
+        return we;
+      }
+      id = String(s.id);
+    }
+    half.current.group = {
+      id,
+      name: m,
+    };
+    return id;
   };
   const ds = async (s = false) => {
     if (!K) {
@@ -4444,7 +4492,12 @@ function SchemeEditorDrawer({
           const _ = Tn; // 计划每次整份保存；「马上检测」已经开始了的，再点保存时不再重复
           const runIds = Tn.filter((id) => !en.includes(id));
           if (_.length === 0) {
-            n_2("没有可配置流媒体检测的节点", "warning");
+            n_2(
+              jt === "all" && streamUnread
+                ? "没有读取到能检测流媒体的节点，请先点「重试」"
+                : "没有可配置流媒体检测的节点",
+              "warning",
+            );
             return;
           }
           const Z = buildCron(Se);
@@ -4456,7 +4509,8 @@ function SchemeEditorDrawer({
               _,
               {
                 groups: O,
-                enabled: N,
+                // 开关没动过就不传：单独关着的节点还是关着，新加的节点默认开。整组都关着的，新加的也跟着关
+                enabled: editingScheme && N && !autoTouched.current ? undefined : N,
                 cronExpr: Z,
               },
               before.filter((id) => !_.includes(id)),
@@ -4492,13 +4546,10 @@ function SchemeEditorDrawer({
           return;
         }
         if (S === "http") {
-          const _ = Array.from(
-            new Set(
-              Ee.split(/\r?\n/)
-                .map((Et) => Et.trim())
-                .filter(Boolean),
-            ),
-          );
+          const lines = Ee.split(/\r?\n/)
+            .map((Et) => Et.trim())
+            .filter(Boolean);
+          const _ = Array.from(new Set(lines));
           if (_.length === 0) {
             n_2("请至少填写 1 个以 http:// 或 https:// 开头的网址", "warning");
             return;
@@ -4599,41 +4650,51 @@ function SchemeEditorDrawer({
               !(
                 await runWithToast(
                   async () => {
-                    const gn = await cs();
-                    const _t = editingScheme.rawTargets || [];
-                    const Ot = (Mt) => Mt.trim().replace(/\/+$/, "").toLowerCase();
-                    const Nn = [..._t];
+                    const scheme = await loadScheme();
+                    const gn = await cs(scheme);
+                    const _t = editingScheme.rawTargets || []; // 打开弹窗时的样子，显示的是第一个网址的设置
+                    const Nn = [...scheme.mine];
                     const ra = [];
                     const Hn = [];
-                    for (const url of _) {
-                      let Sn = Nn.findIndex(
-                        (ca) => (parseJsonObject(ca.probe_config).url || `https://${ca.host}`).trim() === url,
-                      );
-                      if (Sn === -1) {
-                        const ca = Ot(url);
-                        Sn = Nn.findIndex((Pa) => {
-                          const kl = parseJsonObject(Pa.probe_config).url || `https://${Pa.host}`;
-                          return Ot(kl) === ca;
-                        });
-                      }
+                    // 同一个网址可能有 GET、POST 两条，填了几行就留几条
+                    for (const url of lines) {
+                      const Sn = httpTargetIndex(Nn, url);
                       if (Sn >= 0) {
                         ra.push({
                           url,
                           existing: Nn.splice(Sn, 1)[0],
                         });
-                      } else {
+                      } else if (!Hn.includes(url) && !ra.some((Mt) => Mt.url === url)) {
                         Hn.push(url);
                       }
                     }
-                    for (const Mt of ra) {
-                      await updateMonitorTarget(Mt.existing.id, {
+                    notAdded = await addTargets({
+                      region_id: gn || undefined,
+                      test_type: "http",
+                      copy_from: _t[0]?.id, // 弹窗里显示的是第一个网址的请求头、请求体，没改的从它带过来
+                      ...(Ne
+                        ? {
+                            clearBody: true,
+                          }
+                        : {}),
+                      alert_enabled: c,
+                      ...Z,
+                      items: Hn.map((Sn) => ({
+                        name: Sn.replace(/^https?:\/\//i, "").split("/")[0] || Sn,
+                        probe_config: $n(Sn, null),
+                        alert_enabled: c,
+                      })),
+                    });
+                    for (const { url, existing } of ra) {
+                      const own = _t.find((Mt) => String(Mt.id) === String(existing.id)); // 没有就是上次存到一半时刚建的，全按弹窗里填的来
+                      await updateMonitorTarget(existing.id, {
                         region_id: gn,
-                        name: Mt.existing.name,
+                        name: existing.name,
                         test_type: "http",
-                        description: Mt.existing.description || "",
-                        probe_config: keepOwnHttp($n(Mt.url, Mt.existing), Mt.existing, _t[0]),
+                        description: existing.description || "",
+                        probe_config: own ? keepOwnHttp($n(url, own), own, _t[0]) : $n(url, existing),
                         alert_enabled:
-                          c === (_t[0].alert_enabled !== false) ? Mt.existing.alert_enabled !== false : c,
+                          own && c === (_t[0].alert_enabled !== false) ? own.alert_enabled !== false : c,
                         ...(Ne
                           ? {
                               clearBody: true,
@@ -4642,34 +4703,9 @@ function SchemeEditorDrawer({
                         ...(scopeTouched.current ? Z : {}),
                       });
                     }
-                    if (Hn.length > 0) {
-                      const Mt = await batchCreateTargets({
-                        region_id: gn || undefined,
-                        region_name: gn ? undefined : se.trim() || "HTTP 服务",
-                        test_type: "http",
-                        copy_from: _t[0]?.id, // 弹窗里显示的是第一个网址的请求头、请求体，没改的从它带过来
-                        ...(Ne
-                          ? {
-                              clearBody: true,
-                            }
-                          : {}),
-                        alert_enabled: c,
-                        ...Z,
-                        items: Hn.map((Sn) => ({
-                          name: Sn.replace(/^https?:\/\//i, "").split("/")[0] || Sn,
-                          probe_config: $n(Sn, null),
-                          alert_enabled: c,
-                        })),
-                      });
-                      if (Mt.summary.created === 0 && Mt.summary.failed > 0) {
-                        throw new Error(Mt.failed[0]?.error || "新增 HTTP 监控目标失败");
-                      }
-                      notAdded = Mt.summary.skipped + Mt.summary.failed;
-                    }
                     // 去掉的放到最后删：新的没建成时，原来的还在
-                    const oa = Nn.map((Mt) => String(Mt.id));
-                    if (oa.length > 0) {
-                      await batchDeleteTargets(oa);
+                    if (Nn.length > 0) {
+                      await batchDeleteTargets(Nn.map((Mt) => String(Mt.id)));
                     }
                   },
                   {
@@ -4679,10 +4715,11 @@ function SchemeEditorDrawer({
                 )
               ).ok
             ) {
+              void onReloadNodes?.(); // 可能存了一半，后面的列表也换成现在的样子
               return;
             }
             if (notAdded > 0) {
-              n_2(`新填的网址有 ${notAdded} 个已存在或添加失败，没有加入`, "warning");
+              n_2(`新填的网址有 ${notAdded} 个已经存在，没有重复添加`, "warning");
             }
             q(false);
             await onSaved({
@@ -4762,11 +4799,11 @@ function SchemeEditorDrawer({
           }
           const { summary: summary_1 } = Pe.value;
           if (summary_1.created === 0 && summary_1.failed > 0) {
-            n_2(Pe.value.failed[0]?.error || "创建 HTTP 监控失败", "error");
+            n_2(failedText(Pe.value.failed), "error");
             return;
           }
           n_2(
-            `已创建 ${summary_1.created} 个 HTTP 监控${summary_1.skipped > 0 ? `，跳过 ${summary_1.skipped} 个重复项` : ""}`,
+            `已创建 ${summary_1.created} 个 HTTP 监控${summary_1.skipped > 0 ? `，跳过 ${summary_1.skipped} 个重复项` : ""}${summary_1.failed > 0 ? `，${failedText(Pe.value.failed)}` : ""}`,
             summary_1.failed > 0 ? "warning" : "success",
           );
           q(false);
@@ -4890,9 +4927,9 @@ function SchemeEditorDrawer({
             !(
               await runWithToast(
                 async () => {
-                  const Z = await cs();
-                  const Ne = editingScheme.rawTargets || [];
-                  const Pe = [...Ne];
+                  const scheme = await loadScheme();
+                  const Z = await cs(scheme);
+                  const Pe = [...scheme.mine];
                   const Oe = [];
                   const Et = [];
                   for (const draft of m) {
@@ -4917,12 +4954,30 @@ function SchemeEditorDrawer({
                       Et.push(draft);
                     }
                   }
-                  const gn = Pe.map((_t) => String(_t.id));
-                  if (gn.length > 0) {
-                    const _t = allTargets.length > 0 ? allTargets : Ne;
-                    const Ot = withDualCompanions(gn, groupDualTargets(_t));
-                    await batchDeleteTargets(Ot);
-                  }
+                  // 面板按「方式、地址、端口」判断重复。地址还被这个方案自己占着的（刚改了端口的、要去掉的双栈目标的 IPv6 那条），等旧的让出来再建
+                  const taken = new Set(
+                    scheme.mine.flatMap((_t) => [_t.identity_key, _t.dual_companion?.identity_key]),
+                  );
+                  const isTaken = (_t) =>
+                    taken.has(
+                      `${S}|${_t.host.trim().toLowerCase()}${S === "tcping" ? `|${Number(_t.port || Ie)}` : ""}`,
+                    );
+                  const add = async (list) => {
+                    notAdded += await addTargets({
+                      region_id: Z || undefined,
+                      test_type: S,
+                      address_family: We,
+                      port: S === "tcping" ? Number(Ie) || null : 0,
+                      ...M,
+                      items: list.map((Ot) => ({
+                        name: Ot.label,
+                        host: Ot.host,
+                        port: S === "tcping" ? Number(Ot.port || Ie) : 0,
+                        isp: null,
+                      })),
+                    });
+                  };
+                  await add(Et.filter((_t) => !isTaken(_t)));
                   for (const { draft, existing } of Oe) {
                     await updateMonitorTarget(existing.id, {
                       region_id: Z,
@@ -4941,26 +4996,11 @@ function SchemeEditorDrawer({
                       ...(scopeTouched.current ? M : {}),
                     });
                   }
-                  if (Et.length > 0) {
-                    const _t = await batchCreateTargets({
-                      region_id: Z || undefined,
-                      region_name: Z ? undefined : se.trim() || `${METHOD_SHORT[S]} 监控方案`,
-                      test_type: S,
-                      address_family: We,
-                      port: S === "tcping" ? Number(Ie) || null : 0,
-                      ...M,
-                      items: Et.map((Ot) => ({
-                        name: Ot.label,
-                        host: Ot.host,
-                        port: S === "tcping" ? Number(Ot.port || Ie) : 0,
-                        isp: null,
-                      })),
-                    });
-                    if (_t.summary.created === 0 && _t.summary.failed > 0) {
-                      throw new Error(_t.failed[0]?.error || "新增监控目标失败");
-                    }
-                    notAdded = _t.summary.skipped + _t.summary.failed;
+                  // 去掉的放到最后删：新的没建成时，原来的还在。双栈目标的 IPv6 那条会跟着一起删
+                  if (Pe.length > 0) {
+                    await batchDeleteTargets(Pe.map((_t) => String(_t.id)));
                   }
+                  await add(Et.filter(isTaken));
                 },
                 {
                   action: "更新监控方案",
@@ -4969,10 +5009,11 @@ function SchemeEditorDrawer({
               )
             ).ok
           ) {
+            void onReloadNodes?.(); // 可能存了一半，后面的列表也换成现在的样子
             return;
           }
           if (notAdded > 0) {
-            n_2(`新加的目标有 ${notAdded} 个已存在或添加失败，没有加入`, "warning");
+            n_2(`新加的目标有 ${notAdded} 个已经存在，没有重复添加`, "warning");
           }
           q(false);
           await onSaved({
@@ -5011,14 +5052,14 @@ function SchemeEditorDrawer({
         }
         const { summary } = Y.value;
         if (summary.created === 0 && summary.failed > 0) {
-          n_2(Y.value.failed[0]?.error || "创建监控目标失败", "error");
+          n_2(failedText(Y.value.failed), "error");
           return;
         }
         if (summary.created === 0 && summary.skipped > 0) {
           n_2(`所选 ${summary.skipped} 个目标均已存在，未重复创建`, "info");
         } else {
           n_2(
-            `已创建 ${summary.created} 个${METHOD_SHORT[S]}监控${summary.skipped > 0 ? `，跳过 ${summary.skipped} 个重复项` : ""}`,
+            `已创建 ${summary.created} 个${METHOD_SHORT[S]}监控${summary.skipped > 0 ? `，跳过 ${summary.skipped} 个重复项` : ""}${summary.failed > 0 ? `，${failedText(Y.value.failed)}` : ""}`,
             summary.failed > 0 ? "warning" : "success",
           );
         }
@@ -5890,6 +5931,7 @@ https://api.example.com/healthz`}
                     checked={N}
                     label="启用流媒体定时巡检"
                     onChange={(s) => {
+                      autoTouched.current = true;
                       E(s);
                       De();
                     }}
@@ -5990,7 +6032,7 @@ https://api.example.com/healthz`}
                       S === "mtr"
                         ? `全部节点${nodesUnread ? "" : ` (${nodes.length - windowsSids.size})`}`
                         : S === "streaming"
-                          ? `全部可用节点 (${streamAll.ids.length})`
+                          ? `全部可用节点${streamUnread ? "" : ` (${streamAll.ids.length})`}`
                           : `全部在线节点${nodesUnread ? "" : ` (${Ca.length})`}`,
                   },
                   {
@@ -6004,7 +6046,7 @@ https://api.example.com/healthz`}
                 ]}
               />
             </FormField>
-            {nodesUnread ? (
+            {nodesUnread || (S === "streaming" && streamUnread) ? (
               <Banner
                 actions={
                   <Button
@@ -6017,7 +6059,9 @@ https://api.example.com/healthz`}
                   </Button>
                 }
               >
-                {readErrorMessage(nodesError, "节点列表")}
+                {S === "streaming" && streamUnread
+                  ? readErrorMessage(streamingError, "流媒体检测状态")
+                  : readErrorMessage(nodesError, "节点列表")}
               </Banner>
             ) : null}
             {jt === "all" && S === "streaming" ? (
@@ -6841,9 +6885,33 @@ function resultStatus(a) {
     tone: "neutral",
   };
 }
+// 写明哪几类没读到：有上次的结果就说显示的是旧的，没有就说缺了什么，不然会被当成没配置过
+function UnreadBanner({ parts, onRetry }) {
+  const names = (list) => list.map((n) => n.label).join("、");
+  const missing = parts.filter((n) => n.empty);
+  const stale = parts.filter((n) => !n.empty);
+  if (parts.length === 0) {
+    return null;
+  }
+  return (
+    <Banner
+      tone="danger"
+      actions={
+        <Button size="sm" variant="default" onClick={onRetry}>
+          重试
+        </Button>
+      }
+    >
+      {missing.length > 0 ? `${names(missing)}没有读取到，下面显示的不全。` : ""}
+      {stale.length > 0 ? `${names(stale)}刷新失败，显示的是上次读取到的。` : ""}
+    </Banner>
+  );
+}
 function TargetsTab({
   loading,
   error,
+  mtrError,
+  streamingError,
   targets,
   regions,
   nodes,
@@ -7453,42 +7521,69 @@ function TargetsTab({
   const countLoading =
     (loading && targets.length === 0) ||
     (mtrLoading && mtrPolicies.length === 0 && targets.length === 0);
+  const unread = useMemo(
+    () =>
+      [
+        {
+          label: "基础监控目标（TCP / Ping / HTTP）",
+          methods: ["tcping", "ping", "http"],
+          error,
+          empty: targets.length === 0,
+        },
+        {
+          label: "路由方案",
+          methods: ["mtr"],
+          error: mtrError,
+          empty: mtrPolicies.length === 0,
+        },
+        {
+          label: "流媒体方案",
+          methods: ["streaming"],
+          error: streamingError,
+          empty: streamingNodes.length === 0,
+        },
+      ].filter((n) => n.error),
+    [error, targets, mtrError, mtrPolicies, streamingError, streamingNodes],
+  );
+  const allUnread = error && targets.length === 0 && mtrPolicies.length === 0 && streamingNodes.length === 0;
+  // 这种方式的方案没读到，也没有上次的结果
+  const missingOf = (n) => unread.find((l) => l.empty && (n === "all" || l.methods.includes(n)));
   const xt = useMemo(() => {
     const n = (v) => {
-      if (countLoading) {
+      if (countLoading || missingOf(v)) {
         return undefined;
       }
-      return v;
+      return xe[v];
     };
     const l = [
       {
         id: "all",
         label: "全部",
-        count: n(xe.all),
+        count: n("all"),
         countLoading,
       },
       {
         id: "tcping",
         label: "TCP 端口",
-        count: n(xe.tcping),
+        count: n("tcping"),
         countLoading,
       },
       {
         id: "ping",
         label: "Ping",
-        count: n(xe.ping),
+        count: n("ping"),
         countLoading,
       },
       {
         id: "http",
         label: "HTTP 服务",
-        count: n(xe.http),
+        count: n("http"),
         countLoading,
       },
       {
         id: "mtr",
         label: "MTR 路由",
-        count: n(xe.mtr),
+        count: n("mtr"),
         countLoading,
       },
     ];
@@ -7496,27 +7591,16 @@ function TargetsTab({
       l.push({
         id: "streaming",
         label: "流媒体",
-        count: n(xe.streaming),
+        count: n("streaming"),
         countLoading,
       });
     }
     return l;
-  }, [countLoading, xe, streamingPluginEnabled]);
+  }, [countLoading, unread, xe, streamingPluginEnabled]);
   return (
     <div className="admin-entry-stack min-w-0" data-unified-monitor-list="true">
-      {error && (mtrPolicies.length > 0 || streamingNodes.length > 0) ? (
-        <Banner
-          tone="danger"
-          actions={
-            <Button size="sm" variant="default" onClick={() => void pt()}>
-              重试
-            </Button>
-          }
-        >
-          基础监控目标（TCP / Ping / HTTP）读取失败，当前仅展示路由与流媒体方案。
-        </Banner>
-      ) : null}
-      {error && targets.length === 0 && mtrPolicies.length === 0 && streamingNodes.length === 0 ? (
+      {allUnread ? null : <UnreadBanner parts={unread} onRetry={() => void pt()} />}
+      {allUnread ? (
         <Card>
           <R_3 error={error} fallbackTitle="监控列表读取失败" onRetry={() => void pt()} />
         </Card>
@@ -7601,7 +7685,15 @@ function TargetsTab({
               <CA_2 count={5} />
             </div>
           ) : se === "grouped" ? (
-            Le.length === 0 ? (
+            Le.length === 0 && missingOf(K) ? (
+              <div className="p-6">
+                <R_3
+                  error={missingOf(K).error}
+                  fallbackTitle={`${missingOf(K).label}读取失败`}
+                  onRetry={() => void pt()}
+                />
+              </div>
+            ) : Le.length === 0 ? (
               <div className="p-6 flex flex-col gap-4">
                 <EmptyState
                   title={we || K !== "all" || S !== "all" ? "没有匹配的监控方案" : "尚未创建监控"}
@@ -8121,7 +8213,11 @@ function TargetsTab({
             )
           ) : (
             <div className="admin-table-scroll">
-              {z.length === 0 ? (
+              {z.length === 0 && missingOf("tcping") ? (
+                <div className="p-8">
+                  <R_3 error={error} fallbackTitle="监控目标读取失败" onRetry={() => void pt()} />
+                </div>
+              ) : z.length === 0 ? (
                 <div className="p-8">
                   <EmptyState
                     title="当前筛选下没有单目标记录"
@@ -13571,6 +13667,8 @@ function NodeView({
   externalPolicyId = "",
   loading,
   error,
+  mtrError,
+  streamingError,
   nodesError,
   nodeStatusError,
   nodes,
@@ -13615,6 +13713,26 @@ function NodeView({
     [mtrNodeOverviewItems],
   );
   const Ie = nodes;
+  // 路由和流媒体各读各的，没读到时不能写成「未配置」
+  const mtrUnread = !!mtrError && mtrNodeOverviewItems.length === 0;
+  const streamUnread = !!streamingError && streamingNodes.length === 0;
+  const unread = [
+    {
+      label: "基础监控目标（TCP / Ping / HTTP）",
+      error,
+      empty: targets.length === 0,
+    },
+    {
+      label: "路由方案",
+      error: mtrError,
+      empty: mtrUnread,
+    },
+    {
+      label: "流媒体检测状态",
+      error: streamingError,
+      empty: streamUnread,
+    },
+  ].filter(($) => $.error);
   const Ze = useMemo(
     () => [
       {
@@ -13664,7 +13782,7 @@ function NodeView({
         (mtrItem?.enabledCount ?? 0) > 0 && mtrReason && mtrReason !== "no_result"
           ? reasonLabel(mtrReason)
           : "";
-      let streamSummary = "未配置";
+      let streamSummary = streamUnread ? "没有读取到" : "未配置";
       let streamNote = "";
       let _e = false;
       if (streamItem) {
@@ -13724,7 +13842,7 @@ function NodeView({
       }
       return true;
     });
-  }, [Ie, nodeStatus, ke, Me, $e, He, ze, fe, nt]);
+  }, [Ie, nodeStatus, ke, Me, $e, He, ze, fe, nt, streamUnread]);
   const at = useMemo(() => {
     const $ = [
       {
@@ -13812,6 +13930,11 @@ function NodeView({
               <Banner tone="warning">
                 在线状态待确认：暂未能读取最新节点在线状态，下方基础监控绑定数量仍可查看。
               </Banner>
+            </div>
+          ) : null}
+          {Ie.length > 0 && unread.length > 0 ? (
+            <div className="pb-3">
+              <UnreadBanner parts={unread} onRetry={() => void p()} />
             </div>
           ) : null}
           <ListToolbar className="pb-3 border-b border-theme-divider">
@@ -13982,7 +14105,9 @@ function NodeView({
                                 ? $.mtrCarriers.slice(0, 2).join(" / ")
                                 : $.mtrPlans.length > 0
                                   ? `${$.mtrPlans.length} 套方案`
-                                  : "未配置"}
+                                  : mtrUnread
+                                    ? "没有读取到"
+                                    : "未配置"}
                             </span>
                           </span>
                         </button>
@@ -14089,6 +14214,10 @@ function MonitorPage(a) {
   const [ze, se] = useState([]);
   const [fe, we] = useState([]);
   const [mtrLoading, rt] = useState(false);
+  const [mtrErrors, setMtrErrors] = useState({
+    plans: null,
+    nodes: null,
+  });
   const streamingPluginEnabled = d.plugins?.["streaming-unlock"] !== false;
   const [qe, Ge] = useState(false);
   const [initialMethod, Te] = useState("tcping");
@@ -14144,6 +14273,7 @@ function MonitorPage(a) {
   const Ce = ut.data ?? readResourceCache("monitor:streaming:nodes")?.data;
   const streamingNodes = Ce?.nodes ?? EMPTY_NODES;
   const streamingGroups = Ce?.groups ?? EMPTY_GROUPS;
+  const streamingError = streamingPluginEnabled ? ut.error : null;
   const c = useRef(!!i);
   const w = useRef(k);
   const B = useRef(k);
@@ -14321,6 +14451,10 @@ function MonitorPage(a) {
       if (he.status === "fulfilled") {
         we(he.value);
       }
+      setMtrErrors({
+        plans: L.status === "rejected" ? L.reason : null,
+        nodes: he.status === "rejected" ? he.reason : null,
+      });
     } finally {
       if (f === Fe.current) {
         rt(false);
@@ -14504,10 +14638,19 @@ function MonitorPage(a) {
     ae("streaming");
     it("monitor-nodes");
   }, [it]);
-  // 节点或在线状态没读到时不写几台在线，不然会写成「0 台在线节点」
+  // 节点或在线状态没读到时不写几台在线，不然会写成「0 台在线节点」；有一类方案没读到时也不写一共几项
   const T =
     H.nodes.length > 0 || ht.length > 0
-      ? `${H.nodesError || H.nodeStatusError ? "" : `${Tt} 台在线节点 · `}${ht.filter((f) => f.enabled).length} / ${ht.length} 项监控启用中`
+      ? [
+          H.nodesError || H.nodeStatusError || (D && H.nodes.length === 0) ? "" : `${Tt} 台在线节点`,
+          (D && H.targets.length === 0) ||
+          (mtrErrors.plans && Ae.length === 0) ||
+          (streamingError && streamingNodes.length === 0)
+            ? ""
+            : `${ht.filter((f) => f.enabled).length} / ${ht.length} 项监控启用中`,
+        ]
+          .filter(Boolean)
+          .join(" · ")
       : null;
   return (
     <div className="admin-entry-stack min-w-0 max-w-full" data-admin-page-view="monitor" data-active-tab={k}>
@@ -14539,6 +14682,8 @@ function MonitorPage(a) {
           <TargetsTab
             loading={loading}
             error={D}
+            mtrError={mtrErrors.plans}
+            streamingError={streamingError}
             targets={H.targets}
             regions={H.regions}
             nodes={H.nodes}
@@ -14573,6 +14718,8 @@ function MonitorPage(a) {
             externalPolicyId={externalPolicyId}
             loading={loading}
             error={D}
+            mtrError={mtrErrors.nodes}
+            streamingError={streamingError}
             nodesError={H.nodesError}
             nodeStatusError={H.nodeStatusError}
             nodes={H.nodes}
@@ -14631,9 +14778,9 @@ function MonitorPage(a) {
         mtrNodes={fe}
         streamingNodes={streamingNodes}
         streamingGroups={streamingGroups}
+        streamingError={streamingError}
         reusablePacks={reusablePacks}
         defaultIntervalSec={q}
-        allTargets={H.targets}
         onConfirm={confirm}
         onJumpToBatchNodes={() => {
           Ge(false);

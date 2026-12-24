@@ -263,8 +263,7 @@ func (s *Server) runDBSwitch(target string) {
 	var srcDB *sql.DB
 	var err error
 	if src == store.KindPG {
-		p, _ := store.ActivePG(s.cfg.DataDir)
-		srcDB, err = store.OpenPGRaw(p, false)
+		srcDB, err = store.OpenPGRaw(s.store.InUse(), false)
 	} else {
 		srcDB, err = store.OpenSQLiteRaw(s.dbPath(), false)
 	}

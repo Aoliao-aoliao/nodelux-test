@@ -2142,7 +2142,7 @@ function DatabaseDrawer({
     if (
       !(await onAskConfirm({
         title: "开始切换数据库",
-        message: `将把数据从 ${le} 复制到 ${X} 并改用 ${X}。切换前自动备份当前数据库；期间暂停写入，完成后面板自动重启。`,
+        message: `将把数据从 ${le} 复制到 ${X} 并改用 ${X}。${K === "postgresql" ? "目标数据库里如果已有另一台面板的数据，会被清空，而且不会备份，请先确认里面没有要留的内容。" : ""}切换前自动备份当前数据库；期间暂停写入，完成后面板自动重启。`,
         confirmLabel: "开始切换",
         tone: "danger",
       }))
@@ -2732,7 +2732,7 @@ function BackupDrawer({
     protection?.notice?.kind === "unprotected"
       ? `最近一次更新未建立升级前保护副本：${protection.notice.message || ""}`
       : protection?.spaceShort
-        ? `磁盘空间不足，仅保留 ${he.length} 份保护副本，腾出空间后下次升级恢复为 ${protection.limit || 3} 份`
+        ? `磁盘空间不足，仅保留 ${he.length} 份保护副本，腾出空间后下次升级恢复为各 ${protection.limit || 3} 份`
         : "";
   return (
     <Drawer open={open} title="备份管理" busy={saving || C} dirty={G.isDirty} onClose={onClose}>
@@ -2907,7 +2907,7 @@ function BackupDrawer({
         <section className="flex flex-col gap-2 min-w-0">
           <h3 className="m-0 text-sm font-semibold text-theme-main">升级与操作前的保护副本</h3>
           <p className="text-xs text-theme-secondary">
-            {"自动保留最多 "}
+            {"升级前的、恢复和切换前的各保留最近 "}
             {protection?.limit || 3}
             {" 份，仅存于本机"}
           </p>
@@ -5670,7 +5670,7 @@ function restoreSourceLabel(t) {
   }
   return "本地文件";
 }
-function RestoreConfirm({ state, onConfirmRestore, onCancel, onCloseResult }) {
+function RestoreConfirm({ state, starting, onConfirmRestore, onCancel, onCloseResult }) {
   if (!state.open) {
     return null;
   }
@@ -5757,8 +5757,8 @@ function RestoreConfirm({ state, onConfirmRestore, onCancel, onCloseResult }) {
         footer={
           <div className="admin-dialog-actions">
             <Button onClick={onCancel}>取消</Button>
-            <Button tone="danger" data-dialog-autofocus onClick={onConfirmRestore}>
-              恢复
+            <Button tone="danger" data-dialog-autofocus loading={starting} onClick={onConfirmRestore}>
+              {starting ? "处理中…" : "恢复"}
             </Button>
           </div>
         }
@@ -6018,6 +6018,8 @@ function SettingsPage({ route }) {
   const lt = useRef(null);
   const ct = useRef(null);
   const at = useRef(null);
+  const restoreLock = useRef(false);
+  const [restoreStarting, setRestoreStarting] = useState(false);
   const de = useTimers();
   const Q = useRef(false);
   const be = useCallback(
@@ -6592,8 +6594,9 @@ function SettingsPage({ route }) {
       se("预检结果已失效，重新选择备份，当前数据库未改动。");
       return;
     }
-    if (!(await be("恢复数据库"))) {
-      return;
+    const ticket = Ce.current;
+    if (!(await be("恢复数据库")) || Ce.current !== ticket) {
+      return; // 没通过验证，或者验证的时候点了取消
     }
     const x = ++Ce.current;
     lt.current = null;
@@ -6720,6 +6723,20 @@ function SettingsPage({ route }) {
       await new Promise((resolve) => setTimeout(resolve, 1000));
     }
   }, [be, se]);
+  // 点了一次就锁住：一份备份只能提交一次，后点的那次会被当成「预检已失效」，明明在恢复却显示恢复失败
+  const onConfirmRestore = async () => {
+    if (restoreLock.current) {
+      return;
+    }
+    restoreLock.current = true;
+    setRestoreStarting(true);
+    try {
+      await Ha();
+    } finally {
+      restoreLock.current = false;
+      setRestoreStarting(false);
+    }
+  };
   const onOpenSchedule = () => {
     navigate("/admin/scheduled-tasks?type=database_backup&open=1&from=maintenance");
   };
@@ -6785,6 +6802,12 @@ function SettingsPage({ route }) {
         : CHANNEL_LABELS[At];
   const failed = !a_data && !!a.loadError; // 没读到就写「—」，不一直显示正在加载
   const loading = !a_data && !failed;
+  const dbType = capabilities?.type || X.data?.storageBackend || "";
+  const backupsText = H.data
+    ? `${backups.length} 份备份`
+    : backupsError
+      ? "备份列表没有读取到"
+      : "正在读取备份列表";
   const strip = [
     {
       key: "version",
@@ -6813,7 +6836,7 @@ function SettingsPage({ route }) {
             ? "已配 WebDAV"
             : "管理与备份",
       meta: X.data
-        ? `${capabilities?.type === "postgresql" ? "PostgreSQL" : "SQLite"} · ${backups.length} 份备份`
+        ? [DB_TYPE_LABELS[dbType], backupsText].filter(Boolean).join(" · ")
         : "容量占用、备份与保留策略",
       actionLabel: "管理 →",
       active: r === "tab-database",
@@ -7004,7 +7027,8 @@ function SettingsPage({ route }) {
       />
       <RestoreConfirm
         state={state}
-        onConfirmRestore={() => void Ha()}
+        starting={restoreStarting}
+        onConfirmRestore={() => void onConfirmRestore()}
         onCancel={() => void $t()}
         onCloseResult={(i) => {
           De({

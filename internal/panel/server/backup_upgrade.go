@@ -70,9 +70,13 @@ func BackupBeforeUpgrade(dir string, log *slog.Logger) error {
 // MarkAppVersion 数据库已由当前版本打开，记下版本号。
 func MarkAppVersion(st *store.Store) error { return st.SetSetting(appVersionKey, AppVersion) }
 
+// trimProtection 升级前的、操作前的各留最近 protectLimit 份。合在一起数的话，恢复几次旧版本的备份（每次启动又存一份升级前的），
+// 恢复前存的那份最新的数据就被挤掉了。
 func trimProtection(dir string) {
-	if files := listFiles(dir, protectNameRe); len(files) > protectLimit {
-		for _, f := range files[protectLimit:] {
+	n := map[bool]int{}
+	for _, f := range listFiles(dir, protectNameRe) { // 新的在前
+		up := strings.HasPrefix(f.Name, "pre-upgrade-")
+		if n[up]++; n[up] > protectLimit {
 			_ = os.Remove(filepath.Join(dir, f.Name))
 		}
 	}

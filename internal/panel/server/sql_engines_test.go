@@ -86,7 +86,19 @@ func TestSQLRoute(t *testing.T) {
 	if n := snaps(`target_key='sch:s2'`); n != 1 {
 		t.Errorf("别的计划的历史不该动：%d", n)
 	}
-	if r := do(m.ServeHTTP, "POST", "/api/admin/v1/mtr/schedules/batch", `{"sids":["a"],"action":"delete","retainHistory":false}`); r["_status"] != 200 || snaps(`target_key='sch:s2'`) != 0 {
+	batch := func() map[string]any {
+		return do(m.ServeHTTP, "POST", "/api/admin/v1/mtr/schedules/batch", `{"sids":["a"],"action":"delete","retainHistory":false}`)
+	}
+	if !s.store.IsPG() { // 计划没存上，历史就不能先删掉
+		_, err := s.store.DB.Exec(`CREATE TRIGGER no BEFORE INSERT ON settings WHEN NEW.k='mtr.schedules' BEGIN SELECT RAISE(ABORT,'no'); END`)
+		mustDo(t, err)
+		if r := batch(); r["_status"] != 500 || snaps(`target_key='sch:s2'`) != 1 {
+			t.Errorf("批量删计划没存上，历史却没了：%v", r)
+		}
+		_, err = s.store.DB.Exec(`DROP TRIGGER no`)
+		mustDo(t, err)
+	}
+	if r := batch(); r["_status"] != 200 || snaps(`target_key='sch:s2'`) != 0 {
 		t.Errorf("批量删计划要一起删历史：%v", r)
 	}
 }

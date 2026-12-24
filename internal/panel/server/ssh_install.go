@@ -141,8 +141,7 @@ func (s *Server) sshInstallRoutes(a func(string, http.HandlerFunc)) {
 	}
 	a("POST /admin/servers/{sid}/probe-install-ssh", func(w http.ResponseWriter, r *http.Request) {
 		v, err := s.store.Server(r.PathValue("sid"))
-		if err != nil {
-			fail(w, 404, "NOT_FOUND", "服务器不存在")
+		if rowMissing(w, err, "服务器不存在") {
 			return
 		}
 		var b body
@@ -192,8 +191,7 @@ func (s *Server) sshInstallRoutes(a func(string, http.HandlerFunc)) {
 	s.remoteJobRoutes(a)
 	a("POST /admin/servers/{sid}/remove", func(w http.ResponseWriter, r *http.Request) {
 		v, err := s.store.Server(r.PathValue("sid"))
-		if err != nil {
-			fail(w, 404, "NOT_FOUND", "服务器不存在")
+		if rowMissing(w, err, "服务器不存在") {
 			return
 		}
 		var b body
@@ -232,8 +230,7 @@ func (s *Server) sshInstallRoutes(a func(string, http.HandlerFunc)) {
 		}
 		_ = readJSON(r, &b)
 		v, err := s.store.Server(r.PathValue("sid"))
-		if err != nil {
-			fail(w, 404, "NOT_FOUND", "服务器不存在")
+		if rowMissing(w, err, "服务器不存在") {
 			return
 		}
 		sa, _ := s.savedAuth(v)
@@ -269,7 +266,8 @@ func (s *Server) runAgentScript(p map[string]any) (map[string]any, error) {
 	}
 	v, err := s.store.Server(sid)
 	if err != nil {
-		return map[string]any{"message": "节点已删除"}, errors.New("节点已删除")
+		err = goneErr(err, "节点已删除")
+		return map[string]any{"message": err.Error()}, err
 	}
 	via, why := s.canRunScript(v)
 	if via == "" {
@@ -408,8 +406,7 @@ func (s *Server) strategyRoutes(a func(string, http.HandlerFunc)) {
 			m = b.Mode
 		}
 		v, err := s.store.Server(r.PathValue("sid"))
-		if err != nil {
-			fail(w, 404, "NOT_FOUND", "服务器不存在")
+		if rowMissing(w, err, "服务器不存在") {
 			return
 		}
 		passive := m == "passive"

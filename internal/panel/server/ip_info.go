@@ -226,7 +226,11 @@ func (s *Server) ipInfo(ctx context.Context, sid, ip, name string, force bool) (
 	defer lk.mu.Unlock()
 	key := "ipinfo." + sid
 	var c ipInfoCache
+	lack := unread()
 	has := s.nq.GetKV(key, &c) && c.Data != nil
+	if !has && lack() { // 不知道以前查过没有：当成没查过，存回去时以前的记录就没了
+		return nil, errUnread
+	}
 	if has && !force {
 		at, _ := c.Data["queriedAt"].(float64)
 		if c.Data["queriedIP"] == ip && time.Since(time.UnixMilli(int64(at))) < 24*time.Hour {
@@ -299,6 +303,10 @@ func (s *Server) apiIPInfo(w http.ResponseWriter, r *http.Request) {
 		ok(w, nil)
 		return
 	}
+	if errors.Is(err, errUnread) {
+		fail(w, 503, "DB_READ_FAILED", dbDownText)
+		return
+	}
 	if err != nil {
 		msg := "IP 信息暂时读取不到，请稍后再试"
 		if s.currentSession(r) != nil { // 报错原文里有节点的 IP，只给管理员看
@@ -316,10 +324,14 @@ func (s *Server) apiIPInfo(w http.ResponseWriter, r *http.Request) {
 func (s *Server) apiIPRefresh(w http.ResponseWriter, r *http.Request) {
 	v, err := s.store.Server(r.PathValue("sid"))
 	if err != nil {
-		fail(w, 404, "NOT_FOUND", "节点不存在")
+		nodeErr(w, err)
 		return
 	}
 	d, err := s.ipInfo(r.Context(), v.SID, publicNodeIP(r.Context(), v), v.Name, true)
+	if errors.Is(err, errUnread) {
+		fail(w, 503, "DB_READ_FAILED", dbDownText)
+		return
+	}
 	if err != nil {
 		fail(w, 424, "IP_INFO_FAILED", "IP 信息更新失败："+err.Error())
 		return

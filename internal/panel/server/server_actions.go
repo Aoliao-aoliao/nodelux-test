@@ -47,9 +47,9 @@ func (s *Server) serverActionRoutes(m *http.ServeMux) {
 		legacyOK(w, "排序已更新")
 	})
 	a("POST /admin/servers/{sid}/update-group", func(w http.ResponseWriter, r *http.Request) {
+		lack := unread()
 		v, err := s.store.Server(r.PathValue("sid"))
-		if err != nil {
-			fail(w, 404, "NOT_FOUND", "服务器不存在")
+		if rowMissing(w, err, "服务器不存在") {
 			return
 		}
 		var body struct {
@@ -59,7 +59,11 @@ func (s *Server) serverActionRoutes(m *http.ServeMux) {
 			fail(w, 400, "BAD_REQUEST", "参数错误")
 			return
 		}
-		if !s.setGroups(v, body.GroupIDs) {
+		found := s.setGroups(v, body.GroupIDs)
+		if lacking(w, lack) {
+			return
+		}
+		if !found {
 			fail(w, 400, "INVALID_GROUP", "分组不存在")
 			return
 		}
@@ -99,8 +103,7 @@ func (s *Server) serverActionRoutes(m *http.ServeMux) {
 	})
 	a("GET /api/admin/v1/servers/{sid}/network-interfaces", func(w http.ResponseWriter, r *http.Request) {
 		v, err := s.store.Server(r.PathValue("sid"))
-		if err != nil {
-			fail(w, 404, "NOT_FOUND", "服务器不存在")
+		if rowMissing(w, err, "服务器不存在") {
 			return
 		}
 		ok(w, s.netInterfaces(v))
@@ -141,9 +144,15 @@ func (s *Server) apiBulkEdit(w http.ResponseWriter, r *http.Request) {
 	urlN := map[string]int{} // 上报地址：各种结果的台数，见 switchNote
 	for _, sid := range uniqIDs(body.SIDs, 1000) {
 		res := map[string]any{"sid": sid, "success": false}
+		lack := unread()
 		v, err := s.store.Server(sid)
-		if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
 			res["message"], res["errorCode"] = "服务器不存在", "NOT_FOUND"
+			results = append(results, res)
+			continue
+		}
+		if err != nil {
+			res["message"], res["errorCode"] = dbDownText, "DB_READ_FAILED"
 			results = append(results, res)
 			continue
 		}
@@ -153,7 +162,13 @@ func (s *Server) apiBulkEdit(w http.ResponseWriter, r *http.Request) {
 			results = append(results, res)
 			continue
 		}
-		if msg := s.applyBulkPatch(v, p); msg != "" {
+		msg := s.applyBulkPatch(v, p)
+		if lack() { // 分组、存没存 SSH 密码没读到：不能说成分组不存在，也不能去改存了密码的端口
+			res["message"], res["errorCode"] = dbDownText, "DB_READ_FAILED"
+			results = append(results, res)
+			continue
+		}
+		if msg != "" {
 			res["message"], res["errorCode"] = msg, "INVALID"
 			results = append(results, res)
 			continue
@@ -165,7 +180,7 @@ func (s *Server) apiBulkEdit(w http.ResponseWriter, r *http.Request) {
 				ac[to] = x
 			}
 		}
-		_, msg := s.applyAgentConf(v, ac)
+		_, msg = s.applyAgentConf(v, ac)
 		if msg != "" {
 			res["message"], res["errorCode"] = msg, "INVALID"
 			results = append(results, res)
@@ -260,6 +275,7 @@ func num(v any) (float64, bool) {
 
 // applyBulkPatch 批量编辑支持的字段。
 func (s *Server) applyBulkPatch(v *store.Server, p map[string]any) string {
+	old := *v
 	if f, okP := num(p["sshPort"]); okP && (f < 1 || f > 65535 || f != math.Trunc(f)) {
 		return "SSH 端口需为 1–65535 的整数"
 	}
@@ -340,6 +356,9 @@ func (s *Server) applyBulkPatch(v *store.Server, p map[string]any) string {
 	if changed {
 		v.SetData("billing", b)
 	}
+	if !s.moveBaseline(&old, v) {
+		return dbDownText
+	}
 	return ""
 }
 
@@ -402,9 +421,6 @@ func (s *Server) previewServer(old *store.Server, b map[string]any) *store.Serve
 	if e, ok := bnum(b, "expire_time"); ok {
 		v.ExpireTime = int64(e)
 	}
-	if d, ok := b["direction"].(string); ok {
-		v.SetData("traffic_direction", d)
-	}
 	if c, ok := b["billing_cycle"].(string); ok {
 		v.SetData("billing", mergeMap(v.Billing(), map[string]any{"cycle": c, "periodDays": b["billing_period_days"]}))
 	}
@@ -414,12 +430,16 @@ func (s *Server) previewServer(old *store.Server, b map[string]any) *store.Serve
 		v.SetData("traffic", map[string]any{"cycle": c, "cycleSource": b["traffic_cycle_source"], "resetMinute": b["resetMinute"],
 			"periodDays": b["traffic_period_days"], "anchorTime": b["traffic_anchor_time"]})
 	}
-	if x, ok := bnum(b, "calibration_value"); ok && b["calibration_mode"] == "override" {
-		now := time.Now()
-		v.SetData("traffic_calibration_value", x)
-		v.SetData("traffic_calibration_date", now.Unix())
-		v.SetData("traffic_calibration_base", s.trafficRaw(&v, now))
+	s.moveBaseline(old, &v)
+	var f serverForm // 方向、校准和保存时用同一套算法，看到的就是保存后的
+	if d, ok := b["direction"].(string); ok {
+		f.TrafficDirection = &d
 	}
+	if x, ok := bnum(b, "calibration_value"); ok && b["calibration_mode"] == "override" {
+		n := int64(x)
+		f.TrafficCalib = &n
+	}
+	s.applyTraffic(&v, &f)
 	return &v
 }
 
@@ -496,8 +516,7 @@ func (s *Server) trafficRoutes(m *http.ServeMux) {
 	a := func(pattern string, h http.HandlerFunc) { m.Handle(pattern, s.requireAdmin(h)) }
 	load := func(w http.ResponseWriter, r *http.Request) *store.Server {
 		v, err := s.store.Server(r.PathValue("sid"))
-		if err != nil {
-			fail(w, 404, "NOT_FOUND", "服务器不存在")
+		if rowMissing(w, err, "服务器不存在") {
 			return nil
 		}
 		return v
@@ -510,7 +529,11 @@ func (s *Server) trafficRoutes(m *http.ServeMux) {
 		if v := load(w, r); v != nil {
 			var b map[string]any
 			_ = readJSON(r, &b)
-			legacyOK(w, map[string]any{"current": stats(v), "preview": stats(s.previewServer(v, b))})
+			lack := unread()
+			now, then := stats(v), stats(s.previewServer(v, b))
+			if !lacking(w, lack) { // 不能显示成用了 0
+				legacyOK(w, map[string]any{"current": now, "preview": then})
+			}
 		}
 	})
 	a("POST /admin/servers/{sid}/clear-calibration", func(w http.ResponseWriter, r *http.Request) {
@@ -531,8 +554,11 @@ func (s *Server) trafficRoutes(m *http.ServeMux) {
 		if v == nil {
 			return
 		}
-		now := time.Now()
+		now, lack := time.Now(), unread()
 		tr := s.trafficOne(v, now) // 以当前累计为新起点：本期上行、下行、已用都从 0 开始
+		if lacking(w, lack) {      // 起点存成 0 就等于没重置
+			return
+		}
 		v.SetData("traffic_reset", map[string]any{"at": now.Unix(), "in": tr.In, "out": tr.Out})
 		for _, k := range calibKeys {
 			v.SetData(k, nil)

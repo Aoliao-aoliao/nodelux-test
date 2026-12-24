@@ -90,9 +90,9 @@ var (
 	containerMarks = []string{"/.dockerenv", "/run/.containerenv"} // 有其中一个就是在容器里
 )
 
-// checkDBConfig 启动前看配置文件读不读得出来：手动改错了、没有权限读时不能悄悄换回 SQLite，
+// CheckDBConfig 启动前看配置文件读不读得出来：手动改错了、没有权限读时不能悄悄换回 SQLite，
 // 那样打开的是切换以前的旧数据，之后的新数据也会写错地方。面板自己写的文件都能通过。
-func checkDBConfig(dir string) error {
+func CheckDBConfig(dir string) error {
 	env := strings.TrimSpace(os.Getenv("DATABASE_URL"))
 	switch EnvMode() {
 	case KindSQLite:

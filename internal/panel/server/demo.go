@@ -41,6 +41,7 @@ var demoDenyParts = []string{
 	"/agent-exec", "/exec", "/ssh-cred", "/ssh-key", "/ssh-script", "/scripts", "/db/", "/database-backups",
 	"/2fa", "/passkey", "/login-path", "/password", "/reauth", "/security", "/github/bind",
 	"/audit/", "/v1/logs", // 里面有其他访客和管理员的 IP
+	"/webhook/config/", "/inbound/endpoints/", // 编辑用的详情：完整的推送地址、请求头和接收地址，拿到就能用。列表里没有这些
 }
 
 var demoPages = map[string]bool{}
@@ -181,6 +182,9 @@ func demoRedactText(b []byte) []byte {
 	return demoTextSecret.ReplaceAll(b, []byte("${1}"+demoMask+"${2}"))
 }
 
+// demoAllow 每个来源 10 分钟最多进 30 次演示后台：每进一次都要存一个登录会话，一直刷会把数据库撑大。
+func (s *Server) demoAllow(ip string) bool { return s.loginLimit.take("demo:"+ip, 30) }
+
 // demoRoutes /demo：一键进入演示后台。
 func (s *Server) demoRoutes(m *http.ServeMux) {
 	for k := range s.adminPages {
@@ -191,8 +195,7 @@ func (s *Server) demoRoutes(m *http.ServeMux) {
 			http.NotFound(w, r)
 			return
 		}
-		ip := clientIP(r)
-		if !s.loginLimit.allow(ip) {
+		if !s.demoAllow(clientIP(r)) {
 			http.Error(w, "请求太频繁，请稍后再试", http.StatusTooManyRequests)
 			return
 		}

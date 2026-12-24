@@ -3,6 +3,8 @@ package server
 // 节点详情页"手动诊断"：TCPing、iperf3（由探针执行），可取消。
 
 import (
+	"database/sql"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -10,11 +12,20 @@ import (
 	"nodelux/internal/protocol"
 )
 
+// goneOrUnread 没找到要看、要改的那一项：down 是数据库没读出来，不知道有没有，不能说成不存在。
+func goneOrUnread(w http.ResponseWriter, down bool, gone string) {
+	if down {
+		fail(w, 503, "DB_READ_FAILED", dbDownText)
+		return
+	}
+	fail(w, 404, "NOT_FOUND", gone)
+}
+
 func (s *Server) diagRoutes(a func(string, http.HandlerFunc)) {
 	start := func(w http.ResponseWriter, r *http.Request, kind string, params any, timeoutSec int, detail map[string]any) {
 		v, err := s.store.Server(r.PathValue("sid"))
 		if err != nil {
-			fail(w, 404, "NOT_FOUND", "节点不存在")
+			nodeErr(w, err)
 			return
 		}
 		if s.agent(v.SID) != nil && !hasFeature(v, protocol.FeatureDiag) {
@@ -96,7 +107,7 @@ func (s *Server) diagRoutes(a func(string, http.HandlerFunc)) {
 	capab := func(w http.ResponseWriter, r *http.Request) {
 		v, err := s.store.Server(r.PathValue("sid"))
 		if err != nil {
-			fail(w, 404, "NOT_FOUND", "节点不存在")
+			nodeErr(w, err)
 			return
 		}
 		sup, _ := s.taskSupport(v)
@@ -107,7 +118,7 @@ func (s *Server) diagRoutes(a func(string, http.HandlerFunc)) {
 	a("POST /api/admin/v1/servers/{sid}/manual-diagnosis/tasks/{task}/cancel", func(w http.ResponseWriter, r *http.Request) {
 		t, err := s.getTask(r.PathValue("task"))
 		if err != nil || t.SID != r.PathValue("sid") {
-			fail(w, 404, "NOT_FOUND", "任务不存在")
+			goneOrUnread(w, err != nil && !errors.Is(err, sql.ErrNoRows), "任务不存在")
 			return
 		}
 		if t.FinishedAt == 0 {

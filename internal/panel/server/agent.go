@@ -43,7 +43,13 @@ func (s *Server) agentRegister(w http.ResponseWriter, r *http.Request) {
 		fail(w, 429, "TOO_MANY_ATTEMPTS", "尝试次数过多")
 		return
 	}
+	lack := unread()
 	e, err := s.store.EnrollmentByToken(strings.TrimSpace(req.RegistrationKey))
+	if err != nil && !errors.Is(err, store.ErrNotFound) { // 没读到，授权不一定有问题，也不算试错一次
+		s.loginLimit.refund(limKey)
+		fail(w, 503, "DB_READ_FAILED", dbDownText)
+		return
+	}
 	if err != nil || (e.ExpiresAt > 0 && time.Now().Unix() > e.ExpiresAt) {
 		fail(w, 403, "ENROLLMENT_INVALID", "安装授权无效或已过期，请在后台重新复制安装命令")
 		return
@@ -60,8 +66,7 @@ func (s *Server) agentRegister(w http.ResponseWriter, r *http.Request) {
 	isNew := false
 	if e.TargetSID != "" {
 		v, err = s.store.Server(e.TargetSID)
-		if err != nil {
-			fail(w, 404, "NOT_FOUND", "目标服务器已被删除")
+		if rowMissing(w, err, "目标服务器已被删除") {
 			return
 		}
 	} else if old := s.reinstalled(req.Hello, clientIP(r)); old != nil {
@@ -80,6 +85,9 @@ func (s *Server) agentRegister(w http.ResponseWriter, r *http.Request) {
 		if g := s.discoveryConfig().DefaultGroup; e.GroupID == "default" && g != "" {
 			v.GroupIDs = []string{g}
 		}
+	}
+	if lacking(w, lack) { // 分组、要不要审核、是不是重装没读到：接着装会分错组、绕过审核，或者多出一台节点
+		return
 	}
 	// 每次注册都换新密钥，旧探针自动失效
 	v.APIKey = randHex(24)
@@ -209,8 +217,7 @@ func (s *Server) agentSession(ctx context.Context, c *websocket.Conn, v *store.S
 	s.log.Info("agent online", "sid", sid, "ip", ip, "mode", mode)
 	defer func() {
 		s.hub.AgentDisconnected(sid, ac)
-		if s.agent(sid) == ac { // 已经被新连接顶替时，新连接的数据不能动
-			s.setAgent(sid, nil)
+		if s.dropAgent(sid, ac) { // 已经被新连接顶替时，新连接的数据不能动
 			s.metrics.Disconnect(sid)
 		}
 		_ = s.store.TouchServer(sid, time.Now().Unix())
@@ -219,10 +226,15 @@ func (s *Server) agentSession(ctx context.Context, c *websocket.Conn, v *store.S
 		s.log.Info("agent offline", "sid", sid)
 	}()
 
-	if err := ac.Send("config", s.agentConfigFor(sid, ac)); err != nil {
+	lack := unread()
+	cf, pc := s.agentConfigFor(sid, ac), s.probeConfigFor(sid)
+	if lack() { // 没读到这台的设置：发默认的过去，指定的统计网卡、要测的线路都会丢。断开，让它过几秒重连再取
 		return
 	}
-	if err := ac.Send("probes", s.probeConfigFor(sid)); err != nil {
+	if err := ac.Send("config", cf); err != nil {
+		return
+	}
+	if err := ac.Send("probes", pc); err != nil {
 		return
 	}
 
@@ -415,11 +427,14 @@ func (s *Server) otherMachine(v *store.Server, h protocol.Hello, ip string) bool
 // agentConfigFor 下发给探针的配置：上报间隔 + 手动指定的统计网卡（后台"统计网卡"，存在 data.device）。
 func (s *Server) agentConfigFor(sid string, ac *agentConn) protocol.Config {
 	cf := protocol.Config{IntervalMs: 2000}
-	if v, err := s.store.Server(sid); err == nil {
+	v, err := s.store.Server(sid)
+	if err == nil {
 		cf.IntervalMs = s.reportSec(v) * 1000
 		cf.Devices = parseDevices(v.DataString("device"))
 	}
-	ac.intervalMs.Store(int64(cf.IntervalMs))
+	if err == nil || errors.Is(err, store.ErrNotFound) {
+		ac.intervalMs.Store(int64(cf.IntervalMs))
+	}
 	return cf
 }
 
@@ -439,6 +454,12 @@ func parseDevices(raw string) []string {
 func (s *Server) pushAgentConfig(sid string) {
 	defer guard(s.log, "下发探针设置")
 	if ac := s.agent(sid); ac != nil {
-		_ = ac.Send("config", s.agentConfigFor(sid, ac))
+		lack := unread()
+		cf := s.agentConfigFor(sid, ac)
+		if lack() { // 没读到就先不发，过一会儿再来
+			time.AfterFunc(10*time.Second, func() { s.pushAgentConfig(sid) })
+			return
+		}
+		_ = ac.Send("config", cf)
 	}
 }

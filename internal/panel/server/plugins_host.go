@@ -42,6 +42,20 @@ func denyPerm(perm string) error {
 
 func invalid(code, msg string) error { return &wireErr{Code: code, Message: msg} }
 
+const plugDBDown = "PLUGIN_DB_UNAVAILABLE"
+
+// plugRead 替插件读一条记录：没有这条是 false；数据库读不到的返回错误。
+// 说成没有的话，插件会以为密钥、节点都没了：域名解析会报 Token 无效然后停掉。
+func plugRead(err error) (found bool, _ error) {
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, sql.ErrNoRows), errors.Is(err, store.ErrNotFound):
+		return false, nil
+	}
+	return false, invalid(plugDBDown, dbDownText)
+}
+
 func (p *plugMgr) hostMethods() []string {
 	return []string{"host.capabilities", "log", "settings.get", "settings.getWithRevision", "settings.set", "timers.every", "timers.clear",
 		"storage.get", "storage.insert", "storage.put", "storage.update", "storage.delete", "storage.list", "storage.count",
@@ -62,6 +76,13 @@ func (p *plugMgr) hostCall(ctx context.Context, pp *plugProc, method string, a m
 		}
 		return nil
 	}
+	if k, _, _ := strings.Cut(method, "."); k == "storage" || k == "secrets" || k == "settings" {
+		pp.dataMu.RLock()
+		defer pp.dataMu.RUnlock()
+		if pp.gone {
+			return nil, errPlugGone
+		}
+	}
 	switch method {
 	case "host.capabilities":
 		return map[string]any{"protocols": []int{pluginProtocol}, "methods": p.hostMethods(),
@@ -72,10 +93,16 @@ func (p *plugMgr) hostCall(ctx context.Context, pp *plugProc, method string, a m
 		p.pluginLog(pp.id, lv, msg, a["meta"])
 		return nil, nil
 	case "settings.get":
-		v, _ := p.settings(pp.id)
+		v, _, err := p.settings(pp.id)
+		if err != nil {
+			return nil, err
+		}
 		return v, nil
 	case "settings.getWithRevision":
-		v, rev := p.settings(pp.id)
+		v, rev, err := p.settings(pp.id)
+		if err != nil {
+			return nil, err
+		}
 		return map[string]any{"value": v, "revision": rev}, nil
 	case "settings.set":
 		val, okV := a["value"].(map[string]any)
@@ -149,15 +176,15 @@ func (p *plugMgr) hostCall(ctx context.Context, pp *plugProc, method string, a m
 
 // ---------- 设置 ----------
 
-func (p *plugMgr) settings(id string) (map[string]any, int) {
+func (p *plugMgr) settings(id string) (map[string]any, int, error) {
 	var raw string
 	var rev int
-	err := p.s.store.DB.QueryRow(`SELECT value, revision FROM plugin_settings WHERE plugin=?`, id).Scan(&raw, &rev)
+	found, err := plugRead(p.s.store.DB.QueryRow(`SELECT value, revision FROM plugin_settings WHERE plugin=?`, id).Scan(&raw, &rev))
 	v := map[string]any{}
-	if err == nil {
+	if found {
 		_ = json.Unmarshal([]byte(raw), &v)
 	}
-	return v, rev
+	return v, rev, err
 }
 
 // setSettings 整份替换；先按 schema 校验；fromAdmin 时通知插件 settings.changed
@@ -176,13 +203,17 @@ func (p *plugMgr) setSettings(id string, val map[string]any, expected *int, from
 		}
 	}
 	p.mu.Lock()
-	_, cur := p.settings(id)
+	_, cur, err := p.settings(id)
+	if err != nil {
+		p.mu.Unlock()
+		return 0, err
+	}
 	if expected != nil && *expected != cur {
 		p.mu.Unlock()
 		return 0, invalid("PLUGIN_SETTINGS_CONFLICT", "设置已在别处修改，请重新读取")
 	}
 	rev := cur + 1
-	_, err := p.s.store.DB.Exec(`INSERT INTO plugin_settings(plugin,value,revision,updated_at) VALUES(?,?,?,?)
+	_, err = p.s.store.DB.Exec(`INSERT INTO plugin_settings(plugin,value,revision,updated_at) VALUES(?,?,?,?)
 		ON CONFLICT(plugin) DO UPDATE SET value=excluded.value, revision=excluded.revision, updated_at=excluded.updated_at`, id, string(b), rev, time.Now().UnixMilli())
 	p.mu.Unlock()
 	if err != nil {
@@ -208,10 +239,10 @@ func kvRow(key, raw string, ver int, sid string, at int64) map[string]any {
 	return map[string]any{"key": key, "value": v, "version": ver, "sid": sidV, "updatedAt": at}
 }
 
-func (p *plugMgr) storageUsed(id string) int64 {
+func (p *plugMgr) storageUsed(id string) (int64, error) {
 	var n sql.NullInt64
-	_ = p.s.store.DB.QueryRow(`SELECT SUM(bytes) FROM plugin_kv WHERE plugin=?`, id).Scan(&n)
-	return n.Int64
+	_, err := plugRead(p.s.store.DB.QueryRow(`SELECT SUM(bytes) FROM plugin_kv WHERE plugin=?`, id).Scan(&n))
+	return n.Int64, err
 }
 
 func (p *plugMgr) storageCall(id string, m *pmManifest, op string, a map[string]any) (any, error) {
@@ -243,14 +274,18 @@ func (p *plugMgr) storageCall(id string, m *pmManifest, op string, a map[string]
 		return string(b), nil
 	}
 	quota := func(newBytes int, oldBytes int) error {
-		if p.storageUsed(id)-int64(oldBytes)+int64(newBytes) > int64(m.storageMb())<<20 {
+		used, err := p.storageUsed(id)
+		if err != nil {
+			return err
+		}
+		if used-int64(oldBytes)+int64(newBytes) > int64(m.storageMb())<<20 {
 			return invalid("PLUGIN_STORAGE_QUOTA", fmt.Sprintf("存储超过配额 %d MB", m.storageMb()))
 		}
 		return nil
 	}
-	cur := func() (raw string, ver int, csid string, at int64, bytes int, found bool) {
-		err := db.QueryRow(`SELECT v, version, sid, updated_at, bytes FROM plugin_kv WHERE plugin=? AND coll=? AND k=?`, id, coll, key).Scan(&raw, &ver, &csid, &at, &bytes)
-		return raw, ver, csid, at, bytes, err == nil
+	cur := func() (raw string, ver int, csid string, at int64, bytes int, found bool, err error) {
+		found, err = plugRead(db.QueryRow(`SELECT v, version, sid, updated_at, bytes FROM plugin_kv WHERE plugin=? AND coll=? AND k=?`, id, coll, key).Scan(&raw, &ver, &csid, &at, &bytes))
+		return
 	}
 	p.mu.Lock() // 同一插件的写串行，版本号不乱
 	defer p.mu.Unlock()
@@ -259,9 +294,9 @@ func (p *plugMgr) storageCall(id string, m *pmManifest, op string, a map[string]
 		if err := needKey(); err != nil {
 			return nil, err
 		}
-		raw, ver, csid, at, _, found := cur()
+		raw, ver, csid, at, _, found, err := cur()
 		if !found {
-			return nil, nil
+			return nil, err
 		}
 		return kvRow(key, raw, ver, csid, at), nil
 	case "insert", "put":
@@ -272,7 +307,10 @@ func (p *plugMgr) storageCall(id string, m *pmManifest, op string, a map[string]
 		if err != nil {
 			return nil, err
 		}
-		_, ver, _, _, ob, found := cur()
+		_, ver, _, _, ob, found, err := cur()
+		if err != nil {
+			return nil, err
+		}
 		if found && op == "insert" {
 			return nil, invalid("PLUGIN_STORAGE_EXISTS", "记录已存在："+key)
 		}
@@ -298,7 +336,10 @@ func (p *plugMgr) storageCall(id string, m *pmManifest, op string, a map[string]
 		if err != nil {
 			return nil, err
 		}
-		_, ver, csid, _, ob, found := cur()
+		_, ver, csid, _, ob, found, err := cur()
+		if err != nil {
+			return nil, err
+		}
 		if !found {
 			return nil, invalid("PLUGIN_STORAGE_NOT_FOUND", "记录不存在："+key)
 		}
@@ -321,14 +362,19 @@ func (p *plugMgr) storageCall(id string, m *pmManifest, op string, a map[string]
 		if err := needKey(); err != nil {
 			return nil, err
 		}
-		_, ver, _, _, _, found := cur()
+		_, ver, _, _, _, found, err := cur()
+		if err != nil {
+			return nil, err
+		}
 		if !found {
 			return map[string]any{"deleted": false}, nil
 		}
 		if exp, okE := a["expectedVersion"].(float64); okE && int(exp) != ver {
 			return nil, invalid("PLUGIN_STORAGE_CONFLICT", "记录已被改过，请重新读取")
 		}
-		_, _ = db.Exec(`DELETE FROM plugin_kv WHERE plugin=? AND coll=? AND k=?`, id, coll, key)
+		if _, err := db.Exec(`DELETE FROM plugin_kv WHERE plugin=? AND coll=? AND k=?`, id, coll, key); err != nil {
+			return nil, err
+		}
 		return map[string]any{"deleted": true}, nil
 	case "list", "count":
 		prefix, _ := a["prefix"].(string)
@@ -344,7 +390,9 @@ func (p *plugMgr) storageCall(id string, m *pmManifest, op string, a map[string]
 		}
 		if op == "count" {
 			var n int
-			_ = db.QueryRow(`SELECT COUNT(*) `+q, args...).Scan(&n)
+			if _, err := plugRead(db.QueryRow(`SELECT COUNT(*) `+q, args...).Scan(&n)); err != nil {
+				return nil, err
+			}
 			return n, nil
 		}
 		limit := 50
@@ -363,7 +411,7 @@ func (p *plugMgr) storageCall(id string, m *pmManifest, op string, a map[string]
 			args = append(args, string(after))
 		}
 		rows, err := db.Query(`SELECT k, v, version, sid, updated_at `+q+` ORDER BY k LIMIT ?`, append(args, limit+1)...)
-		if err != nil {
+		if _, err := plugRead(err); err != nil {
 			return nil, err
 		}
 		defer rows.Close()
@@ -374,8 +422,8 @@ func (p *plugMgr) storageCall(id string, m *pmManifest, op string, a map[string]
 			var k, raw, csid string
 			var ver int
 			var at int64
-			if rows.Scan(&k, &raw, &ver, &csid, &at) != nil {
-				continue
+			if _, err := plugRead(rows.Scan(&k, &raw, &ver, &csid, &at)); err != nil {
+				return nil, err
 			}
 			if len(items) == limit {
 				more = true
@@ -383,6 +431,9 @@ func (p *plugMgr) storageCall(id string, m *pmManifest, op string, a map[string]
 			}
 			items = append(items, kvRow(k, raw, ver, csid, at))
 			last = k
+		}
+		if _, err := plugRead(rows.Err()); err != nil { // 读到一半断了：少给几条的话，插件会当成被删了
+			return nil, err
 		}
 		var next any
 		if more {
@@ -394,6 +445,25 @@ func (p *plugMgr) storageCall(id string, m *pmManifest, op string, a map[string]
 }
 
 // ---------- 密钥 ----------
+
+// secretList 存着哪些密钥，只有名字和末 4 位
+func (p *plugMgr) secretList(id string) ([]any, error) {
+	rows, err := p.s.store.DB.Query(`SELECT name,last4 FROM plugin_secrets WHERE plugin=? ORDER BY name`, id)
+	if _, err := plugRead(err); err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []any{}
+	for rows.Next() {
+		var n, l4 string
+		if _, err := plugRead(rows.Scan(&n, &l4)); err != nil {
+			return nil, err
+		}
+		out = append(out, map[string]any{"name": n, "last4": l4})
+	}
+	_, err = plugRead(rows.Err())
+	return out, err
+}
 
 func (p *plugMgr) secretCall(id, op string, a map[string]any) (any, error) {
 	name, _ := a["name"].(string)
@@ -411,7 +481,9 @@ func (p *plugMgr) secretCall(id, op string, a map[string]any) (any, error) {
 			return nil, invalid("PLUGIN_SECRETS_INVALID", "密钥超过 4 KiB")
 		}
 		var n int
-		_ = db.QueryRow(`SELECT COUNT(*) FROM plugin_secrets WHERE plugin=? AND name<>?`, id, name).Scan(&n)
+		if _, err := plugRead(db.QueryRow(`SELECT COUNT(*) FROM plugin_secrets WHERE plugin=? AND name<>?`, id, name).Scan(&n)); err != nil {
+			return nil, err
+		}
 		if n >= 32 {
 			return nil, invalid("PLUGIN_SECRETS_LIMIT", "每个插件最多保存 32 个密钥")
 		}
@@ -430,8 +502,8 @@ func (p *plugMgr) secretCall(id, op string, a map[string]any) (any, error) {
 		return map[string]any{"configured": true, "last4": l4}, nil
 	case "get":
 		var enc string
-		if db.QueryRow(`SELECT enc FROM plugin_secrets WHERE plugin=? AND name=?`, id, name).Scan(&enc) != nil {
-			return nil, nil
+		if found, err := plugRead(db.QueryRow(`SELECT enc FROM plugin_secrets WHERE plugin=? AND name=?`, id, name).Scan(&enc)); !found {
+			return nil, err
 		}
 		v, err := p.s.unseal(enc)
 		if err != nil {
@@ -440,16 +512,20 @@ func (p *plugMgr) secretCall(id, op string, a map[string]any) (any, error) {
 		return v, nil
 	case "status":
 		var l4 string
-		if db.QueryRow(`SELECT last4 FROM plugin_secrets WHERE plugin=? AND name=?`, id, name).Scan(&l4) != nil {
+		found, err := plugRead(db.QueryRow(`SELECT last4 FROM plugin_secrets WHERE plugin=? AND name=?`, id, name).Scan(&l4))
+		if err != nil {
+			return nil, err
+		}
+		if !found {
 			return map[string]any{"configured": false, "last4": nil}, nil
 		}
 		return map[string]any{"configured": true, "last4": l4}, nil
 	case "delete":
-		res, _ := db.Exec(`DELETE FROM plugin_secrets WHERE plugin=? AND name=?`, id, name)
-		n := int64(0)
-		if res != nil {
-			n, _ = res.RowsAffected()
+		res, err := db.Exec(`DELETE FROM plugin_secrets WHERE plugin=? AND name=?`, id, name)
+		if err != nil {
+			return nil, err
 		}
+		n, _ := res.RowsAffected()
 		return map[string]any{"deleted": n > 0}, nil
 	}
 	return nil, invalid("PLUGIN_METHOD_UNKNOWN", "secrets 没有 "+op)
@@ -521,8 +597,8 @@ func (p *plugMgr) nodesCall(method string, a map[string]any) (any, error) {
 	if method == "nodes.get" {
 		sid, _ := a["sid"].(string)
 		v, err := p.s.store.Server(sid)
-		if err != nil || sid == "" {
-			return nil, nil
+		if found, err := plugRead(err); !found {
+			return nil, err
 		}
 		return p.nodeView(v, groups, now), nil
 	}
@@ -537,7 +613,7 @@ func (p *plugMgr) nodesCall(method string, a map[string]any) (any, error) {
 		return nil, invalid("PLUGIN_NODES_INVALID", "page 从 1 开始，limit 范围 1–100")
 	}
 	all, err := p.s.store.Servers()
-	if err != nil {
+	if _, err := plugRead(err); err != nil {
 		return nil, err
 	}
 	items := []any{}
@@ -552,6 +628,7 @@ func (p *plugMgr) nodesCall(method string, a map[string]any) (any, error) {
 // activeServers 没停用的节点；停用的不算进流量和在线统计。
 func (p *plugMgr) activeServers() ([]*storeServer, error) {
 	all, err := p.s.store.Servers()
+	_, err = plugRead(err)
 	return slices.DeleteFunc(all, func(v *storeServer) bool { return v.Status == 0 }), err
 }
 

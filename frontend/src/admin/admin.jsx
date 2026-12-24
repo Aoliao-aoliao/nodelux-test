@@ -3363,6 +3363,10 @@ function AdminShell() {
     const u_current = u.current;
     const page = t.route.page;
     u.current = page;
+    if (u_current !== page && (SETTINGS_PAGES.has(u_current) || u_current === "notification")) {
+      // 预取的内容会留 15 秒：不清掉的话，存完马上离开又回来，拿到的是存之前的，再改一项就把刚存的冲掉了
+      invalidatePageData(`/admin/${u_current}`);
+    }
     if (u_current !== page && SETTINGS_PAGES.has(u_current)) {
       if (u_current === "settings") {
         invalidatePageData("/admin/servers/add");

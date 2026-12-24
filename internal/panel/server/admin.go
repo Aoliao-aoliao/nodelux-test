@@ -15,11 +15,37 @@ import (
 	"nodelux/internal/protocol"
 )
 
+// rowMissing 读一条记录没读到：没有这条的说 gone，其余是数据库暂时读不到，不能说成没有。返回 true 表示已经回过页面了。
+func rowMissing(w http.ResponseWriter, err error, gone string) bool {
+	switch {
+	case err == nil:
+		return false
+	case errors.Is(err, store.ErrNotFound):
+		fail(w, 404, "NOT_FOUND", gone)
+	default:
+		fail(w, 503, "DB_READ_FAILED", dbDownText)
+	}
+	return true
+}
+
+// goneErr 同上，给不直接回页面的地方用。
+func goneErr(err error, gone string) error {
+	if errors.Is(err, store.ErrNotFound) {
+		return errors.New(gone)
+	}
+	return errUnread
+}
+
 func (s *Server) adminRoutes(m *http.ServeMux) {
 	a := func(pattern string, h http.HandlerFunc) { m.Handle(pattern, s.requireAdmin(h)) }
 
 	a("GET /api/admin/v1/auth/ws-ticket", func(w http.ResponseWriter, r *http.Request) {
-		ok(w, map[string]any{"ticket": s.issueTicket(s.currentSession(r).ID)})
+		sess := s.currentSession(r)
+		if sess == nil { // 登录了才进得来，这里读不到是数据库刚断开
+			dbDown(w, r)
+			return
+		}
+		ok(w, map[string]any{"ticket": s.issueTicket(sess.ID)})
 	})
 	a("GET /api/admin/v1/auth/second-factor/reminder", func(w http.ResponseWriter, r *http.Request) {
 		au, _ := s.adminAuth()
@@ -38,10 +64,14 @@ func (s *Server) adminRoutes(m *http.ServeMux) {
 		okMsg(w, "已暂停提醒 7 天", map[string]any{"snoozedUntil": until})
 	})
 	a("GET /api/admin/v1/auth/password-context", func(w http.ResponseWriter, r *http.Request) {
+		lack := unread()
 		au, _ := s.adminAuth()
 		force := au != nil && (au.ForceChange || au.PasswordHash == "")
-		ok(w, map[string]any{"forceChange": force, "skipCurrentPassword": force, "passkeyAvailable": s.hasPasskeys(), "preferPasskey": s.hasPasskeys(),
-			"mcpCredentials": len(s.mcpTokens()) + len(s.oauthLoad().Grants)})
+		v := map[string]any{"forceChange": force, "skipCurrentPassword": force, "passkeyAvailable": s.hasPasskeys(), "preferPasskey": s.hasPasskeys(),
+			"mcpCredentials": len(s.mcpTokens()) + len(s.oauthLoad().Grants)}
+		if !lacking(w, lack) { // 不能说成没有通行密钥
+			ok(w, v)
+		}
 	})
 	s.twoFactorRoutes(a)
 	s.adminExtraRoutes(a)
@@ -50,16 +80,24 @@ func (s *Server) adminRoutes(m *http.ServeMux) {
 	s.mtrStubRoutes(a)
 
 	// 服务器
-	a("GET /api/admin/v1/servers/add-context", func(w http.ResponseWriter, r *http.Request) { ok(w, s.addContext(r)) })
+	a("GET /api/admin/v1/servers/add-context", func(w http.ResponseWriter, r *http.Request) {
+		lack := unread()
+		if v := s.addContext(r); !lacking(w, lack) { // 不能显示成没有分组、没有商家
+			ok(w, v)
+		}
+	})
 	a("GET /api/admin/v1/servers/overview", func(w http.ResponseWriter, r *http.Request) {
-		ok(w, map[string]any{"servers": s.adminServerList(), "groups": s.groupList(true)})
+		lack := unread()
+		v := map[string]any{"servers": s.adminServerList(), "groups": s.groupList(true)}
+		if !lacking(w, lack) { // 不能显示成一台节点都没有
+			ok(w, v)
+		}
 	})
 	a("GET /api/admin/v1/servers/{sid}/detail", s.apiServerDetail)
 	// 首页节点"…"菜单：复制 IP 地址
 	a("GET /api/admin/v1/servers/{sid}/address", func(w http.ResponseWriter, r *http.Request) {
 		v, err := s.store.Server(r.PathValue("sid"))
-		if err != nil {
-			fail(w, 404, "NOT_FOUND", "节点不存在")
+		if rowMissing(w, err, "节点不存在") {
 			return
 		}
 		ipv4 := ""
@@ -74,8 +112,7 @@ func (s *Server) adminRoutes(m *http.ServeMux) {
 	a("POST /admin/servers/{sid}/del", s.apiServerDelete)
 	a("GET /api/admin/servers/{sid}/agent-config", func(w http.ResponseWriter, r *http.Request) {
 		v, err := s.store.Server(r.PathValue("sid"))
-		if err != nil {
-			fail(w, 404, "NOT_FOUND", "服务器不存在")
+		if rowMissing(w, err, "服务器不存在") {
 			return
 		}
 		ok(w, s.agentConfView(r, v))
@@ -86,8 +123,7 @@ func (s *Server) adminRoutes(m *http.ServeMux) {
 			var b map[string]any
 			_ = readJSON(r, &b)
 			v, err := s.store.Server(r.PathValue("sid"))
-			if err != nil {
-				fail(w, 404, "NOT_FOUND", "服务器不存在")
+			if rowMissing(w, err, "服务器不存在") {
 				return
 			}
 			prevOwn := ownReport(v)
@@ -264,7 +300,11 @@ func (s *Server) dashboardPageData(r *http.Request) map[string]any {
 }
 
 func (s *Server) apiNodeStats(w http.ResponseWriter, r *http.Request) {
-	servers, _ := s.store.Servers()
+	servers, err := s.store.Servers()
+	if err != nil { // 不能说成 0 台
+		fail(w, 503, "DB_READ_FAILED", dbDownText)
+		return
+	}
 	var active, private, disabled int
 	for _, v := range servers {
 		switch v.Status {
@@ -284,9 +324,9 @@ func (s *Server) apiNodeStats(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiServerDetail(w http.ResponseWriter, r *http.Request) {
+	lack := unread()
 	v, err := s.store.Server(r.PathValue("sid"))
-	if err != nil {
-		fail(w, 404, "NOT_FOUND", "服务器不存在")
+	if rowMissing(w, err, "服务器不存在") {
 		return
 	}
 	var data map[string]any
@@ -320,11 +360,14 @@ func (s *Server) apiServerDetail(w http.ResponseWriter, r *http.Request) {
 		"runtime": map[string]any{"agentVersion": ver, "agentVersionDisplay": verDisp, "versionSeenAt": nil, "versionSeenAtDisplay": "",
 			"versionSource": nil, "versionSourceDisplay": "", "agentModeDisplay": modeName(v), "linkPull": isPassive(v), "isOnline": online},
 	}
-	d := s.addContext(r)
+	d, cred := s.addContext(r), s.credState(v.SID)
 	_, ddns := s.plugins().running("nodelux-ddns")
+	if lacking(w, lack) { // 分组、商家、SSH 认证缺了的编辑页不能给：照着保存会把原来的冲掉
+		return
+	}
 	ok(w, map[string]any{
 		"ddnsPluginActive": ddns != nil, "trafficTimeZone": "Etc/GMT-8",
-		"credentialPresence":   mergeMap(s.credState(v.SID), map[string]any{"hasAgentKey": v.APIKey != ""}),
+		"credentialPresence":   mergeMap(cred, map[string]any{"hasAgentKey": v.APIKey != ""}),
 		"sshCredentialWarning": nil, "overLimitFrozen": false, "server": srv,
 		"groups": d["groups"], "merchants": s.merchantRows(), "pageDefaultReportServer": d["pageDefaultReportServer"], "installScriptUrl": d["installScriptUrl"],
 	})
@@ -374,6 +417,7 @@ type serverForm struct {
 }
 
 func (s *Server) applyForm(v *store.Server, f *serverForm) {
+	old := *v
 	if n := strings.TrimSpace(f.Name); n != "" {
 		v.Name = n
 	}
@@ -404,7 +448,6 @@ func (s *Server) applyForm(v *store.Server, f *serverForm) {
 	if f.TrafficReset != nil {
 		v.TrafficReset = min(max(*f.TrafficReset, 1), 31)
 	}
-	was := v.ExpireTime
 	if f.ExpireTime != nil && *f.ExpireTime >= 0 {
 		v.ExpireTime = *f.ExpireTime
 	}
@@ -417,7 +460,12 @@ func (s *Server) applyForm(v *store.Server, f *serverForm) {
 		}
 	}()
 	defer s.applyTraffic(v, f)
-	defer keepRenewDay(v, was, f.RenewDay)
+	defer func() {
+		if !s.moveBaseline(&old, v) {
+			f.confErr = dbDownText
+		}
+	}()
+	defer keepRenewDay(v, old.ExpireTime, f.RenewDay)
 	if f.Data != nil {
 		// SSH 密码 / 私钥加密存到 ssh_credentials，不进 data
 		if ssh, okS := f.Data["ssh"].(map[string]any); okS {
@@ -456,8 +504,8 @@ func (s *Server) applyForm(v *store.Server, f *serverForm) {
 		}
 		ac, okA := f.Data["agentConfig"].(map[string]any) // 表单只带改过的项，和已存的合并
 		delete(f.Data, "agentConfig")
-		if old, okO := (v.Data2("agentConfig")); okO {
-			f.Data["agentConfig"] = old
+		if conf, okO := (v.Data2("agentConfig")); okO {
+			f.Data["agentConfig"] = conf
 		}
 		if api, okP := f.Data["api"].(map[string]any); okP {
 			if h, _ := api["host"].(string); strings.TrimSpace(h) != apiData(v)["host"] && !validHost(strings.TrimSpace(h)) {
@@ -518,7 +566,11 @@ func (s *Server) apiServerAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v := &store.Server{SID: randID(10), Status: 1, TrafficReset: 1, Platform: "unix", APIKey: randHex(24)}
+	lack := unread()
 	s.applyForm(v, &f)
+	if lacking(w, lack) { // 不能说成分组、商家已被删除
+		return
+	}
 	if f.sshErr != nil {
 		failSSH(w, f.sshErr)
 		return
@@ -555,9 +607,9 @@ func (f *serverForm) saveRest(s *Server, v *store.Server) error {
 }
 
 func (s *Server) apiServerEdit(w http.ResponseWriter, r *http.Request) {
+	lack := unread()
 	v, err := s.store.Server(r.PathValue("sid"))
-	if err != nil {
-		fail(w, 404, "NOT_FOUND", "服务器不存在")
+	if rowMissing(w, err, "服务器不存在") {
 		return
 	}
 	var f serverForm
@@ -572,6 +624,9 @@ func (s *Server) apiServerEdit(w http.ResponseWriter, r *http.Request) {
 	f.Data = mergeFormData(v, f.Data)
 	wasPassive, wasOn, oldKey, prevOwn := isPassive(v), v.Status != 0, v.APIKey, ownReport(v)
 	s.applyForm(v, &f)
+	if lacking(w, lack) { // 不能说成分组、商家已被删除；没读到用量就存，校准会算错
+		return
+	}
 	if f.sshErr != nil {
 		failSSH(w, f.sshErr)
 		return
@@ -657,8 +712,7 @@ func mergeFormData(v *store.Server, data map[string]any) map[string]any {
 // apiServerDeleteStats 删除前统计关联数据。
 func (s *Server) apiServerDeleteStats(w http.ResponseWriter, r *http.Request) {
 	sid := r.PathValue("sid")
-	if _, err := s.store.Server(sid); err != nil {
-		fail(w, 404, "NOT_FOUND", "服务器不存在")
+	if _, err := s.store.Server(sid); rowMissing(w, err, "服务器不存在") {
 		return
 	}
 	impact := []map[string]any{}
@@ -666,9 +720,11 @@ func (s *Server) apiServerDeleteStats(w http.ResponseWriter, r *http.Request) {
 		n := 0
 		for _, table := range t.tables {
 			var c int
-			if s.store.DB.QueryRow(`SELECT COUNT(*) FROM `+table+` WHERE sid=?`, sid).Scan(&c) == nil {
-				n += c
+			if err := s.store.DB.QueryRow(`SELECT COUNT(*) FROM `+table+` WHERE sid=?`, sid).Scan(&c); err != nil && !noTable(err) { // 不能说成没有数据会跟着删掉
+				fail(w, 503, "DB_READ_FAILED", dbDownText)
+				return
 			}
+			n += c
 		}
 		if n > 0 {
 			impact = append(impact, map[string]any{"key": t.tables[0], "label": t.label, "count": n})
@@ -696,8 +752,7 @@ var impactTables = []struct {
 func (s *Server) apiServerDelete(w http.ResponseWriter, r *http.Request) {
 	sid := r.PathValue("sid")
 	v, err := s.store.Server(sid)
-	if err != nil {
-		fail(w, 404, "NOT_FOUND", "服务器不存在")
+	if rowMissing(w, err, "服务器不存在") {
 		return
 	}
 	var req struct {
@@ -729,11 +784,11 @@ func (s *Server) apiEnrollCreate(w http.ResponseWriter, r *http.Request) {
 		AgentPort       int    `json:"agentPort"`
 	}
 	_ = readJSON(r, &req)
+	lack := unread()
 	mode, port := "active", 9999 // 主动模式用不到端口
 	if req.TargetSID != "" {     // 重装已有节点：沿用它的通信模式和端口
 		t, err := s.store.Server(req.TargetSID)
-		if err != nil {
-			fail(w, 404, "NOT_FOUND", "服务器不存在")
+		if rowMissing(w, err, "服务器不存在") {
 			return
 		}
 		if p, pt, _ := apiInfo(t); p {
@@ -759,6 +814,9 @@ func (s *Server) apiEnrollCreate(w http.ResponseWriter, r *http.Request) {
 	groups := s.groupNames()
 	if _, okG := groups[e.GroupID]; !okG {
 		e.GroupID = "default"
+	}
+	if lacking(w, lack) { // 分组、默认的通信方式没读到，生成出来的命令和选的不一样
+		return
 	}
 	var expires any
 	var validity any = mins
@@ -801,8 +859,7 @@ func (s *Server) enrollUsable(e *store.Enrollment) bool {
 
 func (s *Server) apiEnrollGet(w http.ResponseWriter, r *http.Request) {
 	e, err := s.store.EnrollmentByID(r.PathValue("id"))
-	if err != nil {
-		fail(w, 404, "NOT_FOUND", "安装授权不存在")
+	if rowMissing(w, err, "安装授权不存在") {
 		return
 	}
 	ok(w, map[string]any{"id": e.ID, "usable": s.enrollUsable(e), "permanent": e.ExpiresAt == 0})
@@ -810,9 +867,12 @@ func (s *Server) apiEnrollGet(w http.ResponseWriter, r *http.Request) {
 
 // apiEnrollNodes 返回用这条授权接入的节点；state=online 时前台显示"已连接"。
 func (s *Server) apiEnrollNodes(w http.ResponseWriter, r *http.Request) {
+	lack := unread()
 	e, err := s.store.EnrollmentByID(r.PathValue("id"))
 	if err != nil {
-		ok(w, map[string]any{"nodes": []any{}, "grant": map[string]any{"usable": false}})
+		if !lacking(w, lack) { // 没读到的话，不能说成授权已失效
+			ok(w, map[string]any{"nodes": []any{}, "grant": map[string]any{"usable": false}})
+		}
 		return
 	}
 	sids, _ := s.store.EnrollmentNodes(e.ID)
@@ -827,6 +887,9 @@ func (s *Server) apiEnrollNodes(w http.ResponseWriter, r *http.Request) {
 		l, okL := snap[sid]
 		state, hint := s.joinState(v, okL && l.Online(now))
 		nodes = append(nodes, map[string]any{"sid": sid, "name": v.Name, "state": state, "hint": hint})
+	}
+	if lacking(w, lack) {
+		return
 	}
 	ok(w, map[string]any{"nodes": nodes, "grant": map[string]any{"id": e.ID, "usable": s.enrollUsable(e)}})
 }

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -196,7 +197,11 @@ func (s *Server) auditRoutes(a func(string, http.HandlerFunc)) {
 		if size < 1 || size > 100 {
 			size = 20
 		}
+		lack := unread()
 		list, total, byType := s.auditQuery(q, size, (page-1)*size)
+		if lacking(w, lack) { // 没读到：不能显示成一条记录都没有
+			return
+		}
 		out := map[string]any{"success": true, "logs": list,
 			"pagination": map[string]any{"page": page, "pageSize": size, "total": total, "totalPages": (total + size - 1) / size}}
 		if q["includeCounts"] == "1" {
@@ -215,7 +220,11 @@ func (s *Server) auditRoutes(a func(string, http.HandlerFunc)) {
 	})
 	a("GET /api/admin/audit/export", func(w http.ResponseWriter, r *http.Request) {
 		q := qmap(r)
+		lack := unread()
 		list, _, _ := s.auditQuery(q, 50000, 0)
+		if lacking(w, lack) {
+			return
+		}
 		name := fmt.Sprintf("audit-logs-%s", time.Now().In(cst).Format("20060102-150405"))
 		if q["format"] == "csv" {
 			var buf bytes.Buffer
@@ -311,9 +320,8 @@ func (s *Server) logRoutes(a func(string, http.HandlerFunc)) {
 			}
 			g["count"] = g["count"].(int) + 1
 			g["lastAt"] = e.Timestamp
-			if smp := g["samples"].([]map[string]any); len(smp) < 5 {
-				g["samples"] = append(smp, map[string]any{"timestamp": e.Timestamp, "message": e.Message})
-			}
+			smp := append(g["samples"].([]map[string]any), map[string]any{"timestamp": e.Timestamp, "message": e.Message})
+			g["samples"] = smp[max(0, len(smp)-5):] // 只留最近 5 条
 			if m := nodeRe.FindStringSubmatch(e.Message); m != nil {
 				ns := g["nodes"].([]map[string]any)
 				seen := false
@@ -331,6 +339,7 @@ func (s *Server) logRoutes(a func(string, http.HandlerFunc)) {
 		list := []map[string]any{}
 		live := 0
 		for _, g := range groups {
+			slices.Reverse(g["samples"].([]map[string]any)) // 日志是从旧到新读的，给页面看要新的在前
 			g["live"] = now-g["lastAt"].(int64) < 15*60*1000
 			if g["live"].(bool) {
 				live++

@@ -208,6 +208,7 @@ func (s *Server) legacyOverview(w http.ResponseWriter, r *http.Request, admin bo
 	now := time.Now().Unix()
 	from := now - dur
 
+	lack := unread()
 	all := s.nqNodes(admin)
 	groupsMap := s.groupNames()
 	targets := s.latencyTargets()
@@ -278,7 +279,11 @@ func (s *Server) legacyOverview(w http.ResponseWriter, r *http.Request, admin bo
 		active := 0
 		byTarget := map[string][]nq.Row{}
 		if len(targets) > 0 {
-			rows, _ := s.nq.Fetch(g, n.SID, "", from, now)
+			rows, err := s.nq.Fetch(g, n.SID, "", from, now)
+			if err != nil {
+				nodeErr(w, err)
+				return
+			}
 			for _, r := range rows {
 				byTarget[r.TID] = append(byTarget[r.TID], r)
 			}
@@ -335,6 +340,9 @@ func (s *Server) legacyOverview(w http.ResponseWriter, r *http.Request, admin bo
 		"pagination": map[string]any{"totalNodes": len(nodes), "hasMore": false},
 		"scope":      map[string]any{"appliedFilters": map[string]any{"groupId": nilIfEmpty(fg), "region": nilIfEmpty(fr), "status": nilIfEmpty(fs), "q": fq}},
 		"config":     s.curveConfig(),
+	}
+	if lacking(w, lack) {
+		return
 	}
 	if inc("nodes") {
 		data["nodes"] = outNodes
@@ -410,12 +418,16 @@ func (s *Server) legacyOverview(w http.ResponseWriter, r *http.Request, admin bo
 // apiLegacyTarget 单节点单目标的高精度曲线（经典页弹窗用）。
 func (s *Server) apiLegacyTarget(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	admin := s.currentSession(r) != nil
+	lack := unread()
+	admin, open := s.currentSession(r) != nil, s.guestTargets()
 	t := s.nq.Target(r.PathValue("id"))
 	sid := q.Get("sid")
 	v, okV := s.statVisible(r, sid)
-	if t == nil || !okV || !admin && (v.Status == 2 || !s.nq.Applies(t, sid) || !guestTarget(t)) { // 访客只看得到这台自己在测的、公开的目标
-		writeJSON(w, 404, map[string]any{"success": false, "message": "目标不存在"})
+	if lacking(w, lack) {
+		return
+	}
+	if t == nil || !okV || !admin && (v.Status == 2 || !s.nq.Applies(t, sid) || !open(t)) { // 访客只看得到这台自己在测的、公开的目标
+		fail(w, 404, "NOT_FOUND", "目标不存在")
 		return
 	}
 	rng := q.Get("timeRange")
@@ -426,7 +438,11 @@ func (s *Server) apiLegacyTarget(w http.ResponseWriter, r *http.Request) {
 	g, _ := legacyMeta(rng, q.Get("granularity"), true)
 	now := time.Now().Unix()
 	from := now - dur
-	rows, _ := s.nq.Fetch(g, sid, t.ID, from, now)
+	rows, err := s.nq.Fetch(g, sid, t.ID, from, now)
+	if err != nil {
+		nodeErr(w, err)
+		return
+	}
 	full := q.Get("full") == "1"
 	mp := 0
 	if !full {

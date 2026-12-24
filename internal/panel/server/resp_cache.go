@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"crypto/sha256"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -59,6 +60,24 @@ func (c *respCache) entry(key string) *respEntry {
 	return e
 }
 
+// errUnread 要用的数据没从库里读出来
+var errUnread = errors.New(dbDownText)
+
+// unread 从现在起盯着；返回的函数说之后有没有数据没从库里读出来。缺了的结果不能当成「没有」给人看。
+func unread() func() bool {
+	n := store.ReadFails()
+	return func() bool { return store.ReadFails() != n }
+}
+
+// lacking 回页面之前用：有数据没读出来就说没读到，返回 true。
+func lacking(w http.ResponseWriter, lack func() bool) bool {
+	if lack() {
+		fail(w, 503, "DB_READ_FAILED", dbDownText)
+		return true
+	}
+	return false
+}
+
 type bufWriter struct {
 	head http.Header
 	code int
@@ -98,7 +117,12 @@ func hasShareCookie(r *http.Request) bool {
 // POST 的按请求内容分开算；还没输口令、进不了站的访客看到的也不一样，不缓存。
 func (s *Server) cached(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.currentSession(r) != nil {
+		sess, err := s.session(r)
+		if err != nil { // 不知道是不是管理员：当成访客的话，看到的会少一截
+			dbDown(w, r)
+			return
+		}
+		if sess != nil {
 			h(w, r)
 			return
 		}
@@ -109,10 +133,10 @@ func (s *Server) cached(h http.HandlerFunc) http.HandlerFunc {
 			select {
 			case respSlots <- struct{}{}:
 				defer func() { <-respSlots }()
-				b, fails := &bufWriter{head: http.Header{}}, store.ReadFails()
+				b, lack := &bufWriter{head: http.Header{}}, unread()
 				h(b, r)
 				b.WriteHeader(http.StatusOK)
-				b.lack = store.ReadFails() != fails
+				b.lack = lack()
 				return b, true
 			case <-wait.C:
 			case <-r.Context().Done():

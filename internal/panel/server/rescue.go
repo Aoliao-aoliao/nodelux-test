@@ -1,11 +1,13 @@
 package server
 
 // 救援（6 个操作）：命令行 `nodelux-panel rescue <操作>`，由 nlx reset-password / 救援脚本调用。
-//   status          仅检查状态：密码登录、随机入口、通知渠道、2FA
+//   status          仅检查状态：密码登录、人机验证、随机入口、通知渠道、2FA
 //   set-password    重置管理员密码（新密码从标准输入读第一行；为空则生成临时密码，登录时须重设），同时重新启用密码登录
 //   login-path-off  关闭随机入口和前后台域名分离、恢复 /login，同时重新启用密码登录
 //   disable-2fa     关闭全部两步验证方式，清空已记住的浏览器，作废全部备用码
 //   https-off       关闭强制 HTTPS、HSTS 和强制 Secure Cookie（证书坏了打不开后台时用）
+//
+// set-password、login-path-off、disable-2fa 都顺带关掉登录时的人机验证。
 
 import (
 	"errors"
@@ -45,7 +47,7 @@ func RescueStatus(st *store.Store) string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "管理员密码：%s\n", map[bool]string{true: "已设置", false: "未设置（用 nlx login 取登录码）"}[a.PasswordHash != ""])
-	fmt.Fprintf(&b, "密码登录：%s\n", yes(!opts.PasswordLoginDisabled))
+	fmt.Fprintf(&b, "密码登录：%s，登录时的人机验证：%s\n", yes(!opts.PasswordLoginDisabled), yes(CaptchaOn(st)))
 	if e.Enabled && e.Path != "" {
 		fmt.Fprintf(&b, "登录入口：随机入口 %s\n", e.Path)
 	} else {
@@ -84,6 +86,7 @@ func RescueSetPassword(st *store.Store, pw string) (string, error) {
 		return "", err
 	}
 	_ = st.DeleteSetting(settingAuthOpts) // 重新启用密码登录
+	_ = rescueCaptchaOff(st)
 	_ = st.DeleteAllSessions()
 	return pw, nil
 }
@@ -97,6 +100,7 @@ func RescueLoginPathOff(st *store.Store) (split bool, err error) {
 	if split, err = rescueSplitOff(st); err != nil {
 		return split, err
 	}
+	_ = rescueCaptchaOff(st)
 	return split, st.DeleteSetting(settingAuthOpts)
 }
 
@@ -118,6 +122,7 @@ func RescueDisable2FA(st *store.Store) error {
 	a.TOTPEnabled, a.TOTPSecret, a.TOTPPending = false, "", ""
 	a.TGEnabled, a.MailEnabled = false, false
 	a.BackupCodes, a.Trusted, a.Preferred = nil, nil, ""
+	_ = rescueCaptchaOff(st)
 	return rescueSaveAuth(st, a)
 }
 

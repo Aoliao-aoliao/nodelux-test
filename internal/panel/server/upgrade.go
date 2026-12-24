@@ -304,8 +304,7 @@ func (s *Server) upgradeRoutes(a func(string, http.HandlerFunc)) {
 	}
 	a("POST /admin/servers/{sid}/probe-upgrade", func(w http.ResponseWriter, r *http.Request) {
 		v, err := s.store.Server(r.PathValue("sid"))
-		if err != nil {
-			fail(w, 404, "NOT_FOUND", "服务器不存在")
+		if rowMissing(w, err, "服务器不存在") {
 			return
 		}
 		if v.AgentVersion != "" && cmpVer(v.AgentVersion, protocol.Version) >= 0 && s.agent(v.SID) != nil {

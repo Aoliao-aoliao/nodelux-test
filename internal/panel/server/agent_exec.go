@@ -337,16 +337,14 @@ func (s *Server) agentExecSync(sid string, h protocol.Hello, ac *agentConn) {
 func (s *Server) execRoutes(a func(string, http.HandlerFunc)) {
 	a("GET /admin/servers/{sid}/agent-exec", func(w http.ResponseWriter, r *http.Request) {
 		v, err := s.store.Server(r.PathValue("sid"))
-		if err != nil {
-			legacyFail(w, 404, "NOT_FOUND", "服务器不存在")
+		if rowMissing(w, err, "服务器不存在") {
 			return
 		}
 		legacyOK(w, s.execState(v))
 	})
 	a("POST /admin/servers/{sid}/agent-exec/{action}", func(w http.ResponseWriter, r *http.Request) {
 		v, err := s.store.Server(r.PathValue("sid"))
-		if err != nil {
-			legacyFail(w, 404, "NOT_FOUND", "服务器不存在")
+		if rowMissing(w, err, "服务器不存在") {
 			return
 		}
 		state, _ := s.execStateOf(v)

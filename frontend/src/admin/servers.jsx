@@ -7027,9 +7027,10 @@ function DeleteServersDialog({
             await fetchServerStats(Q.sid);
             return false;
           } catch (err) {
-            const P = err?.status;
+            // 面板自己说没有了才算删了；面板重启那一会儿反向代理也会回 404
+            const P = err?.status === 404 && !!err.payload?.errorCode;
             const I = String(err?.message || "");
-            if (P === 404 || I.includes("不存在")) {
+            if (P || I.includes("不存在")) {
               return true;
             }
             return null;
@@ -12797,6 +12798,21 @@ function ServerFormPage({ mode, sid = "" }) {
     const u = window.setInterval(() => void or(target, d), ROLLOUT_POLL_MS);
     return () => window.clearInterval(u);
   }, [isEdit, ce?.status, ce?.target, or]);
+  // 关掉切换进度、离线说明回到编辑页：还有没保存的修改时只更新节点状态。整页重读会把填好的内容冲掉
+  const backToForm = () => {
+    if (!er.current) {
+      void Jn();
+      return;
+    }
+    void reloadSaved();
+    fetchAgentConfig(sid)
+      .then((i) => {
+        if (et.current) {
+          sn(i);
+        }
+      })
+      .catch(() => {});
+  };
   const as = async (i) => {
     if (!(!dt || dt.copying)) {
       Tt((d) => {
@@ -16338,7 +16354,7 @@ ${tt.message}`
           title="上报地址切换进度"
           onClose={() => {
             Oe(null);
-            Jn();
+            backToForm();
           }}
           footer={
             <>
@@ -16351,7 +16367,7 @@ ${tt.message}`
                 variant="primary"
                 onClick={() => {
                   Oe(null);
-                  Jn();
+                  backToForm();
                 }}
               >
                 完成
@@ -16399,14 +16415,14 @@ ${tt.message}`
           title="上报地址已保存，节点现在离线"
           onClose={() => {
             Tt(null);
-            Jn();
+            backToForm();
           }}
           footer={
             <>
               <Button
                 onClick={() => {
                   Tt(null);
-                  Jn();
+                  backToForm();
                 }}
               >
                 留在编辑页

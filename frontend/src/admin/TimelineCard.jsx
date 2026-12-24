@@ -2,6 +2,7 @@ import { useRef, useState, useMemo, useEffect, useCallback } from "react";
 import { useEmerge } from "./admin-router";
 import { tooltip as t_1, Dialog as D } from "../app/ui-core";
 import { Icon as I_1 } from "../app/Icon";
+import { StateNote, staleText } from "../app/State";
 import "../app/http";
 import "../app/format";
 import "../app/shared-utils";
@@ -144,11 +145,30 @@ const isExactReady = (e) =>
     degradationReasons(e).length === 0 &&
     toNumber(e.coverage?.unknownSeconds, 0) === 0
   );
+const nothingHappened = (e) =>
+  isExactReady(e) && toNumber(e.summary?.abnormalHosts, -1) === 0 && !e.lanes?.length;
+// 现在不在线的台数。刚掉线、或者一直没上报过的主机没有掉线记录，不会出现在时间轴里
+function awayHostCount({ totalHosts, currentOnlineHosts, currentOfflineHosts, currentUnknownHosts }) {
+  return Math.max(
+    0,
+    currentOnlineHosts == null ? 0 : toNumber(totalHosts, 0) - toNumber(currentOnlineHosts, 0),
+    toNumber(currentOfflineHosts, 0),
+    toNumber(currentUnknownHosts, 0),
+  );
+}
 function allHealthyHostCount(e) {
-  if (!e || !isExactReady(e) || toNumber(e.summary?.abnormalHosts, -1) !== 0 || e.lanes?.length) {
+  if (!nothingHappened(e) || awayHostCount(e.summary) > 0) {
     return 0;
   }
-  return Math.max(0, toNumber(e.summary?.totalHosts, 0));
+  return Math.max(0, toNumber(e.summary.totalHosts, 0));
+}
+function awayHostText(e) {
+  const away = nothingHappened(e) ? awayHostCount(e.summary) : 0;
+  if (!away) {
+    return "";
+  }
+  const rest = toNumber(e.summary.totalHosts, 0) - away;
+  return `${away} 台主机现在不在线（刚掉线，或者这段时间没有数据）${rest > 0 ? `，另外 ${rest} 台正常` : ""}。`;
 }
 function mergeLiveTimeline(e, n, a) {
   const r =
@@ -814,6 +834,14 @@ function timelineHealth(e, n, a) {
       showRetry: false,
     };
   }
+  const away = awayHostText(e);
+  if (away) {
+    return {
+      level: "partial",
+      message: away,
+      showRetry: false,
+    };
+  }
   if (a.lanes.length === 0) {
     const l = allHealthyHostCount(e);
     return {
@@ -843,10 +871,12 @@ function timelineHealth(e, n, a) {
 function summaryText(e, n) {
   const a = e?.summary || {};
   const r = e?.coverage || {};
+  // 离线的台数里含着未知的，分开写时减掉，不然加起来比总数多
+  const offline = Math.max(0, toNumber(a.currentOfflineHosts, 0) - toNumber(a.currentUnknownHosts, 0));
   const l =
     a.currentOnlineHosts == null
       ? "当前状态待确认"
-      : `当前 ${a.currentOnlineHosts} 在线 · ${a.currentOfflineHosts ?? 0} 离线${Number(a.currentUnknownHosts) > 0 ? ` · ${a.currentUnknownHosts} 未知` : ""}`;
+      : `当前 ${a.currentOnlineHosts} 在线 · ${offline} 离线${Number(a.currentUnknownHosts) > 0 ? ` · ${a.currentUnknownHosts} 未知` : ""}`;
   return [
     {
       label: `${rangeLabel(n)}全局概览`,
@@ -856,7 +886,7 @@ function summaryText(e, n) {
     },
     {
       label: "当前离线",
-      value: a.currentOfflineHosts == null ? "—" : String(a.currentOfflineHosts),
+      value: a.currentOfflineHosts == null ? "—" : String(offline),
       meta: `未知 ${a.currentUnknownHosts == null ? "—" : String(a.currentUnknownHosts)}`,
       primary: false,
     },
@@ -1642,14 +1672,22 @@ export function TimelineCard({ refreshToken }) {
         subtitle="主机掉线、重启与可用率时间轴"
         icon="timeline-event"
         actions={
-          <Segmented
-            value={s}
-            options={RANGE_OPTIONS}
-            ariaLabel="在线状态时间范围"
-            itemAttr="data-range"
-            groupAttr="data-timeline-range"
-            onChange={x}
-          />
+          <div className="flex items-center flex-wrap gap-2">
+            <StateNote
+              note={ce.error && u && u !== UNAVAILABLE_TIMELINE ? "failed" : null}
+              subject="在线状态"
+              failedText={staleText(ce.error)}
+              onRetry={() => void ce.reload()}
+            />
+            <Segmented
+              value={s}
+              options={RANGE_OPTIONS}
+              ariaLabel="在线状态时间范围"
+              itemAttr="data-range"
+              groupAttr="data-timeline-range"
+              onChange={x}
+            />
+          </div>
         }
       >
         {l ? (
@@ -1844,7 +1882,7 @@ export function TimelineCard({ refreshToken }) {
                             : allHealthyHostCount(N) > 0
                               ? `${allHealthyHostCount(N)} 台主机全部正常。`
                               : (N?.lanes || []).length === 0
-                                ? "当前范围存在未验证状态。"
+                                ? awayHostText(N) || "当前范围存在未验证状态。"
                                 : "当前筛选没有匹配主机。"}
                       </div>
                     ) : (

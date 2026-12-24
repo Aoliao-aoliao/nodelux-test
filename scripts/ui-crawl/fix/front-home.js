@@ -26,6 +26,13 @@ require('./lib')(async (t) => {
     const l = await onCard(p), w = testing(S), s = (await popup(p).innerText()).replace(/\s+/g, ' '); t.must(eq(l, w), `这台在测的是 ${w.join('、')}，弹窗列的是 ${l.join('、')}`); t.must(!/已锁定/.test(s), '这条线路已经不测这台了，弹窗还写着：' + s.slice(0, 160));
   });
 
+  await t.step('新 连着选两条线路、还没存完就关掉弹窗：两条都存上了', async (open) => {
+    for (const [n, port] of [['连点甲', 18144], ['连点乙', 18145]]) await api('/api/admin/monitor/targets', only(n, port, S)); const ids = ['连点甲', '连点乙'].map((n) => t.rows(`select id from nq_targets where name='${n}'`)[0].id), p = await open(); await onCard(p);
+    let free, asked = 0; const gate = new Promise((r) => { free = r; }); await p.route(/\/isp-targets$/, async (r) => { if (r.request().method() === 'PUT') { asked++; await gate; } await r.continue().catch(() => {}); });
+    const pick = (n) => popup(p).locator('.isp-picker-opt').filter({ hasText: n }).click(); await pick('连点甲'); await t.wait(() => asked, '点了没有去保存'); await pick('连点乙'); await p.waitForTimeout(400); await popup(p).locator('.isp-picker-close').click(); await popup(p).waitFor({ state: 'detached' }); free();
+    const saved = () => JSON.parse(t.rows("select v from nq_kv where k='isp'")[0].v).nodes[S]?.overrides?.telecom || []; await t.wait(() => ids.every((x) => saved().includes(x)), () => `存下来的是 ${saved().join('、')}，应该有 ${ids.join('、')}`);
+  });
+
   // ---------- 自定义样式 ----------
   await t.step('9 关掉「自定义样式」：马上失效，换日夜、刷新都不会回来，访客也没有；还能再打开', async (open) => {
     await api('/api/admin/personalization', { personalization: { publicUserCustomCss: { enabled: true, css: 'body{outline:7px solid rgb(1, 2, 3)}' } } });

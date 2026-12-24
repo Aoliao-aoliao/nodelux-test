@@ -71,7 +71,7 @@ func noteWrite(err error, main bool) error {
 
 var readFails atomic.Int64
 
-// ReadFails 查询一共失败过几次。算之前、算完各看一次，不一样就是有数据没读出来，结果可能是缺的。
+// ReadFails 面板自己的数据库，查询一共失败过几次。算之前、算完各看一次，不一样就是有数据没读出来，结果可能是缺的。
 func ReadFails() int64 { return readFails.Load() }
 
 // WriteProblem 现在数据存不进去的原因，正常时是空的。

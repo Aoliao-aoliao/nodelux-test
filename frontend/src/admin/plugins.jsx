@@ -238,6 +238,17 @@ async function uninstallPackage(n, a, s) {
     },
   );
 }
+// 升级数据可能要几分钟，面板会先回页面：还在启动的，不能说成已经更新好
+function notifyInstalled(result, text) {
+  if (result.plugin?.state === "starting") {
+    n_2(
+      `「${result.name}」v${result.version} 正在启动${result.action === "upgraded" ? "，启动不了会自动退回原来的版本" : ""}`,
+      "info",
+    );
+  } else {
+    n_2(text, "success");
+  }
+}
 async function setDevMode(n) {
   return (
     (await pluginRequestData(
@@ -3225,11 +3236,11 @@ function PluginsManager(n) {
                 acceptPermissions: true,
               };
         const m = await installPackage(d);
-        n_2(
+        notifyInstalled(
+          m,
           m.action === "upgraded"
             ? `已更新「${m.name}」到 v${m.version}`
             : `已安装「${m.name}」v${m.version}`,
-          "success",
         );
         f(null);
         await x();
@@ -3356,6 +3367,16 @@ function PluginsManager(n) {
         await x();
         refreshBootstrap();
       } catch (error) {
+        if (errorCode(error) === "PLUGIN_FILES_LEFT") {
+          // 已经卸载掉了，只是文件没删干净
+          n_2(error.payload.message, "warning");
+          if (u === i) {
+            D(null);
+          }
+          await x();
+          refreshBootstrap();
+          return;
+        }
         const Z = await c_1(error, L, {
           method: "DELETE",
           readBack: async () => {
@@ -3445,7 +3466,7 @@ function PluginsManager(n) {
       l(true);
       try {
         const o = await t(false);
-        n_2(`${i.successPrefix}「${o.name}」v${o.version}`, "success");
+        notifyInstalled(o, `${i.successPrefix}「${o.name}」v${o.version}`);
         $(false);
         await x();
         refreshBootstrap();
@@ -3468,7 +3489,7 @@ function PluginsManager(n) {
           l(true);
           try {
             const F = await t(true);
-            n_2(`${i.successPrefix}「${F.name}」v${F.version}`, "success");
+            notifyInstalled(F, `${i.successPrefix}「${F.name}」v${F.version}`);
             $(false);
             await x();
             refreshBootstrap();

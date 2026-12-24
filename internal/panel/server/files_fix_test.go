@@ -1,0 +1,259 @@
+package server
+
+// 文件管理和保护副本：断网的节点不能拖住别的节点，点中哪个文件就动哪个，恢复前存的副本不会被挤掉。
+// 还有节点页上的各种工具：没读到节点时不说成节点不存在。
+
+import (
+	"crypto/ed25519"
+	"encoding/json"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pkg/sftp"
+	"golang.org/x/crypto/ssh"
+)
+
+// deafConn 模拟节点断网：stuck 关掉以后，对方发来的内容全当没收到，连接也不断开。
+type deafConn struct {
+	net.Conn
+	stuck, done chan struct{}
+}
+
+func (c *deafConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	select {
+	case <-c.stuck:
+		<-c.done
+		return 0, io.EOF
+	default:
+		return n, err
+	}
+}
+
+// sftpNode 临时起一个带文件管理的 SSH 服务端当节点，读写的就是本机文件；调 offline 以后它就像断了网。
+func sftpNode(t *testing.T) (c *sftpConn, offline func()) {
+	t.Helper()
+	_, key, err := ed25519.GenerateKey(nil)
+	mustDo(t, err)
+	signer, err := ssh.NewSignerFromKey(key)
+	mustDo(t, err)
+	conf := &ssh.ServerConfig{NoClientAuth: true}
+	conf.AddHostKey(signer)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	mustDo(t, err)
+	defer ln.Close()
+	stuck, done := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(done) })
+	go func() {
+		raw, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		_, chans, reqs, err := ssh.NewServerConn(&deafConn{raw, stuck, done}, conf)
+		if err != nil {
+			return
+		}
+		go ssh.DiscardRequests(reqs)
+		for nc := range chans {
+			ch, rq, err := nc.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				for r := range rq {
+					_ = r.Reply(r.Type == "subsystem", nil)
+				}
+			}()
+			sv, err := sftp.NewServer(ch)
+			if err != nil {
+				return
+			}
+			go func() {
+				_ = sv.Serve()
+				ch.Close()
+			}()
+		}
+	}()
+	cli, err := ssh.Dial("tcp", ln.Addr().String(), &ssh.ClientConfig{HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second})
+	mustDo(t, err)
+	sc, err := sftp.NewClient(cli)
+	mustDo(t, err)
+	return &sftpConn{ssh: cli, sftp: sc, used: time.Now()}, func() { close(stuck) }
+}
+
+func poolSFTP(key string, c *sftpConn) {
+	sftpMu.Lock()
+	sftpPool[key] = c
+	sftpMu.Unlock()
+}
+
+// useSFTP 让管理员在公开节点上的文件管理用这个连接。
+func (e *secEnv) useSFTP(c *sftpConn) {
+	key := secHashed(e.s.store, e.admin) + "|" + secPub
+	poolSFTP(key, c)
+	e.t.Cleanup(func() { dropSFTP(key) })
+}
+
+func (e *secEnv) sftp(method, act string, body map[string]any) (int, string) {
+	e.t.Helper()
+	b, _ := json.Marshal(body)
+	w := e.do(method, "/api/admin/v1/sftp/servers/"+secPub+"/"+act, string(b), e.asAdmin)
+	return w.Code, w.Body.String()
+}
+
+// 节点断了网：断开它的文件管理不能一直等，不然别的节点的文件管理、退出登录、改密码全跟着卡住。
+func TestDropOfflineSFTP(t *testing.T) {
+	s := &Server{}
+	for name, drop := range map[string]func(){
+		"换了账号":   func() { dropSFTP("x|a") },
+		"改了连接方式": func() { dropSFTPNode("a") },
+		"退出登录":   func() { s.dropSessionSecrets("x|") },
+		"改了密码":   func() { s.dropSessionSecretsExcept("y|") },
+	} {
+		c, offline := sftpNode(t)
+		if _, err := c.sftp.Getwd(); err != nil {
+			t.Fatal(err)
+		}
+		poolSFTP("x|a", c)
+		offline()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			drop()
+		}()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s：断开时卡住了", name)
+		}
+		sftpMu.Lock()
+		if sftpPool["x|a"] != nil {
+			t.Errorf("%s：连接没有断开", name)
+		}
+		sftpMu.Unlock()
+	}
+}
+
+// 名字前后带空格、换行的是另一个文件：删的、改名的都得是点中的那个。
+func TestSFTPExactName(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 的文件名末尾不能有空格")
+	}
+	e := newSecEnv(t, "public")
+	c, _ := sftpNode(t)
+	e.useSFTP(c)
+	dir := t.TempDir()
+	for _, n := range []string{"a", " a", "a ", "a\n"} {
+		mustDo(t, os.WriteFile(filepath.Join(dir, n), []byte("x"), 0o600))
+	}
+	if c, b := e.sftp("DELETE", "delete", map[string]any{"path": dir + "/a\n"}); c != 200 {
+		t.Fatalf("删除：%d %s", c, b)
+	}
+	if c, b := e.sftp("POST", "rename", map[string]any{"oldPath": dir + "/a ", "newPath": dir + "/b "}); c != 200 {
+		t.Fatalf("改名：%d %s", c, b)
+	}
+	ents, err := os.ReadDir(dir)
+	mustDo(t, err)
+	var got []string
+	for _, x := range ents {
+		got = append(got, x.Name())
+	}
+	slices.Sort(got)
+	if want := []string{" a", "a", "b "}; !slices.Equal(got, want) {
+		t.Errorf("剩下的文件 %q，应该是 %q", got, want)
+	}
+	if got := cleanRemote(""); got != "/" {
+		t.Errorf("空路径应该是根目录：%q", got)
+	}
+	if got := cleanRemote("../../etc/./x"); got != "/etc/x" {
+		t.Errorf("不能跳出根目录：%q", got)
+	}
+}
+
+// 恢复几次旧版本的备份，每次启动都会再存一份升级前的：恢复前存的那份最新的数据不能被挤掉。
+func TestTrimProtection(t *testing.T) {
+	dir := t.TempDir()
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	put := func(kinds ...string) {
+		for _, k := range kinds {
+			at = at.Add(time.Hour)
+			p := filepath.Join(dir, "pre-"+k+"-"+stamp(at)+".db.gz")
+			mustDo(t, os.WriteFile(p, nil, 0o600))
+			mustDo(t, os.Chtimes(p, at, at))
+		}
+		trimProtection(dir)
+	}
+	left := func() (out string) {
+		for _, f := range listFiles(dir, protectNameRe) {
+			out += strings.Split(f.Name, "-")[1] + " "
+		}
+		return strings.TrimSpace(out)
+	}
+	put("restore", "upgrade", "upgrade", "upgrade", "upgrade")
+	if got := left(); got != "upgrade upgrade upgrade restore" {
+		t.Errorf("连着恢复几次旧备份后（新的在前）：%s", got)
+	}
+	put("restore", "switch-database", "restore")
+	if got := left(); got != "restore switch restore upgrade upgrade upgrade" {
+		t.Errorf("操作前的也只留 3 份：%s", got)
+	}
+}
+
+// 节点页上的工具（终端、文件管理、标签、账单、升级、卸载）：数据库没读到要说没读到，不能说成节点不存在；
+// 定时脚本的记录里也不能写「节点已删除」。真的没有的，照旧说没有。
+func TestNodeToolsDBDown(t *testing.T) {
+	e := newSecEnv(t, "public")
+	const old, api, v1 = "/admin/servers/" + secPub, "/api/admin/servers/" + secPub, "/api/admin/v1/"
+	ask := func(u string) (int, string) {
+		method, url, _ := strings.Cut(u, " ")
+		w := e.do(method, url, "", e.asAdmin)
+		return w.Code, w.Body.String()
+	}
+	for table, urls := range map[string][]string{
+		"servers": {
+			"GET " + old + "/agent-exec", "POST " + old + "/agent-exec/disable", "POST " + old + "/rotate-api-key",
+			"POST " + old + "/probe-install-ssh", "POST " + old + "/remove", "POST " + old + "/probe-upgrade",
+			"POST " + api + "/report-server-rollout/preflight", "POST " + api + "/report-server-rollout/cancel", "POST " + api + "/mode-switch/preflight",
+			"GET " + api + "/billing-summary", "GET " + api + "/billing-adjustments", "POST " + api + "/billing-adjustments", "POST " + api + "/renew",
+			"GET /api/servers/" + secPub + "/tags", "GET " + v1 + "ai/webssh/servers/" + secPub + "/ssh-hints", "GET " + v1 + "sftp/servers/" + secPub + "/list",
+		},
+		"share_tokens": {"POST " + v1 + "stats-share-tokens/" + e.ids["share"] + "/actions/revoke"},
+		"ssh_scripts":  {"POST /admin/ssh_scripts/get"},
+	} {
+		withoutTable(t, e.s, table, func() {
+			for _, u := range urls {
+				if code, body := ask(u); code != 503 || !strings.Contains(body, dbDownText) {
+					t.Errorf("%s 没读到时 %s：%d %s", table, u, code, body)
+				}
+			}
+		})
+	}
+	script := func(sid string) string {
+		_, err := e.s.runAgentScript(map[string]any{"sid": sid, "script": "id"})
+		if err == nil {
+			return "执行了"
+		}
+		return err.Error()
+	}
+	withoutTable(t, e.s, "servers", func() {
+		if got := script(secPub); got != dbDownText {
+			t.Errorf("没读到节点时的定时脚本：%s", got)
+		}
+	})
+	if got := script("gone"); got != "节点已删除" {
+		t.Errorf("节点真的删了，定时脚本：%s", got)
+	}
+	for _, u := range []string{"GET /admin/servers/gone/agent-exec", "GET /api/admin/servers/gone/billing-summary",
+		"POST " + v1 + "stats-share-tokens/gone/actions/revoke", "POST /admin/ssh_scripts/get"} {
+		if code, body := ask(u); code != 404 {
+			t.Errorf("真的没有的，%s：%d %s", u, code, body)
+		}
+	}
+}
