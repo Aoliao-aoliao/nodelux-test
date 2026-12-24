@@ -138,14 +138,15 @@ check "删除入口 → 地址作废、记录删除" '[[ $(code -X POST -d "{\"t
 
 echo "== 6 定时任务心跳"
 check "截止时间格式不对 → 400" '[[ $(post -d "{\"name\":\"x\",\"kind\":\"heartbeat\",\"schedule\":{\"type\":\"daily\",\"time\":\"25:00\"},\"graceSec\":900}" $I/endpoints) == *INVALID_ENDPOINT* ]]' ""
-R=$(post -d '{"name":"每日备份","kind":"heartbeat","sid":null,"schedule":{"type":"daily","time":"02:30"},"graceSec":900}' $I/endpoints)
+HT=$(TZ=Asia/Shanghai date -d '+12 hours' +%H:%M)   # 截止时间离现在 12 小时：正好在截止后的宽限时间里上报，算的是刚过去的这一次，下次截止不会往后挪
+R=$(post -d "{\"name\":\"每日备份\",\"kind\":\"heartbeat\",\"sid\":null,\"schedule\":{\"type\":\"daily\",\"time\":\"$HT\"},\"graceSec\":900}" $I/endpoints)
 HB=$(echo "$R" | J1 'd["data"]["id"]'); HA=$(echo "$R" | J1 'd["data"]["address"]')
 DUE=$(echo "$R" | J1 'd["data"]["dueAt"]')
-check "新建心跳入口：给出上报命令，下次截止是 UTC+8 的 02:30" '[[ $R == *"curl -fsS '"'"'http"* && $R == *"\"status\":\"pending\""* && $(python3 -c "import datetime;t=datetime.datetime.fromtimestamp($DUE/1000,datetime.timezone(datetime.timedelta(hours=8)));print(t.strftime(\"%H:%M\"))") == 02:30 ]]' "$R"
+check "新建心跳入口：给出上报命令，下次截止是 UTC+8 的那个时间" '[[ $R == *"curl -fsS '"'"'http"* && $R == *"\"status\":\"pending\""* && $(python3 -c "import datetime;t=datetime.datetime.fromtimestamp($DUE/1000,datetime.timezone(datetime.timedelta(hours=8)));print(t.strftime(\"%H:%M\"))") == "$HT" ]]' "$R"
 check "心跳接受 GET 上报" '[[ $(code $HA) == 200 ]]' "$(cat $D/last)"
 R=$(det $HB)
 check "上报后状态正常，最近 7 次上报里有记录（按时）" '[[ $R == *"\"status\":\"ok\""* && $(echo "$R" | J1 "[(m[\"kind\"],m[\"statusReason\"]) for m in d[\"data\"][\"recentHeartbeats\"]]") == "[('"'"'heartbeat'"'"', '"'"'ontime'"'"')]" ]]' "$R"
-check "下次截止顺延到再下一个 02:30" '[[ $(det $HB | J1 "d[\"data\"][\"dueAt\"]") -gt $DUE ]]' ""
+check "上报后，下次截止顺延一天" '[[ $(det $HB | J1 "d[\"data\"][\"dueAt\"]") -gt $DUE ]]' ""
 check "其他请求方法 → 405" '[[ $(code -X PUT $HA) == 405 ]]' ""
 NOW=$(date +%s%3N)
 sqlx "UPDATE inbound_endpoints SET due_at=$((NOW-1200000)) WHERE id='$HB'"
