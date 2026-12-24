@@ -499,8 +499,13 @@ func (s *Server) billingReportRoutes(m *http.ServeMux) {
 			fail(w, 400, "INVALID_PERIOD", "续费周期无效")
 			return
 		}
+		old := *v
 		if !renewBy(v, months) {
 			fail(w, 400, "NOT_RENEWABLE", "一次性付款或没填到期时间的节点不用续费")
+			return
+		}
+		if !s.moveBaseline(&old, v) { // 流量周期跟着账单的，续的不是整期时，周期的起点会变
+			fail(w, 503, "DB_READ_FAILED", dbDownText)
 			return
 		}
 		if goneOrFailed(w, s.store.SaveServer(v), "服务器不存在") {

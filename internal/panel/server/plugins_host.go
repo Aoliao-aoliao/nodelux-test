@@ -56,6 +56,16 @@ func plugRead(err error) (found bool, _ error) {
 	return false, invalid(plugDBDown, dbDownText)
 }
 
+// plugReadAll 替插件读一批数据；中间有没读出来的就说没读到，不能把用量当成 0、把掉线当成没有给它。
+func plugReadAll(f func() (any, error)) (any, error) {
+	lack := unread()
+	v, err := f()
+	if err == nil && lack() {
+		return nil, invalid(plugDBDown, dbDownText)
+	}
+	return v, err
+}
+
 func (p *plugMgr) hostMethods() []string {
 	return []string{"host.capabilities", "log", "settings.get", "settings.getWithRevision", "settings.set", "timers.every", "timers.clear",
 		"storage.get", "storage.insert", "storage.put", "storage.update", "storage.delete", "storage.list", "storage.count",
@@ -147,15 +157,17 @@ func (p *plugMgr) hostCall(ctx context.Context, pp *plugProc, method string, a m
 		if err := need("nodes:read"); err != nil {
 			return nil, err
 		}
-		return p.nodesCall(method, a)
+		return plugReadAll(func() (any, error) { return p.nodesCall(method, a) })
 	case "metrics.traffic", "metrics.uptime":
 		if err := need("metrics:read"); err != nil {
 			return nil, err
 		}
-		if method == "metrics.traffic" {
-			return p.metricsTraffic(a)
-		}
-		return p.metricsUptime(a)
+		return plugReadAll(func() (any, error) {
+			if method == "metrics.traffic" {
+				return p.metricsTraffic(a)
+			}
+			return p.metricsUptime(a)
+		})
 	case "notify.send":
 		if err := need("notify"); err != nil {
 			return nil, err

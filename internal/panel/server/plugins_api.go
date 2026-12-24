@@ -206,7 +206,11 @@ func (p *plugMgr) finishUpgrade(rec, old *plugRec) (done bool, _ error) {
 		_ = os.RemoveAll(p.prevDir(id))
 		return true, nil
 	}
-	p.stop(id, "retry") // 等新版的进程退干净，它迁移过的数据在那时还原
+	if _, err := os.Stat(p.prevDir(id)); err != nil { // 等的时候又传过一次包，更早的旧版已经删了：没有能退回去的，留着现在的文件
+		return true, nil
+	}
+	why, _, _ = strings.Cut(why, "，10 秒后自动重启") // 马上就退回去，不会再重启它了
+	p.stop(id, "retry")                        // 等新版的进程退干净，它迁移过的数据在那时还原
 	dst := p.pkgDir(id)
 	err := os.RemoveAll(dst)
 	if err == nil {
@@ -226,7 +230,13 @@ func (p *plugMgr) finishUpgrade(rec, old *plugRec) (done bool, _ error) {
 	}
 	p.apply(id)
 	p.waitSettled(id)
-	return true, &pmError{Code: "PLUGIN_UPGRADE_FAILED", Message: fmt.Sprintf("v%s 启动失败，已退回 v%s：%s", rec.Version, old.Version, why), Status: 409}
+	msg := fmt.Sprintf("v%s 启动失败，已退回 v%s：%s", rec.Version, old.Version, why)
+	p.mu.Lock()
+	if old.State == "failed" {
+		msg += "。旧版也没有启动成功：" + old.Err
+	}
+	p.mu.Unlock()
+	return true, &pmError{Code: "PLUGIN_UPGRADE_FAILED", Message: msg, Status: 409}
 }
 
 // watchUpgrade 在后台等新版有结果。页面早就回过了，退回旧版的话要另外说一声

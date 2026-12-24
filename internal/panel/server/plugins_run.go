@@ -94,6 +94,7 @@ type plugMgr struct {
 	procs       map[string]*plugProc
 	launching   map[string]bool // 正在起进程，防止同时起两个
 	pkgMu       sync.Mutex      // 安装 / 卸载串行
+	restoreMu   sync.Mutex      // 查有没有留底、换回来，要连着做完，见 restoreData
 	preApproved map[string][]string
 	usage       map[string]*plugUsage
 	nodeMu      sync.Mutex
@@ -663,7 +664,11 @@ func (p *plugMgr) boot(r *plugRec, pp *plugProc) {
 		return
 	}
 	if err := p.restoreData(pp.id); err != nil {
-		dbFail("上次升级没做完，数据还没有还原", err)
+		what := "上次升级没做完，数据还没有还原"
+		if plugDBErr(err) { // 有没有留底都没读到
+			what = "没有启动"
+		}
+		dbFail(what, err)
 		return
 	}
 	ctx := context.Background()
@@ -801,8 +806,11 @@ func (p *plugMgr) commitData(pp *plugProc, r *plugRec, ver int) error {
 	return nil
 }
 
-// restoreData 留过一份的，换回那一份；没留过的不动
+// restoreData 留过一份的，换回那一份；没留过的不动。
+// 进程退出、重新启动、清空数据可能同时要还原：都查到有留底的话，后一个会把前一个刚换回来的删掉，所以要排队。
 func (p *plugMgr) restoreData(id string) error {
+	p.restoreMu.Lock()
+	defer p.restoreMu.Unlock()
 	prev, rev := plugPrev+id, 0
 	if found, err := plugRead(p.s.store.DB.QueryRow(`SELECT revision FROM plugin_settings WHERE plugin=?`, prev).Scan(&rev)); !found {
 		return err

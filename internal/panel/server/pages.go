@@ -245,6 +245,7 @@ func (s *Server) pageAdmin(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login?redirect="+url.QueryEscape(r.URL.Path+qs(r)), http.StatusFound)
 		return
 	}
+	lack := unread()
 	name := r.PathValue("page")
 	meta, okPage := s.adminPages[name]
 	if !okPage {
@@ -297,6 +298,10 @@ func (s *Server) pageAdmin(w http.ResponseWriter, r *http.Request) {
 		force := a != nil && (a.ForceChange || a.PasswordHash == "")
 		data = map[string]any{"forceChange": force, "skipCurrentPassword": force, "passkeyAvailable": s.hasPasskeys(), "preferPasskey": s.hasPasskeys(),
 			"mcpCredentials": len(s.mcpTokens()) + len(s.oauthLoad().Grants)}
+	}
+	if lack() { // 没读到节点、设置，不能显示成 0 台、默认值
+		dbDown(w, r)
+		return
 	}
 	pd := jsonScript("ds-page-data", map[string]any{"path": r.URL.Path, "page": page, "data": data})
 	s.render(w, s.adminTpl(w, r), meta.Title+" - "+site.Name, b, pd)

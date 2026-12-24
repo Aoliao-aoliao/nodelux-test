@@ -841,6 +841,10 @@ func (s *Server) apiEnrollCreate(w http.ResponseWriter, r *http.Request) {
 func (s *Server) apiEnrollRevoke(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	e, err := s.store.EnrollmentByID(id)
+	if err != nil && !errors.Is(err, store.ErrNotFound) { // 不知道是哪种授权，只删这一条的话，以前复制过的命令还能用
+		fail(w, 503, "DB_READ_FAILED", dbDownText)
+		return
+	}
 	if err == nil && e.TargetSID == "" {
 		err = s.store.DropOpenEnrollments("")
 	} else {

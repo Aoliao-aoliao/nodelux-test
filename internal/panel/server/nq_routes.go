@@ -55,6 +55,7 @@ func (s *Server) nqPublicRoutes(m *http.ServeMux) {
 // 路由检测（MTR）、流媒体检测的部分接口：没配置时返回"未配置"的真实结构，页面不报错。
 func (s *Server) mtrStubRoutes(a func(string, http.HandlerFunc)) {
 	a("GET /api/admin/v1/mtr/nodes", func(w http.ResponseWriter, r *http.Request) {
+		lack := unread()
 		items := []map[string]any{}
 		polNames := map[string]string{}
 		for _, p := range s.mtrPolicies() {
@@ -170,9 +171,13 @@ func (s *Server) mtrStubRoutes(a func(string, http.HandlerFunc)) {
 			s.routeProblem(it["sid"].(string), result)
 			it["resultSummary"], it["lastAttemptAt"], it["lastResultAt"] = result, lastAt, lastAt
 		}
-		now := time.Now().UTC().Format(time.RFC3339)
-		okMsg(w, "获取 MTR 节点摘要成功", map[string]any{"items": items, "total": total, "page": page, "pageSize": size, "asOf": now,
-			"schedulerHealth": s.mtrSchedulerHealth(time.Now().Unix())})
+		now := time.Now()
+		health := s.mtrSchedulerHealth(now.Unix())
+		if lacking(w, lack) {
+			return
+		}
+		okMsg(w, "获取 MTR 节点摘要成功", map[string]any{"items": items, "total": total, "page": page, "pageSize": size,
+			"asOf": now.UTC().Format(time.RFC3339), "schedulerHealth": health})
 	})
 	a("POST /api/servers/{sid}/ip-location/refresh", s.apiIPRefresh)
 	a("GET /api/admin/v1/notification/alert-events", s.apiAlertEvents) // 网络质量详情弹框里的告警标记
@@ -215,9 +220,12 @@ func (s *Server) nodeAddr(v *store.Server) string {
 
 // apiMonitorNodes 可执行探测的节点（后台新建监控时选择节点用；访客返回空）。
 func (s *Server) apiMonitorNodes(w http.ResponseWriter, r *http.Request) {
+	lack := unread()
 	out := []map[string]any{}
 	if s.currentSession(r) == nil {
-		ok(w, out)
+		if !lacking(w, lack) {
+			ok(w, out)
+		}
 		return
 	}
 	for _, n := range s.nqNodes(true) {
@@ -232,7 +240,9 @@ func (s *Server) apiMonitorNodes(w http.ResponseWriter, r *http.Request) {
 		out = append(out, map[string]any{"id": n.SID, "sid": n.SID, "name": safeText(n.Name), "group_id": gid, "group_ids": n.v.GroupIDs,
 			"host": s.nodeAddr(n.v), "tags": tags, "country": n.Country, "region": countryZh[n.Country], "status": n.v.Status, "online": n.Online, "windows": n.v.Platform == "windows"})
 	}
-	ok(w, out)
+	if !lacking(w, lack) {
+		ok(w, out)
+	}
 }
 
 var wpSem = make(chan struct{}, 2) // 同时最多下载 2 张，防止没缓存时被大量请求拖住

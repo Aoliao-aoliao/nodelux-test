@@ -275,6 +275,9 @@ func (s *Server) ipInfo(ctx context.Context, sid, ip, name string, force bool) (
 	}
 	c.Data = d
 	_ = s.nq.SetKV(key, c)
+	if _, err := s.store.Server(sid); errors.Is(err, store.ErrNotFound) { // 查的时候节点被删掉了，刚存的也不留
+		_ = s.nq.DropKV(key)
+	}
 	return c.withHistory(name), nil
 }
 

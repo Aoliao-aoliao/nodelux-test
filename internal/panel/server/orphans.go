@@ -119,8 +119,15 @@ func (s *Server) orphanRoutes(a func(string, http.HandlerFunc)) {
 		_ = readJSON(r, &req)
 		total := 0
 		var failed []string // 没清理成的
-		_, _ = s.store.DB.Exec(`DELETE FROM share_access_logs WHERE token_id IN (SELECT id FROM share_tokens` + orphanWhere + `)`)
+		_, err := s.store.DB.Exec(`DELETE FROM share_access_logs WHERE token_id IN (SELECT id FROM share_tokens` + orphanWhere + `)`)
+		logsLeft := err != nil && !noTable(err)
+		if logsLeft {
+			failed = append(failed, "share_access_logs")
+		}
 		for _, t := range orphanTables {
+			if logsLeft && t.table == "share_tokens" { // 先删了分享链接，就认不出这些访问记录是谁的了
+				continue
+			}
 			res, err := s.store.DB.Exec(`DELETE FROM ` + t.table + orphanWhere)
 			if err != nil {
 				if !noTable(err) {

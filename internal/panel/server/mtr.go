@@ -943,11 +943,12 @@ func hopTrends(hist []*mtrSnap, run int) map[string][]float64 {
 }
 
 func maskHost(h string) string {
-	if ip := net.ParseIP(h); ip != nil {
+	bare, _, _ := strings.Cut(h, "%") // 第一跳的网关可能用链路本地地址回应，后面带着网卡名：fe80::1%eth0
+	if ip := net.ParseIP(bare); ip != nil {
 		if v4 := ip.To4(); v4 != nil {
 			return fmt.Sprintf("%d.%d.*.*", v4[0], v4[1])
 		}
-		p := strings.Split(h, ":")
+		p := strings.Split(bare, ":")
 		if len(p) > 2 {
 			return p[0] + ":" + p[1] + ":****:****"
 		}

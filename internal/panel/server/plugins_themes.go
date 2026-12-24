@@ -305,8 +305,8 @@ func (s *Server) installTheme(data []byte, replaceActive string) (themeMeta, str
 	if meta.Version == "" {
 		meta.Version = "1.0.0"
 	}
-	if meta.ID == s.activeTheme() && replaceActive != meta.ID {
-		return meta, "", errActiveTheme
+	if err := s.mayReplace(meta.ID, replaceActive); err != nil {
+		return meta, "", err
 	}
 	if _, exists := s.themeLoad(meta.ID); !exists {
 		if list, _ := s.themeList(); len(list) >= themeMaxInstalled {
@@ -342,6 +342,21 @@ func (s *Server) installTheme(data []byte, replaceActive string) (themeMeta, str
 }
 
 var errActiveTheme = errors.New("active")
+
+// mayReplace 正在前台用的主题，要管理员确认过才换（confirmed 是确认过的那一套）；没读到正在用哪套时先不装。
+func (s *Server) mayReplace(id, confirmed string) error {
+	if confirmed == id {
+		return nil
+	}
+	cur := s.activeTheme()
+	if s.store.ReadFailed(settingFrontTheme) {
+		return errUnread
+	}
+	if cur == id {
+		return errActiveTheme
+	}
+	return nil
+}
 
 func (s *Server) pluginThemeRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)) {
 	_ = os.MkdirAll(s.themeDir(), 0o755)
@@ -461,6 +476,10 @@ func (s *Server) pluginThemeRoutes(m *http.ServeMux, a func(string, http.Handler
 		if errors.Is(err, errActiveTheme) {
 			writeJSON(w, 409, map[string]any{"success": false, "code": "THEME_ACTIVE_CONFIRM_REQUIRED", "errorCode": "THEME_ACTIVE_CONFIRM_REQUIRED",
 				"message": "主题「" + meta.Name + "」正在前台使用，替换后访客会立即看到新版本。", "details": map[string]any{"id": meta.ID}})
+			return
+		}
+		if errors.Is(err, errUnread) {
+			fail(w, 503, "DB_READ_FAILED", dbDownText)
 			return
 		}
 		if err != nil {

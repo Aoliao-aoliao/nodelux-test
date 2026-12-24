@@ -251,8 +251,8 @@ func (s *Server) installSDKTheme(zr *zip.Reader, root string, data []byte, repla
 	if err != nil {
 		return themeMeta{}, "", err
 	}
-	if meta.ID == s.activeTheme() && replaceActive != meta.ID {
-		return meta, "", errActiveTheme
+	if err := s.mayReplace(meta.ID, replaceActive); err != nil {
+		return meta, "", err
 	}
 	if _, exists := s.themeLoad(meta.ID); !exists {
 		if list, _ := s.themeList(); len(list) >= themeMaxInstalled {
@@ -549,7 +549,10 @@ func (s *Server) themeSDKRoutes(m *http.ServeMux, a func(string, http.HandlerFun
 			fail(w, 404, "THEME_NOT_FOUND", "主题不存在")
 			return
 		}
-		ok(w, s.themeSettingsView(meta))
+		lack := unread()
+		if v := s.themeSettingsView(meta); !lacking(w, lack) {
+			ok(w, v)
+		}
 	})
 	a("PUT /api/admin/frontend-theme/{id}/settings", func(w http.ResponseWriter, r *http.Request) {
 		meta, okM := s.themeLoad(r.PathValue("id"))

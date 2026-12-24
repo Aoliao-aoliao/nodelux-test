@@ -265,6 +265,7 @@ func FuzzPasskeyData(f *testing.F) {
 // 路由检测结果：给访客看的那份里，跳点的地址必须是打码的。
 func FuzzRouteResult(f *testing.F) {
 	f.Add([]byte(`{"target":"a","address":"1.1.1.1","reached":true,"hops":[{"hop":1,"host":"59.43.1.1","sent":10,"loss":0,"avg":1.5},{"hop":2,"host":"*"},{"hop":3,"host":"2001:db8:1:2::3","avg":2}]}`), "telecom")
+	f.Add([]byte(`{"hops":[{"hop":1,"host":"::%0"},{"hop":2,"host":"2001:db8::1%eth0"}]}`), "")
 	full := regexp.MustCompile(`"(?:host|hopIp)":"([^"]*)"`)
 	f.Fuzz(func(t *testing.T, raw []byte, carrier string) {
 		var res protocol.MTRResult

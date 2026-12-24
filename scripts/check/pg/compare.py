@@ -154,7 +154,7 @@ ix = {t: A[t][0].index for t in A}
 http = [r[0] for r in A["nq_targets"][1] if r[ix["nq_targets"]("test_type")] == "http"]
 rules = [r[0] for r in A["notify_rules"][1]]
 eps = [r[0] for r in A["inbound_endpoints"][1]]
-evid = sorted(r[0] for r in A["notify_events"][1])[:3]
+evid = sorted(r[0] for r in A["notify_events"][1] if r[A["notify_events"][0].index("created_at")] < T0)[:3]  # 启动后新产生的，两边编号不同
 runs = [r[1] for r in A["sched_runs"][1]]
 share = [r[0] for r in A["share_tokens"][1]]
 pk = [json.loads(r[ix["nq_targets"]("probe_config")] or "{}") for r in A["nq_targets"][1]]

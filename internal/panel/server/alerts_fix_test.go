@@ -382,6 +382,19 @@ func TestRouteTargetHidden(t *testing.T) {
 	}
 }
 
+// 给访客看的路由：每一跳的地址都打码，带着网卡名的 IPv6（第一跳的网关会用）也一样；域名、没回应的照原样。
+func TestMaskHost(t *testing.T) {
+	for in, want := range map[string]string{"59.43.1.2": "59.43.*.*", "2001:db8:1:2::3": "2001:db8:****:****", "fe80::21a:4aff:fe00:1%eth0": "fe80::****:****",
+		"::1%0": "::****:****", "::ffff:1.2.3.4%eth0": "1.2.*.*", "*": "*", "gw.example.com": "gw.example.com", "丢包 5%": "丢包 5%"} {
+		if got := maskHost(in); got != want {
+			t.Errorf("%s 打码成了 %s，应该是 %s", in, got, want)
+		}
+	}
+	if h := maskHops([]map[string]any{{"hop": 1, "host": "fe80::1%eth0", "hopIp": "fe80::1%eth0"}})[0]; h["host"] != "fe80::****:****" || h["hopIp"] != h["host"] {
+		t.Errorf("给访客的跳点没有打码：%v", h)
+	}
+}
+
 // 查 IP 归属的接口一直没回来：看板和诊断结果照样马上出来，查到了下次带上；同一个 IP 不重复去查。
 func TestGeoInBackground(t *testing.T) {
 	s := testServer(t)

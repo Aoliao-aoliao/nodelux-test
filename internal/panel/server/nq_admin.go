@@ -415,6 +415,7 @@ func (s *Server) noteInterval(was, sec, now int64) {
 	if len(log) == 0 {
 		log = []intervalStep{{0, was}}
 	}
+	log[len(log)-1].Sec = was // 上次改动没记成的话，最后一段还是更早的间隔
 	log = append(log, intervalStep{now, sec})
 	for log[1].At < now-91*86400 { // 网页监控的记录只留 91 天
 		log = log[1:]

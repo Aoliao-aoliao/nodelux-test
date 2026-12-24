@@ -89,6 +89,12 @@ func TestIntervalHistory(t *testing.T) {
 	if l := steps(); len(l) != 2 || l[0].Sec != 60 || l[1] != (intervalStep{now, 120}) {
 		t.Errorf("91 天以前的改动应该清掉：%v", l)
 	}
+	// 上一次改动没记成：最后那段按后来实际用的 600 秒算，不能还当成 60 秒
+	mustDo(t, s.nq.SetKV("interval.log", []intervalStep{{0, 60}}))
+	s.noteInterval(600, 120, now)
+	if l := steps(); len(l) != 2 || l[0] != (intervalStep{0, 600}) || l[1] != (intervalStep{now, 120}) {
+		t.Errorf("上次没记成的要补上：%v", l)
+	}
 }
 
 // 网页监控的检测记录：一台节点一分钟里会测好几次，写的是检测次数，不能说成节点数。
@@ -284,6 +290,10 @@ func TestNodePagesDBDown(t *testing.T) {
 			{"GET", "/api/groups"},
 			{"GET", "/api/servers/billing"},
 			{"GET", "/api/allnode_status"},
+			{"GET", "/api/monitor/nodes"},
+			{"GET", "/api/admin/v1/mtr/nodes"},
+			{"GET", "/admin/dashboard"},
+			{"GET", "/admin/servers"},
 			{"GET", "/ws/stats/" + secPub},
 		}},
 		{"groups", [][3]string{
@@ -302,6 +312,7 @@ func TestNodePagesDBDown(t *testing.T) {
 		{"enrollments", [][3]string{
 			{"GET", "/api/admin/v1/node-enrollments/e1"},
 			{"GET", "/api/admin/v1/node-enrollments/e1/nodes"},
+			{"DELETE", "/api/admin/v1/node-enrollments/e1"},
 		}},
 	} {
 		withoutTable(t, e.s, c.table, func() {
@@ -501,6 +512,15 @@ func TestDropNodeIPInfo(t *testing.T) {
 	if has("gone") || !has("b") || stats()["total"] != 0.0 {
 		t.Errorf("清理以后：gone 还在 %v，b 还在 %v，%v", has("gone"), has("b"), stats())
 	}
+	// late 是正在查的时候被删掉的；用演示数据，不真的上网查
+	t.Setenv("NODELUX_DEMO", "1")
+	for _, sid := range []string{"b", "late"} {
+		_, err := s.ipInfo(context.Background(), sid, "203.0.113.5", sid, true)
+		mustDo(t, err)
+	}
+	if has("late") || !has("b") {
+		t.Errorf("查完时节点已经删了的不能留：late 还在 %v，b 还在 %v", has("late"), has("b"))
+	}
 }
 
 // 遗留数据没删成：要说没有清理成功，不能说「已清理 0 条」；读不出来时，也不能说没有遗留数据。
@@ -531,11 +551,20 @@ func TestOrphanCleanupFail(t *testing.T) {
 			t.Errorf("只删成一部分：%v %s", st, msg)
 		}
 		exec(`DROP TRIGGER no_del`)
+		// 访问记录删不动：分享链接也先留着，不然认不出这些记录是谁的，以后再也清不掉
+		exec(`INSERT INTO share_tokens(id,sid,token,created_at,expires_at) VALUES('t1','gone','tok',1,1)`)
+		exec(`INSERT INTO share_access_logs(token_id,accessed_at) VALUES('t1',1)`)
+		exec(`CREATE TRIGGER no_log BEFORE DELETE ON share_access_logs BEGIN SELECT RAISE(ABORT,'x'); END`)
+		if st, msg := clean(); st != 500 || count(t, s, `SELECT COUNT(*) FROM share_tokens WHERE sid='gone'`) != 1 {
+			t.Errorf("访问记录没删成：%v %s", st, msg)
+		}
+		exec(`DROP TRIGGER no_log`)
 	}
 	if st, msg := clean(); st != 200 {
 		t.Errorf("能删的时候：%v %s", st, msg)
 	}
-	if n := count(t, s, `SELECT (SELECT COUNT(*) FROM traffic_hourly WHERE sid='gone')+(SELECT COUNT(*) FROM node_events WHERE sid='gone')`); n != 0 {
+	if n := count(t, s, `SELECT (SELECT COUNT(*) FROM traffic_hourly WHERE sid='gone')+(SELECT COUNT(*) FROM node_events WHERE sid='gone')
+		+(SELECT COUNT(*) FROM share_tokens WHERE sid='gone')+(SELECT COUNT(*) FROM share_access_logs WHERE token_id='t1')`); n != 0 {
 		t.Errorf("还剩 %d 条", n)
 	}
 	mustDo(t, s.store.DB.Close())
@@ -599,6 +628,47 @@ func TestCalibrationResetDay(t *testing.T) {
 			t.Errorf("%s，没读到用量却存了重置日 %d", c.name, v.TrafficReset)
 		}
 	}
+}
+
+// 流量周期跟着账单、又校准过的：手动续费续的不是整期时，周期换了起点，已用量要接着原来的数字走。
+func TestRenewKeepsUsage(t *testing.T) {
+	e := newSecEnv(t, "public")
+	s := e.s
+	const gb = int64(1) << 30
+	now := time.Now().In(tzCN)
+	for days, n := range map[int]int64{60: 380, 30: 100, 2: 7} { // 校准在 10 天前，那时这一期用了 480 GB
+		e.exec(`INSERT INTO traffic_hourly(sid,ts,rx,tx) VALUES('q',?,?,0)`, now.AddDate(0, 0, -days).Truncate(time.Hour).UnixMilli(), n*gb)
+	}
+	v := &store.Server{SID: "q", Status: 1, TrafficReset: 1, ExpireTime: now.AddDate(0, 0, 20).Unix()} // 按季付，这一期从 70 天前开始
+	v.SetData("billing", map[string]any{"cycle": "quarterly"})
+	v.SetData("traffic", map[string]any{"cycleSource": "billing"})
+	v.SetData("traffic_calibration_value", 500*gb)
+	v.SetData("traffic_calibration_date", now.AddDate(0, 0, -10).Unix())
+	v.SetData("traffic_calibration_base", 480*gb)
+	saveNode(t, s, v)
+	check := func(when string) {
+		t.Helper()
+		if u := s.trafficUsed(getNode(t, s, "q"), time.Now()); u != 507*gb {
+			t.Errorf("%s：已用 %.1f GB，应该是 507 GB", when, float64(u)/float64(gb))
+		}
+	}
+	renew := func(period string, want int) {
+		t.Helper()
+		if w := e.do("POST", "/api/admin/servers/q/renew", `{"period":"`+period+`"}`, e.asAdmin); w.Code != want {
+			t.Errorf("续费 %s：%d %s", period, w.Code, w.Body)
+		}
+	}
+	check("没续费")
+	renew("3m", 200)
+	check("续了一整期")
+	renew("1m", 200) // 这一期变成从 40 天前开始
+	check("续了一个月")
+	exp := getNode(t, s, "q").ExpireTime
+	withoutTable(t, s, "traffic_hourly", func() { renew("1m", 503) })
+	if x := getNode(t, s, "q").ExpireTime; x != exp {
+		t.Errorf("没读到用量却续了费：%d → %d", exp, x)
+	}
+	check("没续成")
 }
 
 // 控制台「在线状态」：现在不在线、这段时间也一点数据都没有的节点要单独数出来；没读到数据时不能当成没有数据。

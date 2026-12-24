@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -106,6 +107,16 @@ func TestThemeDBDown(t *testing.T) {
 		if r := do(h, "DELETE", "/api/admin/frontend-theme/nlx-old", ""); r["_status"] != 503 || !s.themeExists("nlx-old") {
 			t.Errorf("卸载主题：%v", r)
 		}
+		if r := do(h, "GET", "/api/admin/frontend-theme/nlx-old/settings", ""); r["_status"] != 503 {
+			t.Errorf("主题设置没读到，不能给默认值：%v", r)
+		}
+		// 也先不换；已经确认过要换的照常
+		next := zipOf(t, "theme.json", `{"id":"nlx-old","name":"O","version":"2.0.0"}`, "index.html", "<html></html>")
+		if _, _, err := s.installTheme(next, ""); !errors.Is(err, errUnread) {
+			t.Errorf("更新主题：%v", err)
+		}
+		_, _, err := s.installTheme(next, "nlx-old")
+		mustDo(t, err)
 	})
 }
 
@@ -132,7 +143,8 @@ func TestPluginHostDBDown(t *testing.T) {
 	call := func(method string, args map[string]any) (any, error) {
 		return p.hostCall(context.Background(), &plugProc{id: "x"}, method, args)
 	}
-	none := map[string]any{}
+	none, now := map[string]any{}, float64(time.Now().UnixMilli())
+	day := map[string]any{"from": now - 24*3600*1000, "to": now}
 	key, token := map[string]any{"collection": "c", "key": "k"}, map[string]any{"name": "token"}
 	for method, args := range map[string]map[string]any{"storage.get": key, "secrets.get": token, "nodes.get": {"sid": "gone"}} {
 		if v, err := call(method, args); v != nil || err != nil {
@@ -156,7 +168,10 @@ func TestPluginHostDBDown(t *testing.T) {
 		{"servers", "nodes.get", map[string]any{"sid": "a"}},
 		{"servers", "nodes.list", none},
 		{"servers", "metrics.traffic", none},
-		{"servers", "metrics.uptime", map[string]any{"from": 1.0, "to": 3600000.0}},
+		{"servers", "metrics.uptime", day},
+		{"groups", "nodes.list", none},
+		{"traffic_hourly", "metrics.traffic", none},
+		{"metrics_m", "metrics.uptime", day},
 	} {
 		withoutTable(t, s, c.table, func() {
 			_, err := call(c.method, c.args)
@@ -343,6 +358,23 @@ func TestPluginDataKept(t *testing.T) {
 		if got := dump(); got != before {
 			t.Errorf("下次启动要补上还原：\n%s\n应该是：\n%s", got, before)
 		}
+		for range 20 { // 进程退出、停用再启用、清空数据，可能同时要还原
+			migrate()
+			var wg sync.WaitGroup
+			for range 4 {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					if err := p.restoreData(id); err != nil {
+						t.Error(err)
+					}
+				}()
+			}
+			wg.Wait()
+			if got := dump(); got != before {
+				t.Fatalf("几处同时还原，数据没了：\n%s\n应该是：\n%s", got, before)
+			}
+		}
 	}
 
 	pp := migrate()
@@ -439,6 +471,12 @@ func TestPluginUpgradeRollback(t *testing.T) {
 
 	failed("新版起不来", install("2.0.0", 2, "bad"), "PLUGIN_UPGRADE_FAILED", "已退回 v1.0.0：boom")
 	check("新版起不来", "1.0.0", "old", 1)
+	bad := filepath.Join(p.pkgDir(id), "bad")
+	mustDo(t, os.WriteFile(bad, []byte("1"), 0o644))
+	failed("旧版也起不来", install("2.0.0", 2, "bad"), "PLUGIN_UPGRADE_FAILED", "已退回 v1.0.0：boom。旧版也没有启动成功：boom")
+	mustDo(t, os.Remove(bad))
+	p.apply(id)
+	check("旧版修好以后", "1.0.0", "old", 1)
 
 	store.PauseWrites(true)
 	defer store.PauseWrites(false)
@@ -450,6 +488,18 @@ func TestPluginUpgradeRollback(t *testing.T) {
 
 	mustDo(t, install("2.0.0", 2))
 	check("更新好了", "2.0.0", "new", 2)
+
+	// 新版还在后台等结果时又传了一次包，更早的旧版已经删了：这一版起不来也不能再删，不然一个文件都不剩
+	r := p.get(id)
+	p.mu.Lock()
+	r.State, r.ran = "failed", false
+	p.mu.Unlock()
+	p.pkgMu.Lock()
+	done, err := p.finishUpgrade(r, r)
+	p.pkgMu.Unlock()
+	if _, e := os.Stat(p.pkgDir(id)); !done || err != nil || e != nil {
+		t.Errorf("没有能退回去的旧版：%v %v %v", done, err, e)
+	}
 	mustDo(t, p.uninstall(id, "delete"))
 	if _, err := os.Stat(p.pkgDir(id)); err == nil || p.get(id) != nil || count(t, s, `SELECT COUNT(*) FROM plugin_kv`) != 0 {
 		t.Error("卸载后文件、记录、数据都该没了")
