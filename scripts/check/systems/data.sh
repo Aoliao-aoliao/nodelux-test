@@ -21,8 +21,8 @@ echo "== 0 准备"
 G 'export DEBIAN_FRONTEND=noninteractive; apt-get update -qq; apt-get install -y -qq lvm2 mdadm btrfs-progs xfsprogs zfsutils-linux wireguard-tools docker.io lxc lxc-templates lxcfs xz-utils bridge-utils linux-modules-extra-$(uname -r) >/dev/null 2>&1; for c in lvcreate mdadm mkfs.btrfs mkfs.xfs zpool wg docker lxc-create; do command -v $c >/dev/null || echo "没装上 $c"; done; lsblk -dno NAME,SIZE,SERIAL | tr "\n" ";"; ls /sys/class/net | tr "\n" " "' | sed 's/^/    /'
 TOK=$(enroll); inst(){ "$1" "curl -fsSL $BG/nodelux/install-nodelux-agent.sh | bash -s -- '$TOK' '$BG' active-report"; }
 R=$(inst G); SID=$(G cat /etc/nodelux/agent.json | J1 "d['sid']"); wait_online "$SID" 40 || { bad "探针没上线 :: $R"; done_; exit 1; }
-# 取一次上报和系统看到的，对比；$1 说明，$2 应该计入流量的网卡，其余给 compare.py
-cmp_(){ local t=$1 n=$2; shift 2; stat_of "$SID" > "$W/stat.json"; S root@127.0.0.1 sh -s < "$HERE/snap.sh" > "$W/snap.txt"; python3 "$HERE/compare.py" "$W/stat.json" "$W/snap.txt" "net=$n" "$@" > "$W/cmp.txt"; grep -E "FAIL|硬盘|各卷|流量|Swap|数据核对" "$W/cmp.txt"; check "$t" 'tail -1 "$W/cmp.txt" | grep -q "失败 0"' "$(grep FAIL "$W/cmp.txt")"; }
+# 取一次上报和系统看到的，对比；$1 说明，$2 应该计入流量的网卡，其余给 compare.py。数还在变的时候，两边取数差一两秒就对不上：隔几秒再比，三次都不对才算
+cmp_(){ local t=$1 n=$2 i; shift 2; for i in 1 2 3; do ((i == 1)) || sleep 6; stat_of "$SID" > "$W/stat.json"; S root@127.0.0.1 sh -s < "$HERE/snap.sh" > "$W/snap.txt"; python3 "$HERE/compare.py" "$W/stat.json" "$W/snap.txt" "net=$n" "$@" > "$W/cmp.txt"; ! tail -1 "$W/cmp.txt" | grep -q "失败 0" || break; done; grep -E "FAIL|硬盘|各卷|流量|Swap|数据核对" "$W/cmp.txt"; check "$t" 'tail -1 "$W/cmp.txt" | grep -q "失败 0"' "$(grep FAIL "$W/cmp.txt")"; }
 val(){ stat_of "$SID" | J1 "$1"; }
 MAIN=$(G "ip -o route get 10.0.2.2 | sed 's/.* dev \([^ ]*\).*/\1/'"); echo "    主网卡 $MAIN"; N1=$(G "ip -o link | sed -n 's/^[0-9]*: \([^:@]*\).*52:54:00:09:00:01.*/\1/p'"); N2=$(G "ip -o link | sed -n 's/^[0-9]*: \([^:@]*\).*52:54:00:09:00:02.*/\1/p'"); N3=$(G "ip -o link | sed -n 's/^[0-9]*: \([^:@]*\).*52:54:00:09:00:03.*/\1/p'")
 sleep 8; cmp_ "刚装好：数据对得上" "$MAIN,$N1,$N2,$N3"
@@ -43,7 +43,8 @@ check "读写只算物理盘（不含 md、dm、zd）" '[[ $(val "[k for k in d[
 
 echo "== 2 读写速度"
 G '(for i in $(seq 1 30); do dd if=/dev/zero of=/mnt/md/w bs=1M count=20 oflag=direct conv=notrunc status=none; sleep 1; done) >/dev/null 2>&1 &' >/dev/null; sleep 12
-A=$(G 'cat /proc/diskstats; date +%s.%N'); sleep 6; V=$(val "d['diskio']['delta']['write_bytes_per_sec']"); C=$(G 'cat /proc/diskstats; date +%s.%N')
+# 探针报的是最近一两秒的速度，而这里写一下停一秒，单看一次会忽高忽低：取 8 次的平均
+A=$(G 'cat /proc/diskstats; date +%s.%N'); V=0; for i in 1 2 3 4 5 6 7 8; do sleep 1.5; V=$((V + $(val "int(d['diskio']['delta'].get('write_bytes_per_sec') or 0)"))); done; V=$((V / 8)); C=$(G 'cat /proc/diskstats; date +%s.%N')
 read -r W1 <<<"$(python3 - "$A" "$C" <<'PY'
 import sys
 def p(t): L=t.strip().split("\n"); return sum(int(l.split()[9])*512 for l in L[:-1] if l.split()[2].startswith("vd") and l.split()[2].isalpha()), float(L[-1])
