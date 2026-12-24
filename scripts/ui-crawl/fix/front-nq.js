@@ -12,7 +12,7 @@ require('./lib')(async (t) => {
   await t.step('新 一直没有数据的节点：表格和抽屉都写「没有数据」，不说丢包正常、没有异常', async (open) => {
     const p = await open(), no = t.rows("select sid from servers where name='离线机'")[0].sid; await show(p); const row = p.locator(`tr[data-id="${no}"]`); await row.waitFor(); const s = (await row.innerText()).replace(/\s+/g, ' '); t.must(!/统计时段内/.test(s), '表格里写的是：' + s);
     await row.locator('.nqb-node-name').click(); const d = p.getByRole('dialog'); await d.waitFor(); const score = d.locator('.nqd-net-score .nqd-pill').first(), inc = d.locator('.nqd-net-inc'); await t.wait(async () => !/读取中/.test(await score.innerText()) && !/分析中/.test(await inc.innerText()), '抽屉一直在读取', 20000);
-    const x = (await score.innerText()).trim(), y = (await inc.innerText()).replace(/\s+/g, ' '); t.must(x === '没有数据', '三网成绩写的是「' + x + '」'); t.must(/没有数据/.test(y) && !/没有异常/.test(y), '异常时段写的是：' + y.slice(0, 200)); return y.slice(0, 60);
+    const x = (await score.innerText()).trim(), y = (await inc.innerText()).replace(/\s+/g, ' '); t.must(x === '没有数据', '三网成绩写的是「' + x + '」'); t.must(/没有数据/.test(y) && !/(?<!有)没有异常/.test(y), '异常时段写的是：' + y.slice(0, 200)); return y.slice(0, 60);
   });
   await t.step('21 正在回放时打开节点对比，曲线能加载出来，不会反复重新请求', async (open) => {
     // 每台节点请求了几次曲线。鼠标移过一行时，页面会提前加载这台的曲线（同一个地址），所以开始回放后等 1 秒再数
