@@ -1,5 +1,7 @@
 // 列出 ui-crawl 要开的任务：环境变量 MODES（空格分开）、ONLY（只跑某一页；几页放一个任务里用逗号，分成几个任务用空格）
 const M = (process.env.MODES || '').split(/\s+/).filter(Boolean), O = process.env.ONLY;
+const odd = M.filter((m) => !['click', 'mobile', 'save', 'danger', 'front', 'data', 'func', 'fault', 'fix'].includes(m));
+if (odd.length) { console.error('不认识：' + odd.join('、')); process.exit(1); }
 const ADMIN = [
   "/admin/dashboard,/admin/autodiscovery",
   "/admin/servers",
@@ -51,4 +53,5 @@ const FAULT = [
 if (M.includes('fault')) { add('fault', O ? some.map((x) => FAULT[x.match(/^g(\d+)$/)?.[1] - 1] || x) : FAULT); if (!O) { const all = FAULT.filter((x) => x[0] === '/').concat('/,/network-quality,/service-status', ['', '#ip-info', '#network-quality', '#mtr-monitor', '#terminal', '#manual-diagnosis/tcping'].map((x) => '/stats/@sid/' + x)).join(',').split(','); add('fault', [0, 1, 2].map((n) => all.filter((x, i) => i % 3 === n).join(',')), 'read'); } } // ONLY 写 g3 就是第 3 组
 // fix：fix/ 目录里每个文件一组，各用一个新面板；ONLY 填文件名的开头只跑那几组
 if (M.includes('fix')) for (const f of require('fs').readdirSync(__dirname + '/fix').filter((x) => x.endsWith('.js') && x !== 'lib.js').sort()) if (!O || f.startsWith(O)) out.push({ mode: 'fix', pages: f.slice(0, -3), view: '', as: '' });
+if (!out.length) { console.error(`一个任务都没排出来，看看 MODES「${process.env.MODES || ''}」和 ONLY「${O || ''}」写得对不对（只跑某一页写成 /admin/settings#basic）`); process.exit(1); }
 console.log(JSON.stringify(out));

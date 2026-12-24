@@ -11,6 +11,8 @@ for (const w of (process.env.WHAT || '').split(/\s+/).filter(Boolean)) {
   const [k, v = ''] = w.split(':');
   (what[k] ||= []).push(...v.split(',').filter(Boolean));
 }
+const odd = Object.keys(what).filter((k) => !['unit', 'xss', 'race-unit', 'race', 'fuzz', 'scan'].includes(k));
+if (odd.length) { console.error('不认识：' + odd.join('、')); process.exit(1); } // 不报错的话会一项都不跑、还显示成功
 const every = !Object.keys(what).length, want = (k) => every || k in what;
 const pick = (k, full) => (want(k) ? (what[k]?.length ? what[k] : full) : []);
 const out = {};
