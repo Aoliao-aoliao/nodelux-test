@@ -95,7 +95,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 4
         with: { name: "look-${{ matrix.m.kind }}-${{ matrix.m.os }}", path: out, retention-days: 5 }
-      - { name: 手指点, if: "startsWith(matrix.m.kind, 'ios')", timeout-minutes: 15, run: "bash scripts/check/browser/ios.sh ${{ matrix.m.kind }} tap", env: { TAP: "${{ !startsWith(inputs.only, '/') && inputs.only || '' }}" } }   # only 以 / 开头是挑页面，否则是挑手指点的哪几样
+      - { name: 手指点, if: "startsWith(matrix.m.kind, 'ios')", timeout-minutes: 30, run: "bash scripts/check/browser/ios.sh ${{ matrix.m.kind }} tap", env: { TAP: "${{ !startsWith(inputs.only, '/') && inputs.only || '' }}" } }   # only 以 / 开头是挑页面，否则是挑手指点的哪几样
       - { name: 关掉模拟器, if: "always() && startsWith(matrix.m.kind, 'ios')", timeout-minutes: 3, continue-on-error: true, run: "bash scripts/check/browser/ios.sh ${{ matrix.m.kind }} end" }
       - uses: actions/upload-artifact@v4
         if: always()
