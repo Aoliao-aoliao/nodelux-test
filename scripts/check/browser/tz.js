@@ -111,7 +111,7 @@ const look = async () => {
           const r = res[i], where = `${z} ${l} ${at} 图${c + 1} ${r?.name || ''}`; if (!r) return;
           if (i) r.tips.forEach(([, t], j) => { const a = res[0].tips[j][1]; const slack = /:00[–-]\d{1,2}:00/.test(a || '') ? 60 : 30; /* 一格是一小时的，几个窗口打开的时间差几秒就会落到相邻那格 */ const ev = /^(离线|上线|重启)/, near = ev.test(a || '') !== ev.test(t || '') && stamp(a || '') && stamp(t || '') && off(stamp(a)[1], stamp(t)[1]) <= 4; /* 鼠标正好在离线那一段的边上：窗口打开的时间差几秒，有的显示离线、有的显示旁边那一刻 */ if (a && t && stamp(a) && !near && !same(a.slice(0, 60), t.slice(0, 60), slack)) found('悬停提示不一样', where, `北京「${a.slice(0, 80)}」这里「${t.slice(0, 80)}」`); });
           // 横轴：由两处悬停提示推出每个位置是几点，刻度上写的要对得上
-          const pts = r.tips.map(([x, t]) => [x, stamp(t)]).filter((v) => v[1]); if (pts.length < 2) return;
+          const pts = r.tips.filter(([, t]) => !/^(离线|上线|重启)/.test(t)).map(([x, t]) => [x, stamp(t)]).filter((v) => v[1]); if (pts.length < 2) return; // 停在离线标记上的，写的是离线那一刻，不是鼠标所在的时间
           const abs = (s) => { const y = new Date().getUTCFullYear(), [mo, d] = (s[0] || '1-1').split('-').map(Number); return Date.UTC(y, mo - 1, d) / 6e4 + s[1]; };
           const [p1, p2] = [pts[0], pts[pts.length - 1]]; let t1 = abs(p1[1]), t2 = abs(p2[1]); if (!p1[1][0]) { while (t2 <= t1) t2 += 1440; } if (t2 <= t1) return;
           const per = (t2 - t1) / (p2[0] - p1[0]), long = per * r.w > 2 * 1440; // 每像素多少分钟；超过两天的图，提示里要有日期才算得准
