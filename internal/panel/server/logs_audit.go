@@ -443,10 +443,13 @@ func (s *Server) logRoutes(a func(string, http.HandlerFunc)) {
 func (s *Server) supportBundle(ents []logs.Entry, hours int) string {
 	clean := func(m string) string { return hideHosts(maskCommandOutput(redactSecrets(m))) }
 	at := func(ms int64) string { return time.UnixMilli(ms).In(cst).Format("01-02 15:04:05") }
-	var nodes int
-	_ = s.store.DB.QueryRow(`SELECT count(*) FROM servers`).Scan(&nodes)
+	var n int
+	nodes := "节点数没读出来"
+	if s.store.DB.QueryRow(`SELECT count(*) FROM servers`).Scan(&n) == nil {
+		nodes = fmt.Sprintf("%d 台节点", n)
+	}
 	var b, raw strings.Builder
-	fmt.Fprintf(&b, "Nodelux 排障信息\n版本：%s\n运行环境：%s/%s，%s，数据库 %s（%s），%d 台节点\n生成时间：%s\n范围：最近 %d 小时（只含警告和错误）\n",
+	fmt.Fprintf(&b, "Nodelux 排障信息\n版本：%s\n运行环境：%s/%s，%s，数据库 %s（%s），%s\n生成时间：%s\n范围：最近 %d 小时（只含警告和错误）\n",
 		AppVersion, runtime.GOOS, runtime.GOARCH, runtime.Version(), s.store.Kind, mb(s.dbBytes()), nodes, time.Now().In(cst).Format("2006-01-02 15:04:05"), hours)
 	type group struct {
 		title, level string

@@ -13,9 +13,9 @@ import (
 // 详情页的三个接口（路径没有 /api 前缀）。
 
 func (s *Server) statsDetailRoutes(m *http.ServeMux) {
-	m.HandleFunc("GET /stats/{sid}/latest", s.statsLatest)
-	m.HandleFunc("GET /stats/{sid}/traffic", s.statsTraffic)
-	m.HandleFunc("GET /stats/{sid}/disk-history", s.statsDiskHistory)
+	m.HandleFunc("GET /stats/{sid}/latest", whole(s.statsLatest))
+	m.HandleFunc("GET /stats/{sid}/traffic", whole(s.statsTraffic))
+	m.HandleFunc("GET /stats/{sid}/disk-history", whole(s.statsDiskHistory))
 }
 
 func (s *Server) nodeOf(r *http.Request) (map[string]any, *store.Server, error) {

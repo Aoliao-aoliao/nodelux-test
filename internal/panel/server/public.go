@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -185,27 +186,35 @@ func (s *Server) monthStats(v *store.Server, ts map[string]any, now time.Time) m
 }
 
 func (s *Server) groupNames() map[string]string {
-	gs, _ := s.store.Groups()
+	m, _ := s.groupsRead()
+	return m
+}
+
+func (s *Server) groupsRead() (map[string]string, error) {
+	gs, err := s.store.Groups()
 	m := map[string]string{}
 	for _, g := range gs {
 		m[g.ID] = g.Name
 	}
-	return m
+	return m, err
 }
 
 // buildFrame 汇总全部可见节点。admin=true 时包含私有节点。
-// 数据库暂时读不到时返回 nil：不能当成一台节点都没有，不然开着的首页会一下子清空。
+// 数据库暂时读不到时返回 nil：不能当成一台节点都没有、都没分组，不然开着的首页会一下子清空。
 func (s *Server) buildFrame(admin, ws bool) map[string]any {
 	servers, err := s.store.Servers()
-	if err != nil {
+	groups, err1 := s.groupsRead()
+	mm, err2 := s.merchantsRead()
+	if err = errors.Join(err, err1, err2); err != nil {
 		s.log.Error("list servers", "err", err)
 		return nil
 	}
 	snap := s.hub.Snapshot()
-	groups := s.groupNames()
 	now := time.Now()
 	traffic := s.trafficAll(servers, now)
-	mm := s.merchantMap()
+	if traffic == nil { // 面板启动后还没读出来过，没有上次的可用
+		return nil
+	}
 	order := make([]string, 0, len(servers))
 	data := make(map[string]any, len(servers))
 	brief := !admin && !s.guestVisible("nodeDetail")
@@ -232,14 +241,20 @@ func (s *Server) buildFrame(admin, ws bool) map[string]any {
 	return f
 }
 
-// liveNode 单台节点，格式和 buildFrame 里的一样。
+// liveNode 单台节点，格式和 buildFrame 里的一样；同样，没读全时返回 nil。
 func (s *Server) liveNode(v *store.Server, admin bool) map[string]any {
 	var lp *hub.Live
 	if l, okL := s.hub.Get(v.SID); okL {
 		lp = &l
 	}
 	now := time.Now()
-	return decorate(redact(nodeView(v, lp, s.groupNames(), s.trafficCached(v, now), now), admin), v, s.merchantMap(), admin)
+	groups, err := s.groupsRead()
+	mm, err1 := s.merchantsRead()
+	traffic, known := s.trafficCached(v, now)
+	if err != nil || err1 != nil || !known {
+		return nil
+	}
+	return decorate(redact(nodeView(v, lp, groups, traffic, now), admin), v, mm, admin)
 }
 
 func (s *Server) apiAllNodeStatus(w http.ResponseWriter, r *http.Request) {
@@ -516,6 +531,9 @@ func (s *Server) wsStatsNode(w http.ResponseWriter, r *http.Request) {
 			return nil // 节点刚被隐藏：先不推，连接保留
 		}
 		node := s.liveNode(v, admin)
+		if node == nil {
+			return nil // 有数据没读出来，下一次再推
+		}
 		raw, _ := json.Marshal(map[string]any{"type": "stats", "timestamp": time.Now().Unix(), "pushIntervalMs": s.pushMs.Load(),
 			"data": map[string]any{sid: node}, "node_id": sid})
 		return send(raw)
@@ -623,15 +641,19 @@ func (s *Server) trafficAll(servers []*store.Server, now time.Time) map[string]m
 }
 
 // trafficCached 首页刚算过就直接用（5 秒内），详情页开着时不用每次再查库。
-func (s *Server) trafficCached(v *store.Server, now time.Time) metrics.Traffic {
+// 没读出来就先用上次的，不能显示成 0；连上次的都没有时 known 是 false。
+func (s *Server) trafficCached(v *store.Server, now time.Time) (t metrics.Traffic, known bool) {
 	s.trafMu.Lock()
-	t, okT := s.trafCache[v.SID]
+	t, known = s.trafCache[v.SID]
 	fresh := now.Sub(s.trafAt) < 5*time.Second
 	s.trafMu.Unlock()
-	if okT && fresh {
-		return t
+	if known && fresh {
+		return t, true
 	}
-	return s.trafficOne(v, now)
+	if m := s.metrics.UsageAll(map[string]time.Time{v.SID: trafficStart(v, now)}); m != nil {
+		return m[v.SID], true
+	}
+	return t, known
 }
 
 func (s *Server) trafficOne(v *store.Server, now time.Time) metrics.Traffic {

@@ -164,9 +164,13 @@ func (s *Server) pagePublic(w http.ResponseWriter, r *http.Request) {
 			"data": s.captureData(s.cached(s.apiServiceStatus), r, "/api/service-status")})
 	case strings.HasPrefix(path, "/stats/"):
 		sid := strings.TrimPrefix(path, "/stats/")
+		lack := unread()
 		if v, okV := s.statVisible(r, sid); okV {
-			pd = jsonScript("ds-page-data", map[string]any{"path": r.URL.Path + qs(r), "data": map[string]any{"sid": sid, "node": s.statNode(v, s.currentSession(r) != nil),
-				"realtime": map[string]any{"pushIntervalMs": s.pushMs.Load(), "realtimeRangeKey": "10min", "realtimeWindowMs": 600000, "arrivalDriven": true}}})
+			node := s.statNode(v, s.currentSession(r) != nil)
+			if !lack() { // 没读全的不放进页面，页面会自己再请求
+				pd = jsonScript("ds-page-data", map[string]any{"path": r.URL.Path + qs(r), "data": map[string]any{"sid": sid, "node": node,
+					"realtime": map[string]any{"pushIntervalMs": s.pushMs.Load(), "realtimeRangeKey": "10min", "realtimeWindowMs": 600000, "arrivalDriven": true}}})
+			}
 		}
 	}
 	s.render(w, s.publicTpl(w, r), s.site().Name, s.publicBootstrap(r), pd)

@@ -19,6 +19,7 @@ func TestSecReadFail(t *testing.T) {
 		t.Skip()
 	}
 	e := newSecEnv(t, "public")
+	outer, inner := e.h, e.s.apiMux // 直接问接口：外层的访问控制每次都要读设置，那里没读到不算接口的
 	type page struct{ route, url string }
 	var pages []page
 	for _, p := range secPatterns(t, e.s.apiMux.(*http.ServeMux)) {
@@ -30,8 +31,9 @@ func TestSecReadFail(t *testing.T) {
 		if r := secOpen[p]; r.url != "" {
 			url = r.url
 		}
+		n := store.ReadFails()
 		e.do("GET", url, "", e.asAdmin) // 第一次打开的可能要先准备东西
-		n, at := store.ReadFails(), time.Now()
+		at := time.Now()
 		w := e.do("GET", url, "", e.asAdmin)
 		if store.ReadFails() != n {
 			t.Errorf("GET %s：平时就有查询失败", url)
@@ -47,18 +49,23 @@ func TestSecReadFail(t *testing.T) {
 		e.s.resp.clear()
 		e.exec(`ALTER TABLE ` + name + ` RENAME TO zz_away`)
 		for _, x := range pages {
-			r, open := secOpen[x.route]
+			e.h = inner
 			n := store.ReadFails()
-			if w := e.do("GET", x.url, "", e.asAdmin); store.ReadFails() != n && w.Code < 400 {
-				found[x.route] = append(found[x.route], name)
-				if !open && strings.HasPrefix(w.Header().Get("Content-Type"), "application/json") {
+			w := e.do("GET", x.url, "", e.asAdmin)
+			lost := store.ReadFails() != n
+			e.h = outer
+			if lost && w.Code < 400 {
+				if strings.HasPrefix(w.Header().Get("Content-Type"), "application/json") {
 					t.Errorf("没读到 %s，GET %s 却说成功：%.200s", name, x.url, w.Body)
+				} else {
+					found[x.route] = append(found[x.route], name) // 页面和下载的文件，列出来人工看
 				}
 			}
+			r, open := secOpen[x.route]
 			if !open {
 				continue
 			}
-			w := e.do("GET", x.url, "")
+			w = e.do("GET", x.url, "")
 			if l := e.guestLeaks(w.Body.String()+fmt.Sprint(w.Header()), r.shows); len(l) > 0 {
 				t.Errorf("没读到 %s 时，访客看 %s 带出了 %v", name, x.url, l)
 			}
@@ -71,5 +78,5 @@ func TestSecReadFail(t *testing.T) {
 			t.Logf("没读到却说成功 %s：%s", x.route, strings.Join(l, " "))
 		}
 	}
-	t.Logf("%d 张表 × %d 个接口，%d 个接口要看", len(tables), len(pages), len(found))
+	t.Logf("%d 张表 × %d 个接口，%d 个页面和文件要看", len(tables), len(pages), len(found))
 }

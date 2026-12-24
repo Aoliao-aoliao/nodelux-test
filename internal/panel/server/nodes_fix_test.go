@@ -353,6 +353,49 @@ func TestNodePagesDBDown(t *testing.T) {
 	}
 }
 
+// 有数据没读出来时这次不推：开着的首页、详情页不能一下子变成没有分组、流量 0。
+func TestLiveDBDown(t *testing.T) {
+	s := fullServer(t)
+	saveNode(t, s, &store.Server{SID: "a", Status: 1})
+	v, err := s.store.Server("a")
+	mustDo(t, err)
+	_, err = s.store.DB.Exec(`INSERT INTO traffic_hourly(sid,ts,rx,tx) VALUES('a',?,1000,2000)`, time.Now().Truncate(time.Hour).UnixMilli())
+	mustDo(t, err)
+	stale := func() { // 流量 5 秒内不会再读，让它过期
+		s.trafMu.Lock()
+		s.trafAt = time.Time{}
+		s.trafMu.Unlock()
+	}
+	for _, table := range []string{"servers", "groups", "merchants", "traffic_hourly"} {
+		withoutTable(t, s, table, func() {
+			if s.buildFrame(true, true) != nil {
+				t.Errorf("%s 没读出来，首页这次不该推送", table)
+			}
+			if table != "servers" && s.liveNode(v, true) != nil {
+				t.Errorf("%s 没读出来，详情页这次不该推送", table)
+			}
+		})
+	}
+	check := func(when string) {
+		t.Helper()
+		stale()
+		live := s.liveNode(v, true)
+		stale()
+		f := s.buildFrame(true, true)
+		if live == nil || f == nil {
+			t.Fatalf("%s：应该照常推送", when)
+		}
+		home := mm(mm(f["data"])["a"])
+		for page, n := range map[string]map[string]any{"首页": home, "详情页": live} {
+			if got := mm(n["traffic_stats"])["used"]; fmt.Sprint(got) != "3000" {
+				t.Errorf("%s：%s 的已用流量是 %v，应该是 3000", when, page, got)
+			}
+		}
+	}
+	check("读得到时")
+	withoutTable(t, s, "traffic_hourly", func() { check("流量没读出来，先用上次的") })
+}
+
 // 装探针时数据库刚好读不到：说数据库暂时连不上，不能说安装授权无效，也不算输错；读到一半断了的也不能接着装。
 func TestRegisterDBDown(t *testing.T) {
 	s := testServer(t)

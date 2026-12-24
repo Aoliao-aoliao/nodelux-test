@@ -241,11 +241,11 @@ func (s *Server) oauthRoutes(m *http.ServeMux, a func(string, http.HandlerFunc))
 		w.Header().Set("Cache-Control", "public, max-age=300")
 		writeJSON(w, 200, v)
 	}
-	prm := func(w http.ResponseWriter, r *http.Request) {
+	prm := whole(func(w http.ResponseWriter, r *http.Request) {
 		o := origin(r)
 		meta(w, map[string]any{"resource": o + "/mcp", "authorization_servers": []string{o}, "bearer_methods_supported": []string{"header"},
 			"scopes_supported": []string{"mcp"}, "resource_name": s.site().Name + " 远程 MCP"})
-	}
+	})
 	m.HandleFunc("GET /.well-known/oauth-protected-resource", prm)
 	m.HandleFunc("GET /.well-known/oauth-protected-resource/mcp", prm)
 	m.HandleFunc("GET /.well-known/oauth-protected-resource/mcp/{$}", prm)

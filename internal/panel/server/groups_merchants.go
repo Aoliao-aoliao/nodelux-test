@@ -281,12 +281,17 @@ func (s *Server) merchantRows() []map[string]any {
 }
 
 func (s *Server) merchantMap() map[int64]store.Merchant {
-	ms, _ := s.store.Merchants()
+	m, _ := s.merchantsRead()
+	return m
+}
+
+func (s *Server) merchantsRead() (map[int64]store.Merchant, error) {
+	ms, err := s.store.Merchants()
 	out := make(map[int64]store.Merchant, len(ms))
 	for _, m := range ms {
 		out[m.ID] = m
 	}
-	return out
+	return out, err
 }
 
 type affTagCfg struct {

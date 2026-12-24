@@ -18,9 +18,9 @@ import (
 
 func (s *Server) stubRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)) {
 	// 前台
-	m.HandleFunc("GET /api/stats/{sid}/detail", s.apiStatDetail)
+	m.HandleFunc("GET /api/stats/{sid}/detail", whole(s.apiStatDetail))
 	m.HandleFunc("GET /api/stats/{sid}/bandwidth/history", s.apiStatHistory)
-	m.HandleFunc("GET /api/stats/{sid}/chart-events", s.apiChartEvents)
+	m.HandleFunc("GET /api/stats/{sid}/chart-events", whole(s.apiChartEvents))
 	s.statsDetailRoutes(m)
 	s.nqPublicRoutes(m)
 }

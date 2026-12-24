@@ -278,8 +278,8 @@ func (s *Server) Handler() http.Handler {
 	s.analyticsRoutes(adm)
 	s.pluginThemeRoutes(m, adm)
 	adm("GET /api/admin/v1/servers/{sid}/manual-diagnosis/tasks/{task}", s.apiDiagTask)
-	m.HandleFunc("GET /status", s.handleStatus)
-	m.HandleFunc("GET /me", s.handleStatus) // 后台页从浏览器缓存恢复时，用它确认还在登录
+	m.HandleFunc("GET /status", whole(s.handleStatus))
+	m.HandleFunc("GET /me", whole(s.handleStatus)) // 后台页从浏览器缓存恢复时，用它确认还在登录
 	// 前端收到 401 后用它确认登录是否还有效：有效 200，失效 401（随后跳去登录页）
 	m.HandleFunc("POST /api/auth/refresh", func(w http.ResponseWriter, r *http.Request) {
 		sess, err := s.session(r)
@@ -298,7 +298,7 @@ func (s *Server) Handler() http.Handler {
 	m.Handle("POST /admin/change-password", s.requireAdmin(http.HandlerFunc(s.handleChangePassword)))
 
 	// 公开接口
-	m.HandleFunc("GET /api/public/bootstrap", s.apiPublicBootstrap)
+	m.HandleFunc("GET /api/public/bootstrap", whole(s.apiPublicBootstrap))
 	m.HandleFunc("GET /api/allnode_status", s.apiAllNodeStatus)
 	m.HandleFunc("GET /api/groups", s.apiGroups)
 	m.HandleFunc("GET /api/servers/billing", s.apiServersBilling)
@@ -473,6 +473,11 @@ func (g *readGuard) Write(b []byte) (int, error) {
 }
 
 func (g *readGuard) Unwrap() http.ResponseWriter { return g.ResponseWriter }
+
+// whole 不用登录也能打开的查看类接口，同上：少了数据就说没读到，不能显示成流量 0、没有数据、没登录。
+func whole(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) { h(&readGuard{ResponseWriter: w, lack: unread()}, r) }
+}
 
 // ---------- 设置 ----------
 

@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -314,6 +315,29 @@ func TestDeleteKeepsBill(t *testing.T) {
 	}
 	if _, err := s.store.Server("a"); err == nil {
 		t.Error("节点应该已经删掉")
+	}
+}
+
+// 删节点时流量没读出来：流量费会按 0 存进账单历史，节点又已经没了，补不回来。这时先不删。
+func TestDeleteUnreadTraffic(t *testing.T) {
+	s := fullServer(t)
+	saveNode(t, s, &store.Server{SID: "a", Status: 1, Data: json.RawMessage(`{"billing":{"billingMode":"paygo","currency":"USD","cycle":"monthly"}}`)})
+	v, err := s.store.Server("a")
+	mustDo(t, err)
+	withoutTable(t, s, "traffic_hourly", func() {
+		if err := s.dropKeepingBill(v); err == nil || !strings.Contains(whyText(err), dbDownText) {
+			t.Errorf("应该说没读到：%v", err)
+		}
+	})
+	if _, err := s.store.Server("a"); err != nil {
+		t.Errorf("节点要还在：%v", err)
+	}
+	if h := s.billingHistory(); len(h) != 0 {
+		t.Errorf("历史里多出了 %d 台「已删除」", len(h))
+	}
+	mustDo(t, s.dropKeepingBill(v))
+	if h := s.billingHistory(); len(h) != 1 {
+		t.Errorf("读得到时照常留一条：%v", h)
 	}
 }
 

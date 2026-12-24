@@ -251,6 +251,7 @@ func (s *Server) billingHistory() []histItem {
 // keepBillingHistory 删除节点前保存它的账单快照（调用方占着 billing.history）。没存上就返回错误，这时不要接着删；
 // 存好了但节点没删掉，用 undo 撤回，不然账单里会有一台「已删除」的节点其实还在。
 func (s *Server) keepBillingHistory(v *store.Server) (undo func(), err error) {
+	lack := unread()
 	b := v.Billing()
 	if b == nil {
 		return func() {}, nil
@@ -267,6 +268,9 @@ func (s *Server) keepBillingHistory(v *store.Server) (undo func(), err error) {
 	it := histItem{SID: v.SID, Name: v.Name, IsDeleted: true, DeletedAt: time.Now().Unix(), ExpireTime: v.ExpireTime, MerchantName: mname,
 		Billing: b, BillingSummary: mm(s.billingSummary(v)["summary"]), Data: map[string]any{"billing": b}}
 	was := s.billingHistory()
+	if lack() { // 流量、商家没读到：存下来的费用是错的，节点接着就删了，补不回来
+		return func() {}, errUnread
+	}
 	h := append(slices.DeleteFunc(slices.Clone(was), func(x histItem) bool { return x.SID == it.SID }), it) // 同一台只留一条
 	if len(h) > 500 {
 		h = h[len(h)-500:]
