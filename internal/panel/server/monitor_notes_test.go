@@ -271,6 +271,12 @@ func TestTargetPartlyDown(t *testing.T) {
 	if m := s.targetJSON(x, false); m["display_text"] != "部分异常" || m["result_status"] != "warning" || m["display_message"] != "1 台节点完全不通" {
 		t.Errorf("26 台里有 1 台不通：%v %v %v", m["display_text"], m["result_status"], m["display_message"])
 	}
+	for i, c := range "abcdefghijklmnopqrstuvwxyz" { // 一半的节点丢 25%：直接写平均丢了多少
+		report(string(c), 4-i%2)
+	}
+	if m := s.targetJSON(x, false); m["display_text"] != "丢包 12.5%" || m["result_status"] != "warning" || m["display_message"] != "最近一轮平均丢包 12.5%" {
+		t.Errorf("一半的节点丢包：%v %v %v", m["display_text"], m["result_status"], m["display_message"])
+	}
 }
 
 // 「连续失败时通知」「线路变更时通知」由哪条规则发：规则停用了、把它排除了，都要写出来。

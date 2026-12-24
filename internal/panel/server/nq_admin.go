@@ -595,7 +595,8 @@ func (s *Server) targetJSON(t *nq.Target, withStates bool) map[string]any {
 		case failVotes > 0: // 平均丢包可能很低，也要说出来
 			ds, dt, dm, result = "warning", "部分异常", itoa(failVotes)+" 台节点完全不通", "warning"
 		case loss >= lossWarn:
-			ds, dt, dm, result = "warning", "轻微抖动", "最近存在轻微丢包或短暂抖动", "warning"
+			pct := "丢包 " + fmtNum(r1(loss)) + "%"
+			ds, dt, dm, result = "warning", pct, "最近一轮平均"+pct, "warning"
 		default:
 			ds, dt, dm, result = "online", "正常", "延迟与丢包正常", "online"
 		}
