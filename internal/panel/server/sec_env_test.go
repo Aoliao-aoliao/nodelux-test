@@ -230,6 +230,58 @@ func (e *secEnv) seed(mode string) {
 	mustDo(t, s.saveAccess(c))
 }
 
+// keep 记下现在数据库里的每一行；返回的函数把后来被删掉的补回来，改过的不动。
+func (e *secEnv) keep() func() {
+	e.t.Helper()
+	type row struct {
+		q string
+		v []any
+	}
+	db := e.s.store.DB
+	var tables []string
+	rows, err := db.Query(`SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'`)
+	mustDo(e.t, err)
+	for rows.Next() {
+		var n string
+		mustDo(e.t, rows.Scan(&n))
+		tables = append(tables, n)
+	}
+	rows.Close()
+	var all []row
+	for _, n := range tables {
+		rows, err := db.Query(`SELECT * FROM "` + n + `"`)
+		mustDo(e.t, err)
+		cols, err := rows.Columns()
+		mustDo(e.t, err)
+		q := `INSERT OR IGNORE INTO "` + n + `"("` + strings.Join(cols, `","`) + `") VALUES(?` + strings.Repeat(",?", len(cols)-1) + `)`
+		for rows.Next() {
+			v, p := make([]any, len(cols)), make([]any, len(cols))
+			for i := range v {
+				p[i] = &v[i]
+			}
+			mustDo(e.t, rows.Scan(p...))
+			all = append(all, row{q, v})
+		}
+		rows.Close()
+	}
+	targets := e.s.nq.Targets()
+	if len(all) < 30 || len(targets) < 4 {
+		e.t.Fatalf("只记下 %d 行、%d 个监控目标，准备的数据不对", len(all), len(targets))
+	}
+	return func() {
+		if tx, err := db.Begin(); err == nil {
+			for _, r := range all {
+				_, _ = tx.Exec(r.q, r.v...)
+			}
+			_ = tx.Commit()
+		}
+		for _, x := range targets { // 这几样在内存里也有一份
+			c := *x
+			_ = e.s.nq.SaveTarget(&c, nil)
+		}
+	}
+}
+
 // secStat 探针上报的一份数据，能带文字的地方都放了标记。
 func secStat() protocol.Stat {
 	st := protocol.Stat{Version: protocol.Version}

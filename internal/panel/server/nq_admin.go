@@ -16,6 +16,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"nodelux/internal/panel/nq"
@@ -965,6 +966,7 @@ func (s *Server) fixDualHosts() {
 
 // dropTarget 删除监控目标，并从三网展示目标、节点默认目标里去掉它。
 func (s *Server) dropTarget(id string) error {
+	defer editing("nq.targets")()
 	if err := s.nq.DeleteTarget(id); err != nil {
 		return err
 	}
@@ -1057,6 +1059,7 @@ func (s *Server) apiTargetCreate(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "BAD_REQUEST", "请求格式错误")
 		return
 	}
+	defer editing("nq.targets")() // 同时提交两次也只建一个
 	s.resolveRegion(&f)
 	t, nodes, msg := s.buildTarget(f, targetForm{}, nil)
 	if msg != "" {
@@ -1073,7 +1076,12 @@ func (s *Server) apiTargetCreate(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "INTERNAL", "创建监控目标失败")
 		return
 	}
-	ok(w, s.targetJSON(s.nq.Target(t.ID), true))
+	ok(w, s.savedTarget(t, true))
+}
+
+// savedTarget 刚保存的目标转成页面数据；没能重新读出来的，按刚保存的内容转。
+func (s *Server) savedTarget(t *nq.Target, withStates bool) map[string]any {
+	return s.targetJSON(cmp.Or(s.nq.Target(t.ID), t), withStates)
 }
 
 func (s *Server) apiTargetUpdate(w http.ResponseWriter, r *http.Request) {
@@ -1085,6 +1093,11 @@ func (s *Server) apiTargetUpdate(w http.ResponseWriter, r *http.Request) {
 	var f targetForm
 	if err := readJSON(r, &f); err != nil {
 		fail(w, 400, "BAD_REQUEST", "请求格式错误")
+		return
+	}
+	defer editing("nq.targets")()
+	if old = s.nq.Target(old.ID); old == nil { // 排队时被别人删了：不能又存回去
+		fail(w, 404, "NOT_FOUND", "监控目标不存在")
 		return
 	}
 	s.resolveRegion(&f)
@@ -1106,7 +1119,7 @@ func (s *Server) apiTargetUpdate(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "INTERNAL", "更新监控目标失败")
 		return
 	}
-	ok(w, s.targetJSON(s.nq.Target(t.ID), true))
+	ok(w, s.savedTarget(t, true))
 }
 
 // apiTargetBatch 批量新建：重复的跳过，失败的单独列出。
@@ -1116,6 +1129,8 @@ func (s *Server) apiTargetBatch(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "BAD_REQUEST", "请求格式错误")
 		return
 	}
+	unlock := sync.OnceFunc(editing("nq.targets"))
+	defer unlock()
 	s.resolveRegion(&f)
 	items := f.Items
 	if len(items) == 0 {
@@ -1164,8 +1179,9 @@ func (s *Server) apiTargetBatch(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		existing[t.IdentityKey()] = true
-		created = append(created, s.targetJSON(s.nq.Target(t.ID), false))
+		created = append(created, s.savedTarget(t, false))
 	}
+	unlock() // 回复可能很长，网慢时不让别的改动等着
 	summary := map[string]any{"total": total, "created": len(created), "failed": len(failed), "skipped": len(skipped)}
 	writeJSON(w, 200, map[string]any{"success": true, "data": map[string]any{"created": created, "failed": failed, "skipped": skipped, "summary": summary},
 		"summary": summary})

@@ -429,7 +429,15 @@ func (p *plugMgr) setEnabled(id string, on bool) (*plugRec, error) {
 		p.stop(id, "disabled")
 	}
 	p.apply(id)
-	return p.waitSettled(id), nil
+	return p.settled(id)
+}
+
+// settled 等插件启动或停完再返回；等的时候被卸载了，就说插件不存在。
+func (p *plugMgr) settled(id string) (*plugRec, error) {
+	if r := p.waitSettled(id); r != nil {
+		return r, nil
+	}
+	return nil, &pmError{Code: "PLUGIN_NOT_FOUND", Message: "插件不存在", Status: 404}
 }
 
 func (p *plugMgr) copyRec(r *plugRec) plugRec {
@@ -478,7 +486,7 @@ func (p *plugMgr) approve(id string, grants []string, pending bool) (*plugRec, e
 		return nil, p.notSaved(id, "没有批准成功，权限还没生效", err)
 	}
 	p.apply(id)
-	return p.waitSettled(id), nil
+	return p.settled(id)
 }
 
 // ---------- 视图 ----------

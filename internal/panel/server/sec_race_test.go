@@ -3,6 +3,8 @@ package server
 // 并发读写：这些测试要用 go test -race 跑才有意义。
 
 import (
+	"encoding/json"
+	"fmt"
 	"math/rand/v2"
 	"net/http"
 	"strings"
@@ -33,6 +35,7 @@ func TestSecHammer(t *testing.T) {
 		}
 		list = append(list, q)
 	}
+	refill := e.keep()
 	until := time.Now().Add(45 * time.Second)
 	var wg sync.WaitGroup
 	loop := func(f func()) {
@@ -65,12 +68,95 @@ func TestSecHammer(t *testing.T) {
 		e.s.minuteJobs(time.Now())
 		time.Sleep(20 * time.Millisecond)
 	})
+	loop(func() { // 删掉的隔一会儿补回来：一直有人在改、有人在删同一样东西，才碰得上「改到一半没了」
+		refill()
+		time.Sleep(100 * time.Millisecond)
+	})
 	done := make(chan struct{})
 	go func() { wg.Wait(); close(done) }()
 	select {
 	case <-done:
 	case <-time.After(3 * time.Minute):
 		t.Fatal("过了 3 分钟还有请求没结束，可能互相等锁")
+	}
+}
+
+// 同一个监控目标一边改一边删：不崩；删成功了就不能又冒出来，也不能剩下它的 IPv6 那条。
+func TestTargetEditWhileDelete(t *testing.T) {
+	e := newSecEnv(t, "public")
+	for i := range 40 {
+		w := e.do("POST", "/api/admin/monitor/targets", fmt.Sprintf(`{"name":"双栈%d","host":"dual%d.example","port":443,"test_type":"tcping","address_family":"dual","mode":"all"}`, i, i), e.asAdmin)
+		var v struct {
+			Data struct{ ID string }
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil || w.Code != 200 || v.Data.ID == "" {
+			t.Fatalf("新建：%d %.300s", w.Code, w.Body)
+		}
+		url := "/api/admin/monitor/targets/" + v.Data.ID
+		var wg sync.WaitGroup
+		for k := range 3 {
+			wg.Go(func() {
+				if w := e.do("PUT", url, fmt.Sprintf(`{"name":"改过%d","address_family":"dual"}`, k), e.asAdmin); w.Code != 200 && w.Code != 404 {
+					t.Errorf("改：%d %.300s", w.Code, w.Body)
+				}
+			})
+		}
+		wg.Go(func() {
+			if w := e.do("DELETE", url, "", e.asAdmin); w.Code != 200 {
+				t.Errorf("删：%d %.300s", w.Code, w.Body)
+			}
+		})
+		wg.Wait()
+		for _, x := range e.s.nq.Targets() {
+			if x.ID == v.Data.ID || x.DualParentID == v.Data.ID {
+				t.Fatalf("第 %d 次：删掉以后又有了：%s（%s）", i+1, x.Name, x.AddressFamily)
+			}
+		}
+	}
+}
+
+// 同时提交两次一样的监控目标，只建一个。
+func TestTargetCreateTwice(t *testing.T) {
+	e := newSecEnv(t, "public")
+	for i := range 20 {
+		host := fmt.Sprintf("twice%d.example", i)
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Go(func() {
+				if w := e.do("POST", "/api/admin/monitor/targets", `{"name":"一样的","host":"`+host+`","port":443,"test_type":"tcping","mode":"all"}`, e.asAdmin); w.Code != 200 && w.Code != 409 {
+					t.Errorf("新建：%d %.300s", w.Code, w.Body)
+				}
+			})
+		}
+		wg.Wait()
+		n := 0
+		for _, x := range e.s.nq.Targets() {
+			if x.Host == host {
+				n++
+			}
+		}
+		if n != 1 {
+			t.Fatalf("%s 建了 %d 个", host, n)
+		}
+	}
+}
+
+// 存进去了、但没能重新读出来（数据库刚好断开）：照样回复刚保存的，不崩。
+func TestTargetSavedUnread(t *testing.T) {
+	e := newSecEnv(t, "public")
+	e.exec(`ALTER TABLE nq_regions RENAME TO nq_regions_off`)
+	w := e.do("POST", "/api/admin/monitor/targets", `{"name":"刚存的","host":"saved.example","port":443,"test_type":"tcping","mode":"all"}`, e.asAdmin)
+	e.exec(`ALTER TABLE nq_regions_off RENAME TO nq_regions`)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "刚存的") {
+		t.Errorf("%d %.300s", w.Code, w.Body)
+	}
+}
+
+// 启用插件要等它启动，等的时候被卸载了：说插件不存在，不能崩。
+func TestPluginGoneWhileStarting(t *testing.T) {
+	e := newSecEnv(t, "public")
+	if r, err := e.s.plugins().settled("zz-gone"); r != nil || err == nil || !strings.Contains(err.Error(), "插件不存在") {
+		t.Errorf("%v %v", r, err)
 	}
 }
 

@@ -103,6 +103,9 @@ type Engine struct {
 	unread   store.Unread
 	purging  sync.Mutex // 同时只有一个在删历史
 
+	reloading sync.Mutex  // 重新读取要排队：先读的后放进内存，会盖掉刚改的
+	stale     atomic.Bool // 改完没能重新读出来，等会儿补读
+
 	OnChange func() // 目标/配置变化时回调（面板据此重新下发任务）
 }
 
@@ -127,6 +130,7 @@ func (e *Engine) changed() {
 	e.forgetHourly()
 	e.forgetHTTPDays()
 	if err := e.reload(); err != nil {
+		e.stale.Store(true)
 		e.log.Error("nq reload", "err", err)
 	}
 	if e.OnChange != nil {
@@ -134,9 +138,18 @@ func (e *Engine) changed() {
 	}
 }
 
+// catchUp 上次改完没能重新读出来（数据库刚好断开）的，补读一次。
+func (e *Engine) catchUp() {
+	if e.stale.Swap(false) {
+		e.changed()
+	}
+}
+
 func ns(s sql.NullString) string { return s.String }
 
 func (e *Engine) reload() error {
+	e.reloading.Lock()
+	defer e.reloading.Unlock()
 	rows, err := e.db.Query(`SELECT id,region_id,name,host,port,description,mode,test_type,address_family,isp,dual_parent_id,probe_config,public_status_key,alert_enabled,sort,created_at FROM nq_targets ORDER BY sort, created_at, id`)
 	if err != nil {
 		return err
@@ -158,6 +171,9 @@ func (e *Engine) reload() error {
 		ts = append(ts, &t)
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil { // 读到一半断开：不能当成只剩前面这些
+		return err
+	}
 	var rs []*Region
 	rr, err := e.db.Query(`SELECT id,name,description,created_at FROM nq_regions ORDER BY created_at, id`)
 	if err != nil {
@@ -169,6 +185,9 @@ func (e *Engine) reload() error {
 		rs = append(rs, &r)
 	}
 	rr.Close()
+	if err := rr.Err(); err != nil {
+		return err
+	}
 	binds := map[string][]string{}
 	br, err := e.db.Query(`SELECT target_id, sid FROM nq_bind ORDER BY sid`)
 	if err != nil {
@@ -180,6 +199,9 @@ func (e *Engine) reload() error {
 		binds[t] = append(binds[t], s)
 	}
 	br.Close()
+	if err := br.Err(); err != nil {
+		return err
+	}
 	e.mu.Lock()
 	e.targets, e.regions, e.binds = ts, rs, binds
 	e.mu.Unlock()

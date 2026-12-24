@@ -243,7 +243,12 @@ func (s *Server) githubRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 		if s.needReauth(w, r) {
 			return
 		}
-		legacyOK(w, map[string]any{"authUrl": authURL(r, g, ghState{purpose: "bind", sessID: s.currentSession(r).ID, popup: true})})
+		sess := s.currentSession(r)
+		if sess == nil { // 刚好在别处退出了登录
+			legacyFail(w, 401, "AUTH_REQUIRED", "未登录")
+			return
+		}
+		legacyOK(w, map[string]any{"authUrl": authURL(r, g, ghState{purpose: "bind", sessID: sess.ID, popup: true})})
 	})
 	a("POST /api/admin/github/binding/unbind", func(w http.ResponseWriter, r *http.Request) {
 		if s.passwordLoginOff() {

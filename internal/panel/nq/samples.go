@@ -560,6 +560,7 @@ func (e *Engine) Run(stop <-chan struct{}) {
 		case <-stop:
 			return
 		case <-t.C:
+			e.catchUp()
 			e.Rollup()
 			if time.Since(last) > 6*time.Hour {
 				go e.Cleanup()
