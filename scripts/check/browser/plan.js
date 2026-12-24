@@ -20,7 +20,7 @@ const { execFileSync } = require('child_process');
 const BASE = 'open tz feat fixes notch glass docs old safari func:webkit func:firefox', W = (process.env.WHAT || '').trim() || BASE, O = process.env.ONLY || '';
 const ALL = BASE + ' tz:webkit tz:firefox click:webkit click:firefox save:webkit save:firefox mobile:webkit front:webkit front:firefox';
 const list = (modes, only = O) => JSON.parse(execFileSync(process.execPath, [__dirname + '/../../ui-crawl/plan.js'], { env: { ...process.env, MODES: modes, ONLY: only }, encoding: 'utf8' }));
-const ADMIN = list('click').map((x) => x.pages), tasks = [], macs = [];
+const ADMIN = list('click', '').map((x) => x.pages), tasks = [], macs = [];
 const task = (name, env, more = {}) => tasks.push({ name: name.replace(/[^\w.@-]+/g, '_').slice(0, 90), env, ...more });
 for (const w0 of (W === 'all' ? ALL : W).split(/\s+/)) {
   const [w, some] = w0.split('='), [k, b0] = w.split(':'), [b, tz] = (b0 || '').split('@'), zone = tz ? { TZID: tz, LOCALE: 'en-US' } : {};
