@@ -181,6 +181,9 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 		ok(w, g)
 	})
 	a("PUT /api/admin/monitor/regions/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		_ = readJSON(r, &req)
+		defer editing("nq.targets")()
 		var cur *nq.Region
 		for _, g := range s.nq.Regions() {
 			if g.ID == r.PathValue("id") {
@@ -191,8 +194,6 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 			fail(w, 404, "NOT_FOUND", "分组不存在")
 			return
 		}
-		var req map[string]any
-		_ = readJSON(r, &req)
 		g := *cur
 		if n, okN := req["name"].(string); okN && strings.TrimSpace(n) != "" {
 			g.Name = strings.TrimSpace(n)
@@ -211,6 +212,7 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 		ok(w, g)
 	})
 	a("DELETE /api/admin/monitor/regions/{id}", func(w http.ResponseWriter, r *http.Request) {
+		defer editing("nq.targets")()
 		if err := s.nq.DeleteRegion(r.PathValue("id")); err != nil {
 			fail(w, 500, "INTERNAL", "删除分组失败")
 			return

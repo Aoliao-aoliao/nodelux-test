@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -1213,7 +1214,7 @@ func (s *Server) mtrRoutes(a func(string, http.HandlerFunc), m *http.ServeMux) {
 					}
 					for _, r := range rules {
 						r["enabled"] = false
-						if err := s.saveRule(r); err != nil {
+						if err := s.updateRule(r); err != nil && !errors.Is(err, store.ErrNotFound) {
 							fail(w, 500, "INTERNAL", "停用关联告警失败，计划没有修改")
 							return
 						}

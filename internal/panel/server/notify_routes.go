@@ -54,6 +54,20 @@ func (s *Server) saveRule(r map[string]any) error {
 	return err
 }
 
+// updateRule 改已有的规则；这时已经被删掉的不再存回去。
+func (s *Server) updateRule(r map[string]any) error {
+	b, _ := json.Marshal(r)
+	res, err := s.store.DB.Exec(`UPDATE notify_rules SET body=? WHERE id=?`, string(b), r["id"])
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return store.ErrNotFound
+	}
+	s.rulesChanged()
+	return nil
+}
+
 func (s *Server) findRule(id string) (map[string]any, error) {
 	list, err := s.readRules()
 	for _, r := range list {
@@ -264,8 +278,7 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 		}
 		rule["version"] = fnum(rule["version"], 1) + 1
 		rule["updated_at"] = time.Now().Unix()
-		if err := s.saveRule(rule); err != nil {
-			fail(w, 500, "INTERNAL", "保存规则失败")
+		if goneOrFailed(w, s.updateRule(rule), "规则不存在") {
 			return
 		}
 		if ruleCore(rule) != before { // 只改名字、渠道时不重来，免得正在告警的又通知一遍
@@ -297,8 +310,7 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 				return
 			}
 			rule["enabled"], rule["updated_at"] = on, time.Now().Unix()
-			if err := s.saveRule(rule); err != nil {
-				fail(w, 500, "INTERNAL", "保存失败")
+			if goneOrFailed(w, s.updateRule(rule), "规则不存在") {
 				return
 			}
 			if !on {

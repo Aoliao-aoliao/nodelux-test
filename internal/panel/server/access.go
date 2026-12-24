@@ -546,6 +546,7 @@ func (s *Server) accessRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 	a("POST /api/admin/v1/access-control/mode", func(w http.ResponseWriter, r *http.Request) {
 		var b struct{ Mode string }
 		_ = readJSON(r, &b)
+		defer editing("access.control")()
 		c := s.accessConf()
 		switch b.Mode {
 		case "public", "private":
@@ -583,6 +584,7 @@ func (s *Server) accessRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 			fail(w, 500, "SAVE_FAILED", "保存失败")
 			return
 		}
+		defer editing("access.control")()
 		c := s.accessConf()
 		old := c.Mode
 		c.Passphrase, c.Secret = sealed, randHex(32) // 换口令后，旧口令登录的访客需重新输入
@@ -600,6 +602,7 @@ func (s *Server) accessRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 		okMsg(w, "站点口令已保存", view())
 	})
 	a("DELETE /api/admin/v1/access-control/passphrase", func(w http.ResponseWriter, r *http.Request) {
+		defer editing("access.control")()
 		c := s.accessConf()
 		if c.Mode == "passphrase" {
 			fail(w, 400, "PASSPHRASE_IN_USE", "当前是口令模式，请先切换访问模式再清除口令")
@@ -783,9 +786,11 @@ func (s *Server) accessRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 					clearSessionCookie(w, r)
 				}
 			case "guest":
+				unlock := editing("access.control")
 				c := s.accessConf()
 				c.Secret = randHex(32)
 				okI = s.saveAccess(c) == nil
+				unlock()
 			case "shareLinks":
 				_, err := s.store.DB.Exec(`UPDATE share_tokens SET revoked_at=? WHERE revoked_at=0`, time.Now().Unix())
 				okI = err == nil

@@ -4,6 +4,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"nodelux/internal/panel/store"
 	"nodelux/internal/protocol"
 )
 
@@ -149,6 +151,25 @@ func TestTargetSavedUnread(t *testing.T) {
 	e.exec(`ALTER TABLE nq_regions_off RENAME TO nq_regions`)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "刚存的") {
 		t.Errorf("%d %.300s", w.Code, w.Body)
+	}
+}
+
+// 改通知规则改到一半，规则被删了：说规则不存在，不能又存回来。
+func TestRuleGoneWhileEditing(t *testing.T) {
+	e := newSecEnv(t, "public")
+	rule := newRule("要删的", "offline", "", map[string]any{"mode": "all"}, nil, nil, nil, nil, true)
+	mustDo(t, e.s.saveRule(rule))
+	rule["name"] = "改过"
+	mustDo(t, e.s.updateRule(rule))
+	if r, err := e.s.findRule(rule["id"].(string)); err != nil || r["name"] != "改过" {
+		t.Errorf("没改成：%v %v", r, err)
+	}
+	e.exec(`DELETE FROM notify_rules WHERE id=?`, rule["id"])
+	if err := e.s.updateRule(rule); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("规则已经删了：%v", err)
+	}
+	if r, _ := e.s.findRule(rule["id"].(string)); r != nil {
+		t.Error("删掉的规则又存回来了")
 	}
 }
 
