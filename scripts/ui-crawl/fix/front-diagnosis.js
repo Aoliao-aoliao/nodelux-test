@@ -57,7 +57,7 @@ require('./lib')(async (t) => {
   };
   await t.step('新 名字后面带空格的文件：删的是它自己，不是同名不带空格的那个', async () => {
     const to = '/tmp/nlx-space', keep = to + '/记录.txt', gone = to + '/记录.txt '; fs.rmSync(to, { recursive: true, force: true }); fs.mkdirSync(to, { recursive: true }); fs.writeFileSync(keep, '要留着的'); fs.writeFileSync(gone, '要删的');
-    const s = await files(to), box = s.locator('input[type=checkbox][aria-label="选择 记录.txt "]'); await box.check(); await s.locator('button[aria-label="删除选中"]').click(); const d = p.getByRole('dialog').filter({ hasText: '删除 1 个项目' }); await d.waitFor(); await t.btn(d, /^删除$/).click();
+    const s = await files(to), row = s.locator('.sftp-file-row').filter({ has: p.locator('input[aria-label="选择 记录.txt "]') }); await row.locator('.sftp-size').click(); /* 用鼠标的电脑上没有勾选框，点这一行就是选中 */ await s.locator('button[aria-label="删除选中"]').click(); const d = p.getByRole('dialog').filter({ hasText: '删除 1 个项目' }); await d.waitFor(); await t.btn(d, /^删除$/).click();
     await t.wait(() => !fs.existsSync(gone), () => '带空格的还在' + (fs.existsSync(keep) ? '' : '，不带空格的那个却没了')); await d.waitFor({ state: 'detached' }); t.must(fs.existsSync(keep) && fs.readFileSync(keep, 'utf8') === '要留着的', '不带空格的那个被删了');
   });
   await t.step('新 列表正在刷新的时候选好了文件：照样传上去', async () => {
