@@ -320,7 +320,7 @@ func TestPluginDataKept(t *testing.T) {
 		pp := &plugProc{id: id}
 		mustDo(t, p.keepData(pp))
 		run(`UPDATE plugin_kv SET v='new' WHERE plugin='nlx-t'`,
-			`INSERT INTO plugin_kv(plugin,coll,k,v,version,sid,bytes,updated_at) VALUES('nlx-t','c','more','1',1,'',1,1)`,
+			`INSERT OR IGNORE INTO plugin_kv(plugin,coll,k,v,version,sid,bytes,updated_at) VALUES('nlx-t','c','more','1',1,'',1,1)`,
 			`DELETE FROM plugin_secrets WHERE plugin='nlx-t'`,
 			`INSERT INTO plugin_settings(plugin,value,revision,updated_at) VALUES('nlx-t','{"a":2}',8,1)
 				ON CONFLICT(plugin) DO UPDATE SET value=excluded.value, revision=excluded.revision`)
