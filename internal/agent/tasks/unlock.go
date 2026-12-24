@@ -3,6 +3,7 @@ package tasks
 import (
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"errors"
 	"io"
 	"net"
@@ -104,8 +105,14 @@ var (
 	reSteam     = regexp.MustCompile(`"priceCurrency" content="([A-Z]{3})"`)
 	rePathCC    = regexp.MustCompile(`^https?://[^/]+/([a-z]{2})(?:[/-]|$)`)
 	reViu       = regexp.MustCompile(`/ott/([a-z]{2})`)
-	reSpotify   = regexp.MustCompile(`"geoCountry":"([A-Z]{2})"`)
+	reSpotify   = regexp.MustCompile(`"(?:geoCountry|market)":"([A-Z]{2})"`)
+	reSpotifyB  = regexp.MustCompile(`id="appServerConfig"[^>]*>([A-Za-z0-9+/=]+)<`)
+	reDisney    = regexp.MustCompile(`"location":"([A-Z]{2})"`)
+	reGemini    = regexp.MustCompile(`,2,1,200,"([A-Z]{3})"`) // 谷歌认为你在哪个国家
 )
+
+// geminiOff 谷歌公布的 Gemini 网页版支持名单里没有的国家和地区；中国大陆只对 Workspace 企业用户开放。
+var geminiOff = map[string]string{"CHN": "CN", "RUS": "RU", "BLR": "BY", "IRN": "IR", "PRK": "KP", "CUB": "CU", "SYR": "SY", "AFG": "AF"}
 
 var services = []svcDef{
 	{"globe:9", "Netflix", "globe", func(ctx context.Context, c *http.Client) (string, string, string) {
@@ -142,7 +149,7 @@ var services = []svcDef{
 			return "blocked", "", "所在地区未开通"
 		}
 		if p.Code == 200 {
-			return "unlocked", find(rePathCC, p.URL), ""
+			return "unlocked", find(reDisney, p.Body), ""
 		}
 		return "unknown", "", "HTTP " + strconv.Itoa(p.Code)
 	}},
@@ -185,7 +192,13 @@ var services = []svcDef{
 			return netErr(p)
 		}
 		if p.Code == 200 {
-			return "unlocked", find(reSpotify, p.Body), ""
+			body := p.Body
+			if m := reSpotifyB.FindStringSubmatch(body); m != nil { // 地区写在一段 base64 的配置里
+				if b, err := base64.StdEncoding.DecodeString(m[1]); err == nil {
+					body = string(b)
+				}
+			}
+			return "unlocked", find(reSpotify, body), ""
 		}
 		if p.Code == 403 || p.Code == 451 {
 			return "blocked", "", "所在地区不可用"
@@ -297,11 +310,12 @@ var services = []svcDef{
 		if p.Error != nil {
 			return netErr(p)
 		}
-		if strings.Contains(p.Body, "45631641,null,true") {
-			return "unlocked", "", ""
+		cc := find(reGemini, p.Body)
+		if geminiOff[cc] != "" || strings.Contains(p.Body, "not available in your country") || strings.Contains(p.Body, "isn't currently supported in your country") {
+			return "blocked", geminiOff[cc], "所在地区不支持"
 		}
-		if strings.Contains(p.Body, "not available in your country") || strings.Contains(p.Body, "isn't currently supported in your country") {
-			return "blocked", "", "所在地区不支持"
+		if cc != "" || strings.Contains(p.Body, "45631641,null,true") {
+			return "unlocked", "", ""
 		}
 		if p.Code == 200 {
 			return "unknown", "", "页面内容无法识别"
