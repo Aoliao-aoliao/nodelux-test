@@ -116,8 +116,9 @@ def clean(d):
             rs = [r for r in rs if not str(r[i("name")]).endswith("新加")]
         elif t in ("notify_events", "notify_deliveries"):
             rs = [r for r in rs if r[i("created_at")] < T0]
-            if t == "notify_deliveries":  # 启动前后才真正发出去的，两边各发各的，用时差一两毫秒
-                k = i("latency_ms"); rs = [r[:k] + (None,) + r[k + 1:] if r[i("updated_at")] > T0 - 300 else r for r in rs]
+            if t == "notify_deliveries":  # 启动前后才真正发出去的，两边各发各的，用时差一两毫秒，发完的时间可能跨过一秒
+                k, u = i("latency_ms"), i("updated_at")
+                rs = [tuple(None if n in (k, u) else v for n, v in enumerate(r)) if r[u] > T0 - 300 else r for r in rs]
         elif t == "metrics_m":
             rs = [r for r in rs if r[i("ts")] > (time.time() - 72 * 3600 + 1800) * 1000]
         out[t] = (c, rs)

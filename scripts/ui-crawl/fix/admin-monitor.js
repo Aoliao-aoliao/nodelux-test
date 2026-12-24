@@ -55,8 +55,8 @@ require('./lib')(async (t) => {
     await view('按方案'); const d = await edit(rowOf('机房互测')); await d.locator('#mon-unified-paste').fill('127.0.0.1:18141'); await k.btn(d, '加入列表').click(); await k.btn(d, '保存修改').click(); await k.toast(p, '新加的目标有 1 个已经存在，没有重复添加'); t.must(target(`region_id='${reg.id}'`).length === 2, '组里的目标数变了');
   });
   await k.step('新 编辑一组 TCP 监控，新加的那个没建成：要去掉的原来那个还在；再点一次保存才真的换过去', async () => {
-    await view('按方案'); const BATCH = /\/api\/admin\/monitor\/targets\/batch$/, d = await edit(rowOf('机房互测')), chips = d.locator('[data-unified-target-chips]'); await chips.locator('button[aria-label="移除 乙"]').click(); await d.locator('#mon-unified-paste').fill('127.0.0.1:18155'); await k.btn(d, '加入列表').click();
-    let asked = 0; await p.route(BATCH, (r) => { asked++; return r.abort(); }); await k.btn(d, '保存修改').click(); await k.wait(() => asked, 15000, '没有去建新加的目标'); await p.waitForTimeout(2500); await p.unroute(BATCH);
+    await view('按方案'); const BATCH = /\/api\/admin\/v1\/monitor\/targets\/batch-custom$/, d = await edit(rowOf('机房互测')), chips = d.locator('[data-unified-target-chips]'); await chips.locator('button[aria-label="移除 乙"]').click(); await d.locator('#mon-unified-paste').fill('127.0.0.1:18155'); await k.btn(d, '加入列表').click();
+    let asked = 0; await p.route(BATCH, (r) => { asked++; return r.abort(); }); try { await k.btn(d, '保存修改').click(); await k.wait(() => asked, 15000, '没有去建新加的目标'); await p.waitForTimeout(2500); } finally { await p.unroute(BATCH); }
     t.must(target(`id='${b.id}'`).length === 1 && binds(b.id) === HK, '新加的没建成，原来的却已经删了'); t.must(await d.isVisible(), '没有存成功，窗口却关了');
     await k.btn(d, '保存修改').click(); await k.toast(p, '监控方案已更新', 40000); await closed(d); const now = target(`region_id='${reg.id}'`); t.must(now.length === 2 && now.some((x) => x.id === a.id) && now.some((x) => x.port === 18155) && !target(`id='${b.id}'`).length, '最后组里是 ' + JSON.stringify(now.map((x) => `${x.name} ${x.host}:${x.port}`)));
   });
