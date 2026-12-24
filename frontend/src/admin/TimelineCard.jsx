@@ -1584,10 +1584,12 @@ export function TimelineCard({ refreshToken }) {
     const h = le < 460;
     const d = m ? 2 : h ? 3 : le < 720 ? 4 : N.resolution === "day" ? 6 : 5;
     const b = N.resolution === "day" || (h && t >= DAY_SEC) || m;
+    // 右边「最新」那个标签占的位置，加上半个时间的宽度：放不下的就不写。不能把整排时间挤窄来让位，那样越靠右越对不上下面的色块
+    const room = b ? 114 : 132;
     const C = [];
     for (let k = 0; k <= d; k += 1) {
       const L = k / d;
-      if (ke && (k === d || L > 0.84)) {
+      if (ke && (k === d || (le - 20) * (1 - L) < room)) {
         continue;
       }
       const q = N.from + t * L;
