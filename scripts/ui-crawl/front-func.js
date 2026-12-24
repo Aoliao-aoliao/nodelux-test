@@ -18,7 +18,7 @@ const painted = () => p.evaluate(() => [...document.querySelectorAll('canvas')].
   const b = await launch({ args: ['--disable-gpu-compositing', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
   const c = await context(b, { ...(MOBILE ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } : { viewport: { width: 1440, height: 1000 } }), locale: 'zh-CN', timezoneId: 'Asia/Shanghai' });
   p = await c.newPage(); p.setDefaultTimeout(10000); await jscov.attach(p);
-  p.on('pageerror', (e) => errs.push(e.message)); p.on('console', (m) => { if (m.type() === 'error' && !/Failed to load|net::ERR|while the page was loading|establish a connection to the server at ws/.test(m.text())) /* 后两句是火狐换页时掐断长连接的提示 */ errs.push(m.text().slice(0, 300)); });
+  p.on('pageerror', (e) => errs.push(e.message)); p.on('console', (m) => { if (m.type() === 'error' && !/Failed to load|net::ERR|while the page was loading|establish a connection to the server at ws|closed before the connection is established/.test(m.text())) /* 后三句是火狐、Safari 换页时掐断长连接的提示 */ errs.push(m.text().slice(0, 300)); });
   p.on('response', async (r) => { if (r.url().startsWith(BASE) && r.status() >= 400) errs.push(`${r.status()} ${r.url().slice(BASE.length)} ${(await r.text().catch(() => '')).slice(0, 160)}`); });
   await p.goto(BASE + '/login'); await p.fill('input[type=password]', PASS); await p.click('button[type=submit]'); await p.waitForURL((u) => !u.pathname.startsWith('/login'));
 
