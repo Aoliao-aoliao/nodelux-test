@@ -84,6 +84,22 @@ const enter = async () => { await p.fill('input[type=password]', PASS); await p.
     });
   }
 
+  console.log('== 新版本提示');
+  await step('有新版本时后台顶部提示，能点到更新命令，关掉后不再出现', async () => {
+    let to = '9.9.9'; const U = '**/api/version/check-update', bar = p.locator('.admin-banner').filter({ hasText: '面板有新版本' }), cell = p.locator('#panel-version');
+    await p.route(U, async (r) => { const x = await (await r.fetch()).json(), v = to || x.currentVersion; await r.fulfill({ json: { ...x, latestStable: v, channels: { stable: { version: v, baseVersion: v } }, newVersion: to } }); });
+    const see = async (w) => { await sleep(800); must(await cell.evaluate((e) => { const r = e.getBoundingClientRect(); return r.top >= 52 && r.bottom <= innerHeight; }), w + '，没有停在「面板版本」那一格'); };
+    const shot = (n) => p.screenshot({ path: `${OUT}/update-${n}.png` });
+    await go(BASE + '/admin/servers'); await bar.waitFor(); const t = (await bar.innerText()).replace(/\s+/g, ' '); await shot('bar'); must(/面板有新版本 9\.9\.9，现在是 \d+\.\d+\.\d+/.test(t), '提示写的是 ' + t);
+    const wide = await p.evaluate(() => document.documentElement.scrollWidth - innerWidth); must(wide <= 1, `页面被撑宽了 ${wide}`);
+    await bar.getByText('怎么更新').click(); await p.waitForURL(/\/admin\/settings#panel-version$/); await cell.getByText('nlx update').first().waitFor(); await see('点「怎么更新」'); await shot('cell');
+    await p.evaluate(() => scrollTo(0, 0)); await bar.getByText('怎么更新').click(); await see('在设置页里再点一次');
+    await p.reload(); await bar.waitFor(); await cell.getByText('nlx update').first().waitFor(); await see('刷新');
+    await bar.locator('button[aria-label="这个版本不再提示"]').click(); await bar.waitFor({ state: 'detached', timeout: 3000 }); await go(BASE + '/admin/servers'); must(!(await bar.count()), '关掉以后，换一页又出来了');
+    to = '9.9.10'; await go(BASE + '/admin/servers'); await bar.waitFor(); must(/9\.9\.10/.test(await bar.innerText()), '再出新版本时没有提示');
+    to = null; await go(BASE + '/admin/servers'); must(!(await bar.count()), '已经是最新了，提示还在'); await p.unroute(U); return t;
+  });
+
   console.log('== 前进后退');
   await step('首页 → 节点 → 后退 → 前进', async () => {
     await go(BASE + '/'); await until(async () => p.frames_ > 0, 15000, '首页没有实时数据'); await p.evaluate(() => scrollTo(0, 120)); await p.locator(`a[href*="/stats/${SID}"]:visible`).first().click({ position: { x: 6, y: 6 } }); await p.waitForURL(/\/stats\//); await until(async () => /概况.*(手动诊断|工具)/.test(await text()), 15000, '节点页没打开'); // 会停在上次看的标签

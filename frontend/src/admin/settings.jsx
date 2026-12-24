@@ -4572,6 +4572,12 @@ function SettingsOverview({
     }
   }, [openChannelSignal]);
   useEffect(() => {
+    // 从「有新版本」的提示点过来：内容出来以后停在「面板版本」那一格
+    if (window.location.hash === "#panel-version") {
+      document.getElementById("panel-version")?.scrollIntoView({ block: "center" });
+    }
+  }, [u]);
+  useEffect(() => {
     D(null);
   }, [panelUpdate]);
   const _ = ce ?? panelUpdate;
@@ -5344,6 +5350,7 @@ function SettingsOverview({
             onClick={onSwitchToDatabase}
           />
           <SettingsCell
+            id="panel-version"
             span="full"
             title="面板版本"
             loading={ct}

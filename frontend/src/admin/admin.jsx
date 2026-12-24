@@ -114,6 +114,8 @@ import {
   SETTINGS_INDEX,
   SETTINGS_DOMAIN_LABELS,
   Badge,
+  Banner,
+  IconButton,
 } from "./admin-core";
 import { zoneNote } from "../app/business-time";
 import "../app/format";
@@ -1495,6 +1497,60 @@ function DemoBanner({ demoMode }) {
     );
   }
   return null;
+}
+const UPDATE_NOTE_KEY = "nodelux.admin.update:v1";
+function readUpdateNote() {
+  try {
+    return JSON.parse(localStorage.getItem(UPDATE_NOTE_KEY)) || {};
+  } catch {
+    return {};
+  }
+}
+// 面板有新版本时，后台每一页顶上都提示；点叉关掉后，这个版本不再提示。
+function UpdateBanner({ version, demoMode }) {
+  const [note, setNote] = useState(readUpdateNote); // 先用上次查到的，页面一打开就在，不会过一会儿才冒出来把内容往下推
+  const save = (change) => {
+    const next = { ...readUpdateNote(), ...change };
+    setNote(next);
+    try {
+      localStorage.setItem(UPDATE_NOTE_KEY, JSON.stringify(next));
+    } catch {}
+  };
+  useEffect(() => {
+    if (demoMode) {
+      return;
+    }
+    let alive = true;
+    a_2("/api/version/check-update")
+      .then((e) => {
+        if (alive && e?.latestStable) {
+          save({ from: e.currentVersion, to: e.newVersion || "" });
+        }
+      })
+      .catch(() => {}); // 没查到就沿用上次的结果
+    return () => {
+      alive = false;
+    };
+  }, [demoMode]);
+  if (demoMode || !note.to || note.from !== version || note.closed === note.to) {
+    return null;
+  }
+  return (
+    <Banner
+      tone="info"
+      className="mb-4"
+      actions={
+        <>
+          <a href="/admin/settings#panel-version" className="ds-button" data-variant="primary" data-size="sm">
+            怎么更新
+          </a>
+          <IconButton icon="close" label="这个版本不再提示" onClick={() => save({ closed: note.to })} />
+        </>
+      }
+    >
+      面板有新版本 {note.to}，现在是 {version}
+    </Banner>
+  );
 }
 function OnboardingGuide({ pathname, search, demoMode }) {
   const [o, i] = useState(null);
@@ -3510,6 +3566,7 @@ function AdminShell() {
         />
         <main className="admin-workspace">
           <DemoBanner demoMode={a.viewer.demoMode} />
+          <UpdateBanner version={a.site.version} demoMode={a.viewer.demoMode} />
           <OnboardingGuide pathname={t.pathname} search={t.search} demoMode={a.viewer.demoMode} />
           <CA_1 name="后台页面" resetKey={resetKey}>
             <Suspense fallback={<PageSkeleton page={t.route.page} />}>

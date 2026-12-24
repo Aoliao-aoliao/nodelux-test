@@ -52,6 +52,7 @@ func TestCheckUpdate(t *testing.T) {
 			Success                 bool
 			CurrentVersion          string
 			LatestStable, LatestDev *string
+			NewVersion              *string
 			Channels                map[string]struct{ Version string }
 		}
 		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
@@ -63,7 +64,7 @@ func TestCheckUpdate(t *testing.T) {
 			}
 			return *p
 		}
-		if !out.Success || out.CurrentVersion != AppVersion || get(out.LatestStable) != c.stable || get(out.LatestDev) != c.dev || out.Channels["stable"].Version != c.stable {
+		if !out.Success || out.CurrentVersion != AppVersion || get(out.LatestStable) != c.stable || get(out.LatestDev) != c.dev || get(out.NewVersion) != c.stable || out.Channels["stable"].Version != c.stable {
 			t.Errorf("%s：%s", c.name, w.Body)
 		}
 		n := hits.Load()
@@ -85,5 +86,22 @@ func TestCheckUpdate(t *testing.T) {
 	u.latest(ctx)
 	if v := u.latest(context.Background()); v.Stable != "9.1.0" {
 		t.Errorf("取消后没有重查：%+v", v)
+	}
+}
+
+func TestNewerVersion(t *testing.T) {
+	for _, c := range []struct{ cur, stable, dev, want string }{
+		{"0.1.3", "0.1.4", "", "0.1.4"},
+		{"0.1.9", "0.1.10", "0.1.10", "0.1.10"},
+		{"0.1.3", "0.1.3", "0.1.4-dev.1", ""}, // 正式版不提示预发布
+		{"0.1.4", "0.1.3", "0.1.3", ""},
+		{"0.2.0-dev.1", "0.1.3", "0.2.0-dev.2", "0.2.0-dev.2"},
+		{"0.2.0-dev.1", "0.2.0", "0.2.0", "0.2.0"},
+		{"0.2.0-dev.1", "0.1.9", "0.1.9", ""},
+		{"0.1.3", "", "", ""},
+	} {
+		if got := newerVersion(c.cur, releaseVersions{c.stable, c.dev}); got != c.want {
+			t.Errorf("现在 %s，正式版 %q，最新发布 %q：得到 %q，应该是 %q", c.cur, c.stable, c.dev, got, c.want)
+		}
 	}
 }

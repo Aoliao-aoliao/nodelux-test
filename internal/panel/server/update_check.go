@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// 检查新版本：后台打开设置页或点版本号时才查，只向 GitHub 查公开的版本号，不上报任何信息。
+// 检查新版本：管理员打开后台时才查，半小时内只查一次；只向 GitHub 查公开的版本号，不上报任何信息。
 
 var (
 	releaseAPI    = "https://api.github.com/repos/Aoliao-aoliao/nodelux/releases"
@@ -99,6 +99,18 @@ func getReleaseJSON(ctx context.Context, url string, out any) error {
 	return json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out)
 }
 
+// newerVersion 比 cur 新的版本号：正式版只看正式版，开发版看最新发布的那个；已是最新、没查到时为空。
+func newerVersion(cur string, v releaseVersions) string {
+	to := v.Stable
+	if v.Dev != "" && releaseChannel(cur) == "dev" {
+		to = v.Dev
+	}
+	if to == "" || cmpSemver(to, cur) <= 0 {
+		return ""
+	}
+	return to
+}
+
 func (s *Server) apiCheckUpdate(w http.ResponseWriter, r *http.Request) {
 	v := s.updates.latest(r.Context())
 	channels := map[string]any{}
@@ -109,5 +121,5 @@ func (s *Server) apiCheckUpdate(w http.ResponseWriter, r *http.Request) {
 		channels["dev"] = map[string]any{"version": v.Dev}
 	}
 	writeJSON(w, 200, map[string]any{"success": true, "currentVersion": AppVersion,
-		"latestStable": nullStr(v.Stable), "latestDev": nullStr(v.Dev), "channels": channels})
+		"latestStable": nullStr(v.Stable), "latestDev": nullStr(v.Dev), "newVersion": nullStr(newerVersion(AppVersion, v)), "channels": channels})
 }
