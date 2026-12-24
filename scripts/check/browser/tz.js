@@ -93,13 +93,23 @@ const look = async () => {
       // 图表
       const n = Math.min(8, await pages[0].evaluate(charts));
       for (let c = 0; c < n; c++) {
-        const res = await Promise.all(pages.map(async (p) => { const b = await p.evaluate(chartBox, c).catch(() => null); if (!b) return null; await p.waitForTimeout(350); const tips = []; for (const f of [0.2, 0.5, 0.8]) { await p.mouse.move(b.x + b.w * f, b.y + b.h * 0.45); await p.waitForTimeout(60); await p.mouse.move(b.x + b.w * f + 1, b.y + b.h * 0.45); await p.waitForTimeout(260); tips.push([b.w * f, await p.evaluate(tip)]); } await p.mouse.move(2, 2); await p.waitForTimeout(450); const labels = await p.evaluate(axis, c); return { ...b, tips, labels }; })); // 先把鼠标移开再读刻度，不然会读到跟着鼠标走的那个时间
+        const res = await Promise.all(pages.map(async (p) => {
+          const b = await p.evaluate(chartBox, c).catch(() => null); if (!b) return null; await p.waitForTimeout(350);
+          let tips, labels = await p.evaluate(axis, c);
+          for (let again = 0; again < 4; again++) {
+            const before = labels; tips = [];
+            for (const f of [0.2, 0.5, 0.8]) { await p.mouse.move(b.x + b.w * f, b.y + b.h * 0.45); await p.waitForTimeout(60); await p.mouse.move(b.x + b.w * f + 1, b.y + b.h * 0.45); await p.waitForTimeout(260); tips.push([b.w * f, await p.evaluate(tip)]); }
+            await p.mouse.move(2, 2); await p.waitForTimeout(450); labels = await p.evaluate(axis, c); // 先把鼠标移开再读刻度，不然会读到跟着鼠标走的那个时间
+            if (labels.length === before.length && labels.every(([, x], i) => Math.abs(x - before[i][1]) < 3)) break; // 正好来了新数据，左边的数字变宽，整张图会往右挪：重新读一遍
+          }
+          return { ...b, tips, labels };
+        }));
         if (!res[0]) continue; total += res[0].tips.length;
         const stamp = (s0) => { const s = s0.replace(/\d{4} ?[-/年] ?(?=\d)/g, ''), d = s.match(/(\d{1,2})[-/月](\d{1,2})/), m = s.match(/(\d{1,2}):(\d{2})/); return m ? [d && `${+d[1]}-${+d[2]}`, m[1] * 60 + +m[2]] : null; };
         if (process.env.DEBUG) console.log(`    图 ${c} ${res[0].name}`, JSON.stringify(res.map((r) => r && { t: r.tips, l: r.labels.slice(0, 14) })).slice(0, 3000));
         ZONES.forEach(([z, l], i) => {
           const r = res[i], where = `${z} ${l} ${at} 图${c + 1} ${r?.name || ''}`; if (!r) return;
-          if (i) r.tips.forEach(([, t], j) => { const a = res[0].tips[j][1]; const slack = /:00[–-]\d{1,2}:00/.test(a || '') ? 60 : 30; /* 一格是一小时的，几个窗口打开的时间差几秒就会落到相邻那格 */ if (a && t && stamp(a) && !same(a.slice(0, 60), t.slice(0, 60), slack)) found('悬停提示不一样', where, `北京「${a.slice(0, 80)}」这里「${t.slice(0, 80)}」`); });
+          if (i) r.tips.forEach(([, t], j) => { const a = res[0].tips[j][1]; const slack = /:00[–-]\d{1,2}:00/.test(a || '') ? 60 : 30; /* 一格是一小时的，几个窗口打开的时间差几秒就会落到相邻那格 */ const ev = /^(离线|上线|重启)/, near = ev.test(a || '') !== ev.test(t || '') && stamp(a || '') && stamp(t || '') && off(stamp(a)[1], stamp(t)[1]) <= 4; /* 鼠标正好在离线那一段的边上：窗口打开的时间差几秒，有的显示离线、有的显示旁边那一刻 */ if (a && t && stamp(a) && !near && !same(a.slice(0, 60), t.slice(0, 60), slack)) found('悬停提示不一样', where, `北京「${a.slice(0, 80)}」这里「${t.slice(0, 80)}」`); });
           // 横轴：由两处悬停提示推出每个位置是几点，刻度上写的要对得上
           const pts = r.tips.map(([x, t]) => [x, stamp(t)]).filter((v) => v[1]); if (pts.length < 2) return;
           const abs = (s) => { const y = new Date().getUTCFullYear(), [mo, d] = (s[0] || '1-1').split('-').map(Number); return Date.UTC(y, mo - 1, d) / 6e4 + s[1]; };
