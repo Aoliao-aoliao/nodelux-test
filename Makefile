@@ -31,7 +31,7 @@ agents:
 	@if [ -n "$$NODELUX_AGENT_SIGN_KEY" ]; then $(GO) run ./cmd/agentsign bin/agents; else echo "未设置 NODELUX_AGENT_SIGN_KEY，探针不签名"; fi
 
 # 发布：每个架构一个压缩包（面板 + 全部探针）+ sha256，放进 dist/$(VERSION)/。
-# 一键安装脚本从官网 /releases/ 下载。
+# 发布到 GitHub Releases，一键安装脚本从那里下载。
 RELEASE_ARCHS := amd64 arm64
 release: agents
 	@rm -rf dist/$(VERSION) dist/pkg && mkdir -p dist/$(VERSION)

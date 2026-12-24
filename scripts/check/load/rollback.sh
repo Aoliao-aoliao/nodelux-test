@@ -3,11 +3,12 @@
 # 命令直接从文档网页里取，文档改了测的也跟着改。探针不会跟着退回，所以还要看新探针连旧面板能不能用。
 # 用法：rollback.sh native|docker [旧版本号 0.1.2]。要 root，会在这台机器上真装一遍（测完卸载）
 set -u; PORT=18130; source "$(dirname "$0")/lib.sh"
-WHAT=${1:-docker}; OLD=${2:-0.1.2}; I=/opt/nodelux; S=http://127.0.0.1:18131; REL=$W/releases; LIVE=https://www.cccw.xyz
+WHAT=${1:-docker}; OLD=${2:-0.1.2}; I=/opt/nodelux; S=http://127.0.0.1:18131; REL=$W/releases
+R=Aoliao-aoliao/nodelux; RAW=https://raw.githubusercontent.com/$R; GH=https://github.com/$R; LIVE=https://www.cccw.xyz   # v0.1.2 和更早的安装脚本、Docker 镜像包只在官网上有，之后的都在 GitHub
 SRC=$(cd "$HERE/../../.." && pwd); NEW=$(sed -n 's/^const AppVersion = "\(.*\)"/\1/p' "$SRC/internal/panel/server/server.go"); DB=$I/data/nodelux.db
 show() { sed -E 's/\x1b\[[0-9;]*m//g; s/^/  | /' <<< "$1" | grep -vE $'\r|^  \| *$' | cut -c1-200 | tail -"${2:-14}"; }
 clean() {
-  pkill -f "$W/agent" 2> /dev/null; pkill -f "website serve --listen 127.0.0.1:18131" 2> /dev/null
+  pkill -f "$W/agent" 2> /dev/null; pkill -f "fakegh.py --listen 127.0.0.1:18131" 2> /dev/null
   if [[ $WHAT == native ]]; then systemctl disable --now nodelux > /dev/null 2>&1; rm -f /etc/systemd/system/nodelux.service; systemctl daemon-reload; else docker rm -f nodelux > /dev/null 2>&1; fi
   rm -rf "$I" /usr/local/bin/nlx
 }
@@ -32,10 +33,11 @@ fresh; clean; mkdir -p "$REL/$OLD"
 
 say "1 用已发布的 $OLD 和当时的安装脚本装好，攒点数据"
 SH=install.sh; F=nodelux-image-$OLD-linux-amd64.tar.gz; [[ $WHAT == native ]] && { SH=install-native.sh; F=nodelux-$OLD-linux-amd64.tar.gz; }
-for f in "$F" "$F.sha256"; do curl -fsSL --retry 3 -o "$REL/$OLD/$f" "$LIVE/releases/$OLD/$f" || { echo "下载 $f 失败"; exit 1; }; done
-curl -fsSL --retry 3 "$LIVE/$SH" | sed "s#$LIVE#$S#g" > "$W/old-install.sh"
-curl -fsSL --retry 3 -o "$W/agent-old" "https://github.com/Aoliao-aoliao/nodelux/releases/download/v$OLD/nodelux-agent-linux-amd64" && chmod +x "$W/agent-old"
-stable "$OLD"; "$BIN/website" serve --listen 127.0.0.1:18131 --site-url $S --releases "$REL" > "$W/site.log" 2>&1 & sleep 1
+for f in "$F" "$F.sha256"; do curl -fsSL --retry 3 -o "$REL/$OLD/$f" "$GH/releases/download/v$OLD/$f" || curl -fsSL --retry 3 -o "$REL/$OLD/$f" "$LIVE/releases/$OLD/$f" || { echo "下载 $f 失败"; exit 1; }; done
+{ curl -fsSL --retry 3 "$RAW/v$OLD/$SH" || curl -fsSL --retry 3 "$LIVE/$SH"; } | sed "s#$RAW/main#$S#g; s#https://api.github.com/repos/$R#$S/api#g; s#$GH#$S#g; s#$LIVE#$S#g" > "$W/old-install.sh"
+curl -fsSL --retry 3 -o "$W/agent-old" "$GH/releases/download/v$OLD/nodelux-agent-linux-amd64" && chmod +x "$W/agent-old"
+stable "$OLD"; python3 "$HERE/../fakegh.py" --listen 127.0.0.1:18131 --site-url $S --releases "$REL" > "$W/site.log" 2>&1 &   # 安装脚本和安装包都从它这里下载
+for _ in $(seq 1 40); do curl -fs "$S/health" > /dev/null && break; sleep 0.25; done
 AU=; [[ $WHAT == docker ]] && AU=--enable-watchtower   # Docker 版顺便开着自动更新
 OUT=$(bash "$W/old-install.sh" --port=$PORT $AU 2>&1); show "$OUT" 5; want "装好 $OLD" '[[ $OUT == *安装完成* && $(wait_up 30) != 没* && $(ver) == "$OLD" ]]' "$(ver)"
 rm -f "$J"; CODE=$(nlx login | grep -oE "[A-Z0-9]{4}-[A-Z0-9]{4}" | head -1); curl -s -o /dev/null -c "$J" -b "$J" -H "Content-Type: application/json" -d "{\"code\":\"$CODE\"}" "$B/login/first-code"; csrf

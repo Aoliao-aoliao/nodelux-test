@@ -1,4 +1,4 @@
-// Package agentinstall 探针安装脚本：面板 /nodelux/install-nodelux-agent.sh（.ps1）和官网 /scripts/install-nodelux-agent.sh（.ps1）共用。
+// Package agentinstall 探针安装脚本：由面板的 /nodelux/install-nodelux-agent.sh（.ps1）提供；官网的老地址会转到 GitHub 上的同一份。
 package agentinstall
 
 import _ "embed"

@@ -1,9 +1,9 @@
-// website 官网：首页 / 全部功能两页 + 一键安装脚本 + 安装包下载。（没有客户端 App，/client 跳回首页）
+// website 官网：首页 / 全部功能两页，加上文档站。（没有客户端 App，/client 跳回首页）
 //
-//	website serve --listen :8092 --site-url https://你的域名 [--demo-url ...] [--docs-url ...] [--docs-listen :8094] --releases DIR
+//	website serve --listen :8092 --site-url https://你的域名 [--demo-url ...] [--docs-url ...] [--docs-listen :8094]
 //
-// 页面里默认的链接（演示站、文档、官网自身、安装命令）按参数替换；参数留空就保持原样。
-// 根路径用 curl / wget 访问时返回安装脚本：curl -fsSL 你的域名 | bash
+// 页面里默认的链接（演示站、文档、官网自身）按参数替换；参数留空就保持原样。
+// 安装脚本和安装包都在 GitHub 上，这里不存。以前的下载地址照样能用，会转到 GitHub，包括 curl -fsSL 你的域名 | bash
 package main
 
 import (
@@ -16,11 +16,10 @@ import (
 	"net/http"
 	"os"
 	"path"
-	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
-	"nodelux/internal/agentinstall"
 	"nodelux/web/site"
 )
 
@@ -32,49 +31,67 @@ func env(k, def string) string {
 }
 
 type server struct {
-	files    fs.FS
-	text     map[string][]byte // 替换过链接的 html / js / svg
-	install  []byte
-	native   []byte
-	rescue   []byte // 救援脚本 /scripts/reset-password.sh
-	releases string
-	start    time.Time
+	files fs.FS
+	text  map[string][]byte // 替换过链接的 html / js / svg
+	start time.Time
+}
+
+const (
+	rawURL = "https://raw.githubusercontent.com/Aoliao-aoliao/nodelux/main" // 脚本
+	hubURL = "https://github.com/Aoliao-aoliao/nodelux"                     // 安装包
+)
+
+// 以前由官网发的脚本，在 GitHub 上的位置
+var moved = map[string]string{
+	"/install.sh":                        "/install.sh",
+	"/install-native.sh":                 "/install-native.sh",
+	"/scripts/reset-password.sh":         "/scripts/reset-password.sh",
+	"/scripts/install-nodelux-agent.sh":  "/internal/agentinstall/install.sh",
+	"/scripts/install-nodelux-agent.ps1": "/internal/agentinstall/install.ps1",
+}
+
+// 安装包只认 /releases/版本号/文件名，别的写法一律不跳
+var releaseRe = regexp.MustCompile(`^/releases/([0-9][0-9A-Za-z.-]*)/([0-9A-Za-z][0-9A-Za-z._-]*)$`)
+
+// onGitHub 以前的下载地址现在在 GitHub 的哪里；不是下载地址时返回空。
+func onGitHub(p string) string {
+	if to, ok := moved[p]; ok {
+		return rawURL + to
+	}
+	if m := releaseRe.FindStringSubmatch(p); m != nil {
+		return hubURL + "/releases/download/v" + m[1] + "/" + m[2]
+	}
+	return ""
 }
 
 func main() {
 	if len(os.Args) < 2 || os.Args[1] != "serve" {
-		fmt.Fprintln(os.Stderr, "用法：website serve --listen :8092 --site-url URL [--demo-url URL] [--docs-url URL] --releases DIR")
+		fmt.Fprintln(os.Stderr, "用法：website serve --listen :8092 --site-url URL [--demo-url URL] [--docs-url URL]")
 		os.Exit(2)
 	}
 	fl := flag.NewFlagSet("serve", flag.ExitOnError)
 	listen := fl.String("listen", env("SITE_LISTEN", ":8092"), "监听地址")
-	siteURL := fl.String("site-url", env("SITE_URL", ""), "官网自身地址（安装命令、下载地址用）")
+	siteURL := fl.String("site-url", env("SITE_URL", ""), "官网自身地址（页面里的链接、分享图用）")
 	_ = fl.String("client-url", "", "已不用，留着兼容老启动参数")
+	_ = fl.String("releases", "", "已不用（安装包在 GitHub 上），留着兼容老启动参数")
 	demoURL := fl.String("demo-url", env("SITE_DEMO_URL", ""), "演示站地址")
 	docsURL := fl.String("docs-url", env("SITE_DOCS_URL", ""), "文档地址")
 	docsListen := fl.String("docs-listen", env("SITE_DOCS_LISTEN", ""), "文档站监听地址（如 :8094，留空不开）")
-	releases := fl.String("releases", env("SITE_RELEASES", "./releases"), "安装包目录（manifest.json + 版本号/文件）")
 	_ = fl.Parse(os.Args[2:])
 	if *siteURL == "" {
-		log.Fatal("必须填 --site-url（安装脚本要从这里下载安装包）")
+		log.Fatal("必须填 --site-url（官网自己的地址，页面里的链接要用）")
 	}
 	clean := func(s string) string { return strings.TrimRight(strings.TrimSpace(s), "/") }
 	su := clean(*siteURL)
 	sub, _ := fs.Sub(site.Files, "files")
-	s := &server{files: sub, text: map[string][]byte{}, releases: *releases, start: time.Now()}
+	s := &server{files: sub, text: map[string][]byte{}, start: time.Now()}
 
-	// 安装命令里显示的地址：https 的省掉协议（curl 默认先试 http 会被跳转，这里省掉协议）；http 的写全
-	host := su
-	if strings.HasPrefix(su, "https://") {
-		host = strings.TrimPrefix(su, "https://")
-	}
 	var reps []string
 	add := func(from, to string) {
 		if to = clean(to); to != "" {
 			reps = append(reps, from, to)
 		}
 	}
-	reps = append(reps, "curl -fsSL www.cccw.xyz | bash", "curl -fsSL "+host+" | bash")
 	add("https://demo.cccw.xyz", *demoURL)
 	add("https://docs.cccw.xyz", *docsURL)
 	add("https://www.cccw.xyz", su) // 放最后：canonical、og 图片等
@@ -90,12 +107,8 @@ func main() {
 		}
 		return nil
 	})
-	s.install = []byte(strings.NewReplacer("__SITE_HOST__", host, "__SITE__", su).Replace(site.Install))
-	s.rescue = []byte(strings.NewReplacer("__SITE_HOST__", host, "__SITE__", su).Replace(site.ResetPassword))
-	s.native = []byte(strings.NewReplacer("__SITE_HOST__", host, "__SITE__", su).Replace(site.InstallNative))
-
 	if *docsListen != "" {
-		ds := newDocsServer(docsReplacer(su, host, *demoURL, *docsURL), host, s.start)
+		ds := newDocsServer(docsReplacer(su, *demoURL, *docsURL), s.start)
 		dsrv := &http.Server{Addr: *docsListen, Handler: ds, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
 		go func() {
 			log.Printf("文档站已启动：%s", *docsListen)
@@ -123,40 +136,20 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := r.URL.Path
+	if p == "/" && isCLI(r.UserAgent()) { // curl -fsSL 你的域名 | bash
+		p = "/install.sh"
+	}
+	if to := onGitHub(p); to != "" {
+		h.Set("Cache-Control", "no-cache")
+		http.Redirect(w, r, to, http.StatusFound)
+		return
+	}
 	switch {
 	case p == "/health":
 		_, _ = w.Write([]byte("ok"))
 		return
 	case p == "/client" || p == "/client.html": // 客户端页：没有 App，跳回首页
 		http.Redirect(w, r, "/", http.StatusFound)
-		return
-	case p == "/install.sh" || (p == "/" && isCLI(r.UserAgent())):
-		h.Set("Content-Type", "text/x-shellscript; charset=utf-8")
-		h.Set("Cache-Control", "no-cache")
-		http.ServeContent(w, r, "install.sh", s.start, bytes.NewReader(s.install))
-		return
-	case p == "/install-native.sh":
-		h.Set("Content-Type", "text/x-shellscript; charset=utf-8")
-		h.Set("Cache-Control", "no-cache")
-		http.ServeContent(w, r, "install-native.sh", s.start, bytes.NewReader(s.native))
-		return
-	case p == "/scripts/reset-password.sh":
-		h.Set("Content-Type", "text/x-shellscript; charset=utf-8")
-		h.Set("Cache-Control", "no-cache")
-		http.ServeContent(w, r, "reset-password.sh", s.start, bytes.NewReader(s.rescue))
-		return
-	case p == "/scripts/install-nodelux-agent.sh": // 探针安装脚本（和面板 /nodelux/install.sh 相同，参数里带面板地址）
-		h.Set("Content-Type", "text/x-shellscript; charset=utf-8")
-		h.Set("Cache-Control", "no-cache")
-		http.ServeContent(w, r, "install-nodelux-agent.sh", s.start, strings.NewReader(agentinstall.Script))
-		return
-	case p == "/scripts/install-nodelux-agent.ps1": // Windows 探针安装脚本
-		h.Set("Content-Type", "text/plain; charset=utf-8")
-		h.Set("Cache-Control", "no-cache")
-		http.ServeContent(w, r, "install-nodelux-agent.ps1", s.start, strings.NewReader(agentinstall.PowerShell))
-		return
-	case strings.HasPrefix(p, "/releases/"):
-		s.release(w, r)
 		return
 	}
 	// 没有价格页：老链接跳到「全部功能」
@@ -221,28 +214,4 @@ func (s *server) notFound(w http.ResponseWriter) {
 	_, _ = w.Write([]byte(`<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>页面不存在 · Nodelux</title>
 <style>body{font-family:system-ui,-apple-system,"PingFang SC",sans-serif;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0;color:#2e2e2e}a{color:inherit}</style></head>
 <body><div style="text-align:center"><h1 style="font-size:20px">页面不存在</h1><p><a href="/">返回首页</a></p></div></body></html>`))
-}
-
-// release 安装包下载：只给文件，不列目录，不允许跳出目录。
-func (s *server) release(w http.ResponseWriter, r *http.Request) {
-	rel := strings.TrimPrefix(path.Clean(r.URL.Path), "/releases/")
-	if rel == "" || strings.Contains(rel, "..") || strings.HasPrefix(rel, ".") {
-		s.notFound(w)
-		return
-	}
-	fp := filepath.Join(s.releases, filepath.FromSlash(rel))
-	st, err := os.Stat(fp)
-	if err != nil || st.IsDir() {
-		s.notFound(w)
-		return
-	}
-	f, err := os.Open(fp)
-	if err != nil {
-		s.notFound(w)
-		return
-	}
-	defer f.Close()
-	// 每次都向源站核对（CDN 不长期缓存）：同一个版本号重新打包时，安装包和校验值不会对不上
-	w.Header().Set("Cache-Control", "no-cache")
-	http.ServeContent(w, r, st.Name(), st.ModTime(), f)
 }

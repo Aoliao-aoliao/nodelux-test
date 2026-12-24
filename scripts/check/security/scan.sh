@@ -59,6 +59,6 @@ PY
     exit 0;;
   shellcheck)
     shellcheck --version | sed -n 2p
-    shellcheck -S warning web/site/*.sh deploy/entrypoint.sh scripts/build-images.sh internal/agentinstall/*.sh; exit 0;;
+    shellcheck -S warning install.sh install-native.sh scripts/reset-password.sh deploy/entrypoint.sh scripts/build-images.sh internal/agentinstall/*.sh; exit 0;;
   *) echo "不认识的工具 $1"; exit 2;;
 esac

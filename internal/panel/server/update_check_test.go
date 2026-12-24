@@ -11,38 +11,40 @@ import (
 )
 
 func TestCheckUpdate(t *testing.T) {
-	var site, gh atomic.Value
+	var latest, list atomic.Value
 	var hits atomic.Int32
-	h := func(v *atomic.Value) *httptest.Server {
-		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			hits.Add(1)
-			if r.URL.RawQuery != "" || r.Header.Get("User-Agent") != "Nodelux" {
-				t.Errorf("请求里带了多余信息：%s %s", r.URL, r.Header.Get("User-Agent"))
-			}
-			b := v.Load().(string)
-			if b == "" {
-				w.WriteHeader(502)
-				return
-			}
-			_, _ = w.Write([]byte(b))
-		}))
-	}
-	a, b := h(&site), h(&gh)
-	defer a.Close()
-	defer b.Close()
-	om, og := releaseManifestURL, releaseGitHubURL
-	releaseManifestURL, releaseGitHubURL = a.URL, b.URL
-	defer func() { releaseManifestURL, releaseGitHubURL = om, og }()
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		v := &latest
+		if r.URL.Path != "/latest" {
+			v = &list
+		}
+		if q := r.URL.RawQuery; r.Header.Get("User-Agent") != "Nodelux" || q != "" && (v == &latest || q != "per_page=1") {
+			t.Errorf("请求里带了多余信息：%s %s", r.URL, r.Header.Get("User-Agent"))
+		}
+		b := v.Load().(string)
+		if b == "" {
+			w.WriteHeader(502)
+			return
+		}
+		_, _ = w.Write([]byte(b))
+	}))
+	defer gh.Close()
+	old := releaseAPI
+	releaseAPI = gh.URL
+	defer func() { releaseAPI = old }()
 
-	for _, c := range []struct{ name, site, gh, stable, dev string }{
-		{"官网", `{"stable":"9.1.0","dev":"9.2.0-dev.1"}`, "", "9.1.0", "9.2.0-dev.1"},
-		{"官网挂了用 GitHub", "", `{"tag_name":"v9.0.1"}`, "9.0.1", ""},
-		{"官网内容不对用 GitHub", `<html>`, `{"tag_name":"v9.0.1"}`, "9.0.1", ""},
-		{"版本号夹带内容不采用", `{"stable":"<img src=x>"}`, `{"tag_name":"v1;rm -rf"}`, "", ""},
-		{"都连不上", "", "", "", ""},
+	for _, c := range []struct{ name, latest, list, stable, dev string }{
+		{"正式版和开发版", `{"tag_name":"v9.1.0"}`, `[{"tag_name":"v9.2.0-dev.1"}]`, "9.1.0", "9.2.0-dev.1"},
+		{"只查到正式版", `{"tag_name":"v9.0.1"}`, "", "9.0.1", ""},
+		{"开发版内容不对", `{"tag_name":"v9.0.1"}`, `[{"tag_name":"<img src=x>"}]`, "9.0.1", ""},
+		{"还没发布过", "", `[]`, "", ""},
+		{"返回的是网页", `<html>`, `<html>`, "", ""},
+		{"版本号夹带内容不采用", `{"tag_name":"v1;rm -rf"}`, `[{"tag_name":"v9.0.1"}]`, "", ""},
+		{"连不上", "", "", "", ""},
 	} {
-		site.Store(c.site)
-		gh.Store(c.gh)
+		latest.Store(c.latest)
+		list.Store(c.list)
 		s := &Server{}
 		w := httptest.NewRecorder()
 		s.apiCheckUpdate(w, httptest.NewRequest("GET", "/", nil))
@@ -76,7 +78,7 @@ func TestCheckUpdate(t *testing.T) {
 		}
 	}
 	// 页面取消请求不能把「失败」记进缓存
-	site.Store(`{"stable":"9.1.0"}`)
+	latest.Store(`{"tag_name":"v9.1.0"}`)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	var u updateChecker

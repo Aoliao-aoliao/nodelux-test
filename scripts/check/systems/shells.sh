@@ -3,7 +3,7 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd); . "$HERE/lib.sh"; cd "$HERE/../../.." || exit 1
 PKG=$(realpath "$1"); W=/tmp/shells; GEN=$W/gen; J=$W/jar; B=http://127.0.0.1:18170; mkdir -p "$W/data/agents" "$GEN"
-AI=internal/agentinstall/install.sh; WS="web/site/install.sh web/site/install-native.sh"
+AI=internal/agentinstall/install.sh; WS="install.sh install-native.sh"
 NOISE='unbound variable|syntax error|not found|unexpected|bad substitution|unrecognized|nvalid option|llegal option|[Uu]sage:|integer expression|No such file|ermission denied'
 
 echo "== 1 语法"
@@ -13,12 +13,12 @@ R=$(shellcheck -S warning -e SC2034 $AI $WS 2>&1); check "shellcheck 没有警�
 ( set +u; n=0; SVC=nodelux-agent; BIN=/usr/local/bin/$SVC; CONF_DIR=/etc/nodelux; RUN="$BIN run --config $CONF_DIR/agent.json"; LOG=/var/log/a.log; PL=/Library/a.plist; U=gui/501; HOME=/home/a; pat="$SVC run --config $CONF_DIR/"; have(){ :; }
   eval "$(sed -n "/^PROC_FN='/,/^}'/p" $AI)"; eval "$(sed -n '/^write_helper() {/,/^}/p' $AI | sed 's/^write_helper()/wh()/')"
   write_helper(){ n=$((n+1)); HELPER=$GEN/service-$n-$1.sh; wh "$1"; }; eval "$(awk '/write_helper [a-z-]+ <<EOF$/{p=1} p{print} /^EOF$/{p=0}' $AI)" )
-for f in $WS; do { echo '#!/usr/bin/env bash'; echo 'DIR=/opt/nodelux SERVICE=nodelux SITE=http://x'; awk "/<<'EOF'\$/{p=1;next} /^EOF\$/{p=0} p" "$f"; } > "$GEN/nlx-$(basename "$f")"; done
+for f in $WS; do { echo '#!/usr/bin/env bash'; echo 'DIR=/opt/nodelux SERVICE=nodelux RAW=http://x'; awk "/<<'EOF'\$/{p=1;next} /^EOF\$/{p=0} p" "$f"; } > "$GEN/nlx-$(basename "$f")"; done
 echo "    $(ls "$GEN" | tr '\n' ' ')"
 check "取到 8 份 service.sh、2 份 nlx" '[[ $(ls "$GEN"/service-* | wc -l) -eq 8 && $(ls "$GEN"/nlx-* | wc -l) -eq 2 ]]' "$(ls "$GEN")"
 R=$(shellcheck -s sh -S warning "$GEN"/service-*.sh 2>&1; shellcheck -s bash -S warning -e SC2034 "$GEN"/nlx-* 2>&1); check "shellcheck 没有警告：写出来的小脚本" '[[ -z $R ]]' "$R"
 R=$(for f in "$GEN"/service-*.sh; do dash -n "$f" 2>&1; done; docker run --rm -v "$GEN:/g:ro" alpine:3 sh -c 'for f in /g/service-*.sh; do sh -n "$f" 2>&1; done' 2>/dev/null); check "service.sh：dash、busybox 语法没问题" '[[ -z $R ]]' "$R"
-for v in 3.2 4.2 5; do R=$(docker run --rm -v "$PWD:/r:ro" -v "$GEN:/g:ro" "bash:$v" -c 'for f in /r/internal/agentinstall/install.sh /r/web/site/install.sh /r/web/site/install-native.sh /g/*; do bash -n "$f" 2>&1 || echo "没过 $f"; done' 2>/dev/null); check "bash $v 语法没问题" '[[ -z $R ]]' "$R"; done
+for v in 3.2 4.2 5; do R=$(docker run --rm -v "$PWD:/r:ro" -v "$GEN:/g:ro" "bash:$v" -c 'for f in /r/internal/agentinstall/install.sh /r/install.sh /r/install-native.sh /g/*; do bash -n "$f" 2>&1 || echo "没过 $f"; done' 2>/dev/null); check "bash $v 语法没问题" '[[ -z $R ]]' "$R"; done
 
 echo "== 2 探针：精简系统，逐个藏起命令"
 V1=$(J1 "d['stable']" < "$PKG/releases/manifest.json"); tar xzf "$PKG/releases/$V1/nodelux-$V1-linux-amd64.tar.gz" -C "$W"; cp -f "$W"/agents/* "$W/data/agents/"
@@ -54,7 +54,7 @@ one deb debian:stable-slim 'apt-get update -qq; apt-get install -y -qq curl cron
 check "面板日志没有报错" '! grep -E "level=ERROR|panic" "$W/panel.log"' "$(grep -E "level=ERROR|panic" "$W/panel.log" | head -5)"
 
 echo "== 3 面板：查不到公网 IP，也没有 ss、hostname、readlink、sudo"
-site_start "$PKG" 18201 http://127.0.0.1:18201 || bad "临时官网没起来"
+site_start "$PKG" 18201 http://127.0.0.1:18201 || bad "临时下载源没起来"
 sudo rm -rf /nx; sudo mkdir /nx; for d in /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin; do sudo ln -s "$d"/* /nx/ 2>/dev/null; done; sudo rm -f /nx/ss /nx/hostname /nx/readlink /nx/sudo
 echo "127.0.0.1 api.ipify.org" | sudo tee -a /etc/hosts >/dev/null
 SH(){ local f=$1; shift; sudo env PATH=/nx /nx/bash -c "curl -fsSL http://127.0.0.1:18201/$f | bash -s -- $*" 2>&1; }

@@ -118,10 +118,10 @@ local_prepare(){ # 不用虚拟机，直接在这台机器上测：建普通账�
   sudo systemctl start ssh || sudo systemctl start sshd; }
 console(){ tail -c "${1:-3000}" "$W/console.log" | tr -d '\000' | sed -E 's/\x1b\[[0-9;?]*[a-zA-Z]//g'; }
 
-# ---------- 官网（每台虚拟机一个，好单独切换"最新版本"） ----------
+# ---------- 下载源：假的 GitHub（每台虚拟机一个，好单独切换"最新版本"） ----------
 site_start(){ # 程序包目录 端口 对外地址；放在 $W/rel
   local p=$1 v; mkdir -p "$W/rel"; for v in "$p"/releases/*/; do ln -sfn "$v" "$W/rel/$(basename "$v")"; done
   V1=$(J1 "d['stable']" < "$p/releases/manifest.json"); V2=$(J1 "d['dev']" < "$p/releases/manifest.json"); site_stable "$V1"
-  "$p/site-$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')" serve --listen "0.0.0.0:$2" --site-url "$3" --releases "$W/rel" > "$W/site.log" 2>&1 &
+  python3 "$HERE/../fakegh.py" --listen "0.0.0.0:$2" --site-url "$3" --releases "$W/rel" > "$W/site.log" 2>&1 &
   echo $! > "$W/site.pid"; wait_http "http://127.0.0.1:$2/health" 20; }
 site_stable(){ echo "{\"stable\":\"$1\",\"dev\":\"$1\"}" > "$W/rel/manifest.json"; }

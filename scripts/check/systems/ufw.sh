@@ -14,7 +14,7 @@ vm_prepare; F=$(vm_image "$IMG") || { bad "下载系统镜像 $IMG"; done_; exit
 VM_NET="-netdev user,id=n0,hostfwd=tcp:127.0.0.1:$((22000+IDX))-:22,hostfwd=tcp:0.0.0.0:$((15500+IDX))-:5555,hostfwd=tcp:127.0.0.1:$AP-:$AP -device virtio-net-pci,netdev=n0"
 vm_boot "ufw-$D" "$IDX" "$F" "$MEM" || { bad "虚拟机起不来"; done_; exit 1; }
 trap 'vm_kill; kill ${HOSTPANEL:-} "$(cat "$W/site.pid" 2>/dev/null)" 2>/dev/null' EXIT
-SITE=http://10.0.2.2:$((18200+IDX)); site_start "$PKG" $((18200+IDX)) "$SITE" || { bad "临时官网没起来"; cat "$W/site.log"; done_; exit 1; }
+SITE=http://10.0.2.2:$((18200+IDX)); site_start "$PKG" $((18200+IDX)) "$SITE" || { bad "临时下载源没起来"; cat "$W/site.log"; done_; exit 1; }
 VB=http://127.0.0.1:$PP                                    # 虚拟机里的面板，从外面访问
 J=$W/jar; B=http://127.0.0.1:$((15600+IDX)); BG=http://10.0.2.2:$((15600+IDX))   # 宿主机上的面板；虚拟机里用 BG 访问它
 mkdir -p "$W/host/data/agents"; tar xzf "$PKG/releases/$V1/nodelux-$V1-linux-amd64.tar.gz" -C "$W/host"; cp -f "$W"/host/agents/* "$W/host/data/agents/"

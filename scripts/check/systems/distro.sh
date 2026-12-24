@@ -50,7 +50,7 @@ else
 fi
 trap 'vm_kill; kill "$(cat "$W/site.pid" 2>/dev/null)" 2>/dev/null' EXIT
 J=$W/jar; B=http://127.0.0.1:$PP; BG=http://$HOSTIP:$PP; SITE=http://$HOSTIP:$((18200+IDX))
-site_start "$PKG" $((18200+IDX)) "$SITE" || { bad "临时官网没起来"; cat "$W/site.log"; done_; exit 1; }
+site_start "$PKG" $((18200+IDX)) "$SITE" || { bad "临时下载源没起来"; cat "$W/site.log"; done_; exit 1; }
 A1=$(sed -n 's/^var Version = "\(.*\)"/\1/p' "$HERE/../../../internal/protocol/protocol.go")
 vm_wait 120 || { bad "虚拟机没有启动成功"; console 4000; vm_autopsy 2>&1; done_; exit 1; }
 for i in $(seq 1 10); do [[ $(G 'cloud-init status --wait >/dev/null 2>&1; echo 好了') == *好了 ]] && break; sleep 3; done   # 开机的最后一步可能重启 sshd，等它做完再开始

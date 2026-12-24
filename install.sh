@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Nodelux 一键安装（Docker 版）
-#   安装：curl -fsSL __SITE_HOST__ | bash
-#   完整写法：curl -fsSL __SITE__/install.sh | bash -s -- --image-tag=stable --port=5555 --install-dir=/opt/nodelux
-#   升级：curl -fsSL __SITE__/install.sh | bash -s -- --update
-#   卸载：curl -fsSL __SITE__/install.sh | bash -s -- --uninstall          （保留数据）
-#         curl -fsSL __SITE__/install.sh | bash -s -- --uninstall --purge-data   （删除全部数据，会提示确认；跳过确认加 --yes）
+#   安装：curl -fsSL https://raw.githubusercontent.com/Aoliao-aoliao/nodelux/main/install.sh | bash
+#   完整写法：curl -fsSL https://raw.githubusercontent.com/Aoliao-aoliao/nodelux/main/install.sh | bash -s -- --image-tag=stable --port=5555 --install-dir=/opt/nodelux
+#   升级：curl -fsSL https://raw.githubusercontent.com/Aoliao-aoliao/nodelux/main/install.sh | bash -s -- --update
+#   卸载：curl -fsSL https://raw.githubusercontent.com/Aoliao-aoliao/nodelux/main/install.sh | bash -s -- --uninstall          （保留数据）
+#         curl -fsSL https://raw.githubusercontent.com/Aoliao-aoliao/nodelux/main/install.sh | bash -s -- --uninstall --purge-data   （删除全部数据，会提示确认；跳过确认加 --yes）
 # 参数：
 #   --image-tag=stable|dev|版本号   镜像版本，默认 stable
 #   --port=端口                     面板端口，默认 5555
@@ -17,7 +17,9 @@
 # 缺少 Docker 或 Compose 时自动安装。装好后用 nlx 命令管理：nlx status / nlx logs / nlx ip on / nlx update …
 set -euo pipefail
 
-SITE="__SITE__"
+RAW="https://raw.githubusercontent.com/Aoliao-aoliao/nodelux/main"   # 脚本从这里下载
+GH="https://github.com/Aoliao-aoliao/nodelux"   # 安装包从这里下载
+API="https://api.github.com/repos/Aoliao-aoliao/nodelux"
 REPO=nodelux/nodelux
 NAME=nodelux
 ARG_TAG=""
@@ -36,11 +38,16 @@ red()   { printf '\033[31m%s\033[0m\n' "$*"; }
 green() { printf '\033[32m%s\033[0m\n' "$*"; }
 info()  { printf '%s\n' "$*"; }
 die()   { red "错误：$*"; exit 1; }
+latest() { # 最新版本号：stable 是 GitHub 上标着 Latest 的那个，dev 是最新发布的一个（包括预发布）
+  local u
+  if [ "$1" = dev ]; then curl -fsSL --connect-timeout 15 "$API/releases?per_page=1" | tr ',' '\n' | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p' | head -1
+  else u="$(curl -fsSLI --connect-timeout 15 -o /dev/null -w '%{url_effective}' "$GH/releases/latest")"; case "$u" in */tag/v*) echo "${u##*/tag/v}" ;; esac; fi
+}
 
 for a in "$@"; do
   if [ "$a" = --native ]; then
     rest=(); for b in "$@"; do [ "$b" = --native ] || rest+=("$b"); done
-    curl -fsSL "$SITE/install-native.sh" | bash -s -- ${rest[@]+"${rest[@]}"}
+    curl -fsSL "$RAW/install-native.sh" | bash -s -- ${rest[@]+"${rest[@]}"}
     exit $?
   fi
 done
@@ -60,7 +67,7 @@ for a in "$@"; do
     --disable-watchtower) WATCHTOWER=0 ;;
     --auto)          AUTO=1 ;;
     --force)         ;;  # 重新运行安装本来就会保留数据；兼容文档里的写法
-    -h|--help)       sed -n '2,18p' "$0" 2>/dev/null || info "参数说明见：$SITE/install.sh"; exit 0 ;;
+    -h|--help)       sed -n '2,18p' "$0" 2>/dev/null || info "参数说明见：$RAW/install.sh"; exit 0 ;;
     *) die "不认识的参数：$a" ;;
   esac
 done
@@ -103,8 +110,8 @@ for f in compose.yaml compose.yml docker-compose.yaml docker-compose.yml; do
   [ ! -f "$DIR/$f" ] || grep -qiE "(image|container_name):.*nodelux" "$DIR/$f" || die "$DIR 里有别的项目的 $f，没有动它。请用 --install-dir 指定别的目录"
 done
 if [ -f /etc/systemd/system/nodelux.service ] && grep -q nodelux-panel /etc/systemd/system/nodelux.service; then
-  [ "$MODE" = uninstall ] || die "这台机器已用直装版安装（systemd 服务 nodelux）。升级直装版：curl -fsSL $SITE/install-native.sh | bash -s -- --update"
-  [ -f "$COMPOSE_FILE" ] || die "这台机器装的是直装版（systemd 服务 nodelux）。卸载直装版：curl -fsSL $SITE/install-native.sh | bash -s -- --uninstall"
+  [ "$MODE" = uninstall ] || die "这台机器已用直装版安装（systemd 服务 nodelux）。升级直装版：curl -fsSL $RAW/install-native.sh | bash -s -- --update"
+  [ -f "$COMPOSE_FILE" ] || die "这台机器装的是直装版（systemd 服务 nodelux）。卸载直装版：curl -fsSL $RAW/install-native.sh | bash -s -- --uninstall"
 fi
 
 dc() { docker compose -p "$NAME" --project-directory "$DIR" "$@"; }
@@ -130,7 +137,7 @@ if [ "$MODE" = uninstall ]; then
     command -v docker >/dev/null 2>&1 && docker images "$REPO" -q 2>/dev/null | xargs -r docker rmi -f >/dev/null 2>&1 || true
     green "已卸载并删除全部数据。"
   else
-    green "已卸载。数据还在 $DIR/data；确定不要了再执行：curl -fsSL $SITE/install.sh | bash -s -- --uninstall --purge-data --install-dir=$DIR"
+    green "已卸载。数据还在 $DIR/data；确定不要了再执行：curl -fsSL $RAW/install.sh | bash -s -- --uninstall --purge-data --install-dir=$DIR"
   fi
   exit 0
 fi
@@ -188,7 +195,7 @@ docker_el() { # 官方脚本不认识、软件包和 RHEL 通用的系统（open
 # 装不上 Docker 时怎么办：能用直装版的给出完整命令（带上这次写的参数）
 HELP="先自己装好 Docker 和 Docker Compose（运行 docker compose version 能看到版本号），再运行一次安装命令"
 [ ! -d /run/systemd/system ] || HELP="可以不用 Docker，改装直装版，运行这条命令：
-  curl -fsSL $SITE/install-native.sh | bash${*:+ -s -- $*}
+  curl -fsSL $RAW/install-native.sh | bash${*:+ -s -- $*}
 一定要用 Docker 的，$HELP"
 if ! command -v docker >/dev/null 2>&1; then
   info "没有检测到 Docker，正在安装…"
@@ -224,8 +231,8 @@ elif [ "$AUTO" = 1 ] && [ -n "$PIN" ]; then
 else
   if [ -n "$ARG_TAG" ]; then CHANNEL="$ARG_TAG"; fi
   PIN=""
-  VER="$(curl -fsSL "$SITE/releases/manifest.json" | tr -d ' \n' | sed -n "s/.*\"$CHANNEL\":\"\([^\"]*\)\".*/\1/p" || true)"
-  [ -n "$VER" ] || die "获取最新版本号失败，稍后再试"
+  VER="$(latest "$CHANNEL" || true)"
+  [ -n "$VER" ] || die "获取最新版本号失败：连不上 GitHub，稍后再试"
 fi
 case "$VER" in *[!0-9A-Za-z.-]*) die "版本号异常：$VER" ;; esac
 if [ "$AUTO" = 1 ] && [ "$CUR" = "$VER" ]; then
@@ -237,8 +244,8 @@ if ! docker image inspect "$REPO:$VER" >/dev/null 2>&1; then
   TMP="$(mktemp -d)"
   trap 'rm -rf "$TMP"' EXIT
   info "下载镜像 $VER（$ARCH）…"
-  curl -fSL --progress-bar -o "$TMP/$FILE" "$SITE/releases/$VER/$FILE" || die "下载失败（网络不通，或者磁盘空间不足）"
-  curl -fsSL -o "$TMP/$FILE.sha256" "$SITE/releases/$VER/$FILE.sha256" || die "下载校验文件失败"
+  curl -fSL --connect-timeout 15 --retry 3 --progress-bar -o "$TMP/$FILE" "$GH/releases/download/v$VER/$FILE" || die "下载失败（连不上 GitHub、没有这个版本，或者磁盘空间不足）"
+  curl -fsSL --connect-timeout 15 --retry 3 -o "$TMP/$FILE.sha256" "$GH/releases/download/v$VER/$FILE.sha256" || die "下载校验文件失败"
   ( cd "$TMP" && echo "$(cut -d' ' -f1 "$FILE.sha256")  $FILE" | sha256sum -c - >/dev/null 2>&1 ) || die "文件校验不通过，可能下载不完整，请重试"   # 不用 --quiet：Alpine 自带的 sha256sum 不认
   gunzip -c "$TMP/$FILE" | docker load >/dev/null || die "导入镜像失败，可能是磁盘空间不足"
   rm -rf "$TMP"; trap - EXIT
@@ -300,7 +307,7 @@ cat > "$DS.new" <<EOF
 #!/usr/bin/env bash
 # Nodelux 管理命令（Docker 版，安装脚本生成）
 DIR="$DIR"
-SITE="$SITE"
+RAW="$RAW"
 EOF
 cat >> "$DS.new" <<'EOF'
 set -u
@@ -308,6 +315,10 @@ ME="$(basename "$0")"
 dc() { docker compose -p nodelux --project-directory "$DIR" "$@"; }
 conf() { sed -n "s/^$1=//p" "$DIR/.nodelux.env" 2>/dev/null | head -1; }
 port() { conf SAVED_PORT; }
+run() { # 先把安装脚本下载完再运行：连不上时说清楚，也不会只跑半截
+  local s; s="$(curl -fsSL --connect-timeout 15 "$RAW/install.sh")" || { echo "没有下载到安装脚本：看看这台服务器能不能连上 raw.githubusercontent.com"; return 1; }
+  printf '%s\n' "$s" | bash -s -- "$@"
+}
 auto() { # 自动更新现在的状态：固定了版本号时定时器还开着，但不会换版本
   if ! systemctl is-active -q nodelux-update.timer 2>/dev/null; then echo "自动更新：关闭"
   elif [ -n "$(conf SAVED_PIN)" ]; then echo "自动更新：已暂停，固定在 $(conf SAVED_PIN)，运行 $ME update 恢复"
@@ -322,21 +333,21 @@ case "${1:-help}" in
   restart) dc restart ;;
   logs)    shift; if [ "${1:-}" = -f ]; then dc logs -f --tail 100; else dc logs --tail "${1:-100}"; fi ;;
   login)   dc exec -T nodelux /app/entrypoint.sh login ;;
-  reset-password) T="$(mktemp)"; curl -fsSL "$SITE/scripts/reset-password.sh" -o "$T" && bash "$T" --install-dir "$DIR"; R=$?; rm -f "$T"; exit $R ;;
+  reset-password) T="$(mktemp)"; curl -fsSL "$RAW/scripts/reset-password.sh" -o "$T" && bash "$T" --install-dir "$DIR"; R=$?; rm -f "$T"; exit $R ;;
   reset-admin) dc exec -T nodelux /app/entrypoint.sh reset-admin ;;
   version) sed -n 's#^ *image: .*:\(.*\)#\1#p' "$DIR/docker-compose.yml" | head -1 ;;
   ip)      case "${2:-}" in
-             on)  curl -fsSL "$SITE/install.sh" | bash -s -- --update --install-dir="$DIR" --ip --keep-version ;;
-             off) curl -fsSL "$SITE/install.sh" | bash -s -- --update --install-dir="$DIR" --no-ip --keep-version ;;
+             on)  run --update --install-dir="$DIR" --ip --keep-version ;;
+             off) run --update --install-dir="$DIR" --no-ip --keep-version ;;
              *)   [ "$(conf SAVED_IP)" = 1 ] && echo "IP 访问：已允许（端口 $(port)）" || echo "IP 访问：只允许本机（$ME ip on 打开）" ;;
            esac ;;
-  update)  shift; curl -fsSL "$SITE/install.sh" | bash -s -- --update --install-dir="$DIR" "$@" ;;
+  update)  shift; run --update --install-dir="$DIR" "$@" ;;
   auto-update) case "${2:-}" in
-             on)  curl -fsSL "$SITE/install.sh" | bash -s -- --update --install-dir="$DIR" --enable-watchtower --keep-version ;;
-             off) curl -fsSL "$SITE/install.sh" | bash -s -- --update --install-dir="$DIR" --disable-watchtower --keep-version ;;
+             on)  run --update --install-dir="$DIR" --enable-watchtower --keep-version ;;
+             off) run --update --install-dir="$DIR" --disable-watchtower --keep-version ;;
              *)   auto ;;
            esac ;;
-  uninstall) shift; curl -fsSL "$SITE/install.sh" | bash -s -- --uninstall --install-dir="$DIR" "$@" ;;
+  uninstall) shift; run --uninstall --install-dir="$DIR" "$@" ;;
   *) cat <<H
 用法：$ME <命令>
   status              运行状态
@@ -358,14 +369,14 @@ chmod 755 "$DS.new"; mv -f "$DS.new" "$DS"   # 换名，不直接覆盖：运行
 # CentOS、Rocky 这类系统的 sudo 不认 /usr/local/bin：再链一份到 /usr/bin，sudo nlx 才能用
 if [ ! -e "/usr/bin/$DSN" ] && command -v sudo >/dev/null 2>&1 && ! sudo -n sh -c "command -v $DSN" >/dev/null 2>&1 </dev/null; then ln -sf "$DS" "/usr/bin/$DSN" 2>/dev/null || true; fi
 
-# 自动更新（镜像从官网下载，用 systemd 定时器每天检查一次）
+# 自动更新（镜像从 GitHub 下载，用 systemd 定时器每天检查一次）
 if [ "$WATCHTOWER" = 1 ]; then
   cat > "$TIMER.service" <<EOF
 [Unit]
 Description=Nodelux 自动更新
 [Service]
 Type=oneshot
-ExecStart=/bin/bash -c 'curl -fsSL $SITE/install.sh | bash -s -- --update --auto --install-dir=$DIR'
+ExecStart=/bin/bash -c 'curl -fsSL $RAW/install.sh | bash -s -- --update --auto --install-dir=$DIR'
 EOF
   cat > "$TIMER.timer" <<EOF
 [Unit]

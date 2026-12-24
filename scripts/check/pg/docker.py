@@ -3,7 +3,7 @@
   iperf    不同系统自带的 iperf3 版本测速        install  一键安装、改端口、从旧数据升级、IPv6 访客的来源地址
   bind     自己挂数据目录（属于 root）            pg       面板和 PostgreSQL 写在同一个 compose 里
   v6only   只有 IPv6 的 Docker 网络
-用法（root）：docker.py [节，逗号分开]；需要 dist/ 里编好的安装包和官网程序。"""
+用法（root）：docker.py [节，逗号分开]；需要 dist/ 里编好的安装包。安装脚本和安装包从 scripts/check/fakegh.py 下载。"""
 import glob, json, os, re, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)) + "/lib")
 from panel import Panel, check, done, note, sh, wait, PW, AGENT, EXE
@@ -103,7 +103,7 @@ if "iperf" in WHICH:
 if "install" in WHICH:
     print("== 一键安装、改端口、升级、IPv6 访客", flush=True)
     image(); os.makedirs(W + "/rel/" + VER, exist_ok=True); sh(f"cp -r {SRC}/dist/{VER}/. {W}/rel/{VER}/; docker save nodelux/nodelux:{VER} | gzip -1 > {W}/rel/{VER}/nodelux-image-{VER}-linux-amd64.tar.gz; cd {W}/rel/{VER} && sha256sum nodelux-image-{VER}-linux-amd64.tar.gz > nodelux-image-{VER}-linux-amd64.tar.gz.sha256", 600)
-    open(W + "/rel/manifest.json", "w").write(json.dumps({"stable": VER, "dev": VER})); subprocess.Popen(["/opt/nodelux-site/website", "serve", "--listen", "127.0.0.1:18111", "--site-url", SU, "--releases", W + "/rel"], stdout=open(W + "/site.log", "w"), stderr=subprocess.STDOUT); wait(lambda: sh(f"curl -s {SU}/health"), 20)
+    open(W + "/rel/manifest.json", "w").write(json.dumps({"stable": VER, "dev": VER})); subprocess.Popen([sys.executable, SRC + "/scripts/check/fakegh.py", "--listen", "127.0.0.1:18111", "--site-url", SU, "--releases", W + "/rel"], stdout=open(W + "/site.log", "w"), stderr=subprocess.STDOUT); wait(lambda: sh(f"curl -s {SU}/health"), 20)
     I = "/opt/nodelux-check"; inst = lambda a="": sh(f"curl -fsSL {SU}/install.sh | bash -s -- {a}", 600); o = inst(f"--port=5599 --install-dir={I}"); check("安装完成", "安装完成" in o, o[-800:])
     p = DP(5599); check("登录", p.first()); sid = p.add("升级前的节点")
     o = sh("nlx update --port=5601", 600); q = DP(5601); q.cj, q.op = p.cj, p.op; check("换端口：新端口能用，登录还在，数据还在", "设置已生效" in o and q.token() and sid in json.dumps(q.get("/api/admin/v1/servers/overview")), o[-500:]); check("换端口：旧端口已经关掉", sh("curl -s -o /dev/null -m 3 -w '%{http_code}' http://127.0.0.1:5599/")[:3] == "000")

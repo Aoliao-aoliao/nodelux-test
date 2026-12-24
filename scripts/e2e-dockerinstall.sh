@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Docker 版一键安装端到端测试：用官网的 install.sh 真装一遍（端口 18120，目录 /opt/nodelux-dk-e2e），测完全部清理。
+# Docker 版一键安装端到端测试：用仓库里的 install.sh 真装一遍（端口 18120，目录 /opt/nodelux-dk-e2e），测完全部清理。
 # Docker 平时关着（省内存）：没运行就临时启动，测完关回去。
 set -u
-SVC=/etc/systemd/system/nodelux-site.service
-# 本机临时起一个官网实例（不经过 CDN），安装脚本和镜像都从这里下载
+# 本机起一个假的 GitHub，安装脚本和镜像都从这里下载
+FAKE="$(cd "$(dirname "$0")" && pwd)/check/fakegh.py"
 SU=http://127.0.0.1:18111
-( /opt/nodelux-site/website serve --listen 127.0.0.1:18111 --site-url $SU --releases /opt/nodelux-site/releases > /tmp/nlx-dki-site.log 2>&1 & )
-for i in $(seq 1 20); do curl -s $SU/health | grep -q ok && break; sleep 0.3; done
+src() { ( python3 "$FAKE" --listen 127.0.0.1:18111 --site-url $SU --releases /opt/nodelux-site/releases > /tmp/nlx-dki-site.log 2>&1 & ); for i in $(seq 1 20); do curl -s $SU/health | grep -q ok && break; sleep 0.3; done; }
+src
 T=$SU/install.sh
 IDIR=/opt/nodelux-dk-e2e
 P=18120
@@ -51,7 +51,7 @@ check "自定义的 docker-compose.override.yml 更新后保留并生效" '[[ -f
 touch $IDIR/data/e2e-root; chown 0:0 $IDIR/data/e2e-root
 OUT=$(inst --force)
 check "重新运行安装：data 里属于 root 的文件改成容器用户的；--force 能用" '[[ $OUT == *设置已生效* && $(stat -c %u $IDIR/data/e2e-root) == 10001 ]]' "$OUT"
-OUT=$(nlx update --port=18111)   # 18111 被上面的官网实例占着
+OUT=$(nlx update --port=18111)   # 18111 被上面的下载源占着
 check "改到被占用的端口：换回原来的设置，面板照常运行" '[[ $OUT == *已换回原来的设置* && $(bind) == 127.0.0.1:$P && $(curl -s http://127.0.0.1:$P/health) == *ok* && $(grep -c "SAVED_PORT=$P" $IDIR/.nodelux.env) == 1 && ! -e $IDIR/docker-compose.yml.prev ]]' "$OUT"
 OUT=$(inst --install-dir=$IDIR-2 --port=18121); OUT2=$(inst --uninstall --install-dir=$IDIR-2)
 check "想装第二套、卸载时写错目录：直接拒绝，原来那套不动" '[[ $OUT == *只能装一套* && $OUT2 == *只能装一套* && $(bind) == 127.0.0.1:$P && -x /usr/local/bin/nlx && ! -e $IDIR-2 ]]' "$OUT $OUT2"
@@ -69,6 +69,8 @@ nlx auto-update off >/dev/null
 check "nlx auto-update off：关掉" '[[ ! -f /etc/systemd/system/nodelux-update.timer ]]' ""
 OUT=$(inst --update --image-tag=9.9.9)
 check "指定不存在的版本 → 下载失败，原来的面板照常运行" '[[ $OUT == *下载失败* && $(curl -s http://127.0.0.1:$P/health) == *ok* && $(nlx version) == $VER ]]' "$OUT"
+pkill -f "listen 127.0.0.1:18111"; sleep 0.5; OUT=$(nlx update 2>&1); RC=$?; src
+check "连不上下载源：写明没有下载到安装脚本、返回失败，面板照常运行" '[[ $RC != 0 && $OUT == *没有下载到安装脚本* && $OUT != *已升级* && $(curl -s http://127.0.0.1:$P/health) == *ok* && $(nlx version) == $VER ]]' "返回 $RC $OUT"
 check "参数检查：端口、目录、版本" '[[ $(inst --port=abc) == *端口要是数字* && $(inst --install-dir=/etc) == *系统目录* && $(inst --image-tag=latest) == *镜像版本只能是* ]]' ""
 check "--native 转到直装版脚本" '[[ $(curl -fsSL $T | bash -s -- --native --help 2>&1) == *install-native.sh* ]]' ""
 docker restart nodelux >/dev/null; sleep 3

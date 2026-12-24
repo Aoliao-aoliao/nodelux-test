@@ -26,13 +26,13 @@ jobs:
           export CGO_ENABLED=0
           go build -trimpath -overlay overlay.json -o out/nodelux-panel ./cmd/panel
           go build -trimpath -o out/nodelux-agent ./cmd/agent & go build -trimpath -o out/load ./scripts/check/load/tool; wait
-          # 只有版本号不同的两个面板和官网程序：测一键脚本升级用
+          # 只有版本号不同的两个面板：测一键脚本升级用
           for v in old:1.0.1 new:1.0.2; do
             sed "s/^const AppVersion = .*/const AppVersion = \"${v#*:}\"/" internal/panel/server/server.go > "$RUNNER_TEMP/${v%%:*}.go"
             printf '{"Replace":{"%s/internal/panel/server/server.go":"%s/%s.go"}}' "$PWD" "$RUNNER_TEMP" "${v%%:*}" > "${v%%:*}.json"
             go build -trimpath -overlay "${v%%:*}.json" -o "out/nodelux-panel-${v%%:*}" ./cmd/panel
           done
-          go build -trimpath -o out/website ./cmd/website; ls -la out
+          ls -la out
       - uses: actions/upload-artifact@v4
         with: { name: load-bin, path: out, retention-days: 3 }
       - id: plan # 放在最后：没编过就没有输出，下面的任务跳过

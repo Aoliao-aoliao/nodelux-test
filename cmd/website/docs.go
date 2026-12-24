@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"path"
-	"regexp"
 	"strings"
 	"time"
 
@@ -23,19 +22,9 @@ type docsServer struct {
 	start time.Time
 }
 
-// docsReplacer 文档里的默认地址 → 自己的（先替换具体的，再替换官网根地址）
-func docsReplacer(su, host, demo, docsURL string) *strings.Replacer {
-	reps := []string{
-		"https://www.cccw.xyz/install.sh", su + "/install.sh",
-		"https://www.cccw.xyz/scripts/", su + "/scripts/",
-		"https://github.com/Aoliao-aoliao/nodelux/releases/download/agent-latest/文件名", "https://面板地址/nodelux/agent/文件名",
-		"nodelux-agent_linux_amd64", "nodelux-agent-linux-amd64",
-		"nodelux-agent_linux_arm64", "nodelux-agent-linux-arm64",
-		"systemctl restart nodelux-agent", "systemctl restart nodelux-agent",
-		"rc-service nodelux-agent restart", "rc-service nodelux-agent restart",
-		"/etc/init.d/nodelux-agent restart", "/etc/init.d/nodelux-agent restart",
-		"curl -fsSL www.cccw.xyz | bash", "curl -fsSL " + host + " | bash",
-	}
+// docsReplacer 文档里的默认地址 → 自己的
+func docsReplacer(su, demo, docsURL string) *strings.Replacer {
+	var reps []string
 	add := func(from, to string) {
 		if to = strings.TrimRight(strings.TrimSpace(to), "/"); to != "" {
 			reps = append(reps, from, to)
@@ -47,10 +36,7 @@ func docsReplacer(su, host, demo, docsURL string) *strings.Replacer {
 	return strings.NewReplacer(reps...)
 }
 
-// 「能访问 www.cccw.xyz 和 ghcr.io」这类文字中间夹着 <code> 标签：整段换成官网地址
-var docsHostRe = regexp.MustCompile(`www\.cccw\.xyz(</code>)?(\s*和\s*)(<code[^>]*>)?ghcr\.io`)
-
-func newDocsServer(r *strings.Replacer, host string, start time.Time) *docsServer {
+func newDocsServer(r *strings.Replacer, start time.Time) *docsServer {
 	sub, _ := fs.Sub(docs.Files, "files")
 	d := &docsServer{files: sub, text: map[string][]byte{}, start: start}
 	_ = fs.WalkDir(sub, ".", func(p string, e fs.DirEntry, err error) error {
@@ -60,8 +46,7 @@ func newDocsServer(r *strings.Replacer, host string, start time.Time) *docsServe
 		switch path.Ext(p) {
 		case ".html", ".js", ".css", ".svg":
 			b, _ := fs.ReadFile(sub, p)
-			t := docsHostRe.ReplaceAllString(string(b), host)
-			t = strings.ReplaceAll(r.Replace(t), "www.cccw.xyz", host)
+			t := r.Replace(string(b))
 			if path.Ext(p) == ".html" && !strings.Contains(t, `rel="icon"`) { // 文档页补上网站小图标
 				t = strings.Replace(t, "</head>", `<link rel="icon" type="image/svg+xml" href="/favicon.svg"></head>`, 1)
 			}

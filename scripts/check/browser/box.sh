@@ -4,7 +4,7 @@ set -u; cd /w; B=http://127.0.0.1:18140; D=/tmp/nlx-ui; S=scripts/check/browser;
 export CHROME=${CHROME:-$(ls -d /ms-playwright/chromium-*/chrome-linux*/chrome 2>/dev/null | head -1)}
 [[ -z ${OLD:-} || -x /bin-nlx/old/nodelux-panel ]] || { echo "没有修之前的面板，跳过对照"; exit 0; }
 if [[ $KIND == docs ]]; then # 只看使用文档和官网，不用起面板
-  mkdir -p /tmp/rel; /bin-nlx/nodelux-website serve --listen 127.0.0.1:18150 --docs-listen 127.0.0.1:18151 --site-url https://www.cccw.xyz --demo-url https://demo.cccw.xyz --docs-url https://docs.cccw.xyz --releases /tmp/rel >/tmp/site.log 2>&1 &
+  /bin-nlx/nodelux-website serve --listen 127.0.0.1:18150 --docs-listen 127.0.0.1:18151 --site-url https://www.cccw.xyz --demo-url https://demo.cccw.xyz --docs-url https://docs.cccw.xyz >/tmp/site.log 2>&1 &
   for _ in $(seq 1 40); do curl -s -o /dev/null http://127.0.0.1:18151/ && break; sleep .3; done
   timeout 1500 node $S/docs.js http://127.0.0.1:18150 http://127.0.0.1:18151 || echo "FOUND [脚本] 退出码 $?"; exit 0
 fi

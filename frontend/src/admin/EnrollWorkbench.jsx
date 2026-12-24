@@ -31,8 +31,10 @@ import {
 } from "./admin-core";
 import { addLeaveGuard, navigate } from "./admin-router";
 import "./admin";
-const DEFAULT_LINUX_SCRIPT_URL = "https://www.cccw.xyz/scripts/install-nodelux-agent.sh";
-const DEFAULT_WINDOWS_SCRIPT_URL = "https://www.cccw.xyz/scripts/install-nodelux-agent.ps1";
+const DEFAULT_LINUX_SCRIPT_URL =
+  "https://raw.githubusercontent.com/Aoliao-aoliao/nodelux/main/internal/agentinstall/install.sh";
+const DEFAULT_WINDOWS_SCRIPT_URL =
+  "https://raw.githubusercontent.com/Aoliao-aoliao/nodelux/main/internal/agentinstall/install.ps1";
 function trimTrailingSlash(n) {
   return String(n ?? "")
     .trim()

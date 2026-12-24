@@ -9,7 +9,7 @@ info() { grep -vE $'^ *#+|^$|\r' <<< "$1" | sed -E 's/\x1b\[[0-9;]*m//g; s/^/  |
 clean() {
   if [[ $WHAT == native ]]; then systemctl disable --now nodelux > /dev/null 2>&1; rm -rf /etc/systemd/system/nodelux.service /etc/systemd/system/nodelux.service.d /usr/local/bin/nodelux; systemctl daemon-reload
   else docker rm -f nodelux > /dev/null 2>&1; fi
-  rm -rf "$I" /usr/local/bin/nlx; pkill -f "website serve --listen 127.0.0.1:18131" 2> /dev/null
+  rm -rf "$I" /usr/local/bin/nlx; pkill -f "fakegh.py --listen 127.0.0.1:18131" 2> /dev/null
 }
 alive() { local i; for ((i = 0; i < ${1:-60}; i++)); do curl -fs -m 2 "$H" > /dev/null && return 0; sleep 1; done; return 1; }
 ver() { curl -s "$H" | grep -oE '"version" *: *"[^"]+"' | cut -d'"' -f4; }
@@ -23,7 +23,8 @@ pack() { # 版本 面板程序：做一个版本的安装包（Docker 版直接�
 }
 printf '#!/bin/sh\necho "正在启动…"\nexec sleep 100000\n' > "$W/stuck"
 pack $V1 "$BIN/nodelux-panel-old"; echo "{\"stable\":\"$V1\",\"dev\":\"$V1\"}" > "$REL/manifest.json"
-"$BIN/website" serve --listen 127.0.0.1:18131 --site-url $S --releases "$REL" > "$W/site.log" 2>&1 & sleep 1
+python3 "$HERE/../fakegh.py" --listen 127.0.0.1:18131 --site-url $S --releases "$REL" > "$W/site.log" 2>&1 &   # 安装脚本和安装包都从它这里下载
+for _ in $(seq 1 40); do curl -fs "$S/health" > /dev/null && break; sleep 0.25; done
 SH=$S/install.sh; [[ $WHAT == native ]] && SH=$S/install-native.sh
 OUT=$(curl -fsSL $SH | bash -s -- --port=$P --install-dir=$I 2>&1); want "装好原来的版本" '[[ $OUT == *安装完成* ]] && alive 30' "$(info "$OUT")"
 

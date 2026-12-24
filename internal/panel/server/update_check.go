@@ -7,17 +7,16 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 )
 
-// 检查新版本：后台打开设置页或点版本号时才查，只下载公开的版本号，不上报任何信息。
-// 先问官网（安装脚本也从这里取版本），连不上再问 GitHub Releases。
+// 检查新版本：后台打开设置页或点版本号时才查，只向 GitHub 查公开的版本号，不上报任何信息。
 
 var (
-	releaseManifestURL = "https://www.cccw.xyz/releases/manifest.json"
-	releaseGitHubURL   = "https://api.github.com/repos/Aoliao-aoliao/nodelux/releases/latest"
-	releaseClient      = &http.Client{Timeout: 5 * time.Second}
+	releaseAPI    = "https://api.github.com/repos/Aoliao-aoliao/nodelux/releases"
+	releaseClient = &http.Client{Timeout: 5 * time.Second}
 )
 
 const (
@@ -53,27 +52,33 @@ func (c *updateChecker) latest(ctx context.Context) releaseVersions {
 	return v
 }
 
+type releaseTag struct {
+	Name string `json:"tag_name"`
+}
+
+// version 标签 v0.1.3 里的版本号；格式不对时为空。
+func (t releaseTag) version() string {
+	if v := strings.TrimPrefix(t.Name, "v"); releaseVerRe.MatchString(v) {
+		return v
+	}
+	return ""
+}
+
+// fetchReleaseVersions 正式版是 GitHub 上标着 Latest 的那个；开发版是最新发布的一个，包括预发布，查不到时留空。
 func fetchReleaseVersions(ctx context.Context) (releaseVersions, error) {
-	var m struct{ Stable, Dev string }
-	if err := getReleaseJSON(ctx, releaseManifestURL, &m); err == nil && releaseVerRe.MatchString(m.Stable) {
-		if !releaseVerRe.MatchString(m.Dev) {
-			m.Dev = ""
-		}
-		return releaseVersions{Stable: m.Stable, Dev: m.Dev}, nil
-	}
-	var g struct {
-		Tag string `json:"tag_name"`
-	}
-	if err := getReleaseJSON(ctx, releaseGitHubURL, &g); err != nil {
+	var st releaseTag
+	if err := getReleaseJSON(ctx, releaseAPI+"/latest", &st); err != nil {
 		return releaseVersions{}, err
 	}
-	if len(g.Tag) > 1 && g.Tag[0] == 'v' {
-		g.Tag = g.Tag[1:]
-	}
-	if !releaseVerRe.MatchString(g.Tag) {
+	v := releaseVersions{Stable: st.version()}
+	if v.Stable == "" {
 		return releaseVersions{}, errors.New("版本号格式不对")
 	}
-	return releaseVersions{Stable: g.Tag}, nil
+	var all []releaseTag
+	if getReleaseJSON(ctx, releaseAPI+"?per_page=1", &all) == nil && len(all) > 0 {
+		v.Dev = all[0].version()
+	}
+	return v, nil
 }
 
 func getReleaseJSON(ctx context.Context, url string, out any) error {

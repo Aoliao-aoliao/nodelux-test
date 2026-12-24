@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Nodelux 一键安装（直装版，systemd 管理，不用 Docker；Docker 版是 install.sh）
-#   安装：curl -fsSL __SITE__/install-native.sh | bash
-#   带参数：curl -fsSL __SITE__/install-native.sh | bash -s -- --port=5555 --ip
-#   升级：curl -fsSL __SITE__/install-native.sh | bash -s -- --update
-#   卸载：curl -fsSL __SITE__/install-native.sh | bash -s -- --uninstall   （数据保留，彻底删除需手动 rm -rf 安装目录）
+#   安装：curl -fsSL https://raw.githubusercontent.com/Aoliao-aoliao/nodelux/main/install-native.sh | bash
+#   带参数：curl -fsSL https://raw.githubusercontent.com/Aoliao-aoliao/nodelux/main/install-native.sh | bash -s -- --port=5555 --ip
+#   升级：curl -fsSL https://raw.githubusercontent.com/Aoliao-aoliao/nodelux/main/install-native.sh | bash -s -- --update
+#   卸载：curl -fsSL https://raw.githubusercontent.com/Aoliao-aoliao/nodelux/main/install-native.sh | bash -s -- --uninstall   （数据保留，彻底删除需手动 rm -rf 安装目录）
 # 参数：
 #   --port=端口            面板端口，默认 5555（已经装过的，写了 --port、--ip 才改）
 #   --ip / --no-ip         允许 / 禁止直接用 IP:端口 访问（默认只监听本机，需配合 Nginx / Caddy 反向代理绑定域名）
@@ -13,7 +13,9 @@
 #   --enable-watchtower    Docker 版自动更新用；直装版忽略，升级请用 --update
 set -euo pipefail
 
-SITE="__SITE__"
+RAW="https://raw.githubusercontent.com/Aoliao-aoliao/nodelux/main"   # 脚本从这里下载
+GH="https://github.com/Aoliao-aoliao/nodelux"   # 安装包从这里下载
+API="https://api.github.com/repos/Aoliao-aoliao/nodelux"
 SERVICE=nodelux
 TAG=stable
 PORT=5555
@@ -28,6 +30,11 @@ red()   { printf '\033[31m%s\033[0m\n' "$*"; }
 green() { printf '\033[32m%s\033[0m\n' "$*"; }
 info()  { printf '%s\n' "$*"; }
 die()   { red "错误：$*"; exit 1; }
+latest() { # 最新版本号：stable 是 GitHub 上标着 Latest 的那个，dev 是最新发布的一个（包括预发布）
+  local u
+  if [ "$1" = dev ]; then curl -fsSL --connect-timeout 15 "$API/releases?per_page=1" | tr ',' '\n' | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p' | head -1
+  else u="$(curl -fsSLI --connect-timeout 15 -o /dev/null -w '%{url_effective}' "$GH/releases/latest")"; case "$u" in */tag/v*) echo "${u##*/tag/v}" ;; esac; fi
+}
 
 # 系统防火墙（ufw、firewalld）开着、还没放行端口 $1 时，写出放行它的命令。nlx 里也要用，所以放在变量里
 FW_FN='fw() {
@@ -49,7 +56,7 @@ for a in "$@"; do
     --no-ip)         IPACCESS=0 ;;
     --force)         ;;  # 重新运行安装本来就会保留数据；兼容文档里的写法
     --enable-watchtower) WATCHTOWER=1 ;;
-    -h|--help)       info "参数说明见：__SITE__/install-native.sh"; exit 0 ;;
+    -h|--help)       info "参数说明见：$RAW/install-native.sh"; exit 0 ;;
     *) die "不认识的参数：$a" ;;
   esac
 done
@@ -119,8 +126,8 @@ ldconfig -p 2>/dev/null | grep -q 'libatomic\.so\.1' || pkg libatomic1 libatomic
 
 VER="$TAG"
 case "$TAG" in stable|dev)
-  VER="$(curl -fsSL "$SITE/releases/manifest.json" | tr -d ' \n' | sed -n "s/.*\"$TAG\":\"\([^\"]*\)\".*/\1/p" || true)"
-  [ -n "$VER" ] || die "获取最新版本号失败，稍后再试"
+  VER="$(latest "$TAG" || true)"
+  [ -n "$VER" ] || die "获取最新版本号失败：连不上 GitHub，稍后再试"
 esac
 case "$VER" in *[!0-9A-Za-z.-]*) die "版本号异常：$VER" ;; esac
 FILE="nodelux-$VER-linux-$ARCH.tar.gz"
@@ -143,8 +150,8 @@ back() { # 换回原来的程序和服务设置，重新启动
 }
 trap 'if [ "$SWAP" = 1 ]; then red "中途出错，换回原来的版本"; back; fi; rm -rf "$TMP"' EXIT
 info "下载 $VER（$ARCH）…"
-curl -fSL --progress-bar -o "$TMP/$FILE" "$SITE/releases/$VER/$FILE" || die "下载失败（网络不通，或者磁盘空间不足）"
-curl -fsSL -o "$TMP/$FILE.sha256" "$SITE/releases/$VER/$FILE.sha256" || die "下载校验文件失败"
+curl -fSL --connect-timeout 15 --retry 3 --progress-bar -o "$TMP/$FILE" "$GH/releases/download/v$VER/$FILE" || die "下载失败（连不上 GitHub、没有这个版本，或者磁盘空间不足）"
+curl -fsSL --connect-timeout 15 --retry 3 -o "$TMP/$FILE.sha256" "$GH/releases/download/v$VER/$FILE.sha256" || die "下载校验文件失败"
 ( cd "$TMP" && echo "$(cut -d' ' -f1 "$FILE.sha256")  $FILE" | sha256sum -c - >/dev/null 2>&1 ) || die "文件校验不通过，可能下载不完整，请重试"
 tar xzf "$TMP/$FILE" -C "$TMP" || die "解压失败，可能是磁盘空间不足"
 [ -x "$TMP/nodelux-panel" ] || die "安装包内容不对"
@@ -182,19 +189,23 @@ if [ ! -e "$NLX" ] || grep -q "Nodelux 管理命令" "$NLX" 2>/dev/null; then
 # Nodelux 管理命令（直装版，安装脚本生成）
 DIR="$DIR"
 SERVICE="$SERVICE"
-SITE="__SITE__"
+RAW="$RAW"
 $FW_FN
 EOF
   cat >> "$NLX.new" <<'EOF'
 set -u
 P="$DIR/nodelux-panel"; D="$DIR/data"
+run() { # 先把安装脚本下载完再运行：连不上时说清楚，也不会只跑半截
+  local s; s="$(curl -fsSL --connect-timeout 15 "$RAW/install-native.sh")" || { echo "没有下载到安装脚本：看看这台服务器能不能连上 raw.githubusercontent.com"; return 1; }
+  printf '%s\n' "$s" | bash -s -- "$@"
+}
 again() { systemctl reset-failed "$SERVICE" >/dev/null 2>&1; true; } # 短时间内重启太多次，systemd 会拒绝启动；先清零
 case "${1:-help}" in
   status)  systemctl status "$SERVICE" --no-pager ;;
   start|stop|restart) [ "$1" = stop ] || again; systemctl "$1" "$SERVICE" ;;
   logs)    shift; if [ "${1:-}" = -f ]; then journalctl -u "$SERVICE" -f -n 100; else journalctl -u "$SERVICE" -n "${1:-100}" --no-pager; fi ;;
   login)   "$P" login --data "$D" ;;
-  reset-password) T="$(mktemp)"; curl -fsSL "$SITE/scripts/reset-password.sh" -o "$T" && bash "$T" --install-dir "$DIR"; R=$?; rm -f "$T"; exit $R ;;
+  reset-password) T="$(mktemp)"; curl -fsSL "$RAW/scripts/reset-password.sh" -o "$T" && bash "$T" --install-dir "$DIR"; R=$?; rm -f "$T"; exit $R ;;
   reset-admin) "$P" reset-admin --data "$D" ;;
   ip)      U="/etc/systemd/system/$SERVICE.service"; L="$(sed -n 's#^ExecStart=.*--listen \([^ ]*\) .*#\1#p' "$U" | head -1)"
            [ -n "$L" ] || { echo "没有在 $U 里找到监听地址"; exit 1; }
@@ -205,8 +216,8 @@ case "${1:-help}" in
            esac
            sed -i "s#^\(ExecStart=.*--listen \)[^ ]*#\1$H:${L##*:}#" "$U" && systemctl daemon-reload && again && systemctl restart "$SERVICE" && echo "设置已生效" || exit 1
            if [ -z "$H" ]; then echo "用 http://服务器IP:${L##*:} 访问（记得在防火墙 / 安全组放行 TCP ${L##*:}）"; fw "${L##*:}"; fi ;;
-  update)  shift; curl -fsSL "$SITE/install-native.sh" | bash -s -- --update "$@" ;;
-  uninstall) curl -fsSL "$SITE/install-native.sh" | bash -s -- --uninstall ;;
+  update)  shift; run --update "$@" ;;
+  uninstall) run --uninstall ;;
   *) cat <<H
 用法：nlx <命令>
   status / start / stop / restart
@@ -286,7 +297,7 @@ if ! healthy "$WAIT"; then
 fi
 SWAP=0
 rm -rf "$PREV"
-[ "$WATCHTOWER" = 1 ] && info "提示：--enable-watchtower 只对 Docker 版有用；直装版升级请执行：curl -fsSL __SITE__/install-native.sh | bash -s -- --update"
+[ "$WATCHTOWER" = 1 ] && info "提示：--enable-watchtower 只对 Docker 版有用；直装版升级请执行：curl -fsSL $RAW/install-native.sh | bash -s -- --update"
 
 if [ "$MODE" = update ]; then
   green "已升级到 $VER，数据保留。"

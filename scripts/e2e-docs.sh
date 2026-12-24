@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# 文档站 + 官网脚本 + 救援脚本端到端测试。
+# 文档站 + 官网老地址的跳转 + 救援脚本端到端测试。
 # 文档站：本机 127.0.0.1:8094（正式部署的那个）；救援：临时直装版面板（18231）。
 set -u
 DS=http://127.0.0.1:8094
 WS=http://127.0.0.1:8092
 D=/tmp/nlx-docs
+ROOT=$(cd "$(dirname "$0")/.." && pwd); RAW=https://raw.githubusercontent.com/Aoliao-aoliao/nodelux/main   # 仓库目录；同样的脚本在 GitHub 上的地址
 B=http://127.0.0.1:18231
 J=$D/jar
 PASS=0; FAILN=0
@@ -12,6 +13,7 @@ ok()   { PASS=$((PASS+1)); echo "  PASS $*"; }
 bad()  { FAILN=$((FAILN+1)); echo "  FAIL $*"; }
 check(){ if eval "$2"; then ok "$1"; else bad "$1 :: $3"; fi; }
 code() { curl -s -o /dev/null -w "%{http_code}" "$@"; }
+loc()  { curl -s -o /dev/null -w "%{http_code} %{redirect_url}" "$@"; }   # 跳转到哪
 J1()   { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
 
 echo "== 1 文档站"
@@ -32,29 +34,35 @@ for f in $(curl -s $DS/ | grep -oE "href=\"/[a-z0-9-]+\"" | cut -d'"' -f2 | sort
 done
 check "所有页面里的默认下载地址都换掉了" '[[ -z $LEFT ]]' "$LEFT"
 N=0; for f in $(curl -s $DS/ | grep -oE "/assets/[A-Za-z0-9_.@-]+\.js" | sort -u) "/assets/chunks/@localSearchIndexroot.pUuxYCjMn17.js" /assets/quick-start.md._QaK-JGVn17.js /assets/troubleshooting.md.Boy3Qbgxn17.js; do
-  N=$((N + $(curl -s "$DS$f" | grep -cE "//nodelux\.sh")))
+  N=$((N + $(curl -s "$DS$f" | grep -cE "//nodelux\.sh|www\.cccw\.xyz/(install|scripts|releases)")))
 done
 check "页面脚本和搜索索引里也换掉了" '[[ $N == 0 ]]' "$N"
 R=$(curl -s $DS/quick-start)
-check "快速开始：安装命令是我们的" '[[ $R == *www.cccw.xyz/install.sh* ]]' ""
+check "快速开始：安装命令是 GitHub 上的脚本" '[[ $R == *$RAW/install.sh* ]]' ""
+Q=$(sed 's/<[^>]*>//g' <<<"$R" | grep -oE "确认服务器能访问.{0,160}后重试" | head -1)
+check "快速开始：写明要能访问哪几个网站" '[[ $Q == *github.com* && $Q == *raw.githubusercontent.com* && $Q != *cccw.xyz* ]]' "$Q"
 R=$(curl -s $DS/troubleshooting)
-check "常见问题：探针脚本、手动上传文件名、下载地址是我们的" '[[ $R == *www.cccw.xyz/scripts/install-nodelux-agent.sh* && $R == *nodelux-agent-linux-amd64* && $R == *面板地址/nodelux/agent/* ]]' ""
-check "登录管理：救援脚本地址是我们的" '[[ $(curl -s $DS/login-management) == *www.cccw.xyz/scripts/reset-password.sh* ]]' ""
+check "常见问题：探针脚本、手动上传文件名、下载地址是我们的" '[[ $R == *$RAW/internal/agentinstall/install.sh* && $R == *nodelux-agent-linux-amd64* && $R == *面板地址/nodelux/agent/* ]]' ""
+check "登录管理：救援脚本地址是我们的" '[[ $(curl -s $DS/login-management) == *$RAW/scripts/reset-password.sh* ]]' ""
 check "官网链接到文档站" '[[ $(curl -s -A Mozilla/5.0 $WS/) == *docs.cccw.xyz/quick-start* ]]' ""
-check "安装要求里的下载地址换成官网" '[[ $(curl -s $DS/quick-start) == *能访问\ \<code*www.cccw.xyz\</code\>\ 后重试* ]]' "$(curl -s $DS/quick-start | grep -oE "确认服务器能访问.{0,120}")"
+OLDCMD=""; for f in $(cd $ROOT/web/docs/files && ls *.html | sed 's/\.html$//' | grep -vxE "404|changelog"); do   # 更新日志里可以提到以前的命令
+  n=$(curl -s $DS/$f | grep -cE "www\.cccw\.xyz/(install|scripts|releases)|curl -fsSL www\.cccw\.xyz"); [ "$n" -gt 0 ] && OLDCMD="$OLDCMD $f"
+done
+check "哪一页都没有从官网下载的老命令" '[[ -z $OLDCMD ]]' "$OLDCMD"
 
-echo "== 2 官网脚本"
-R=$(curl -s $WS/scripts/install-nodelux-agent.sh)
+echo "== 2 安装脚本"
+check "官网的老地址都转到 GitHub 上的脚本" '[[ $(loc $WS/scripts/install-nodelux-agent.sh) == "302 $RAW/internal/agentinstall/install.sh" && $(loc $WS/scripts/reset-password.sh) == "302 $RAW/scripts/reset-password.sh" ]]' "$(loc $WS/scripts/install-nodelux-agent.sh) $(loc $WS/scripts/reset-password.sh)"
+R=$(cat $ROOT/internal/agentinstall/install.sh)
 check "探针安装脚本：和面板 /nodelux/install.sh 一样" '[[ $R == "$(curl -s http://127.0.0.1:8080/nodelux/install.sh)" && $R == *NODELUX_AGENT_FILE* ]]' ""
 check "探针安装脚本语法正确" 'bash -n <(echo "$R")' ""
-R=$(curl -s $WS/scripts/reset-password.sh)
-check "救援脚本：地址已替换，语法正确" '[[ $R == *www.cccw.xyz/scripts/reset-password.sh* && $R != *__SITE__* ]] && bash -n <(echo "$R")' ""
+R=$(cat $ROOT/scripts/reset-password.sh)
+check "救援脚本：写的是 GitHub 的地址，语法正确" '[[ $R == *$RAW/scripts/reset-password.sh* && $R != *__SITE__* ]] && bash -n <(echo "$R")' ""
 
 echo "== 3 救援脚本（直装版）"
 pkill -f "listen :18231" 2>/dev/null; sleep 0.3
 rm -rf $D; mkdir -p $D/inst/data
 cp /opt/nodelux/nodelux-panel $D/inst/nodelux-panel
-curl -s $WS/scripts/reset-password.sh -o $D/rp.sh
+cp $ROOT/scripts/reset-password.sh $D/rp.sh
 startp(){ ( $D/inst/nodelux-panel serve --listen :18231 --data $D/inst/data > $D/panel.log 2>&1 & ); for i in $(seq 1 20); do curl -s $B/health | grep -q ok && break; sleep 0.5; done; }
 startp
 CODE=$($D/inst/nodelux-panel login --data $D/inst/data | grep -oE "[A-Z0-9]{4}-[A-Z0-9]{4}")

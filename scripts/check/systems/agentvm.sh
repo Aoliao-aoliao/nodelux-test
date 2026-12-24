@@ -141,7 +141,7 @@ R=$(G "$X uninstall --yes"); sleep 1; check "nlxa uninstall：进程、服务、
 R=$(G 'find / -iname "*nodelux*" -not -path "/proc/*" -not -path "/sys/*" 2>/dev/null; find /usr /etc -name "nlxa*" 2>/dev/null; crontab -l 2>/dev/null | grep nodelux'); check "机器上没有留下我们的文件" '[[ -z $R ]]' "$R"
 G "$CMD" >/dev/null; R=$(G "curl -fsSL $URL | bash -s -- uninstall"); sleep 1; R2=$(G 'find / -iname "*nodelux*" -not -path "/proc/*" -not -path "/sys/*" 2>/dev/null; crontab -l 2>/dev/null | grep nodelux'); check "用脚本卸载：也干净" '[[ $R == *已卸载* && -z $(procs) && -z $R2 ]]' "$R $(procs) $R2"
 if [[ $D == alpine ]]; then
-  echo "== 6 面板"; "$PKG/site-amd64" serve --listen "127.0.0.1:$((18200+IDX))" --site-url "http://10.0.2.2:$((18200+IDX))" --releases "$PKG/releases" >/dev/null 2>&1 & sleep 1; SITE=http://10.0.2.2:$((18200+IDX))
+  echo "== 6 面板"; python3 "$HERE/../fakegh.py" --listen "127.0.0.1:$((18200+IDX))" --site-url "http://10.0.2.2:$((18200+IDX))" --releases "$PKG/releases" >/dev/null 2>&1 & wait_http "http://127.0.0.1:$((18200+IDX))/health" 20; SITE=http://10.0.2.2:$((18200+IDX))
   R=$(G "curl -fsSL $SITE/install-native.sh | bash"); check "直装版：写明需要 systemd" '[[ $R == *需要\ systemd* ]]' "$R"
   R=$(G "curl -fsSL $SITE/install.sh | bash"); echo "    Docker 版（没装 Docker）：$(tail -3 <<<"$R" | tr '\n' ' ')"
   R=$(G "apk add docker docker-cli-compose >/dev/null && rc-update add docker default && rc-service docker start; sleep 3; echo 127.0.0.1 api.ipify.org >> /etc/hosts; curl -fsSL $SITE/install.sh | bash -s -- --ip"); check "先装好 Docker：Docker 版能装，查不到公网 IP 时也给出登录码" '[[ $R == *安装完成* && $R == *访问地址* && $R == *首次登录码* ]]' "$R"

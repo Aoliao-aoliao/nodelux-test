@@ -41,7 +41,8 @@ check "面板提供 install-nodelux-agent.sh，旧地址 install.sh 也还在" '
 check "面板提供 Windows 脚本 install-nodelux-agent.ps1" '[[ $(curl -s $B/nodelux/install-nodelux-agent.ps1) == *"function Install-NodeluxAgent"* && $(curl -s $B/nodelux/install-nodelux-agent.ps1) == *"function Uninstall-NodeluxAgent"* ]]' ""
 check "特殊网络（反代）路径也能取到两个脚本" '[[ $(curl -s -H "X-Nodelux-Enroll: x" $B/api/agent/download/script/install-nodelux-agent.sh) == "$S1" && $(curl -s $B/api/agent/download/script/install-nodelux-agent.ps1) == *Install-NodeluxAgent* ]]' ""
 check "后台生成命令用的脚本地址以 install-nodelux-agent.sh 结尾（Windows 命令由它推出 .ps1）" '[[ $(curl -s -b $J $B/api/admin/autodiscovery/config | J1 "d[\"data\"][\"installScriptUrl\"]") == "$B/nodelux/install-nodelux-agent.sh" ]]' "$(curl -s -b $J $B/api/admin/autodiscovery/config | head -c 300)"
-check "官网也提供两个脚本" '[[ $(curl -s http://127.0.0.1:8092/scripts/install-nodelux-agent.sh) == "$S1" && $(curl -s http://127.0.0.1:8092/scripts/install-nodelux-agent.ps1) == *Install-NodeluxAgent* ]]' ""
+loc(){ curl -s -o /dev/null -w "%{http_code} %{redirect_url}" "$@"; }; AI=internal/agentinstall; RAW=https://raw.githubusercontent.com/Aoliao-aoliao/nodelux/main/$AI
+check "官网的老地址转到 GitHub 上的两个脚本，和面板提供的一样" '[[ $(loc http://127.0.0.1:8092/scripts/install-nodelux-agent.sh) == "302 $RAW/install.sh" && $(cat /opt/nodelux-src/$AI/install.sh) == "$S1" && $(loc http://127.0.0.1:8092/scripts/install-nodelux-agent.ps1) == "302 $RAW/install.ps1" && $(cat /opt/nodelux-src/$AI/install.ps1) == *"function Install-NodeluxAgent"* ]]' "$(loc http://127.0.0.1:8092/scripts/install-nodelux-agent.sh) $(loc http://127.0.0.1:8092/scripts/install-nodelux-agent.ps1)"
 check "新安装包可下载：armv6 / mipsle / windows" '[[ $(code $B/nodelux/agent/nodelux-agent-linux-armv6) == 200 && $(code $B/nodelux/agent/nodelux-agent-linux-mipsle) == 200 && $(code $B/nodelux/agent/nodelux-agent-windows-amd64.exe) == 200 ]]' ""
 GV=$(/usr/local/go/bin/go version -m $D/data/agents/nodelux-agent-linux-armv6 2>/dev/null; /usr/local/go/bin/go version -m $D/data/agents/nodelux-agent-linux-mipsle 2>/dev/null)
 check "armv6 用 GOARM=6、mipsle 用软浮点编译" '[[ $GV == *"GOARM=6"* && $GV == *"GOMIPS=softfloat"* ]]' ""
@@ -169,7 +170,7 @@ fi
 
 echo "== 8 nlx 被占用时改名"
 mkdir -p $D/dsbin/usr/local/bin
-sed -n '/^# 管理命令默认叫 nlx/,/^\[ "\$DSN" = nlx \]/p' /opt/nodelux-src/web/site/install.sh | sed "s#/usr/local/bin#$D/dsbin/usr/local/bin#g" > $D/pick.sh
+sed -n '/^# 管理命令默认叫 nlx/,/^\[ "\$DSN" = nlx \]/p' /opt/nodelux-src/install.sh | sed "s#/usr/local/bin#$D/dsbin/usr/local/bin#g" > $D/pick.sh
 pick(){ (PATH="$1:/usr/bin:/bin"; die(){ echo "DIE $*"; exit 1; }; info(){ :; }; source $D/pick.sh; echo "$DSN"); }
 mkdir -p $D/other; printf '#!/bin/sh\necho other\n' > $D/other/nlx; chmod +x $D/other/nlx
 check "nlx 没被占用：叫 nlx" '[[ $(pick /nonexistent) == nlx ]]' "$(pick /nonexistent)"
