@@ -312,10 +312,11 @@ func (s *Server) apiServiceStatus(w http.ResponseWriter, r *http.Request) {
 		overall["title"], overall["message"] = "已检测的服务运行正常", "有服务还没有观测结果"
 	}
 	current, recent, active := pickIncidents(incidents, now)
+	site := s.site().Name
 	if lacking(w, lack) {
 		return
 	}
-	ok(w, map[string]any{"site": map[string]any{"name": s.site().Name}, "generated_at": now, "interval_sec": s.nq.Schedule().IntervalSec,
+	ok(w, map[string]any{"site": map[string]any{"name": site}, "generated_at": now, "interval_sec": s.nq.Schedule().IntervalSec,
 		"overall": overall,
 		"summary": map[string]any{"total_services": len(svcs), "operational_services": counts["operational"], "degraded_services": counts["degraded"],
 			"outage_services": counts["outage"], "unknown_services": counts["unknown"], "active_incidents": active,
