@@ -40,7 +40,7 @@ check "页面脚本和搜索索引里也换掉了" '[[ $N == 0 ]]' "$N"
 R=$(curl -s $DS/quick-start)
 check "快速开始：安装命令是 GitHub 上的脚本" '[[ $R == *$RAW/install.sh* ]]' ""
 Q=$(sed 's/<[^>]*>//g' <<<"$R" | grep -oE "确认服务器能访问.{0,160}后重试" | head -1)
-check "快速开始：写明要能访问哪几个网站" '[[ $Q == *github.com* && $Q == *raw.githubusercontent.com* && $Q != *cccw.xyz* ]]' "$Q"
+check "快速开始：写明要能访问哪几个网站" '[[ $Q == *github.com* && $Q == *'*.githubusercontent.com'* && $Q != *cccw.xyz* ]]' "$Q"
 R=$(curl -s $DS/troubleshooting)
 check "常见问题：探针脚本、手动上传文件名、下载地址是我们的" '[[ $R == *$RAW/internal/agentinstall/install.sh* && $R == *nodelux-agent-linux-amd64* && $R == *面板地址/nodelux/agent/* ]]' ""
 check "登录管理：救援脚本地址是我们的" '[[ $(curl -s $DS/login-management) == *$RAW/scripts/reset-password.sh* ]]' ""
