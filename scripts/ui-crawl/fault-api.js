@@ -37,7 +37,9 @@ const said = (r) => String(r.j?.message || r.j?.msg || r.j?.error || (typeof r.j
   await sleep(1000); wrote(); await sleep(20000); const noise = new Set([...wrote(), 'audit_logs', 'sessions', 'zz_log', 'nq_m', 'nq_http']); // 监控每分钟自己会写的，和请求无关
   let bad = 0; for (const x of lied) {
     wrote(); let r; try { r = await call(x.m, x.path, x.b64 ? Buffer.from(x.b64, 'base64') : x.body || null, x.type); } catch { continue; } await sleep(300);
-    const w = wrote().filter((t) => !noise.has(t)), row = rows.find((y) => y.api === x.api && y.ok);
+    let w = wrote().filter((t) => !noise.has(t)); const row = rows.find((y) => y.api === x.api && y.ok);
+    // 只写了通知和上下线记录的：可能是正好有节点掉线、后台自己写的。再发一次，两次都写了才算它写的
+    if (good(r) && w.length && w.every((t) => /^(node_events|notify_events|notify_deliveries)$/.test(t))) { await sleep(3000); wrote(); try { await call(x.m, x.path, x.b64 ? Buffer.from(x.b64, 'base64') : x.body || null, x.type); } catch {} await sleep(300); const again = wrote(); w = w.filter((t) => again.includes(t)); }
     if (good(r) && w.length) { bad++; console.log(`FOUND [没存上还说成功] ${x.api} | 平时会写 ${w.join('、')}；写不进去时回的是 ${row.status} ${row.said} | 页面 ${x.page} | ${(x.body || '').slice(0, 160)}`); }
     else console.log(`API 不写库 ${x.api} ${row.status}${good(r) ? '' : '（正常时：' + said(r).slice(0, 60) + '）'}`);
   }

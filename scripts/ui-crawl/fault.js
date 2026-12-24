@@ -118,7 +118,7 @@ const judge = (kind, act, b, a, reqs, more) => {
   if (kind === 'expired') { if (!toLogin && !said.some((t) => LOGIN.test(t))) bad.push([said.length ? '没说要重新登录' : '没有失败提示', said.slice(0, 3).join('；') || '什么都没显示']); }
   else if (!said.length) bad.push(['没有失败提示', '什么都没显示']);
   else if ((kind === 'abort' || kind === 'e502') && !said.some((t) => NET.test(t) || /读取失败，可重试/.test(t))) bad.push(['没说是没连上', said.slice(0, 3).join('；')]);
-  const ok = [...toast.filter((t) => t.type === 'success').map((t) => t.text), ...a.still.filter((t) => DONE.test(t) && !FAIL.test(t) && !/可能已|已(删除|停用|启用)的?(节点|服务器)|已[^，。；]{2,4}的|已(启用|停用|关闭|开启|绑定)/.test(t))]; // 后面几个是在说现在的状态，不是说刚才成功了
+  const ok = [...toast.filter((t) => t.type === 'success').map((t) => t.text), ...a.still.filter((t) => DONE.test(t) && !FAIL.test(t) && !/可能已|已(删除|停用|启用)的?(节点|服务器)|已[^，。；]{2,4}的|已(启用|停用|关闭|开启|绑定)|已[^，。；\d]{2,4} ?0 ?[台个条项]/.test(t))]; // 后面几个是在说现在的状态、或者说一台都没成，不是说刚才成功了
   if (ok.length) bad.push(['误报成功', [...new Set(ok)].slice(0, 3).join('；')]);
   const raw = [...new Set([...toast.map((t) => t.text), ...a.fresh])].filter((t) => RAW.test(t));
   if (raw.length) bad.push(['看不懂的提示', raw.slice(0, 2).join('；')]);
