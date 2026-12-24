@@ -250,8 +250,7 @@ func (s *Server) billingRoutes(m *http.ServeMux) {
 			list = list[len(list)-500:]
 		}
 		v.SetData("billing_adjustments", list)
-		if err := s.store.SaveServer(v); err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+		if goneOrFailed(w, s.store.SaveServer(v), "服务器不存在") {
 			return
 		}
 		legacyOK(w, map[string]any{"id": adj.ID, "period_start": adj.PeriodStart, "period_end": adj.PeriodEnd})

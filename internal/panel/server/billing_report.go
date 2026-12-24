@@ -501,8 +501,7 @@ func (s *Server) billingReportRoutes(m *http.ServeMux) {
 			fail(w, 400, "NOT_RENEWABLE", "一次性付款或没填到期时间的节点不用续费")
 			return
 		}
-		if err := s.store.SaveServer(v); err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+		if goneOrFailed(w, s.store.SaveServer(v), "服务器不存在") {
 			return
 		}
 		s.audit(r, "server_renewed", map[string]any{"sid": v.SID, "period": req.Period})

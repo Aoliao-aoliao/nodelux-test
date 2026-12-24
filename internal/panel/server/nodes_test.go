@@ -354,6 +354,54 @@ func TestDropServerLeftovers(t *testing.T) {
 	}
 }
 
+// 读出来以后、存回去之前节点刚好被删掉：要说服务器不存在，不能说成保存失败。
+func TestSaveDeletedServer(t *testing.T) {
+	e := newSecEnv(t, "public")
+	v := &store.Server{SID: "gone", Name: "旧名字", APIKey: "key-gone", LocationCode: "HK", ExpireTime: time.Now().Unix() + 86400,
+		Tags: []store.Tag{{ID: "t1", Name: "一"}, {ID: "t2", Name: "二"}}}
+	v.SetData("traffic_calibration_value", 1)
+	v.SetData("discovery", map[string]any{"state": "pending"})
+	mustDo(t, e.s.store.SaveServer(v))
+	mustDo(t, e.s.store.CreateEnrollment(store.Enrollment{ID: "eg", Token: "tok-gone", GroupID: "default", TargetSID: "gone", CreatedAt: 1}))
+	if e.s.store.IsPG() { // 让改节点的语句都落空，和节点刚被删掉一样
+		e.exec(`CREATE FUNCTION sec_gone() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END'`)
+		e.exec(`CREATE TRIGGER sec_gone BEFORE UPDATE ON servers FOR EACH ROW EXECUTE FUNCTION sec_gone()`)
+	} else {
+		e.exec(`CREATE TRIGGER sec_gone BEFORE UPDATE ON servers BEGIN SELECT RAISE(IGNORE); END`)
+	}
+	const gone = "服务器不存在"
+	for _, c := range []struct{ method, path, body, want string }{
+		{"POST", "/api/servers/gone/tags", `{"name":"新标签"}`, gone},
+		{"PUT", "/api/servers/gone/tags", `{"tags":[{"name":"新标签"}]}`, gone},
+		{"PATCH", "/api/servers/gone/tags/reorder", `{"keys":["t2","t1"]}`, gone},
+		{"DELETE", "/api/servers/gone/tags/t1", "", gone},
+		{"POST", "/admin/servers/gone/edit", `{"name":"新名字"}`, gone},
+		{"POST", "/api/admin/servers/gone/agent-config", `{"reportInterval":7}`, gone},
+		{"POST", "/api/admin/servers/gone/report-server-rollout/commit", `{"reportServer":"https://new.example"}`, gone},
+		{"POST", "/admin/servers/gone/update-group", `{"group_ids":["` + e.ids["group"] + `"]}`, gone},
+		{"POST", "/api/admin/servers/gone/renew", `{"period":"1m"}`, gone},
+		{"POST", "/api/admin/servers/gone/billing-adjustments", `{"type":"credit","amount":1}`, gone},
+		{"POST", "/admin/servers/gone/clear-calibration", "", gone},
+		{"POST", "/admin/servers/gone/reset-traffic-period", "", gone},
+		{"POST", "/admin/autodiscovery/approve/gone", "", "待审核节点不存在"},
+		{"POST", "/api/agent/register", `{"registrationKey":"tok-gone","hello":{"hostname":"h"}}`, "目标服务器已被删除"},
+	} {
+		if w := e.do(c.method, c.path, c.body, e.asAdmin); w.Code != 404 || !strings.Contains(w.Body.String(), c.want) {
+			t.Errorf("%s %s：%d %s", c.method, c.path, w.Code, w.Body)
+		}
+	}
+	if x := getNode(t, e.s, "gone"); x.Name != "旧名字" || discoveryState(x) != "pending" { // 一直读得到，上面的 404 才是保存那一步回的
+		t.Fatalf("测试用的节点被改了：%+v", x)
+	}
+	// 一次改多台的：没了的那台写明原因，补标签时直接跳过
+	if w := e.do("POST", "/api/admin/v1/servers/actions/bulk-edit", `{"sids":["gone"],"patch":{"sshPort":2222}}`, e.asAdmin); w.Code != 200 || !strings.Contains(w.Body.String(), gone) {
+		t.Errorf("批量编辑：%d %s", w.Code, w.Body)
+	}
+	if w := e.do("POST", "/api/admin/v1/merchants/actions/backfill-purchase-tags", `{}`, e.asAdmin); w.Code != 200 || !strings.Contains(w.Body.String(), `"failed":0,"skipped":4,"updated":0`) {
+		t.Errorf("补标签：%d %s", w.Code, w.Body)
+	}
+}
+
 // 上报地址：切换失败恢复成原来的设置（没设过就还是跟随全局），填的和全局一样也算跟随全局。
 func TestReportRollout(t *testing.T) {
 	s := testServer(t)

@@ -75,6 +75,24 @@ func TestDiskIO(t *testing.T) {
 	}
 }
 
+// 新插一块硬盘：它自己这一轮不算速度，别的盘照常算进合计。
+func TestDiskIONewDisk(t *testing.T) {
+	defer func(f func() (map[string]disk.IOCountersStat, error)) { diskCounters = f }(diskCounters)
+	var list map[string]disk.IOCountersStat
+	diskCounters = func() (map[string]disk.IOCountersStat, error) { return list, nil }
+	now := time.Now()
+	for range 50 { // 每次先算哪块盘不一定，多跑几遍
+		c := &Collector{}
+		list = map[string]disk.IOCountersStat{"sda": {ReadBytes: 1000, WriteBytes: 500}, "sdb": {ReadBytes: 1000}}
+		c.diskIO(now)
+		list = map[string]disk.IOCountersStat{"sda": {ReadBytes: 3000, WriteBytes: 900}, "sdb": {ReadBytes: 3000}, "sdc": {ReadBytes: 9000, WriteBytes: 9000}}
+		got := c.diskIO(now.Add(2 * time.Second))
+		if n := got.Devices["sdc"].Delta.Read; got.Delta.Read != 2000 || got.Delta.Write != 200 || n != 0 {
+			t.Fatalf("合计每秒读 %d、写 %d，新盘读 %d，应该是 2000、200、0", got.Delta.Read, got.Delta.Write, n)
+		}
+	}
+}
+
 // 读网卡失败一次：累计沿用上次的、速度为 0；恢复后按两次成功读取的间隔算速度。
 func TestNetTotalsKeepLast(t *testing.T) {
 	defer func(f func() ([]gnet.IOCountersStat, error)) { netCounters = f }(netCounters)

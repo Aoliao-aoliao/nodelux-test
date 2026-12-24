@@ -102,8 +102,7 @@ func (s *Server) agentRegister(w http.ResponseWriter, r *http.Request) {
 	if v.LocationCode == "" {
 		v.LocationCode = s.locate(v.Host, req.Hello.IPv4, clientIP(r))
 	}
-	if err := s.store.SaveServer(v); err != nil {
-		fail(w, 500, "INTERNAL", "保存失败")
+	if goneOrFailed(w, s.store.SaveServer(v), "目标服务器已被删除") {
 		return
 	}
 	if mid := machineKey(req.Hello.MachineID); mid != "" {

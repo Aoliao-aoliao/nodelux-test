@@ -81,8 +81,7 @@ func (s *Server) tagRoutes(m *http.ServeMux) {
 		return v
 	}
 	save := func(w http.ResponseWriter, v *store.Server, msg string) {
-		if err := s.store.SaveServer(v); err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+		if goneOrFailed(w, s.store.SaveServer(v), "服务器不存在") {
 			return
 		}
 		okMsg(w, msg, v.Tags)
@@ -138,8 +137,7 @@ func (s *Server) tagRoutes(m *http.ServeMux) {
 			}
 		}
 		v.Tags = append(v.Tags, t)
-		if err := s.store.SaveServer(v); err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+		if goneOrFailed(w, s.store.SaveServer(v), "服务器不存在") {
 			return
 		}
 		okMsg(w, "标签已添加", t) // 服务器列表的标签弹窗直接用返回的这个标签

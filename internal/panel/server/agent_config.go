@@ -419,8 +419,7 @@ func (s *Server) agentConfRoutes(a func(string, http.HandlerFunc)) {
 			fail(w, 400, "INVALID_URL", msg)
 			return
 		}
-		if err := s.store.SaveServer(v); err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+		if goneOrFailed(w, s.store.SaveServer(v), "服务器不存在") {
 			return
 		}
 		need, sent := s.startRollout(v, prevOwn)

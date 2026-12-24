@@ -538,27 +538,22 @@ func (c *Collector) diskIO(now time.Time) *protocol.DiskIO {
 			continue
 		}
 		prev, had := c.ioPrev[name]
-		dev := protocol.DiskIODevice{Total: ioTotal(v)}
-		if had {
-			dev.Delta = delta(v, prev)
+		if !had {
+			prev = v // 新出现的盘这一轮不算速度，别的盘照算
 		}
-		out.Devices[name] = dev
+		out.Devices[name] = protocol.DiskIODevice{Total: ioTotal(v), Delta: delta(v, prev)}
 		sum.ReadBytes += v.ReadBytes
 		sum.WriteBytes += v.WriteBytes
 		sum.ReadCount += v.ReadCount
 		sum.WriteCount += v.WriteCount
 		sum.ReadTime += v.ReadTime
 		sum.WriteTime += v.WriteTime
-		if had {
-			prevSum.ReadBytes += prev.ReadBytes
-			prevSum.WriteBytes += prev.WriteBytes
-			prevSum.ReadCount += prev.ReadCount
-			prevSum.WriteCount += prev.WriteCount
-			prevSum.ReadTime += prev.ReadTime
-			prevSum.WriteTime += prev.WriteTime
-		} else {
-			prevSum = sum // 新出现的盘这一轮不算速度
-		}
+		prevSum.ReadBytes += prev.ReadBytes
+		prevSum.WriteBytes += prev.WriteBytes
+		prevSum.ReadCount += prev.ReadCount
+		prevSum.WriteCount += prev.WriteCount
+		prevSum.ReadTime += prev.ReadTime
+		prevSum.WriteTime += prev.WriteTime
 	}
 	first := c.lastIOAt.IsZero()
 	c.ioPrev = m

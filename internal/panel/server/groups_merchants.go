@@ -381,7 +381,10 @@ func (s *Server) backfillMerchantTags() map[string]any {
 			skipped++
 			continue
 		}
-		if err := s.store.SaveServer(v); err != nil {
+		if err := s.store.SaveServer(v); errors.Is(err, store.ErrNotFound) { // 刚被删掉的
+			skipped++
+			continue
+		} else if err != nil {
 			errs = append(errs, map[string]any{"sid": v.SID, "message": saveText("保存失败")})
 			continue
 		}

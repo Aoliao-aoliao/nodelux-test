@@ -116,8 +116,7 @@ func (s *Server) adminRoutes(m *http.ServeMux) {
 				}
 				setAPIMode(v, dm == "active", port)
 			}
-			if err := s.store.SaveServer(v); err != nil {
-				fail(w, 500, "INTERNAL", "保存失败")
+			if goneOrFailed(w, s.store.SaveServer(v), "服务器不存在") {
 				return
 			}
 			if err := s.saveAutoUpgrade(v.SID, b); err != nil {
@@ -592,8 +591,7 @@ func (s *Server) apiServerEdit(w http.ResponseWriter, r *http.Request) {
 	}
 	approved := (wasOn || v.Status != 0) && approveDiscovered(v)
 	defer s.pushProbes(v.SID)
-	if err := s.store.SaveServer(v); err != nil {
-		fail(w, 500, "INTERNAL", "保存失败")
+	if goneOrFailed(w, s.store.SaveServer(v), "服务器不存在") {
 		return
 	}
 	if approved && !wasOn { // 待审核的节点在这里直接启用，等于批准

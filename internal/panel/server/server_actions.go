@@ -63,8 +63,7 @@ func (s *Server) serverActionRoutes(m *http.ServeMux) {
 			fail(w, 400, "INVALID_GROUP", "分组不存在")
 			return
 		}
-		if err := s.store.SaveServer(v); err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+		if goneOrFailed(w, s.store.SaveServer(v), "服务器不存在") {
 			return
 		}
 		legacyOK(w, "分组已更新")
@@ -180,6 +179,9 @@ func (s *Server) apiBulkEdit(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := s.store.SaveServer(v); err != nil {
 			res["message"], res["errorCode"] = saveText("保存失败"), "INTERNAL"
+			if errors.Is(err, store.ErrNotFound) {
+				res["message"], res["errorCode"] = "服务器不存在", "NOT_FOUND"
+			}
 			results = append(results, res)
 			continue
 		}
@@ -519,8 +521,7 @@ func (s *Server) trafficRoutes(m *http.ServeMux) {
 		for _, k := range calibKeys {
 			v.SetData(k, nil)
 		}
-		if err := s.store.SaveServer(v); err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+		if goneOrFailed(w, s.store.SaveServer(v), "服务器不存在") {
 			return
 		}
 		legacyOK(w, "已清除本期流量校准")
@@ -536,8 +537,7 @@ func (s *Server) trafficRoutes(m *http.ServeMux) {
 		for _, k := range calibKeys {
 			v.SetData(k, nil)
 		}
-		if err := s.store.SaveServer(v); err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+		if goneOrFailed(w, s.store.SaveServer(v), "服务器不存在") {
 			return
 		}
 		legacyOK(w, "已重置当期流量基线")

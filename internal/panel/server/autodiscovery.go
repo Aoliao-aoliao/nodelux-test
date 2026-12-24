@@ -311,8 +311,7 @@ func (s *Server) autodiscoveryRoutes(a func(string, http.HandlerFunc)) {
 		}
 		approveDiscovered(v)
 		v.Status = 1
-		if err := s.store.SaveServer(v); err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+		if goneOrFailed(w, s.store.SaveServer(v), "待审核节点不存在") {
 			return
 		}
 		s.pushProbes(v.SID)
