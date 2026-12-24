@@ -101,6 +101,13 @@ const painted = () => p.evaluate(() => [...document.querySelectorAll('canvas')].
     await tab('manual-diagnosis/tcping', /TCPing/); await p.waitForTimeout(2000); const s = p.locator('section[aria-label=TCPing]'); await s.locator('[aria-label="目标域名或 IP"]').fill('127.0.0.1'); await s.locator('[aria-label="端口"]').fill('18141'); await s.locator('[aria-label="探测次数"]').fill('3'); await p.keyboard.press('Escape'); { const v = await s.locator('input').evaluateAll((a) => a.map((x) => `${x.getAttribute('aria-label')}=${x.value}`).join('，')); must(/IP=127\.0\.0\.1，端口=18141/.test(v), '填进去的内容没了：' + v); }
     await btn(/^开始测试$/, s).click(); const t0 = Date.now(); let t = ''; while (Date.now() - t0 < 30000) { t = (await s.innerText()).replace(/\s+/g, ' '); if (/3 ?\/ ?3/.test(t)) break; await p.waitForTimeout(500); } must(/3 ?\/ ?3/.test(t), t.slice(0, 500)); return t.match(/平均延迟.{0,40}/)?.[0];
   });
+  await step('TCPing 有丢包', async () => { // 6 次里有 3 次的第一个包会被丢掉（func-env.sh），靠系统重发才连上
+    await tab('manual-diagnosis/tcping', /TCPing/); await p.waitForTimeout(2000); const s = p.locator('section[aria-label=TCPing]'); await s.locator('[aria-label="目标域名或 IP"]').fill('127.0.0.1'); await s.locator('[aria-label="端口"]').fill('18153'); await s.locator('[aria-label="探测次数"]').fill('6'); await p.keyboard.press('Escape');
+    await btn(/^开始测试$/, s).click(); const t0 = Date.now(); let t = ''; while (Date.now() - t0 < 40000) { t = (await s.innerText()).replace(/\s+/g, ' '); if (/6 ?\/ ?6/.test(t)) break; await p.waitForTimeout(500); }
+    must(/有效丢包 ?50%/.test(t) && /SYN 重传 ?3 ?次/.test(t), t.slice(0, 700)); const avg = Number(t.match(/平均延迟 ?([\d.]+)/)?.[1]); must(avg < 200, `平均延迟 ${avg}，多算了等重发的 1 秒`);
+    const rows = await s.locator('.md-tcp-attempts li[data-state=warn]').allInnerTexts(); must(rows.length === 3 && rows.every((x) => /RTT --/.test(x) && /建连 1\d{3}\.\d ms/.test(x)), '明细：' + rows.join('｜'));
+    const wide = await p.evaluate(() => document.documentElement.scrollWidth - innerWidth); must(wide <= 1, `页面横着多出 ${wide}`); return t.match(/平均延迟.{0,150}/)?.[0];
+  });
   await step('iperf3 测速', async () => {
     await tab('manual-diagnosis/iperf3', /带宽测试/); await p.waitForTimeout(2000); const s = p.locator('section[aria-label=iperf3]'); await s.locator('.md-host input').fill('127.0.0.1'); const n = s.locator('.md-iperf-fields input[type=number]'); await n.nth(0).fill('15202'); await n.nth(1).fill('3');
     await btn(/^开始测试$/, s).click(); const t0 = Date.now(); let t = ''; while (Date.now() - t0 < 45000) { t = (await s.innerText()).replace(/\s+/g, ' '); if (/是否成功 ?(成功|失败)/.test(t)) break; await p.waitForTimeout(500); } must(/是否成功 ?成功/.test(t), t.slice(0, 600)); return t.match(/总带宽.{0,40}/)?.[0];

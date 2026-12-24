@@ -39,6 +39,12 @@ echo "$R" | pj 'print("重复提交", d["data"]["summary"])'
 post -d '{"name":"阿里 DNS","host":"223.5.5.5","test_type":"ping","address_family":"auto","mode":"all","auto_assign":"all","node_ids":[],"isp":"telecom","description":""}' $B/api/admin/monitor/targets | pj 'print("ping", d["success"], d["data"]["identity_key"], d["data"]["isp_resolved"])'
 post -d '{"name":"Example","test_type":"http","mode":"all","auto_assign":"all","node_ids":[],"description":"示例站","probe_config":{"version":2,"enabled":true,"url":"https://example.com/","method":"GET","bodyType":"json","expectedStatus":[],"assertion":{"operator":"","value":""},"followRedirects":true,"tlsSkipVerify":false,"timeoutSec":10,"publicStatusEnabled":true}}' $B/api/admin/monitor/targets | pj 'print("http", d["success"], d["data"]["public_status_key"] is not None)'
 post -d '{"name":"x","host":"bad host","test_type":"tcping","port":80}' $B/api/admin/monitor/targets | pj 'print("非法地址被拒", not d["success"], d.get("message"))'
+# 丢包：防火墙固定丢掉每 3 个连接请求里的 1 个。被丢的系统 1 秒后会重发，照样连得上，但要算丢包（8 次里 4 次），延迟里不能有多等的那 1 秒
+LOSS=(INPUT -p tcp -d 127.0.0.1 --dport 18152 --syn -m statistic --mode nth --every 3 --packet 0 -j DROP); LOSSY=
+python3 -m http.server 18152 --bind 127.0.0.1 >/dev/null 2>&1 & HP=$!
+if iptables -I "${LOSS[@]}" 2>/dev/null; then LOSSY=1; trap 'iptables -D "${LOSS[@]}" 2>/dev/null; kill $HP 2>/dev/null' EXIT
+  post -d '{"name":"丢包线路","host":"127.0.0.1","port":18152,"test_type":"tcping","address_family":"auto","mode":"all","node_ids":[],"description":""}' $B/api/admin/monitor/targets | pj 'print("丢包线路", d["success"])'
+else echo "  这台不能用 iptables，跳过丢包检查"; fi
 echo "== HTTP 即时测试"
 post -d '{"target_id":null,"probe_config":{"url":"https://example.com/","method":"GET","expectedStatus":[],"assertion":{"operator":"contains","value":"Example Domain"},"followRedirects":true,"timeoutSec":10},"mode":"all"}' $B/api/admin/monitor/http-test | pj 'print(d["data"]["mode"], d["data"].get("outcome"))'
 post -d '{"target_id":null,"probe_config":{"url":"https://example.com/","method":"GET","expectedStatus":[],"assertion":{"operator":"contains","value":"不存在的字"},"followRedirects":true,"timeoutSec":10},"mode":"all"}' $B/api/admin/monitor/http-test | pj 'print("断言失败:", d["data"].get("outcome"))'
@@ -48,6 +54,10 @@ sleep 130
 echo "== 后台目标列表"
 get $B/api/admin/monitor/targets | pj '
 for t in d["data"]: print(" ", t["test_type"], t["name"], t["display_status"], t["display_text"], "avg=", t.get("latest_avg_time"), "runtime=", t["runtime_node_count"])'
+if [ -n "$LOSSY" ]; then
+  R=$(get $B/api/admin/monitor/targets | pj 't=[t for t in d["data"] if t["name"]=="丢包线路"][0]; print(t.get("latest_success_rate"), t.get("latest_avg_time"))')
+  check "靠系统重发才连上的算丢包，延迟不多出 1 秒" '[[ $(python3 -c "import sys; r, a = map(float, sys.argv[1:]); print(.4 <= r <= .6 and a < 200)" $R 2>/dev/null) == True ]]' "成功率和延迟：$R"
+fi
 TID=$(get $B/api/admin/monitor/targets | pj 'print([t["id"] for t in d["data"] if t["name"]=="Cloudflare"][0])')
 HID=$(get $B/api/admin/monitor/targets | pj 'print([t["id"] for t in d["data"] if t["test_type"]=="http"][0])')
 echo "== 单个目标"; get $B/api/admin/monitor/targets/$TID | pj 'print(list(d["data"]["node_probe_states"].values())[0])'

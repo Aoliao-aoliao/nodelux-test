@@ -18,6 +18,9 @@ ls -l /sys/class/dmi/id/product_uuid 2>&1 | cut -c1-80; HOST_ETC=$D/etc2 HOST_SY
 p /admin/servers/$SID2/edit '{"name":"二号机"}' >/dev/null
 (while :; do HOST_ETC=$D/etc2 $A run --config $D/agent2.json >> $D/agent2.log 2>&1; sleep 1; done) &
 p /api/admin/monitor/targets '{"name":"坏线路联通","host":"127.0.0.1","port":18149,"test_type":"tcping","address_family":"auto","mode":"all","node_ids":[],"isp":"unicom","description":""}' >/dev/null
+# 一个会丢包的端口：每 3 个连接请求固定丢掉 1 个，系统 1 秒后重发才连上
+python3 -m http.server 18153 --bind 127.0.0.1 >/dev/null 2>&1 &
+sudo iptables -I INPUT -p tcp -d 127.0.0.1 --dport 18153 --syn -m statistic --mode nth --every 3 --packet 0 -j DROP || echo "FOUND [脚本] 加不上丢包规则"
 python3 -c "import json,socket;json.dump([socket.gethostname()],open('$D/names.json','w'))"
 [[ -n $SID2 && $SID2 != "$SID" ]] || echo "FOUND [脚本] 二号机没有成为第二台节点"
 sleep 130; echo "二号机 ${SID2:-没装上}"; echo "SSH $(ss -ltn | grep -c :2222) iperf3 $(ss -ltn | grep -c :15202) 公网机 $(cat $D/ip-sid)"
