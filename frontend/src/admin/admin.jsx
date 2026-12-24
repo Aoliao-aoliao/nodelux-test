@@ -1541,7 +1541,19 @@ function UpdateBanner({ version, demoMode }) {
       className="mb-4"
       actions={
         <>
-          <a href="/admin/settings#panel-version" className="ds-button" data-variant="primary" data-size="sm">
+          <a
+            href="/admin/settings#panel-version"
+            className="ds-button"
+            data-variant="primary"
+            data-size="sm"
+            onClick={(e) => {
+              const cell = document.getElementById("panel-version");
+              if (cell) {
+                e.preventDefault(); // 已经在设置页：直接滚过去。交给浏览器的话，手机上会停在顶栏底下被盖住
+                cell.scrollIntoView({ block: "center" });
+              }
+            }}
+          >
             怎么更新
           </a>
           <IconButton icon="close" label="这个版本不再提示" onClick={() => save({ closed: note.to })} />

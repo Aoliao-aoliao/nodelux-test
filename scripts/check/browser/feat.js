@@ -88,7 +88,7 @@ const enter = async () => { await p.fill('input[type=password]', PASS); await p.
   await step('有新版本时后台顶部提示，能点到更新命令，关掉后不再出现', async () => {
     let to = '9.9.9'; const U = '**/api/version/check-update', bar = p.locator('.admin-banner').filter({ hasText: '面板有新版本' }), cell = p.locator('#panel-version');
     await p.route(U, async (r) => { const x = await (await r.fetch()).json(), v = to || x.currentVersion; await r.fulfill({ json: { ...x, latestStable: v, channels: { stable: { version: v, baseVersion: v } }, newVersion: to } }); });
-    const see = async (w) => { await sleep(800); must(await cell.evaluate((e) => { const r = e.getBoundingClientRect(); return r.top >= 52 && r.bottom <= innerHeight; }), w + '，没有停在「面板版本」那一格'); };
+    const see = async (w) => { await sleep(800); const [a, b, h] = await cell.evaluate((e) => { const r = e.getBoundingClientRect(); return [r.top, r.bottom, innerHeight].map(Math.round); }); must(a >= 52 && b <= h, `${w}，没有停在「面板版本」那一格：它在 ${a}～${b}，屏幕高 ${h}`); };
     const shot = (n) => p.screenshot({ path: `${OUT}/update-${n}.png` });
     await go(BASE + '/admin/servers'); await bar.waitFor(); const t = (await bar.innerText()).replace(/\s+/g, ' '); await shot('bar'); must(/面板有新版本 9\.9\.9，现在是 \d+\.\d+\.\d+/.test(t), '提示写的是 ' + t);
     const wide = await p.evaluate(() => document.documentElement.scrollWidth - innerWidth); must(wide <= 1, `页面被撑宽了 ${wide}`);
@@ -116,7 +116,7 @@ const enter = async () => { await p.fill('input[type=password]', PASS); await p.
       const x = m.find((v) => v.id === id); must(x, '插件市场里没有 ' + id); await api(`/api/admin/plugins/${id}/approve`, { grants: x.grants, pending: true }, 'PUT'); const r = await api('/api/admin/packages/install', { bundled: id }); must(/"action":/.test(r), '装不上：' + r.slice(0, 200));
       const st = () => p.evaluate((i) => fetch('/api/admin/plugins/').then((q) => q.json()).then((j) => j.data.find((v) => v.id === i)), id); await until(async () => (await st()).state === 'enabled', 60000, async () => { const v = await st(); return `${id} 没运行起来：${v.state} ${v.message || v.error || ''}`; });
       await go(`${BASE}/admin/plugins/${id}/pages/main`); const f = p.frameLocator('iframe[data-plugin-frame]').locator('body'), read = async () => (await f.innerText({ timeout: 2000 })).replace(/\s+/g, ' ');
-      const t = await until(async () => { const v = await read(); return re.test(v) && v; }, 25000, async () => `${id} 的页面内容不对：` + (await read().catch((e) => e.message)).slice(0, 300)); const h = Math.round((await p.locator('iframe[data-plugin-frame]').boundingBox()).height); must(h > 120, `${id} 的页面只有 ${h} 像素高`); out.push(`${t.slice(0, 50)}（高 ${h}）`);
+      const t = await until(async () => { const v = await read(); return re.test(v) && v; }, 25000, async () => `${id} 的页面内容不对：` + (await read().catch((e) => e.message)).slice(0, 300)); const h = await until(async () => { const v = Math.round((await p.locator('iframe[data-plugin-frame]').boundingBox()).height); return v > 120 && v; }, 10000, `${id} 的页面没有撑开，一直是 120 像素高`); out.push(`${t.slice(0, 50)}（高 ${h}）`);
     }
     return out.join('；');
   });
