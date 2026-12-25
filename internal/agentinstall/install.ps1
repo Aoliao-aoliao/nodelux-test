@@ -182,15 +182,19 @@ function Uninstall-NodeluxAgent {
         if (Test-Path $base) { $left += "目录 $base" }
     }
     if ($other -and (Test-Path -LiteralPath $other)) {
-        # 别人的用户目录：只删探针自己的那几个文件，不整个目录往下删。那个用户可以把目录换成指向别处的链接，往下删会删到别的地方去
-        $files = @('nodelux-agent.exe', 'nodelux-agent.exe.old', 'nodelux-agent.new.exe', 'agent.json', 'agent.log') | ForEach-Object { Join-Path $other $_ }
-        for ($i = 0; $i -lt 5 -and ($files | Where-Object { Test-Path -LiteralPath $_ }); $i++) {
-            if ($i -gt 0) { Start-Sleep -Seconds 1 }
-            foreach ($f in $files) { try { Remove-Item -LiteralPath $f -Force -ErrorAction Stop } catch { } }
+        # 别人的用户目录：那个用户可以把它换成指向别处的链接。是链接的不碰；不是链接的也只删探针自己的那几个文件，不整个目录往下删
+        if ((Get-Item -LiteralPath $other -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            $left += "目录 $other（它是指向别处的链接，里面的文件没有动，请确认后手动删除）"
+        } else {
+            $files = @('nodelux-agent.exe', 'nodelux-agent.exe.old', 'nodelux-agent.new.exe', 'agent.json', 'agent.log') | ForEach-Object { Join-Path $other $_ }
+            for ($i = 0; $i -lt 5 -and ($files | Where-Object { Test-Path -LiteralPath $_ }); $i++) {
+                if ($i -gt 0) { Start-Sleep -Seconds 1 }
+                foreach ($f in $files) { try { Remove-Item -LiteralPath $f -Force -ErrorAction Stop } catch { } }
+            }
+            try { [IO.Directory]::Delete($other, $false) } catch { }
+            if ($files | Where-Object { Test-Path -LiteralPath $_ }) { $left += "目录 $other" }
+            elseif (Test-Path -LiteralPath $other) { Write-NodeluxWarn "探针的程序和配置已删掉；$other 里还有别的文件，没有动，不需要的话请手动删除" }
         }
-        try { [IO.Directory]::Delete($other, $false) } catch { }
-        if ($files | Where-Object { Test-Path -LiteralPath $_ }) { $left += "目录 $other" }
-        elseif (Test-Path -LiteralPath $other) { Write-NodeluxWarn "探针的程序和配置已删掉；$other 里还有别的文件，没有动，不需要的话请手动删除" }
     }
     if ($left) { throw "没有卸载干净，还留着：$($left -join '、')。先关掉正在用这些文件的程序（或重启电脑），再以管理员身份打开 PowerShell，运行一次卸载命令" }
     Write-NodeluxInfo '已卸载（节点和历史数据还在面板上）'

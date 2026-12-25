@@ -91,7 +91,13 @@ PS "Set-Content \"$UD\\mine.txt\" 'x'" >/dev/null   # 目录里别的文件不�
 R=$(PS "irm '$B/nodelux/install-nodelux-agent.ps1' | iex; Uninstall-NodeluxAgent"); sleep 3
 check "管理员卸载：他目录里的程序和配置、计划任务、进程都没了" '[[ $R == *已卸载* && -z $(apid) && $(PS "Test-Path \"$UD\\nodelux-agent.exe\"") == False && $(PS "Test-Path \"$UD\\agent.json\"") == False && -z $(PS "Get-ScheduledTask \"Nodelux Agent\" -ErrorAction SilentlyContinue") ]]' "$R $(apid) $(PS "Get-ChildItem -Force \"$UD\" | % Name")"
 check "目录里别的文件没有动，并且说明了" '[[ $R == *还有别的文件* && $(PS "Test-Path \"$UD\\mine.txt\"") == True ]]' "$R"
-PS "Remove-Item -Force \"$UD\\mine.txt\"; Remove-LocalUser -Name nlxuser" >/dev/null
+PS "Remove-Item -Force \"$UD\\mine.txt\"" >/dev/null
+# 那个用户把探针目录换成了指向别处的链接：管理员卸载时不能去删链接那头的文件
+PS "Remove-Item -Force -Recurse \"$UD\" -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force '$PUBD\victim' | Out-Null; Set-Content '$PUBD\victim\agent.json' 'keep'; cmd /c mklink /J \"$UD\" '$PUBD\victim' | Out-Null
+Register-ScheduledTask -TaskName 'Nodelux Agent' -Action (New-ScheduledTaskAction -Execute 'powershell.exe' -Argument \"-NoProfile -Command & '$UD\\nodelux-agent.exe' run --config '$UD\\agent.json'\") | Out-Null" >/dev/null
+R=$(PS "irm '$B/nodelux/install-nodelux-agent.ps1' | iex; Uninstall-NodeluxAgent")
+check "探针目录是指向别处的链接时，不动链接那头的文件，并且说明了" '[[ $R == *链接* && $R != *已卸载* && $(PS "Get-Content \"$PUBD\\victim\\agent.json\"") == keep && -z $(PS "Get-ScheduledTask \"Nodelux Agent\" -ErrorAction SilentlyContinue") ]]' "$R | $(PS "Get-ChildItem \"$PUBD\\victim\"")"
+PS "cmd /c rmdir \"$UD\"; Remove-Item -Recurse -Force '$PUBD\victim'; Remove-LocalUser -Name nlxuser" >/dev/null
 echo "== 5 已经发布出去的探针（当时的安装脚本和程序）装好，再在线升级"
 # 前面的 0.3.5 是新代码改了个版本号；这里才是用户机器上真正在跑的那几版
 for T in 0.1.2 0.1.3; do
