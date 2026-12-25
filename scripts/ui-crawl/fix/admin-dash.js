@@ -42,6 +42,8 @@ require('./lib')(async (t) => {
     // 让列出来的主机都变成 5 天前就掉线、一直没回来
     await p.route(API, async (x) => { const r = await x.fetch(), j = await r.json(), d = j.data || j; for (const n of d.lanes || []) { n.endState = 'offline'; n.stats = { ...n.stats, currentOfflineSince: d.to - 5 * DAY }; } await x.fulfill({ response: r, json: j }); });
     try {
+      // 控制台会先显示一分钟内存下的数据，清掉它才会重新去问
+      await p.evaluate(() => { for (const x of Object.keys(sessionStorage)) if (x.startsWith('ds:admin:dashboard:swr:')) sessionStorage.removeItem(x); });
       await p.setViewportSize({ width: 390, height: 1000 }); await k.go(p, '/admin/dashboard'); await pick(l, '7d', 390);
       const g = l.locator('[data-timeline-collapse]'); await seen(g.locator('span', { hasText: '长时离线' }).last(), '长时离线'); const s = await flat(g); await l.screenshot({ path: 'out/timeline-390-long.png', animations: 'disabled' });
       await l.locator('input').first().fill('没有这台主机'); const e = l.locator('.dash-tl-viewport [data-state]'); await seen(e, '搜不到时的提示'); await l.screenshot({ path: 'out/timeline-390-empty.png', animations: 'disabled' });
