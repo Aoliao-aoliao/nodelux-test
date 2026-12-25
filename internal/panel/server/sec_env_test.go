@@ -238,17 +238,8 @@ func (e *secEnv) keep() func() {
 		v []any
 	}
 	db := e.s.store.DB
-	var tables []string
-	rows, err := db.Query(`SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'`)
-	mustDo(e.t, err)
-	for rows.Next() {
-		var n string
-		mustDo(e.t, rows.Scan(&n))
-		tables = append(tables, n)
-	}
-	rows.Close()
 	var all []row
-	for _, n := range tables {
+	for _, n := range e.tables() {
 		rows, err := db.Query(`SELECT * FROM "` + n + `"`)
 		mustDo(e.t, err)
 		cols, err := rows.Columns()
@@ -269,7 +260,11 @@ func (e *secEnv) keep() func() {
 		e.t.Fatalf("只记下 %d 行、%d 个监控目标，准备的数据不对", len(all), len(targets))
 	}
 	return func() {
-		if tx, err := db.Begin(); err == nil {
+		if e.s.store.IsPG() { // PostgreSQL 的事务里错一条，后面的全不算，所以一条一条补
+			for _, r := range all {
+				_, _ = db.Exec(r.q, r.v...)
+			}
+		} else if tx, err := db.Begin(); err == nil {
 			for _, r := range all {
 				_, _ = tx.Exec(r.q, r.v...)
 			}
