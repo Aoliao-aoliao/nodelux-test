@@ -1,5 +1,5 @@
 # Nodelux 构建（需要 Go 1.26+，在 Linux/macOS 上执行）
-VERSION ?= 0.1.4
+VERSION ?= 0.1.5
 LDFLAGS := -s -w
 # 测试用：AGENT_SIGN_PUB=<base64 公钥> 换掉探针内置的官方公钥
 AGENT_PUB_FLAG := $(if $(AGENT_SIGN_PUB),-X main.agentSignPub=$(AGENT_SIGN_PUB),)
