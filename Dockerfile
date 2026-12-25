@@ -12,7 +12,7 @@ RUN go vet ./... && make panel agents
 # 和发布镜像一样，只从官方 node 镜像里取 node：插件要用 Node.js 26 以上运行。两个镜像的 Alpine 版本要一样
 FROM alpine:3.25
 COPY --from=node:26-alpine3.25 /usr/local/bin/node /usr/local/bin/node
-RUN apk upgrade --no-cache && apk add --no-cache ca-certificates tzdata libstdc++ \
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates tzdata libstdc++ libatomic \
  && adduser -D -H -u 10001 nodelux \
  && mkdir -p /data && chown nodelux /data
 COPY --from=build /src/bin/nodelux-panel /app/nodelux-panel

@@ -4,7 +4,7 @@ FROM alpine:3.25 AS base
 # 底包里的软件更新到最新：由打包的这台机器替它装（--root），装的是目标架构的包
 FROM --platform=$BUILDPLATFORM alpine:3.25 AS os
 COPY --from=base / /os/
-RUN apk --root /os --no-cache --no-scripts upgrade && apk --root /os --no-cache --no-scripts add libstdc++
+RUN apk --root /os --no-cache --no-scripts upgrade && apk --root /os --no-cache --no-scripts add libstdc++ libatomic
 FROM scratch
 COPY --from=os /os/ /
 # 第三方插件要用 Node.js 26 以上运行（自带权限隔离）：只取 node，不带 npm 那些用不到的。Alpine 版本要和上面的一样
