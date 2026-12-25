@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-# 取已发布的旧版本，给「从旧版升级」这类测试用：面板（Linux amd64）、当时的全部探针和探针安装脚本。
-# 用法：python3 oldver.py <版本号> <目录> [测试用的公钥]，放好 <目录>/nodelux-panel、<目录>/agents/…、<目录>/install.sh 和 install.ps1
-#   给了公钥，就把探针里写死的官方公钥换成它（一样长，直接替换）：测试机上的新探针是用临时钥匙签的，不换的话旧探针不认
+# 取已发布的旧版本，给「从旧版升级」这类测试用：面板（Linux amd64）和当时的全部探针。
+# 用法：python3 oldver.py <版本号> <目录> [测试用的公钥]，放好 <目录>/nodelux-panel 和 <目录>/agents/…
+#   测探针升级的要写第三项（可以是空的）：另外放好当时的探针安装脚本 <目录>/install.sh、install.ps1；
+#   公钥不是空的，就把探针里写死的官方公钥换成它（一样长，直接替换）：测试机上的新探针是用临时钥匙签的，不换的话旧探针不认
 # 0.1.3 起从 GitHub 下载；更早的从 Docker 镜像里取，是同一份程序（不用装 Docker，Windows 上也能跑），安装脚本用 old/ 里存的 0.1.2 那份（0.1.1 的 install.sh 和它一样）
 import glob, hashlib, io, json, os, re, sys, tarfile, time, urllib.request
 
@@ -18,7 +19,7 @@ class Hop(urllib.request.HTTPRedirectHandler):  # 镜像的内容存在另一个
 
 
 def get(url, **headers):
-    for i in range(5):
+    for i in range(8):
         try:
             with urllib.request.build_opener(Hop).open(urllib.request.Request(url, headers=headers), timeout=120) as r:
                 return r.read()
@@ -89,7 +90,7 @@ def rekey(out, pub):
 ver, out = sys.argv[1:3]
 new = tuple(int(x) for x in ver.split(".")) >= (0, 1, 3)
 os.makedirs(out, exist_ok=True)
-for f in ("install.sh", "install.ps1"):
+for f in ("install.sh", "install.ps1") if len(sys.argv) > 3 else ():
     b = get(f"https://raw.githubusercontent.com/{REPO}/v{ver}/internal/agentinstall/{f}") if new else open(os.path.join(HERE, "old", f), "rb").read()
     with open(os.path.join(out, f), "wb") as w:
         w.write(b)
