@@ -131,7 +131,7 @@ if "1panel" in WHICH or "split-1panel" in WHICH:
     free(); host(f"cd {W} && git clone -q --depth 1 --filter=blob:none --sparse https://github.com/1Panel-dev/appstore as && cd as && git sparse-checkout set apps/openresty", 300)
     vs = sorted(os.listdir(W + "/as/apps/openresty")); ver = [x for x in vs if x[0].isdigit()][-1]; app = f"{W}/as/apps/openresty/{ver}"; note("1Panel 应用商店里的 OpenResty：", ver)
     raw = lambda f: urllib.request.urlopen(f"https://raw.githubusercontent.com/1Panel-dev/1Panel/dev-v2/agent/cmd/server/nginx_conf/{f}", timeout=30).read().decode()
-    TPL = {f: host(f"curl -fsSL https://raw.githubusercontent.com/1Panel-dev/1Panel/dev-v2/agent/cmd/server/nginx_conf/{f}") for f in ("proxy.conf", "website_default.conf", "ssl.conf")}
+    TPL = {f: host(f"curl -fsSL --retry 5 --retry-all-errors https://raw.githubusercontent.com/1Panel-dev/1Panel/dev-v2/agent/cmd/server/nginx_conf/{f}") for f in ("proxy.conf", "website_default.conf", "ssl.conf")}
 
     def site1p(dom, body=None):
         """照 1Panel 的做法建一个反向代理网站并开 HTTPS（http 自动跳 https）。"""

@@ -181,9 +181,17 @@ func TestSecGuest(t *testing.T) {
 							continue
 						}
 						// 看不到的节点：和不存在的节点一模一样，不能让人试出来有没有这台
-						none := e.do("GET", strings.ReplaceAll(u, sid, "nonode0999"), "", who.set)
-						if a, b := secNorm(w.Body.String(), sid), secNorm(none.Body.String(), "nonode0999"); none.Code != w.Code || a != b {
-							t.Errorf("%s 看 %s：%s 的回复和不存在的节点不一样（%d / %d）：%.300s", who.name, u, sid, w.Code, none.Code, w.Body)
+						ghost := strings.ReplaceAll(u, sid, "nonode0999")
+						none := e.do("GET", ghost, "", who.set)
+						diff := func() string {
+							return firstDiff(secNorm(w.Body.String(), sid), secNorm(none.Body.String(), "nonode0999"))
+						}
+						if none.Code == w.Code && diff() != "" { // 两次刚好在整 5 分钟的两边，曲线会差一格：重新算一遍再比
+							e.s.resp.clear()
+							w, none = e.do("GET", u, "", who.set), e.do("GET", ghost, "", who.set)
+						}
+						if d := diff(); none.Code != w.Code || d != "" {
+							t.Errorf("%s 看 %s：%s 的回复和不存在的节点不一样（%d / %d）：%s", who.name, u, sid, w.Code, none.Code, d)
 						}
 					}
 				}
@@ -275,6 +283,19 @@ var secTimeRe = regexp.MustCompile(`\d{9,}`)
 // secNorm 去掉节点编号和时间后再比较两份回复。
 func secNorm(b, sid string) string {
 	return secTimeRe.ReplaceAllString(strings.ReplaceAll(b, sid, "SID"), "N")
+}
+
+// firstDiff 两份内容从哪里开始不一样，各取一小段；一样时为空。
+func firstDiff(a, b string) string {
+	if a == b {
+		return ""
+	}
+	i := 0
+	for i < len(a) && i < len(b) && a[i] == b[i] {
+		i++
+	}
+	cut := func(s string) string { return s[max(0, i-60):min(len(s), i+120)] }
+	return fmt.Sprintf("%q / %q", cut(a), cut(b))
 }
 
 // 探针上报的每个文字字段填上自己的名字，看哪些会出现在访客拿到的内容里。
