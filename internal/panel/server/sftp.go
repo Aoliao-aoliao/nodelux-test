@@ -37,9 +37,9 @@ func (c *sftpConn) close() {
 	c.sftp.Close()
 }
 
-// 节点多久没回话算断网了。打开文件管理时连接空着，问一句几秒就该有回话；传文件的中途隔一会儿问一句，
-// 这句话排在正传着的数据后面，网慢时回得晚，所以多等一会儿。
-var sftpAsk, sftpPing, sftpPingWait = 5 * time.Second, 15 * time.Second, 30 * time.Second
+// 节点多久没回话算断网了。打开文件管理时连接空着，问一句几秒就该有回话，没回话就重新连，重新连也只等几秒；
+// 传文件的中途隔一会儿问一句，这句话排在正传着的数据后面，网慢时回得晚，所以多等一会儿。
+var sftpAsk, sftpRedial, sftpPing, sftpPingWait = 5 * time.Second, 6 * time.Second, 15 * time.Second, 30 * time.Second
 
 // alive 问节点一句，d 之内有没有回话。
 func (c *sftpConn) alive(d time.Duration) bool {
@@ -127,6 +127,7 @@ func (s *Server) sftpClient(r *http.Request, sid string) (*sftp.Client, string, 
 		return nil, "", goneErr(err, "节点不存在")
 	}
 	key := sessCredKey(r, s, sid)
+	wait := 20 * time.Second
 	sftpMu.Lock()
 	if c := sftpPool[key]; c != nil {
 		c.used = time.Now()
@@ -137,6 +138,7 @@ func (s *Server) sftpClient(r *http.Request, sid string) (*sftp.Client, string, 
 			return c.sftp, key, nil
 		}
 		dropSFTP(key)
+		wait = sftpRedial // 刚问过没回话，多半是断网了
 	} else {
 		sftpMu.Unlock()
 	}
@@ -145,7 +147,7 @@ func (s *Server) sftpClient(r *http.Request, sid string) (*sftp.Client, string, 
 	if !okA {
 		return nil, "", errNoSSHCred
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()
 	cli, err := s.dialSSH(ctx, v.SID, au)
 	if err != nil {

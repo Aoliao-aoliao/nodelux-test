@@ -146,8 +146,8 @@ func TestOfflineSFTPFast(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("用的是本机的目录，Windows 的路径写法不一样")
 	}
-	defer func(a, p, w time.Duration) { sftpAsk, sftpPing, sftpPingWait = a, p, w }(sftpAsk, sftpPing, sftpPingWait)
-	sftpAsk, sftpPing, sftpPingWait = 500*time.Millisecond, 100*time.Millisecond, 500*time.Millisecond
+	defer func(a, r, p, w time.Duration) { sftpAsk, sftpRedial, sftpPing, sftpPingWait = a, r, p, w }(sftpAsk, sftpRedial, sftpPing, sftpPingWait)
+	sftpAsk, sftpRedial, sftpPing, sftpPingWait = 500*time.Millisecond, time.Second, 100*time.Millisecond, 500*time.Millisecond
 	e := newSecEnv(t, "public")
 	dir := t.TempDir()
 	list := func() (int, string, time.Duration) {
@@ -161,7 +161,8 @@ func TestOfflineSFTPFast(t *testing.T) {
 		t.Fatalf("节点在线时打不开：%d %s", code, body)
 	}
 	offline()
-	if code, body, took := list(); code == 200 || took > 8*time.Second {
+	// 问一句没回话（半秒），再重新连一次（这里存的 SSH 地址连不上，等 1 秒）：加起来两秒左右就该报错
+	if code, body, took := list(); code == 200 || took > 5*time.Second {
 		t.Errorf("节点断网后打开文件管理：等了 %v，回的是 %d %s", took.Round(time.Millisecond), code, body)
 	}
 	sftpMu.Lock()
