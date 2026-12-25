@@ -164,6 +164,13 @@ func TestSlowSFTPNotCut(t *testing.T) {
 	mustDo(t, err)
 	defer f.Close()
 	t0 := time.Now()
+	asked := make(chan time.Duration, 1)
+	go func() { // 传到一半时自己也问一句，量一量回话要等多久
+		time.Sleep(300 * time.Millisecond)
+		t1 := time.Now()
+		_, _ = sc.Getwd()
+		asked <- time.Since(t1).Round(time.Millisecond)
+	}()
 	n, err := io.Copy(io.Discard, f)
 	took := time.Since(t0).Round(time.Millisecond)
 	if err != nil || n != size {
@@ -171,6 +178,10 @@ func TestSlowSFTPNotCut(t *testing.T) {
 	}
 	if took < 2*time.Second {
 		t.Fatalf("这段网没有慢下来（只用了 %v），等于没测", took)
+	}
+	// 回话确实被文件数据挡在后面，等得比 watch 肯等的 1 秒还久：只看「这句话回了没有」的话，这里就会被当成断网
+	if d := <-asked; d < time.Second {
+		t.Fatalf("传到一半问的那句话 %v 就回了，没有被数据挡住，等于没测", d)
 	}
 	slow(0)
 	if _, err := sc.ReadDir(filepath.Dir(p)); err != nil {
