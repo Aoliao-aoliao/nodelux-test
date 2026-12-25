@@ -59,6 +59,7 @@ jobs:
           if [ -n "$RACE" ]; then G="bash $PWD/scripts/check/cover/gorace.sh"; fi
           make -f Makefile -f website.mk all website AGENT_SIGN_PUB=$PUB GO="$G"
           make release VERSION=$VER AGENT_SIGN_PUB=$PUB GO="$G" >/dev/null
+          bash scripts/check-release.sh dist/$VER $VER "$PUB"   # 和正式发布用同一份核对
           echo "$PUB" > bin/agent-sign.pub
           tar czf build.tgz bin dist
       - uses: actions/upload-artifact@v4
@@ -174,7 +175,9 @@ jobs:
           for p in 8080 8094; do for i in $(seq 1 30); do curl -s -o /dev/null http://127.0.0.1:$p/ && break; sleep 1; done; done
       - name: Docker 镜像包（只有 Docker 相关测试要）
         if: contains(matrix.suite, 'docker')
-        run: sudo bash scripts/build-images.sh $VER /opt/nodelux-site/releases
+        run: |
+          sudo bash scripts/build-images.sh $VER /opt/nodelux-site/releases
+          bash scripts/check-release.sh /opt/nodelux-site/releases/$VER $VER "$(cat /opt/nodelux/agent-sign.pub)" all
       - name: 本地编的 Docker 镜像（e2e-docker 用 nodelux:test）
         if: matrix.suite == 'e2e-docker'
         run: |

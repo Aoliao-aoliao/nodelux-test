@@ -37,7 +37,7 @@ say "1 用已发布的 $OLD 和当时的安装脚本装好，攒点数据"
 SH=install.sh; F=nodelux-image-$OLD-linux-amd64.tar.gz; [[ $WHAT == native ]] && { SH=install-native.sh; F=nodelux-$OLD-linux-amd64.tar.gz; }
 for f in "$F" "$F.sha256"; do curl -fsSL --retry 3 -o "$REL/$OLD/$f" "$GH/releases/download/v$OLD/$f" || { echo "下载 $f 失败"; exit 1; }; done
 curl -fsSL --retry 3 "$RAW/v$OLD/$SH" | sed "s#$RAW/main#$S#g; s#https://api.github.com/repos/$R#$S/api#g; s#$GH#$S#g" > "$W/old-install.sh"
-curl -fsSL --retry 3 -o "$W/agent-old" "$GH/releases/download/v$OLD/nodelux-agent-linux-amd64" && chmod +x "$W/agent-old"
+python3 "$HERE/../oldver.py" "$OLD" "$W/old" && cp "$W/old/agents/nodelux-agent-linux-amd64" "$W/agent-old"
 stable "$OLD"; python3 "$HERE/../fakegh.py" --listen 127.0.0.1:18131 --site-url $S --releases "$REL" > "$W/site.log" 2>&1 &   # 安装脚本和安装包都从它这里下载
 for _ in $(seq 1 40); do curl -fs "$S/health" > /dev/null && break; sleep 0.25; done
 AU=; [[ $WHAT == docker ]] && AU=--enable-watchtower   # Docker 版顺便开着自动更新

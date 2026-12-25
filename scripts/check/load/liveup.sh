@@ -51,7 +51,7 @@ say "3 在后台升级探针"
 A1=$(api /admin/settings/agent-releases | grep -oE '"latestVersion":"[^"]+"' | cut -d'"' -f4)
 OUT=$(T=200 api "/admin/servers/$SID/probe-upgrade" "" POST); want "从 $A0 升级到 $A1，官方签名通过" '[[ -n $A1 && $A1 != "$A0" && $OUT == *"已升级到 v$A1"* ]]' "$OUT $(alog)"
 want "以新版本连上，有数据" 'online "$A1" && [[ $($A version) == "$A1" ]]' "$(aver) $(live) $(alog)"
-curl -fsSL --retry 3 -o "$W/agent" "$GH/releases/download/v$V/nodelux-agent-linux-amd64"; want "和 GitHub 上发布的是同一个文件" 'cmp -s "$W/agent" $A' "$(sha256sum "$W/agent" $A)"
+python3 "$HERE/../oldver.py" "$V" "$W/rel"; F=$W/rel/agents/nodelux-agent-linux-amd64; want "和 GitHub 上发布的是同一个文件" 'cmp -s "$F" $A' "$(sha256sum "$F" $A)"
 
 say "4 更新过的机器再更新、重启、卸载"
 OUT=$(nlx update 2>&1); RC=$?; show "$OUT"; want "再运行 nlx update，还是 $V" '[[ $RC == 0 && $(wait_up 120) != 没* && $(ver) == "$V" ]]' "返回 $RC，$(ver)"
