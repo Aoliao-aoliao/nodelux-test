@@ -38,16 +38,16 @@ red()   { printf '\033[31m%s\033[0m\n' "$*"; }
 green() { printf '\033[32m%s\033[0m\n' "$*"; }
 info()  { printf '%s\n' "$*"; }
 die()   { red "错误：$*"; exit 1; }
-latest() { # 最新版本号：stable 是 GitHub 上标着 Latest 的那个，dev 是最新发布的一个（包括预发布）
+latest() { # 最新版本号：stable 是 GitHub 上标着 Latest 的那个，dev 是最新发布的一个（包括预发布）。GitHub 偶尔回 503，隔一两秒再试；根本连不上的不反复等
   local u
-  if [ "$1" = dev ]; then curl -fsSL --connect-timeout 15 "$API/releases?per_page=1" | tr ',' '\n' | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p' | head -1
-  else u="$(curl -fsSLI --connect-timeout 15 -o /dev/null -w '%{url_effective}' "$GH/releases/latest")"; case "$u" in */tag/v*) echo "${u##*/tag/v}" ;; esac; fi
+  if [ "$1" = dev ]; then curl -fsSL --connect-timeout 15 --retry 4 --retry-max-time 15 "$API/releases?per_page=1" | tr ',' '\n' | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p' | head -1
+  else u="$(curl -fsSLI --connect-timeout 15 --retry 4 --retry-max-time 15 -o /dev/null -w '%{url_effective}' "$GH/releases/latest")"; case "$u" in */tag/v*) echo "${u##*/tag/v}" ;; esac; fi
 }
 
 for a in "$@"; do
   if [ "$a" = --native ]; then
     rest=(); for b in "$@"; do [ "$b" = --native ] || rest+=("$b"); done
-    curl -fsSL "$RAW/install-native.sh" | bash -s -- ${rest[@]+"${rest[@]}"}
+    curl -fsSL --connect-timeout 15 --retry 4 --retry-max-time 15 "$RAW/install-native.sh" | bash -s -- ${rest[@]+"${rest[@]}"}
     exit $?
   fi
 done
@@ -316,7 +316,7 @@ dc() { docker compose -p nodelux --project-directory "$DIR" "$@"; }
 conf() { sed -n "s/^$1=//p" "$DIR/.nodelux.env" 2>/dev/null | head -1; }
 port() { conf SAVED_PORT; }
 run() { # 先把安装脚本下载完再运行：连不上时说清楚，也不会只跑半截
-  local s; s="$(curl -fsSL --connect-timeout 15 "$RAW/install.sh")" || { echo "没有下载到安装脚本：看看这台服务器能不能连上 raw.githubusercontent.com"; return 1; }
+  local s; s="$(curl -fsSL --connect-timeout 15 --retry 4 --retry-max-time 15 "$RAW/install.sh")" || { echo "没有下载到安装脚本：看看这台服务器能不能连上 raw.githubusercontent.com"; return 1; }
   printf '%s\n' "$s" | bash -s -- "$@"
 }
 auto() { # 自动更新现在的状态：固定了版本号时定时器还开着，但不会换版本
@@ -333,7 +333,7 @@ case "${1:-help}" in
   restart) dc restart ;;
   logs)    shift; if [ "${1:-}" = -f ]; then dc logs -f --tail 100; else dc logs --tail "${1:-100}"; fi ;;
   login)   dc exec -T nodelux /app/entrypoint.sh login ;;
-  reset-password) T="$(mktemp)"; curl -fsSL "$RAW/scripts/reset-password.sh" -o "$T" && bash "$T" --install-dir "$DIR"; R=$?; rm -f "$T"; exit $R ;;
+  reset-password) T="$(mktemp)"; curl -fsSL --connect-timeout 15 --retry 4 --retry-max-time 15 "$RAW/scripts/reset-password.sh" -o "$T" && bash "$T" --install-dir "$DIR"; R=$?; rm -f "$T"; exit $R ;;
   reset-admin) dc exec -T nodelux /app/entrypoint.sh reset-admin ;;
   version) sed -n 's#^ *image: .*:\(.*\)#\1#p' "$DIR/docker-compose.yml" | head -1 ;;
   ip)      case "${2:-}" in
@@ -376,7 +376,7 @@ if [ "$WATCHTOWER" = 1 ]; then
 Description=Nodelux 自动更新
 [Service]
 Type=oneshot
-ExecStart=/bin/bash -c 'curl -fsSL $RAW/install.sh | bash -s -- --update --auto --install-dir=$DIR'
+ExecStart=/bin/bash -c 'curl -fsSL --connect-timeout 15 --retry 5 $RAW/install.sh | bash -s -- --update --auto --install-dir=$DIR'
 EOF
   cat > "$TIMER.timer" <<EOF
 [Unit]

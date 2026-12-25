@@ -78,10 +78,12 @@ sleep 65; want "日志没有报错" '[[ -z $(errors) ]]' "$(errors)"; ls -ln $I/
 [[ $WHAT == native ]] || { show "$(auto)"; want "指定过版本号，自动更新不会又把它升上去" '[[ $(ver) == "$OLD" ]]' "$(ver)"; }
 want "换下来的新数据库还留着" '[[ -s $I/data/broken/nodelux.db ]]'; want "数据库完好" '[[ $(sqlite3 -readonly "$DB" "PRAGMA quick_check") == ok ]]'
 
-say "4 等新版修好了再更新上来"
-pack; N=$(links); [[ $WHAT == docker ]] && N=0; OUT=$(nlx update 2>&1); show "$OUT"
+say "4 等新版修好了再更新上来（这一次 GitHub 每个地址第一次都回 503）"
+pack; touch "$REL/flaky"; N=$(links); [[ $WHAT == docker ]] && N=0; OUT=$(nlx update 2>&1); show "$OUT"
 want "又更新到 $NEW（没有被指定过的旧版本号拦住）" '[[ $(wait_up 60) != 没* && $(ver) == "$NEW" ]]' "$(ver)"; want "密码、节点都在" '[[ $(login; echo $?) == 0 && $(names) == "$WAS" ]]' "$(names)"; login
 want "探针连回来" 'back $N' "$(tail -3 "$W/agent.log")"; want "日志没有报错" '[[ -z $(errors) ]]' "$(errors)"
+[[ $WHAT == native ]] || { touch "$REL/flaky"; OUT=$(auto); want "GitHub 第一次回 503，每天的自动更新也会再试" '[[ $OUT == *"已是最新版本 $NEW"* ]]' "$OUT"; }
+rm -f "$REL/flaky"
 
 say "5 没照文档、只换回旧版本不换数据库"
 OUT=$(nlx update --image-tag="$OLD" 2>&1); show "$OUT"; wait_up 60 > /dev/null; V=$(ver); echo "现在是 $V；报错：$(errors)"

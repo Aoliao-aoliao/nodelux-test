@@ -3,7 +3,7 @@
 
 用法：python3 scripts/check/fakegh.py --listen 127.0.0.1:18131 --site-url http://127.0.0.1:18131 --releases 目录 [--repo 仓库目录]
 目录里放 manifest.json（{"stable": "0.1.3", "dev": "0.1.3"}）和 <版本>/<文件>。每次请求都重新读，测试中途换版本、换文件马上生效；
-把 manifest.json 拿走，就是查不到最新版本。发出去的脚本里，GitHub 的地址都换成了 --site-url。
+把 manifest.json 拿走，就是查不到最新版本；放一个叫 flaky 的文件（每次 touch 重新算），每个地址第一次来都回 503，第二次才给，GitHub 偶尔就是这样。发出去的脚本里，GitHub 的地址都换成了 --site-url。
 """
 import argparse
 import json
@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import socketserver
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlsplit
 
@@ -20,6 +21,9 @@ ADDR = ((f"https://raw.githubusercontent.com/{NAME}/main", ""), (f"https://api.g
 SCRIPTS = {"install.sh", "install-native.sh", "scripts/reset-password.sh", "internal/agentinstall/install.sh", "internal/agentinstall/install.ps1"}
 # GitHub 的地址是 /releases/download/v<版本>/<文件>；v0.1.2 和更早的安装脚本用 /releases/<版本>/<文件>。文件名里不能有斜杠，跳不出目录
 PACKAGE = re.compile(r"/releases/(?:download/v)?([0-9][0-9A-Za-z.-]*)/([0-9A-Za-z][0-9A-Za-z._-]*)")
+
+
+SEEN, LOCK = set(), threading.Lock()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -38,6 +42,8 @@ class Handler(BaseHTTPRequestHandler):
         script = "install.sh" if p == "/" else p[1:]
         if p == "/health":
             self.text("ok")
+        elif self.busy(p):
+            self.text("503 Backend.max_conn reached", 503)
         elif script in SCRIPTS:
             with open(os.path.join(opt.repo, script), encoding="utf-8", newline="") as f:
                 s = f.read()
@@ -54,6 +60,16 @@ class Handler(BaseHTTPRequestHandler):
             self.text(json.dumps([{"tag_name": "v" + latest["dev"]}] if latest.get("dev") else []))
         else:
             self.package(p)
+
+    def busy(self, p):
+        try:
+            key = (os.stat(os.path.join(self.server.opt.releases, "flaky")).st_mtime_ns, self.command, p)
+        except OSError:
+            return False
+        with LOCK:
+            first = key not in SEEN
+            SEEN.add(key)
+        return first
 
     def package(self, p):
         m = PACKAGE.fullmatch(p)
