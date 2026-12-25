@@ -62,8 +62,8 @@ jobs:
           echo "== 前端发了、后端没读的字段"; grep -E "字段没有被读取|空值被当成没填" /tmp/nlx-ui/panel.log | sed -E 's/^time=[^ ]+ //; s/^/FIELD /' | sort | uniq -c || true
           echo "== 面板日志里的错误"; grep -E "panic|level=ERROR" /tmp/nlx-ui/panel.log | sort | uniq -c | head -20 || true; grep -A30 -m1 -E "^panic" /tmp/nlx-ui/panel.log | sed "s/^/STACK /" || true
       - uses: actions/upload-artifact@v4
-        if: always() && matrix.j.mode == 'fault'
-        with: { name: "fault-${{ strategy.job-index }}", path: out, retention-days: 3, if-no-files-found: ignore }
+        if: always() && (matrix.j.mode == 'fault' || matrix.j.mode == 'fix')   # fix 里有几项会留截图
+        with: { name: "${{ matrix.j.mode }}-${{ strategy.job-index }}", path: out, retention-days: 3, if-no-files-found: ignore }
       - if: always() && env.COVER != ''
         run: |
           sleep 3; sudo rm -rf /var/covdata/tmp*; sudo chmod -R a+rX /var/covdata; mkdir -p cov
