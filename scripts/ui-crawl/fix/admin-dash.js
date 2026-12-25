@@ -16,7 +16,7 @@ require('./lib')(async (t) => {
     const l = await line(); await look(l, 5); t.must(await l.locator('[data-timeline-scroll-toggle]').getAttribute('aria-pressed') === 'true', '关掉明细后时间轴又锁上了，要再点一次「解锁滚动」'); await look(l, 3); await cell(l, 5).click(); await k.dlg(p, '主机掉线明细').waitFor(); await p.keyboard.press('Escape'); await k.dlg(p, '主机掉线明细').waitFor({ state: 'hidden' }); t.must(await l.locator('[data-timeline-scroll-toggle]').getAttribute('aria-pressed') === 'true', '按 Esc 关掉明细后时间轴又锁上了');
   });
 
-  await k.step('新 时间轴上面写的时间和下面的色块对得上；放不下的不写，不和「最新」叠在一起', async () => {
+  await k.step('新 时间轴上面写的时间和下面的色块对得上，不和「最新」叠在一起；窄屏打开时停在最近那一头', async () => {
     const size = p.viewportSize(), said = [];
     try {
       for (const w of [1440, 1100, 820, 640, 390]) {
@@ -25,8 +25,8 @@ require('./lib')(async (t) => {
           // 窄屏上这张图在很下面，滚到那里才加载
           for (let n = 0; ; n++) try { await l.scrollIntoViewIfNeeded({ timeout: 3000 }); await l.locator(`[data-range="${r}"]`).click({ timeout: 3000 }); break; } catch (e) { if (n > 5) throw new Error(`${w} 宽 ${r}：时间轴没有加载出来：` + e.message.split('\n')[0]); }
           await l.locator(r === '7d' ? '.dash-tl-track' : 'button[data-timeline-day]').first().waitFor(); await p.waitForTimeout(600);
-          const m = await l.evaluate((e) => { const q = (x) => [...e.querySelectorAll(x)], box = (x) => { const b = x.getBoundingClientRect(); return { l: b.left, r: b.right }; }, row = q('[data-timeline-lane]')[0].parentElement, c = [...row.querySelectorAll('.dash-tl-track, button[data-timeline-day]')].map(box); return { l: c[0].l, r: c[c.length - 1].r, last: q('.dash-tl-latest').map(box)[0], ticks: q('.dash-tl-tick').map((x) => ({ ...box(x), edge: x.dataset.edge, pct: parseFloat(x.style.left), text: x.textContent })) }; });
-          t.must(m.last && m.ticks.length, `${w} 宽 ${r}：没有时间或者没有「最新」：` + JSON.stringify(m)); let end = -1e9;
+          const m = await l.evaluate((e) => { const q = (x) => [...e.querySelectorAll(x)], box = (x) => { const b = x.getBoundingClientRect(); return { l: b.left, r: b.right }; }, row = q('[data-timeline-lane]')[0].parentElement, c = [...row.querySelectorAll('.dash-tl-track, button[data-timeline-day]')].map(box); return { l: c[0].l, r: c[c.length - 1].r, last: q('.dash-tl-latest').map(box)[0], view: box(q('.dash-tl-viewport')[0]), ticks: q('.dash-tl-tick').map((x) => ({ ...box(x), edge: x.dataset.edge, pct: parseFloat(x.style.left), text: x.textContent })) }; });
+          t.must(m.last && m.ticks.length > 2, `${w} 宽 ${r}：时间写得太少或者没有「最新」：` + JSON.stringify(m)); t.must(m.last.r <= m.view.r, `${w} 宽 ${r}：打开时没停在最近那一头：` + JSON.stringify(m)); let end = -1e9;
           for (const x of m.ticks) { const at = m.l + (m.r - m.l) * x.pct / 100, got = x.edge === 'start' ? x.l : x.edge === 'end' ? x.r : (x.l + x.r) / 2; t.must(Math.abs(got - at) <= 2, `${w} 宽 ${r}：「${x.text}」和色块差 ${Math.round(got - at)} 像素`); t.must(x.l > end, `${w} 宽 ${r}：「${x.text}」和前一个叠在一起`); t.must(x.r < m.last.l, `${w} 宽 ${r}：「${x.text}」和「最新」叠在一起`); end = x.r; }
           said.push(`${w}/${r} 写了 ${m.ticks.length} 个`); await l.screenshot({ path: `out/timeline-${w}-${r}.png`, animations: 'disabled' });
         }

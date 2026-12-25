@@ -987,12 +987,19 @@ export function TimelineCard({ refreshToken }) {
     if (!a_current || typeof ResizeObserver === "undefined") {
       return;
     }
-    const m = () => bt(Math.max(200, (a_current.clientWidth || 720) - 180));
+    // 时间那一栏的真实宽度：左边名字占 180；整张表最窄 680（见 .dash-tl-matrix），屏幕再窄就左右滑着看
+    const m = () => bt(Math.max(500, (a_current.clientWidth || 720) - 180));
     m();
     const h = new ResizeObserver(m);
     h.observe(a_current);
     return () => h.disconnect();
   }, [l, !!u]);
+  // 窄屏上放不下整条时间轴：先停在最右边，打开就看得到最近的情况
+  useEffect(() => {
+    if (a.current) {
+      a.current.scrollLeft = a.current.scrollWidth;
+    }
+  }, [s, l, !!u]);
   const ve = useCallback(() => {
     if (z.current.idle) {
       clearTimeout(z.current.idle);
@@ -1580,10 +1587,8 @@ export function TimelineCard({ refreshToken }) {
       return [];
     }
     const t = Math.max(1, N.to - N.from);
-    const m = le < 260;
-    const h = le < 460;
-    const d = m ? 2 : h ? 3 : le < 720 ? 4 : N.resolution === "day" ? 6 : 5;
-    const b = N.resolution === "day" || (h && t >= DAY_SEC) || m;
+    const b = N.resolution === "day";
+    const d = le < 720 ? 4 : b ? 6 : 5;
     // 右边「最新」那个标签占的位置，加上半个时间的宽度：放不下的就不写。不能把整排时间挤窄来让位，那样越靠右越对不上下面的色块
     const room = b ? 114 : 132;
     const C = [];
@@ -1847,7 +1852,7 @@ export function TimelineCard({ refreshToken }) {
                   <div className="dash-tl-matrix" data-resolution={me ? "day" : "event"}>
                     <div className="dash-tl-head-row">
                       <div className="dash-tl-corner">主机</div>
-                      <div className={`dash-tl-timehead${ke ? " has-latest" : ""}`}>
+                      <div className="dash-tl-timehead">
                         <div className="dash-tl-ticks">
                           {$t.map((t, m) => (
                             <span
