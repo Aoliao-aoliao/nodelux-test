@@ -235,6 +235,7 @@ func TestWriteFailNotSuccess(t *testing.T) {
 		{"POST", shop + "/edit", `{"name":"m2"}`},
 		{"POST", shop + "/del", ""},
 		{"PUT", "/api/admin/packages/dev-mode", `{"enabled":false}`},
+		{"POST", "/api/admin/monitor/schemes", `{"ids":["` + target.ID + `"],"rename":"改名","update":[{"id":"` + target.ID + `"}]}`},
 		{"POST", "/api/admin/monitor/targets/batch-delete", `{"ids":["` + target.ID + `"]}`},
 		{"POST", "/api/admin/servers/a/report-server-rollout/cancel", ""},
 		{"POST", "/admin/servers/a/agent-exec/disable", ""},

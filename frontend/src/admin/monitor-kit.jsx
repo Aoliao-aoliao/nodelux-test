@@ -235,6 +235,12 @@ const batchCreateTargets = (e) =>
   apiPost("/api/admin/v1/monitor/targets/batch-custom", e, {
     fallbackError: "批量创建监控目标失败",
   });
+// 编辑一组监控：分组名、新加的、改了的、去掉的一次存，要么全存上，要么都不动
+const saveMonitorScheme = (e) =>
+  apiPost("/api/admin/monitor/schemes", e, {
+    fallbackError: "更新监控方案失败",
+  });
+export { saveMonitorScheme };
 const bindTarget = async (e, t) => {
   const n = await apiPost(
     `/api/admin/monitor/targets/${_encodeURIComponent(e)}/nodes/bind`,

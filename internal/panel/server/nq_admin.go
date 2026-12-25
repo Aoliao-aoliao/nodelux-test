@@ -97,6 +97,7 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 	})
 	a("POST /api/admin/monitor/targets/batch", s.apiTargetBatch)
 	a("POST /api/admin/v1/monitor/targets/batch-custom", s.apiTargetBatch)
+	a("POST /api/admin/monitor/schemes", s.apiSchemeSave)
 	a("PUT /api/admin/v1/monitor/targets/order", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			TargetIDs []string `json:"targetIds"`
@@ -972,6 +973,12 @@ func (s *Server) dropTarget(id string) error {
 	if err := s.nq.DeleteTarget(id); err != nil {
 		return err
 	}
+	s.forgetTargets()
+	return nil
+}
+
+// forgetTargets 删了监控目标以后，从三网展示目标、节点默认目标里去掉已经不在的。
+func (s *Server) forgetTargets() {
 	gone := func(x string) bool { return s.nq.Target(x) == nil } // 双栈的 IPv6 那条也一起删了
 	defer editing("nq.isp")()
 	defer editing("nq.nodePref")()
@@ -1002,7 +1009,6 @@ func (s *Server) dropTarget(id string) error {
 	if changed {
 		_ = s.nq.SetKV("nodePref", prefs)
 	}
-	return nil
 }
 
 // saveWithDual 双栈：建一个 IPv4 目标，再建一个 IPv6 配对目标。
@@ -1017,10 +1023,22 @@ func (s *Server) saveWithDual(t *nq.Target, nodes []string) error {
 // savePaired 保存目标和它的 IPv6 配对目标：dual 为 true 时没有配对就补建，有就跟着同步；
 // 改成单栈就删掉配对。nodes 为 nil 表示保持原来绑定的节点。
 func (s *Server) savePaired(t *nq.Target, dual bool, nodes []string) error {
-	dual = dual && (t.TestType == "http" || pairHost6(t.Host) != "") // 改成了只有 IPv4 的地址，就不再有 IPv6 那条
 	if err := s.nq.SaveTarget(t, nodes); err != nil {
 		return err
 	}
+	pair, nodes, drop := s.pairOf(t, dual, nodes)
+	if drop != "" {
+		return s.nq.DeleteTarget(drop)
+	}
+	if pair == nil {
+		return nil
+	}
+	return s.nq.SaveTarget(pair, nodes)
+}
+
+// pairOf 目标的 IPv6 那条该是什么样：返回要存的那条和它绑定的节点（没有就是 nil），或者要删掉的那条的编号。
+func (s *Server) pairOf(t *nq.Target, dual bool, nodes []string) (*nq.Target, []string, string) {
+	dual = dual && (t.TestType == "http" || pairHost6(t.Host) != "") // 改成了只有 IPv4 的地址，就不再有 IPv6 那条
 	var pair *nq.Target
 	for _, x := range s.nq.Targets() {
 		if x.DualParentID == t.ID {
@@ -1029,9 +1047,9 @@ func (s *Server) savePaired(t *nq.Target, dual bool, nodes []string) error {
 	}
 	if !dual {
 		if pair == nil {
-			return nil
+			return nil, nil, ""
 		}
-		return s.nq.DeleteTarget(pair.ID)
+		return nil, nil, pair.ID
 	}
 	c := *t
 	c.ID, c.CreatedAt, c.PublicStatusKey = "", 0, ""
@@ -1044,7 +1062,7 @@ func (s *Server) savePaired(t *nq.Target, dual bool, nodes []string) error {
 	if t.TestType != "http" {
 		c.Host = pairHost6(t.Host)
 	}
-	return s.nq.SaveTarget(&c, nodes)
+	return &c, nodes, ""
 }
 
 func (s *Server) resolveRegion(f *targetForm) {
@@ -1103,10 +1121,23 @@ func (s *Server) apiTargetUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.resolveRegion(&f)
-	t, nodes, msg := s.buildTarget(f, targetForm{}, old)
+	t, dual, nodes, msg := s.buildUpdate(f, old)
 	if msg != "" {
 		fail(w, 400, "INVALID_TARGET", msg)
 		return
+	}
+	if err := s.savePaired(t, dual, nodes); err != nil {
+		fail(w, 500, "INTERNAL", "更新监控目标失败")
+		return
+	}
+	ok(w, s.savedTarget(t, true))
+}
+
+// buildUpdate 改已有的目标：dual 是要不要 IPv6 那条，nodes 为 nil 表示绑定的节点不变。
+func (s *Server) buildUpdate(f targetForm, old *nq.Target) (*nq.Target, bool, []string, string) {
+	t, nodes, msg := s.buildTarget(f, targetForm{}, old)
+	if msg != "" {
+		return nil, false, nil, msg
 	}
 	dual := t.AddressFamily == "dual"
 	if dual {
@@ -1117,11 +1148,142 @@ func (s *Server) apiTargetUpdate(w http.ResponseWriter, r *http.Request) {
 	if f.Mode == "" {
 		nodes = nil // 没提交模式：保持原绑定
 	}
-	if err := s.savePaired(t, dual, nodes); err != nil {
-		fail(w, 500, "INTERNAL", "更新监控目标失败")
+	return t, dual, nodes, ""
+}
+
+type schemeForm struct {
+	IDs      []string   `json:"ids"`       // 方案里原来的目标
+	RegionID string     `json:"region_id"` // 目标放到哪个分组
+	Rename   string     `json:"rename"`    // 新的方案名，没改就不传
+	Add      targetForm `json:"add"`       // 新加的，写法和批量新建一样
+	Update   []struct {
+		ID string `json:"id"`
+		targetForm
+	} `json:"update"`
+	Delete []string `json:"delete"`
+}
+
+// apiSchemeSave 编辑一组监控：分组名、新加的、改了的、去掉的一次存。有一个不对就都不存，不会留下存了一半的。
+func (s *Server) apiSchemeSave(w http.ResponseWriter, r *http.Request) {
+	var f schemeForm
+	if err := readJSON(r, &f); err != nil {
+		fail(w, 400, "BAD_REQUEST", "请求格式错误")
 		return
 	}
-	ok(w, s.savedTarget(t, true))
+	if len(f.IDs)+len(f.Update)+len(f.Add.Items) == 0 {
+		fail(w, 400, "BAD_REQUEST", "没有收到要改的监控")
+		return
+	}
+	defer editing("nq.targets")()
+	var c nq.Change
+	if name := strings.TrimSpace(f.Rename); name != "" {
+		if badNameChars(name) {
+			fail(w, 400, "INVALID_NAME", badNameMsg)
+			return
+		}
+		c.Region = s.schemeRegion(f.RegionID, name, f.IDs)
+		f.RegionID = c.Region.ID
+	}
+	// 哪些地址算已经有了：改的、去掉的先让出来，改好的再占上
+	free, taken := map[string]bool{}, map[string]bool{}
+	for _, id := range f.Delete {
+		if s.nq.Target(id) != nil { // 已经被别人删了的不用再删
+			free[id], c.Delete = true, append(c.Delete, id)
+		}
+	}
+	for _, u := range f.Update {
+		free[u.ID] = true
+	}
+	for _, x := range s.nq.Targets() {
+		if !free[x.ID] && !free[x.DualParentID] {
+			taken[x.IdentityKey()] = true
+		}
+	}
+	put := func(t *nq.Target, dual bool, nodes []string) {
+		if c.Region != nil {
+			t.RegionID = c.Region.ID // 分组可能还没建，buildTarget 认不出来
+		}
+		c.Save = append(c.Save, nq.Saved{Target: t, Nodes: nodes, New: s.nq.Target(t.ID) == nil})
+		taken[t.IdentityKey()] = true
+		pair, nodes, drop := s.pairOf(t, dual, nodes)
+		if pair != nil {
+			c.Save = append(c.Save, nq.Saved{Target: pair, Nodes: nodes, New: pair.ID == ""})
+			taken[pair.IdentityKey()] = true
+		}
+		if drop != "" {
+			c.Delete = append(c.Delete, drop)
+		}
+	}
+	bad := func(name, msg string) { fail(w, 400, "INVALID_TARGET", "没有保存，「"+name+"」"+msg) }
+	for _, u := range f.Update {
+		old := s.nq.Target(u.ID)
+		if old == nil {
+			fail(w, 404, "NOT_FOUND", "没有保存，有监控目标刚被删除，请再保存一次")
+			return
+		}
+		u.RegionID = &f.RegionID
+		t, dual, nodes, msg := s.buildUpdate(u.targetForm, old)
+		if msg != "" {
+			bad(cmp.Or(u.Name, old.Name), msg)
+			return
+		}
+		put(t, dual, nodes)
+	}
+	f.Add.RegionID = &f.RegionID
+	created, skipped := 0, 0
+	for _, it := range f.Add.Items {
+		t, nodes, msg := s.buildTarget(it, f.Add, nil)
+		if msg != "" {
+			bad(cmp.Or(it.Name, it.Host), msg)
+			return
+		}
+		if taken[t.IdentityKey()] {
+			skipped++
+			continue
+		}
+		t.ID = nq.NewID()
+		dual := t.AddressFamily == "dual"
+		if dual {
+			t.AddressFamily = "ipv4"
+		}
+		put(t, dual, nodes)
+		created++
+	}
+	if err := s.nq.Apply(c); err != nil {
+		fail(w, 500, "INTERNAL", "保存失败，原来的监控都没有变")
+		return
+	}
+	if len(c.Delete) > 0 {
+		s.forgetTargets()
+	}
+	ok(w, map[string]any{"created": created, "skipped": skipped})
+}
+
+// schemeRegion 改了方案名：分组里只有这个方案的目标就改分组名，不然新建一个分组。
+func (s *Server) schemeRegion(id, name string, mine []string) *nq.Region {
+	var cur *nq.Region
+	for _, g := range s.nq.Regions() {
+		if g.ID == id {
+			c := *g
+			cur = &c
+		}
+		if g.Name != name || len(mine) == 0 {
+			continue
+		}
+		// 上次其实存上了、只是没收到回复，又点了一次：接着用那个分组，不再建一个同名的
+		if !slices.ContainsFunc(mine, func(x string) bool { t := s.nq.Target(x); return t == nil || t.RegionID != g.ID }) {
+			c := *g
+			return &c
+		}
+	}
+	shared := slices.ContainsFunc(s.nq.Targets(), func(t *nq.Target) bool {
+		return t.RegionID == id && !slices.Contains(mine, t.ID) && !slices.Contains(mine, t.DualParentID)
+	})
+	if cur == nil || shared {
+		return &nq.Region{ID: nq.NewID(), Name: name}
+	}
+	cur.Name = name
+	return cur
 }
 
 // apiTargetBatch 批量新建：重复的跳过，失败的单独列出。

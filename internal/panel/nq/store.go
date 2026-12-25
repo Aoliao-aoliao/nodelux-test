@@ -2,6 +2,7 @@
 package nq
 
 import (
+	"cmp"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -11,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"nodelux/internal/panel/store"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -282,13 +284,70 @@ func publicKey(id string) string {
 
 // SaveTarget 新增或更新；nodeIDs 为指定节点模式下的绑定。
 func (e *Engine) SaveTarget(t *Target, nodeIDs []string) error {
-	if t.ID == "" {
-		t.ID = randID()
-		t.CreatedAt = time.Now().Unix()
-		var mx sql.NullInt64
-		_ = e.db.QueryRow(`SELECT MAX(sort) FROM nq_targets`).Scan(&mx)
-		t.Sort = int(mx.Int64) + 1
+	return e.Apply(Change{Save: []Saved{{Target: t, Nodes: nodeIDs}}})
+}
+
+// NewID 先定好编号再存：双栈的 IPv6 那条要写 IPv4 那条的编号，分组要先有编号目标才放得进去。
+func NewID() string { return randID() }
+
+// Saved 要新增或更新的目标；Nodes 为 nil 时不改绑定。没有编号的都算新的，先定好编号的要写 New。
+type Saved struct {
+	Target *Target
+	Nodes  []string
+	New    bool
+}
+
+// Change 一次要改的东西：要么全存上，要么一点都不动。
+type Change struct {
+	Region *Region
+	Save   []Saved
+	Delete []string // 双栈的配对目标跟着一起删
+}
+
+func (e *Engine) Apply(c Change) error {
+	// 新的排在最后。要在开始写之前读：同一次里先读再写，碰上别处正在写会直接失败
+	var last sql.NullInt64
+	_ = e.db.QueryRow(`SELECT MAX(sort) FROM nq_targets`).Scan(&last)
+	tx, err := e.db.Begin()
+	if err != nil {
+		return err
 	}
+	defer tx.Rollback()
+	if c.Region != nil {
+		if err := saveRegion(tx, c.Region); err != nil {
+			return err
+		}
+	}
+	gone := e.withPairs(c.Delete)
+	if err := deleteTargets(tx, gone); err != nil {
+		return err
+	}
+	for _, x := range c.Save {
+		if x.New || x.Target.ID == "" {
+			last.Int64++
+			x.Target.ID = cmp.Or(x.Target.ID, randID())
+			x.Target.CreatedAt, x.Target.Sort = time.Now().Unix(), int(last.Int64)
+		}
+		if err := saveTarget(tx, x.Target, x.Nodes); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	e.latMu.Lock()
+	for _, x := range gone {
+		delete(e.latest, x)
+	}
+	e.latMu.Unlock()
+	e.changed()
+	if len(gone) > 0 {
+		go e.purge()
+	}
+	return nil
+}
+
+func saveTarget(tx *sql.Tx, t *Target, nodeIDs []string) error {
 	if t.TestType == "http" && t.PublicStatusKey == "" {
 		t.PublicStatusKey = publicKey(t.ID)
 	}
@@ -297,12 +356,7 @@ func (e *Engine) SaveTarget(t *Target, nodeIDs []string) error {
 		b, _ := json.Marshal(t.ProbeConfig)
 		pc = string(b)
 	}
-	tx, err := e.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	_, err = tx.Exec(`INSERT INTO nq_targets(id,region_id,name,host,port,description,mode,test_type,address_family,isp,dual_parent_id,probe_config,public_status_key,alert_enabled,sort,created_at)
+	_, err := tx.Exec(`INSERT INTO nq_targets(id,region_id,name,host,port,description,mode,test_type,address_family,isp,dual_parent_id,probe_config,public_status_key,alert_enabled,sort,created_at)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET region_id=excluded.region_id,name=excluded.name,host=excluded.host,port=excluded.port,
 		description=excluded.description,mode=excluded.mode,test_type=excluded.test_type,address_family=excluded.address_family,
@@ -323,10 +377,6 @@ func (e *Engine) SaveTarget(t *Target, nodeIDs []string) error {
 			}
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	e.changed()
 	return nil
 }
 
@@ -338,18 +388,20 @@ func boolInt(b bool) int {
 }
 
 // DeleteTarget 删除目标（双栈的配对目标一起删）。历史数据在后台慢慢删：节点多时要删几十秒，等它删完的话反向代理会先报超时。
-func (e *Engine) DeleteTarget(id string) error {
-	ids := []string{id}
+func (e *Engine) DeleteTarget(id string) error { return e.Apply(Change{Delete: []string{id}}) }
+
+// withPairs 这些目标，加上它们双栈的配对目标。
+func (e *Engine) withPairs(ids []string) []string {
+	out := slices.Clone(ids)
 	for _, t := range e.Targets() {
-		if t.DualParentID == id {
-			ids = append(ids, t.ID)
+		if t.DualParentID != "" && slices.Contains(ids, t.DualParentID) && !slices.Contains(ids, t.ID) {
+			out = append(out, t.ID)
 		}
 	}
-	tx, err := e.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
+	return out
+}
+
+func deleteTargets(tx *sql.Tx, ids []string) error {
 	for _, x := range ids {
 		for _, q := range []string{`DELETE FROM nq_targets WHERE id=?`, `DELETE FROM nq_bind WHERE target_id=?`} {
 			if _, err := tx.Exec(q, x); err != nil {
@@ -360,16 +412,6 @@ func (e *Engine) DeleteTarget(id string) error {
 			return err
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	e.latMu.Lock()
-	for _, x := range ids {
-		delete(e.latest, x)
-	}
-	e.latMu.Unlock()
-	e.changed()
-	go e.purge()
 	return nil
 }
 
@@ -457,16 +499,17 @@ func (e *Engine) SetOrder(ids []string) error {
 	return nil
 }
 
-func (e *Engine) SaveRegion(r *Region) error {
+func (e *Engine) SaveRegion(r *Region) error { return e.Apply(Change{Region: r}) }
+
+func saveRegion(tx *sql.Tx, r *Region) error {
 	if r.ID == "" {
 		r.ID = randID()
+	}
+	if r.CreatedAt == 0 {
 		r.CreatedAt = time.Now().Unix()
 	}
-	_, err := e.db.Exec(`INSERT INTO nq_regions(id,name,description,created_at) VALUES(?,?,?,?)
+	_, err := tx.Exec(`INSERT INTO nq_regions(id,name,description,created_at) VALUES(?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET name=excluded.name, description=excluded.description`, r.ID, r.Name, r.Description, r.CreatedAt)
-	if err == nil {
-		e.changed()
-	}
 	return err
 }
 

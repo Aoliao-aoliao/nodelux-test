@@ -50,6 +50,7 @@ import {
   updateMonitorTarget,
   batchDeleteTargets,
   batchCreateTargets,
+  saveMonitorScheme,
   createMonitorTarget,
   validateDualHost,
   familyMismatchMessage,
@@ -3407,7 +3408,6 @@ function SchemeEditorDrawer({
   const scopeTouched = useRef(false); // 改过「适用节点」没有
   const autoTouched = useRef(false); // 动过流媒体的自动巡检开关没有
   const copyFrom = useRef(null); // 复制方案时，从哪条 HTTP 监控带请求头和请求体
-  const half = useRef(null); // 编辑方案存到一半失败时，已经建好的目标、改过名或新建的分组。再点保存时接着用
   const [O, le] = useState(["globe"]);
   const [Se, g] = useState({
     preset: "interval",
@@ -3544,10 +3544,6 @@ function SchemeEditorDrawer({
     scopeTouched.current = false;
     autoTouched.current = false;
     copyFrom.current = null;
-    half.current = {
-      made: [],
-      group: null,
-    };
     b.current = {
       countries: [],
       excludeSids: [],
@@ -4343,72 +4339,26 @@ function SchemeEditorDrawer({
       l(false);
     }
   };
-  // 编辑方案每次保存前都重新读一遍目标：上次存到一半时建好的接着用，已经删掉的不再删，不然会一直存不上
+  // 编辑方案每次保存前都重新读一遍目标：别处已经删掉的不再改，不然会一直存不上
   const loadScheme = async () => {
-    const all = groupDualTargets((await loadMonitorBundle()).targets);
-    const ids = new Set([
-      ...(editingScheme.rawTargets || []).map((s) => String(s.id)),
-      ...half.current.made,
-    ]);
-    return {
-      all,
-      mine: all.filter((s) => ids.has(String(s.id))),
-    };
+    const ids = new Set((editingScheme.rawTargets || []).map((s) => String(s.id)));
+    return groupDualTargets((await loadMonitorBundle()).targets).filter((s) => ids.has(String(s.id)));
   };
-  // 有一个没建成就停下：要去掉的还没删，改对了再点保存能接着来。返回因为已经存在而跳过的个数
-  const addTargets = async (s) => {
-    if (s.items.length === 0) {
-      return 0;
-    }
-    const m = await batchCreateTargets(s);
-    half.current.made.push(...m.created.map((M) => String(M.id)));
-    if (m.failed.length > 0) {
-      throw Object.assign(new Error(failedText(m.failed)), {
-        kind: "failed",
-      });
-    }
-    return m.skipped.length;
-  };
-  // 改了方案名：分组里只有这个方案的目标就改分组名，不然新建一个分组。返回目标要放的分组
-  const cs = async ({ all, mine }) => {
+  // 分组名、新加的、改了的、去掉的一次交给面板：要么全存上，要么都不动。返回因为已经存在而跳过的个数
+  const saveScheme = async (mine, change) => {
     const m = se.trim();
-    const M = editingScheme.groupName || editingScheme.name || "";
-    if (
-      editingScheme.kind !== "target-group" ||
-      we !== (editingScheme.regionId || "") ||
-      !la.current ||
-      !m
-    ) {
-      return we;
-    }
-    const { group } = half.current; // 上次存到一半时已经改过名、建过分组的，接着用，不再建一个同名的
-    if (group?.name === m) {
-      return group.id;
-    }
-    if (m === M && group?.id !== we) {
-      return we;
-    }
-    const ge = new Set(mine.map((s) => String(s.id)));
-    let id = group?.id || we;
-    if (id && !all.some((s) => String(s.region_id || "") === id && !ge.has(String(s.id)))) {
-      await updateMonitorGroup(id, {
-        name: m,
-      });
-    } else {
-      const s = await createMonitorGroup({
-        name: m,
-        description: "",
-      });
-      if (!s?.id) {
-        return we;
-      }
-      id = String(s.id);
-    }
-    half.current.group = {
-      id,
-      name: m,
-    };
-    return id;
+    const renamed =
+      editingScheme.kind === "target-group" &&
+      we === (editingScheme.regionId || "") &&
+      la.current &&
+      m !== (editingScheme.groupName || editingScheme.name || "");
+    const saved = await saveMonitorScheme({
+      ids: mine.map((s) => String(s.id)),
+      region_id: we,
+      rename: renamed ? m : "",
+      ...change,
+    });
+    return Number(saved?.skipped) || 0;
   };
   const ds = async (s = false) => {
     if (!K) {
@@ -4650,10 +4600,9 @@ function SchemeEditorDrawer({
               !(
                 await runWithToast(
                   async () => {
-                    const scheme = await loadScheme();
-                    const gn = await cs(scheme);
+                    const mine = await loadScheme();
                     const _t = editingScheme.rawTargets || []; // 打开弹窗时的样子，显示的是第一个网址的设置
-                    const Nn = [...scheme.mine];
+                    const Nn = [...mine];
                     const ra = [];
                     const Hn = [];
                     // 同一个网址可能有 GET、POST 两条，填了几行就留几条
@@ -4668,45 +4617,43 @@ function SchemeEditorDrawer({
                         Hn.push(url);
                       }
                     }
-                    notAdded = await addTargets({
-                      region_id: gn || undefined,
-                      test_type: "http",
-                      copy_from: _t[0]?.id, // 弹窗里显示的是第一个网址的请求头、请求体，没改的从它带过来
-                      ...(Ne
-                        ? {
-                            clearBody: true,
-                          }
-                        : {}),
-                      alert_enabled: c,
-                      ...Z,
-                      items: Hn.map((Sn) => ({
-                        name: Sn.replace(/^https?:\/\//i, "").split("/")[0] || Sn,
-                        probe_config: $n(Sn, null),
-                        alert_enabled: c,
-                      })),
-                    });
-                    for (const { url, existing } of ra) {
-                      const own = _t.find((Mt) => String(Mt.id) === String(existing.id)); // 没有就是上次存到一半时刚建的，全按弹窗里填的来
-                      await updateMonitorTarget(existing.id, {
-                        region_id: gn,
+                    const update = ra.map(({ url, existing }) => {
+                      const own = _t.find((Mt) => String(Mt.id) === String(existing.id));
+                      return {
+                        id: String(existing.id),
                         name: existing.name,
                         test_type: "http",
                         description: existing.description || "",
-                        probe_config: own ? keepOwnHttp($n(url, own), own, _t[0]) : $n(url, existing),
-                        alert_enabled:
-                          own && c === (_t[0].alert_enabled !== false) ? own.alert_enabled !== false : c,
+                        probe_config: keepOwnHttp($n(url, own), own, _t[0]),
+                        alert_enabled: c === (_t[0].alert_enabled !== false) ? own.alert_enabled !== false : c,
                         ...(Ne
                           ? {
                               clearBody: true,
                             }
                           : {}),
                         ...(scopeTouched.current ? Z : {}),
-                      });
-                    }
-                    // 去掉的放到最后删：新的没建成时，原来的还在
-                    if (Nn.length > 0) {
-                      await batchDeleteTargets(Nn.map((Mt) => String(Mt.id)));
-                    }
+                      };
+                    });
+                    notAdded = await saveScheme(mine, {
+                      add: {
+                        test_type: "http",
+                        copy_from: _t[0]?.id, // 弹窗里显示的是第一个网址的请求头、请求体，没改的从它带过来
+                        ...(Ne
+                          ? {
+                              clearBody: true,
+                            }
+                          : {}),
+                        alert_enabled: c,
+                        ...Z,
+                        items: Hn.map((Sn) => ({
+                          name: Sn.replace(/^https?:\/\//i, "").split("/")[0] || Sn,
+                          probe_config: $n(Sn, null),
+                          alert_enabled: c,
+                        })),
+                      },
+                      update,
+                      delete: Nn.map((Mt) => String(Mt.id)),
+                    });
                   },
                   {
                     action: "更新 HTTP 监控方案",
@@ -4715,7 +4662,6 @@ function SchemeEditorDrawer({
                 )
               ).ok
             ) {
-              void onReloadNodes?.(); // 可能存了一半，后面的列表也换成现在的样子
               return;
             }
             if (notAdded > 0) {
@@ -4927,9 +4873,8 @@ function SchemeEditorDrawer({
             !(
               await runWithToast(
                 async () => {
-                  const scheme = await loadScheme();
-                  const Z = await cs(scheme);
-                  const Pe = [...scheme.mine];
+                  const mine = await loadScheme();
+                  const Pe = [...mine];
                   const Oe = [];
                   const Et = [];
                   for (const draft of m) {
@@ -4954,33 +4899,21 @@ function SchemeEditorDrawer({
                       Et.push(draft);
                     }
                   }
-                  // 面板按「方式、地址、端口」判断重复。地址还被这个方案自己占着的（刚改了端口的、要去掉的双栈目标的 IPv6 那条），等旧的让出来再建
-                  const taken = new Set(
-                    scheme.mine.flatMap((_t) => [_t.identity_key, _t.dual_companion?.identity_key]),
-                  );
-                  const isTaken = (_t) =>
-                    taken.has(
-                      `${S}|${_t.host.trim().toLowerCase()}${S === "tcping" ? `|${Number(_t.port || Ie)}` : ""}`,
-                    );
-                  const add = async (list) => {
-                    notAdded += await addTargets({
-                      region_id: Z || undefined,
+                  notAdded = await saveScheme(mine, {
+                    add: {
                       test_type: S,
                       address_family: We,
                       port: S === "tcping" ? Number(Ie) || null : 0,
                       ...M,
-                      items: list.map((Ot) => ({
+                      items: Et.map((Ot) => ({
                         name: Ot.label,
                         host: Ot.host,
                         port: S === "tcping" ? Number(Ot.port || Ie) : 0,
                         isp: null,
                       })),
-                    });
-                  };
-                  await add(Et.filter((_t) => !isTaken(_t)));
-                  for (const { draft, existing } of Oe) {
-                    await updateMonitorTarget(existing.id, {
-                      region_id: Z,
+                    },
+                    update: Oe.map(({ draft, existing }) => ({
+                      id: String(existing.id),
                       name: draft.label || existing.name,
                       host: draft.host,
                       port: S === "tcping" ? Number(draft.port || Ie || existing.port || 80) : 0,
@@ -4994,13 +4927,9 @@ function SchemeEditorDrawer({
                           }
                         : {}),
                       ...(scopeTouched.current ? M : {}),
-                    });
-                  }
-                  // 去掉的放到最后删：新的没建成时，原来的还在。双栈目标的 IPv6 那条会跟着一起删
-                  if (Pe.length > 0) {
-                    await batchDeleteTargets(Pe.map((_t) => String(_t.id)));
-                  }
-                  await add(Et.filter(isTaken));
+                    })),
+                    delete: Pe.map((_t) => String(_t.id)), // 双栈目标的 IPv6 那条会跟着一起删
+                  });
                 },
                 {
                   action: "更新监控方案",
@@ -5009,7 +4938,6 @@ function SchemeEditorDrawer({
               )
             ).ok
           ) {
-            void onReloadNodes?.(); // 可能存了一半，后面的列表也换成现在的样子
             return;
           }
           if (notAdded > 0) {
@@ -5937,6 +5865,9 @@ https://api.example.com/healthz`}
                     }}
                   />
                 </div>
+                {editingScheme && !N ? (
+                  <p className="mon-meta-text m-0">自动巡检关着，方案里的节点（包括这次新加的）都不会自动检测。</p>
+                ) : null}
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                   <FormField label="周期类型">
                     <Select
