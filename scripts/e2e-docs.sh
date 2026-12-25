@@ -17,6 +17,8 @@ loc()  { curl -s -o /dev/null -w "%{http_code} %{redirect_url}" "$@"; }   # 跳�
 J1()   { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
 
 echo "== 1 文档站"
+PV=$(sed -n 's/.*AppVersion *= *"\([^"]*\)".*/\1/p' $ROOT/internal/panel/server/server.go | head -1); AV=$(sed -n 's/^var Version *= *"\([^"]*\)".*/\1/p' $ROOT/internal/protocol/protocol.go)
+check "更新说明里有现在的面板 $PV 和探针 $AV" '[[ -n $PV && -n $AV && $(curl -s $DS/changelog) == *"\">$PV（20"* && $(curl -s $DS/agent-changelog) == *"\">$AV（20"* ]]' "版本号改了，更新说明没跟着加（scripts/docs-tools/changelog-add.py）"
 check "首页、干净地址的页面能打开" '[[ $(code $DS/) == 200 && $(code $DS/quick-start) == 200 && $(code $DS/changelog) == 200 && $(curl -s $DS/changelog) == *0.1.0* && $(curl -s $DS/changelog) == *0.1.3（* && $(curl -s $DS/agent-changelog) == *0.3.5（* && $(curl -s $DS/system-settings) != *网页更新* && $(code $DS/changelog-2026-10) == 404 && $(curl -s $DS/quick-start) == *安装面板* ]]' ""
 check "xxx.html 跳到干净地址" '[[ $(curl -s -o /dev/null -w "%{http_code} %{redirect_url}" $DS/ai.html) == "301 $DS/ai" ]]' ""
 check "探针安全说明页：原则、签名公钥、验证命令、本机切被动" '[[ $(curl -s $DS/agent-allow-exec) == *探针安全说明* && $(curl -s $DS/agent-allow-exec) == *oaA7treK1forEroBngsB* && $(curl -s $DS/agent-allow-exec) == *pkeyutl* && $(curl -s $DS/agent-nlxa) == *"nlxa mode passive"* ]]' ""
