@@ -949,7 +949,9 @@ export function TimelineCard({ refreshToken }) {
   const [te, vt] = useState("all");
   const [A, Se] = useState(false);
   const [Fe, yt] = useState(0);
-  const [le, bt] = useState(640);
+  const [viewWidth, setViewWidth] = useState(820);
+  // 时间那一栏的真实宽度：左边名字占 180；整张表最窄 680（见 .dash-tl-matrix），屏幕再窄就左右滑着看
+  const le = Math.max(500, viewWidth - 180);
   const [Ce, Ue] = useState(() => isLongOfflineOpen("7d"));
   const [T, Oe] = useState(null);
   const z = useRef({
@@ -987,8 +989,7 @@ export function TimelineCard({ refreshToken }) {
     if (!a_current || typeof ResizeObserver === "undefined") {
       return;
     }
-    // 时间那一栏的真实宽度：左边名字占 180；整张表最窄 680（见 .dash-tl-matrix），屏幕再窄就左右滑着看
-    const m = () => bt(Math.max(500, (a_current.clientWidth || 720) - 180));
+    const m = () => setViewWidth(a_current.clientWidth || 720);
     m();
     const h = new ResizeObserver(m);
     h.observe(a_current);
@@ -1835,6 +1836,7 @@ export function TimelineCard({ refreshToken }) {
                   className="dash-tl-viewport"
                   data-timeline-viewport="true"
                   data-scroll-state={A ? "active" : "locked"}
+                  data-overflow={`${viewWidth < 680 ? "x" : ""} ${kt > 400 ? "y" : ""}`}
                   tabIndex={0}
                   aria-label="在线状态时间轴"
                   onScroll={(t) => {
@@ -1877,8 +1879,11 @@ export function TimelineCard({ refreshToken }) {
                     </div>
                     {!N || N.state !== "ready" || ue.items.length === 0 ? (
                       <div
-                        className="py-7 px-4 text-center text-theme-secondary text-13"
+                        className="dash-tl-fit py-7 px-4 text-center text-theme-secondary text-13"
                         data-state={N?.state || "empty"}
+                        style={{
+                          width: `${viewWidth}px`,
+                        }}
                       >
                         {N?.state === "unavailable"
                           ? Re.showReload
@@ -1915,7 +1920,10 @@ export function TimelineCard({ refreshToken }) {
                               >
                                 <button
                                   type="button"
-                                  className="flex items-center justify-between gap-3 w-full h-full px-3 border-0 bg-transparent cursor-pointer text-theme-main text-xs"
+                                  className="dash-tl-fit flex items-center justify-between gap-3 h-full px-3 border-0 bg-transparent cursor-pointer text-theme-main text-xs"
+                                  style={{
+                                    width: `${viewWidth}px`,
+                                  }}
                                   data-timeline-collapse="true"
                                   aria-expanded={t.expanded}
                                   aria-disabled={g || undefined}
@@ -1928,7 +1936,7 @@ export function TimelineCard({ refreshToken }) {
                                     setLongOfflineOpen(s, S);
                                   }}
                                 >
-                                  <span className="inline-flex items-center gap-1.5 font-semibold">
+                                  <span className="inline-flex items-center gap-1.5 font-semibold shrink-0">
                                     <I_1 name={t.expanded ? "collapse" : "expand"} size="xs" tone="muted" />
                                     <span>长时离线</span>
                                     <Badge tone="danger">
@@ -1936,7 +1944,7 @@ export function TimelineCard({ refreshToken }) {
                                       {" 台"}
                                     </Badge>
                                   </span>
-                                  <span className="text-11 text-theme-secondary">{`已离线至少 ${formatDurationDHM(t.thresholdSeconds)} · 最长 ${formatDurationDHM(t.longestOfflineSeconds)}${v ? ` · ${v}` : ""}`}</span>
+                                  <span className="text-11 text-theme-secondary truncate">{`已离线至少 ${formatDurationDHM(t.thresholdSeconds)} · 最长 ${formatDurationDHM(t.longestOfflineSeconds)}${v ? ` · ${v}` : ""}`}</span>
                                 </button>
                               </div>
                             );
