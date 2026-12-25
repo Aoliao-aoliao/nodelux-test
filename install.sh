@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Nodelux 一键安装（Docker 版）
-#   安装：curl -fsSL https://raw.githubusercontent.com/Aoliao-aoliao/nodelux/main/install.sh | bash
-#   完整写法：curl -fsSL https://raw.githubusercontent.com/Aoliao-aoliao/nodelux/main/install.sh | bash -s -- --image-tag=stable --port=5555 --install-dir=/opt/nodelux
-#   升级：curl -fsSL https://raw.githubusercontent.com/Aoliao-aoliao/nodelux/main/install.sh | bash -s -- --update
-#   卸载：curl -fsSL https://raw.githubusercontent.com/Aoliao-aoliao/nodelux/main/install.sh | bash -s -- --uninstall          （保留数据）
-#         curl -fsSL https://raw.githubusercontent.com/Aoliao-aoliao/nodelux/main/install.sh | bash -s -- --uninstall --purge-data   （删除全部数据，会提示确认；跳过确认加 --yes）
+#   安装：curl -fsSL --retry 5 https://raw.githubusercontent.com/Aoliao-aoliao/nodelux/main/install.sh | bash
+#   完整写法：curl -fsSL --retry 5 https://raw.githubusercontent.com/Aoliao-aoliao/nodelux/main/install.sh | bash -s -- --image-tag=stable --port=5555 --install-dir=/opt/nodelux
+#   升级：curl -fsSL --retry 5 https://raw.githubusercontent.com/Aoliao-aoliao/nodelux/main/install.sh | bash -s -- --update
+#   卸载：curl -fsSL --retry 5 https://raw.githubusercontent.com/Aoliao-aoliao/nodelux/main/install.sh | bash -s -- --uninstall          （保留数据）
+#         curl -fsSL --retry 5 https://raw.githubusercontent.com/Aoliao-aoliao/nodelux/main/install.sh | bash -s -- --uninstall --purge-data   （删除全部数据，会提示确认；跳过确认加 --yes）
 # 参数：
 #   --image-tag=stable|dev|版本号   镜像版本，默认 stable
 #   --port=端口                     面板端口，默认 5555
@@ -16,6 +16,7 @@
 #   --native                        不用 Docker，改用直装版（systemd 管理）
 # 缺少 Docker 或 Compose 时自动安装。装好后用 nlx 命令管理：nlx status / nlx logs / nlx ip on / nlx update …
 set -euo pipefail
+{ # 整个脚本读完才开始执行：下载到一半断了，什么都不会做
 
 RAW="https://raw.githubusercontent.com/Aoliao-aoliao/nodelux/main"   # 脚本从这里下载
 GH="https://github.com/Aoliao-aoliao/nodelux"   # 安装包从这里下载
@@ -116,8 +117,8 @@ for f in compose.yaml compose.yml docker-compose.yaml docker-compose.yml; do
   [ ! -f "$DIR/$f" ] || grep -qiE "(image|container_name):.*nodelux" "$DIR/$f" || die "$DIR 里有别的项目的 $f，没有动它。请用 --install-dir 指定别的目录"
 done
 if [ -f /etc/systemd/system/nodelux.service ] && grep -q nodelux-panel /etc/systemd/system/nodelux.service; then
-  [ "$MODE" = uninstall ] || die "这台机器已用直装版安装（systemd 服务 nodelux）。升级直装版：curl -fsSL $RAW/install-native.sh | bash -s -- --update"
-  [ -f "$COMPOSE_FILE" ] || die "这台机器装的是直装版（systemd 服务 nodelux）。卸载直装版：curl -fsSL $RAW/install-native.sh | bash -s -- --uninstall"
+  [ "$MODE" = uninstall ] || die "这台机器已用直装版安装（systemd 服务 nodelux）。升级直装版：curl -fsSL --retry 5 $RAW/install-native.sh | bash -s -- --update"
+  [ -f "$COMPOSE_FILE" ] || die "这台机器装的是直装版（systemd 服务 nodelux）。卸载直装版：curl -fsSL --retry 5 $RAW/install-native.sh | bash -s -- --uninstall"
 fi
 
 dc() { docker compose -p "$NAME" --project-directory "$DIR" "$@"; }
@@ -143,7 +144,7 @@ if [ "$MODE" = uninstall ]; then
     command -v docker >/dev/null 2>&1 && docker images "$REPO" -q 2>/dev/null | xargs -r docker rmi -f >/dev/null 2>&1 || true
     green "已卸载并删除全部数据。"
   else
-    green "已卸载。数据还在 $DIR/data；确定不要了再执行：curl -fsSL $RAW/install.sh | bash -s -- --uninstall --purge-data --install-dir=$DIR"
+    green "已卸载。数据还在 $DIR/data；确定不要了再执行：curl -fsSL --retry 5 $RAW/install.sh | bash -s -- --uninstall --purge-data --install-dir=$DIR"
   fi
   exit 0
 fi
@@ -201,7 +202,7 @@ docker_el() { # 官方脚本不认识、软件包和 RHEL 通用的系统（open
 # 装不上 Docker 时怎么办：能用直装版的给出完整命令（带上这次写的参数）
 HELP="先自己装好 Docker 和 Docker Compose（运行 docker compose version 能看到版本号），再运行一次安装命令"
 [ ! -d /run/systemd/system ] || HELP="可以不用 Docker，改装直装版，运行这条命令：
-  curl -fsSL $RAW/install-native.sh | bash${*:+ -s -- $*}
+  curl -fsSL --retry 5 $RAW/install-native.sh | bash${*:+ -s -- $*}
 一定要用 Docker 的，$HELP"
 if ! command -v docker >/dev/null 2>&1; then
   info "没有检测到 Docker，正在安装…"
@@ -473,3 +474,4 @@ info ""
 info "常用命令：$DSN status、$DSN logs、$DSN login（重新生成登录码）、$DSN update、$DSN ip on"
 [ "$WATCHTOWER" = 1 ] && info "已开启自动更新：每天检查一次新版本。"
 exit 0
+}

@@ -38,7 +38,9 @@ check "页面用到的文件都在：路由地图数据、主题切换 10 张图
 P=$(get $S/features)
 check "官网没有价格和购买入口" '[[ $P == *全部功能* && $P != *立即购买* && $(get $S/) != *查看价格* ]]' ""
 I=$(get $S/)
-check "两页的安装命令都是 GitHub 上的脚本" '[[ $I == *"curl -fsSL $RAW/install.sh | bash"* && $P == *"curl -fsSL $RAW/install.sh | bash"* && $I$P != *"curl -fsSL $IH"* && $I$P != *"curl -fsSL nodelux.sh"* ]]' "$(grep -oE "curl -fsSL [^<\"]*" <<<"$I$P" | sort -u)"
+check "两页的安装命令都是 GitHub 上的脚本" '[[ $I == *"curl -fsSL --retry 5 $RAW/install.sh | bash"* && $P == *"curl -fsSL --retry 5 $RAW/install.sh | bash"* && $I$P != *"curl -fsSL $IH"* && $I$P != *"curl -fsSL nodelux.sh"* ]]' "$(grep -oE "curl -fsSL [^<\"]*" <<<"$I$P" | sort -u)"
+W=$(cd $ROOT && grep -rnoE 'curl -fsSL (https://raw\.githubusercontent\.com/Aoliao-aoliao/|\$RAW/)[^ ]*' README.md install.sh install-native.sh scripts/reset-password.sh web/site/files)
+check "README、官网、安装脚本里写给人看的命令都会自动再试" '[[ -z $W ]]' "$W"
 check "canonical / 分享图地址换成我们的" '[[ $I == *"<link rel=\"canonical\" href=\"$SU/\">"* ]]' ""
 IMG=$(echo "$I" | grep -o 'src="/img/[^"]*"' | head -1 | cut -d'"' -f2)
 JS=$(echo "$I" | grep -o 'src="/assets/index\.astro[^"]*\.js"' | head -1 | cut -d'"' -f2)

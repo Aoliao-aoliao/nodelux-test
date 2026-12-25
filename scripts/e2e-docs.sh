@@ -35,7 +35,7 @@ for f in $(curl -s $DS/ | grep -oE "href=\"/[a-z0-9-]+\"" | cut -d'"' -f2 | sort
   [ "$n" -gt 0 ] && LEFT="$LEFT $f"
 done
 check "所有页面里的默认下载地址都换掉了" '[[ -z $LEFT ]]' "$LEFT"
-N=0; for f in $(curl -s $DS/ | grep -oE "/assets/[A-Za-z0-9_.@-]+\.js" | sort -u) "/assets/chunks/@localSearchIndexroot.pUuxYCjMn17.js" /assets/quick-start.md._QaK-JGVn17.js /assets/troubleshooting.md.Boy3Qbgxn17.js; do
+N=0; for f in $(curl -s $DS/ | grep -oE "/assets/[A-Za-z0-9_.@-]+\.js" | sort -u) "/assets/chunks/@localSearchIndexroot.pUuxYCjMn17.js" $(for p in quick-start troubleshooting; do curl -s $DS/$p | grep -oE "/assets/$p\.md\.[A-Za-z0-9_-]+" | head -1; done | sed 's/$/.js/'); do
   N=$((N + $(curl -s "$DS$f" | grep -cE "//nodelux\.sh|www\.cccw\.xyz/(install|scripts|releases)")))
 done
 check "页面脚本和搜索索引里也换掉了" '[[ $N == 0 ]]' "$N"
@@ -47,10 +47,12 @@ R=$(curl -s $DS/troubleshooting)
 check "常见问题：探针脚本、手动上传文件名、下载地址是我们的" '[[ $R == *$RAW/internal/agentinstall/install.sh* && $R == *nodelux-agent-linux-amd64* && $R == *面板地址/nodelux/agent/* ]]' ""
 check "登录管理：救援脚本地址是我们的" '[[ $(curl -s $DS/login-management) == *$RAW/scripts/reset-password.sh* ]]' ""
 check "官网链接到文档站" '[[ $(curl -s -A Mozilla/5.0 $WS/) == *docs.cccw.xyz/quick-start* ]]' ""
-OLDCMD=""; for f in $(cd $ROOT/web/docs/files && ls *.html | sed 's/\.html$//' | grep -vxE "404|changelog"); do   # 更新日志里可以提到以前的命令
-  n=$(curl -s $DS/$f | grep -cE "www\.cccw\.xyz/(install|scripts|releases)|curl -fsSL www\.cccw\.xyz"); [ "$n" -gt 0 ] && OLDCMD="$OLDCMD $f"
+OLDCMD=""; ONCE=""; for f in $(cd $ROOT/web/docs/files && ls *.html | sed 's/\.html$//' | grep -vxE "404|changelog"); do   # 更新日志里可以提到以前的命令
+  R=$(curl -s $DS/$f); grep -qE "www\.cccw\.xyz/(install|scripts|releases)|curl -fsSL www\.cccw\.xyz" <<<"$R" && OLDCMD="$OLDCMD $f"
+  sed 's/<[^>]*>//g' <<<"$R" | grep -q "curl -fsSL $RAW/" && ONCE="$ONCE $f"
 done
 check "哪一页都没有从官网下载的老命令" '[[ -z $OLDCMD ]]' "$OLDCMD"
+check "从 GitHub 下载脚本的命令都会自动再试" '[[ -z $ONCE ]] && grep -q "curl -fsSL --retry 5 $RAW/install.sh" <<<"$(curl -s $DS/quick-start | sed "s/<[^>]*>//g")"' "$ONCE"
 
 echo "== 2 安装脚本"
 check "官网的老地址都转到 GitHub 上的脚本" '[[ $(loc $WS/scripts/install-nodelux-agent.sh) == "302 $RAW/internal/agentinstall/install.sh" && $(loc $WS/scripts/reset-password.sh) == "302 $RAW/scripts/reset-password.sh" ]]' "$(loc $WS/scripts/install-nodelux-agent.sh) $(loc $WS/scripts/reset-password.sh)"

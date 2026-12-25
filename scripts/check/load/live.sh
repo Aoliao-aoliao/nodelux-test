@@ -22,7 +22,7 @@ want "GitHub 上现在的正式版是 $V" '[[ $V =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]'
 echo "安装包实际从这里下载：$(curl -sI "$GH/releases/download/v$V/$FILE" | tr -d '\r' | sed -nE 's#^[Ll]ocation: *(https://[^/]+).*#\1#p')"
 
 say "1 安装"
-if [[ $HOW == readme ]]; then CMD=$(curl -fsSL --retry 3 "$RAW/README.md" | grep -oE "curl -fsSL https://[^ ]+/$SH \| bash" | head -1); echo "运行 README 里的命令：$CMD"; OUT=$(bash -c "${CMD:-false}" 2>&1); RC=$?
+if [[ $HOW == readme ]]; then CMD=$(curl -fsSL --retry 3 "$RAW/README.md" | grep -oE "curl -fsSL [^|]*/$SH \| bash" | head -1); echo "运行 README 里的命令：$CMD"; OUT=$(bash -c "${CMD:-false}" 2>&1); RC=$?
 else OUT=$(bash "$SRC/$SH" --port=$PORT --install-dir=$I 2>&1); RC=$?; fi; show "$OUT"
 if ! has "$GH/releases/download/v$V/$FILE"; then
   want "GitHub 上没有 $FILE：写明下载失败，什么都没留下" '[[ $RC != 0 && $OUT == *下载失败* && ! -e $I && ! -e /usr/local/bin/nlx ]]' "返回 $RC，$(ls -la $I 2>&1)"

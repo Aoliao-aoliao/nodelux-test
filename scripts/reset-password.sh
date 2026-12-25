@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Nodelux 面板救援脚本：忘记密码、被随机入口或两步验证锁在外面时，在面板服务器上运行。
-#   curl -fsSL https://raw.githubusercontent.com/Aoliao-aoliao/nodelux/main/scripts/reset-password.sh -o reset-password.sh && bash reset-password.sh [--install-dir 目录]
+#   curl -fsSL --retry 5 https://raw.githubusercontent.com/Aoliao-aoliao/nodelux/main/scripts/reset-password.sh -o reset-password.sh && bash reset-password.sh [--install-dir 目录]
 # 也可以用 nlx reset-password（安装 / 更新过面板后自带）。
 # 支持 Docker 版和直装版；SQLite 会先备份数据库，PostgreSQL 也能用（不做文件备份，请自行备份）。
 set -u

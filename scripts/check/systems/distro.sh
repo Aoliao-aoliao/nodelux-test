@@ -163,7 +163,7 @@ site_stable "$V1"; dk(){ G "curl -fsSL $SITE/install.sh | bash -s -- $*"; }
 G 'firewall-cmd --permanent --remove-port=5555/tcp && firewall-cmd --reload' >/dev/null   # 前面放行过的去掉，看 Docker 版用不用放行
 block(){ G "sed -i '/#nx\$/d' /etc/hosts; [ -z '$1' ] || echo '127.0.0.1 $1 #nx' >> /etc/hosts; sleep 3" >/dev/null; }   # 让这几个网站连不上；有的系统过两秒才重新读 hosts
 if ! G 'command -v docker' >/dev/null; then # GitHub 的机器自带 Docker，不测这项
-  block "get.docker.com download.docker.com mirrors.aliyun.com"; R=$(dk --ip); C=$(grep -oE 'curl -fsSL [^ ]*/install-native.sh \| bash.*' <<<"$R")
+  block "get.docker.com download.docker.com mirrors.aliyun.com"; R=$(dk --ip); C=$(grep -oE 'curl -fsSL [^|]*/install-native.sh \| bash.*' <<<"$R")
   R2=$(G "${C:-false}"); check "Docker 装不上：给出直装版的完整命令，照着运行能装好" '[[ $R == *Docker\ 安装失败* && $C == *--ip && $R2 == *安装完成* && $R2 == *访问地址* ]]' "$R ---- $R2"; G 'nlx uninstall; rm -rf /opt/nodelux' >/dev/null
 fi
 if [[ $D == @(openeuler*|anolis*|opencloud*|alinux3|amzn2023) ]]; then # Docker 官方脚本不认识的系统，连不上 Docker 官网时从镜像装
@@ -205,7 +205,7 @@ if [[ $R == *安装完成* ]]; then
     echo "    系统自带的 Docker：$(G 'docker --version; docker compose version; apt-cache policy docker-compose-v2 docker-compose 2>/dev/null | grep -E "^docker|Candidate"; rpm -q moby-engine 2>/dev/null' | tr '\n' ' ')"
     if ! G 'command -v docker' >/dev/null; then skip "系统自带的 Docker（软件源里装不上了：$(G 'apt-get install -y -qq docker.io 2>&1 | grep -m1 404' | cut -c1-160)）"; R=""; else R=$(dk --ip); fi
     if [[ -z $R ]]; then :
-    elif [[ $D == debian11 || $D == debian12 ]]; then check "系统自带的 Docker 没有新版 Compose：写明换官方版或用直装版，照着用直装版能装好" '[[ $R == *换成官方版\ Docker* && $R != *安装完成* && $(G "$(grep -oE "curl -fsSL [^ ]*/install-native.sh \| bash.*" <<<"$R")") == *安装完成* ]]' "$R"; G 'nlx uninstall; rm -rf /opt/nodelux' >/dev/null
+    elif [[ $D == debian11 || $D == debian12 ]]; then check "系统自带的 Docker 没有新版 Compose：写明换官方版或用直装版，照着用直装版能装好" '[[ $R == *换成官方版\ Docker* && $R != *安装完成* && $(G "$(grep -oE "curl -fsSL [^|]*/install-native.sh \| bash.*" <<<"$R")") == *安装完成* ]]' "$R"; G 'nlx uninstall; rm -rf /opt/nodelux' >/dev/null
     else check "系统自带的 Docker 没有 Compose：自动补上，装好" '[[ $R == *安装完成* && $R == *首次登录码* ]] && wait_http "$B/health" 20' "$R"; echo "    补上的：$(G 'docker compose version')"; G nlx uninstall --purge-data --yes >/dev/null; fi
   fi
 fi; fi

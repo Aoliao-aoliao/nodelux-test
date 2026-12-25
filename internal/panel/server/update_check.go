@@ -15,9 +15,17 @@ import (
 // 检查新版本：管理员打开后台时才查，半小时内只查一次；只向 GitHub 查公开的版本号，不上报任何信息。
 
 var (
+	releasePage   = "https://github.com/Aoliao-aoliao/nodelux/releases"
 	releaseAPI    = "https://api.github.com/repos/Aoliao-aoliao/nodelux/releases"
-	releaseClient = &http.Client{Timeout: 5 * time.Second}
+	releaseClient = &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(r *http.Request, via []*http.Request) error {
+		if len(via) >= 5 || strings.Contains(r.URL.Path, tagPath) { // 跳到的网址里就有版本号，不用打开那一页
+			return http.ErrUseLastResponse
+		}
+		return nil
+	}}
 )
+
+const tagPath = "/releases/tag/"
 
 const (
 	updateOKTTL   = 30 * time.Minute
@@ -41,7 +49,7 @@ func (c *updateChecker) latest(ctx context.Context) releaseVersions {
 	if time.Now().Before(c.until) {
 		return c.val
 	}
-	v, err := fetchReleaseVersions(ctx)
+	v, err := fetchReleaseVersions(ctx, releaseChannel(AppVersion) == "dev")
 	if err != nil {
 		if ctx.Err() == nil { // 页面自己取消的不算失败，下次照常查
 			c.val, c.until = releaseVersions{}, time.Now().Add(updateFailTTL)
@@ -64,10 +72,15 @@ func (t releaseTag) version() string {
 	return ""
 }
 
-// fetchReleaseVersions 正式版是 GitHub 上标着 Latest 的那个；开发版是最新发布的一个，包括预发布，查不到时留空。
-func fetchReleaseVersions(ctx context.Context) (releaseVersions, error) {
-	var st releaseTag
-	if err := getReleaseJSON(ctx, releaseAPI+"/latest", &st); err != nil {
+// fetchReleaseVersions 正式版是 GitHub 上标着 Latest 的那个；开发版是最新发布的一个，包括预发布，面板自己是开发版时才查，查不到时留空。
+func fetchReleaseVersions(ctx context.Context, dev bool) (releaseVersions, error) {
+	// 先看网页跳到哪个版本：api.github.com 每个 IP 每小时只让查 60 次，很多人共用一个 IP 的服务器常常查不到。
+	// 有的地方打不开 github.com、api.github.com 却能用，所以查不到时再问它。
+	st, err := latestByPage(ctx)
+	if err != nil {
+		err = getReleaseJSON(ctx, releaseAPI+"/latest", &st)
+	}
+	if err != nil {
 		return releaseVersions{}, err
 	}
 	v := releaseVersions{Stable: st.version()}
@@ -75,20 +88,37 @@ func fetchReleaseVersions(ctx context.Context) (releaseVersions, error) {
 		return releaseVersions{}, errors.New("版本号格式不对")
 	}
 	var all []releaseTag
-	if getReleaseJSON(ctx, releaseAPI+"?per_page=1", &all) == nil && len(all) > 0 {
+	if dev && getReleaseJSON(ctx, releaseAPI+"?per_page=1", &all) == nil && len(all) > 0 {
 		v.Dev = all[0].version()
 	}
 	return v, nil
 }
 
-func getReleaseJSON(ctx context.Context, url string, out any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+// latestByPage 打开「最新版」的网址，从跳到的网址里取标签。
+func latestByPage(ctx context.Context) (releaseTag, error) {
+	resp, err := askGitHub(ctx, http.MethodHead, releasePage+"/latest")
 	if err != nil {
-		return err
+		return releaseTag{}, err
+	}
+	resp.Body.Close()
+	_, tag, ok := strings.Cut(resp.Header.Get("Location"), tagPath)
+	if !ok {
+		return releaseTag{}, errors.New("没有跳到某个版本：" + resp.Status)
+	}
+	return releaseTag{tag}, nil
+}
+
+func askGitHub(ctx context.Context, method, url string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, url, nil)
+	if err != nil {
+		return nil, err
 	}
 	req.Header.Set("User-Agent", "Nodelux")
-	req.Header.Set("Accept", "application/json")
-	resp, err := releaseClient.Do(req)
+	return releaseClient.Do(req)
+}
+
+func getReleaseJSON(ctx context.Context, url string, out any) error {
+	resp, err := askGitHub(ctx, http.MethodGet, url)
 	if err != nil {
 		return err
 	}
