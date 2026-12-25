@@ -37,6 +37,37 @@ func (c *sftpConn) close() {
 	c.sftp.Close()
 }
 
+// 节点多久没回话算断网了。打开文件管理时连接空着，问一句几秒就该有回话；传文件的中途隔一会儿问一句，
+// 这句话排在正传着的数据后面，网慢时回得晚，所以多等一会儿。
+var sftpAsk, sftpPing, sftpPingWait = 5 * time.Second, 15 * time.Second, 30 * time.Second
+
+// alive 问节点一句，d 之内有没有回话。
+func (c *sftpConn) alive(d time.Duration) bool {
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.sftp.Getwd()
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		return err == nil
+	case <-time.After(d):
+		return false
+	}
+}
+
+// watch 隔一会儿问节点一句，没回话就把连接断开：节点断了网，卡在这条连接上的操作马上报错，不用等到系统放弃（十几分钟）。
+// 连接断开后自己结束。
+func (c *sftpConn) watch(every, wait time.Duration) {
+	for {
+		time.Sleep(every)
+		if !c.alive(wait) {
+			c.ssh.Close()
+			return
+		}
+	}
+}
+
 var (
 	errWebSSHOff = errors.New("网页终端与文件管理已在系统设置里关闭")
 	errNodeFull  = errors.New("节点的硬盘满了，没有传上去，节点上的文件没有变化")
@@ -99,8 +130,10 @@ func (s *Server) sftpClient(r *http.Request, sid string) (*sftp.Client, string, 
 	sftpMu.Lock()
 	if c := sftpPool[key]; c != nil {
 		c.used = time.Now()
+		busy := c.busy > 0
 		sftpMu.Unlock()
-		if _, err := c.sftp.Getwd(); err == nil {
+		// 正传着文件的不问：回话排在数据后面，几秒等不到不代表断了，断没断由 watch 看着
+		if busy || c.alive(sftpAsk) {
 			return c.sftp, key, nil
 		}
 		dropSFTP(key)
@@ -134,6 +167,7 @@ func (s *Server) sftpClient(r *http.Request, sid string) (*sftp.Client, string, 
 		c.close()
 		return old.sftp, key, nil
 	}
+	go c.watch(sftpPing, sftpPingWait)
 	return sc, key, nil
 }
 
@@ -166,6 +200,8 @@ func sftpErr(err error) (int, string, string) {
 		return 409, "ALREADY_EXISTS", "同名文件已存在"
 	case errors.Is(err, errNodeFull), errors.Is(err, errNodeWrite):
 		return 400, "SFTP_FAILED", err.Error()
+	case errors.Is(err, sftp.ErrSSHFxConnectionLost), errors.Is(err, io.EOF):
+		return 424, "SFTP_FAILED", "和节点的连接断了，节点可能断网了，稍后再试"
 	}
 	var se *sftp.StatusError
 	if errors.As(err, &se) {

@@ -505,3 +505,120 @@ func TestPluginUpgradeRollback(t *testing.T) {
 		t.Error("卸载后文件、记录、数据都该没了")
 	}
 }
+
+// 升级时新版还没启动成功过（数据转到一半被停用、面板重启了）：旧版的文件要留着，之后新版起不来还能退回去；新版起来了才删。
+func TestPluginUpgradeKeepsOld(t *testing.T) {
+	needShell(t)
+	s := plugServer(t)
+	p := s.plugins()
+	p.nodeBin = filepath.Join(t.TempDir(), "node")
+	mustDo(t, os.WriteFile(p.nodeBin, []byte(fakeNode), 0o755))
+	t.Cleanup(p.shutdown)
+	set(t, s, settingPluginDevMode, true)
+	const id = "nlx-t"
+	pkg := func(ver string, dataVer int, more ...string) pkgFS {
+		files := testPkg(ver, dataVer)
+		files["manifest.json"] = []byte(strings.NewReplacer(`"fresh":false`, `"fresh":true`, `["notify"]`, `["notify","storage"]`).Replace(string(files["manifest.json"])))
+		for _, x := range more {
+			files[x] = []byte("1")
+		}
+		return files
+	}
+	hasPrev := func() bool {
+		_, err := os.Stat(p.prevDir(id))
+		return err == nil
+	}
+	// half 装好 1.0.0 并跑起来，再摆成「升级到 2.0.0、数据还没转完就被停用」的样子：新版的文件换上了，旧版挪到一边，新版一次都没启动成功
+	half := func(more ...string) (rec, old *plugRec) {
+		t.Helper()
+		if p.get(id) != nil {
+			mustDo(t, p.uninstall(id, "delete"))
+		}
+		_, _, err := p.install(pkg("1.0.0", 1), installOpts{source: "dev"})
+		mustDo(t, err)
+		_, err = p.hostCall(context.Background(), &plugProc{id: id}, "storage.put", map[string]any{"collection": "c", "key": "k", "value": "old"})
+		mustDo(t, err)
+		if old = p.waitSettled(id); old == nil || p.copyRec(old).State != "enabled" {
+			t.Fatalf("1.0.0 没跑起来：%+v", old)
+		}
+		p.pkgMu.Lock()
+		defer p.pkgMu.Unlock()
+		p.stop(id, "upgrade")
+		mustDo(t, os.Rename(p.pkgDir(id), p.prevDir(id)))
+		files := pkg("2.0.0", 2, more...)
+		mustDo(t, writePkg(p.pkgDir(id), files))
+		m, err := parseManifest(files, "", false)
+		mustDo(t, err)
+		c := p.copyRec(old)
+		c.Version, c.Digest, c.m, c.Enabled, c.State, c.ran = "2.0.0", files.digest(), m, false, "disabled", false
+		rec = &c
+		mustDo(t, p.save(rec))
+		p.mu.Lock()
+		p.recs[id] = rec
+		p.mu.Unlock()
+		return
+	}
+	// 再启用以后，等它落定：应该是哪一版在跑、数据是什么样、旧版的目录不该还在
+	enable := func(what, ver, value string, dataVer int) {
+		t.Helper()
+		if _, err := p.setEnabled(id, true); err != nil {
+			t.Fatalf("%s：%v", what, err)
+		}
+		var c plugRec
+		for range 80 {
+			if r := p.get(id); r != nil {
+				c = p.copyRec(r)
+			}
+			if c.Version == ver && c.State == "enabled" && !hasPrev() {
+				break
+			}
+			time.Sleep(250 * time.Millisecond)
+		}
+		m, err := p.readInstalled(id, "dev")
+		mustDo(t, err)
+		var v string
+		mustDo(t, s.store.DB.QueryRow(`SELECT v FROM plugin_kv WHERE plugin='nlx-t' AND coll='c' AND k='k'`).Scan(&v))
+		saved, left := count(t, s, `SELECT data_version FROM plugin_pkgs WHERE id='nlx-t'`), count(t, s, `SELECT COUNT(*) FROM plugin_settings WHERE plugin LIKE '.prev-%'`)
+		if c.Version != ver || m.Version != ver || c.State != "enabled" || v != `"`+value+`"` || saved != dataVer || left != 0 || hasPrev() {
+			t.Errorf("%s：v%s（文件 v%s）%s %s，数据 %s（库里第 %d 版），留底 %d 份，旧版目录还在 %v", what, c.Version, m.Version, c.State, c.Err, v, saved, left, hasPrev())
+		}
+	}
+
+	rec, old := half("bad")
+	p.pkgMu.Lock()
+	done, err := p.finishUpgrade(rec, old)
+	p.pkgMu.Unlock()
+	if done || err != nil || !hasPrev() {
+		t.Fatalf("新版还没启动成功过就被停用，旧版要留着：%v %v，旧版目录还在 %v", done, err, hasPrev())
+	}
+	go p.watchUpgrade(rec, old)
+	enable("停用过、再启用时新版起不来", "1.0.0", "old", 1)
+
+	half("bad")
+	mustDo(t, p.load()) // 面板重启：按数据库和文件重新读
+	if r := p.get(id); !hasPrev() || r == nil || r.Version != "2.0.0" {
+		t.Fatalf("面板重启后旧版要留着：旧版目录还在 %v，%+v", hasPrev(), r)
+	}
+	enable("重启过、新版起不来", "1.0.0", "old", 1)
+
+	half()
+	mustDo(t, p.load())
+	enable("重启过、新版起来了", "2.0.0", "new", 2)
+
+	// 数据已经转成新版的格式（新版启动成功过，只是旧版还没来得及删）：旧版读不了这些数据，重启后不留
+	half()
+	_, err = s.store.DB.Exec(`UPDATE plugin_pkgs SET data_version=2 WHERE id='nlx-t'`)
+	mustDo(t, err)
+	mustDo(t, p.load())
+	if hasPrev() {
+		t.Error("数据已经是新版的格式，旧版不该留着")
+	}
+
+	// 换目录换到一半断电：新版还没放上去，旧版在挪开的那个目录里
+	half()
+	mustDo(t, os.RemoveAll(p.pkgDir(id)))
+	_, err = s.store.DB.Exec(`UPDATE plugin_pkgs SET version='1.0.0' WHERE id='nlx-t'`)
+	mustDo(t, err)
+	mustDo(t, p.load())
+	enable("换目录换到一半断电", "1.0.0", "old", 1)
+}

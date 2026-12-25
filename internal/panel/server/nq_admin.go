@@ -429,14 +429,34 @@ func (s *Server) noteInterval(was, sec, now int64) {
 	}
 }
 
-// expectRounds 返回一个函数：一段时间里该检测多少轮。改过探测间隔的，之前那段按当时的间隔算，不然调长过再调短，那些天会一直算成缺数据。
-func (s *Server) expectRounds() func(from, to int64) int {
+// intervalLog 探测间隔的改动记录，最后一段是现在的间隔。
+func (s *Server) intervalLog() []intervalStep {
 	var log []intervalStep
 	s.nq.GetKV("interval.log", &log)
 	if len(log) == 0 {
 		log = []intervalStep{{}}
 	}
 	log[len(log)-1].Sec = s.nq.Interval()
+	return log
+}
+
+// intervalAt 返回一个函数：某个时刻的探测间隔。
+func (s *Server) intervalAt() func(ts int64) int64 {
+	log := s.intervalLog()
+	return func(ts int64) int64 {
+		sec := log[0].Sec
+		for _, x := range log[1:] {
+			if x.At <= ts {
+				sec = x.Sec
+			}
+		}
+		return sec
+	}
+}
+
+// expectRounds 返回一个函数：一段时间里该检测多少轮。改过探测间隔的，之前那段按当时的间隔算，不然调长过再调短，那些天会一直算成缺数据。
+func (s *Server) expectRounds() func(from, to int64) int {
+	log := s.intervalLog()
 	return func(from, to int64) int {
 		n := 0.0
 		for i, x := range log {
@@ -1199,6 +1219,14 @@ func (s *Server) apiSchemeSave(w http.ResponseWriter, r *http.Request) {
 			taken[x.IdentityKey()] = true
 		}
 	}
+	// 双栈的两条绑的节点不一样时，在编辑框里各占一行：IPv6 那行去掉了的不再建回来，留着的按它自己那行存
+	own, single := map[string]bool{}, map[string]bool{}
+	for _, id := range f.Delete {
+		own[id] = true
+	}
+	for _, u := range f.Update {
+		own[u.ID] = true
+	}
 	put := func(t *nq.Target, dual bool, nodes []string) {
 		if c.Region != nil {
 			t.RegionID = c.Region.ID // 分组可能还没建，buildTarget 认不出来
@@ -1206,12 +1234,15 @@ func (s *Server) apiSchemeSave(w http.ResponseWriter, r *http.Request) {
 		c.Save = append(c.Save, nq.Saved{Target: t, Nodes: nodes, New: s.nq.Target(t.ID) == nil})
 		taken[t.IdentityKey()] = true
 		pair, nodes, drop := s.pairOf(t, dual, nodes)
-		if pair != nil {
+		if pair != nil && !own[pair.ID] {
 			c.Save = append(c.Save, nq.Saved{Target: pair, Nodes: nodes, New: pair.ID == ""})
 			taken[pair.IdentityKey()] = true
 		}
-		if drop != "" {
+		if drop != "" && !own[drop] {
 			c.Delete = append(c.Delete, drop)
+		}
+		if drop != "" {
+			single[drop] = true // 不再是一对了：IPv6 那行留着的话，从此自己单过
 		}
 	}
 	bad := func(name, msg string) { fail(w, 400, "INVALID_TARGET", "没有保存，「"+name+"」"+msg) }
@@ -1248,6 +1279,11 @@ func (s *Server) apiSchemeSave(w http.ResponseWriter, r *http.Request) {
 		}
 		put(t, dual, nodes)
 		created++
+	}
+	for _, x := range c.Save {
+		if single[x.Target.ID] {
+			x.Target.DualParentID = ""
+		}
 	}
 	if err := s.nq.Apply(c); err != nil {
 		fail(w, 500, "INTERNAL", "保存失败，原来的监控都没有变")

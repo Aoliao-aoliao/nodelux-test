@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"nodelux/internal/panel/nq"
 	"nodelux/internal/panel/store"
@@ -90,6 +91,91 @@ func TestSchemeSave(t *testing.T) {
 	slices.Sort(names)
 	if strings.Join(names, " ") != "分出来 新名字" || s.nq.RegionName(s.nq.Target(a.ID).RegionID) != "分出来" {
 		t.Errorf("分组有 %v，目标在 %s", names, s.nq.RegionName(s.nq.Target(a.ID).RegionID))
+	}
+}
+
+// 双栈的两条绑的节点不一样时，在编辑框里各占一行：只去掉其中一行，另一行要留着，记录和绑定的节点都不动；去掉的那行不会又冒出来。
+func TestSchemeSaveSplitPair(t *testing.T) {
+	s := fullServer(t)
+	save := grab(s.nqAdminRoutes)["POST /api/admin/monitor/schemes"]
+	pair := func(host, n4, n6 string) (a, b *nq.Target) {
+		a = &nq.Target{Name: host, TestType: "tcping", Host: host, Port: 80, Mode: "specific", AddressFamily: "ipv4"}
+		mustDo(t, s.nq.SaveTarget(a, []string{n4}))
+		b = &nq.Target{Name: host, TestType: "tcping", Host: host, Port: 80, Mode: "specific", AddressFamily: "ipv6", DualParentID: a.ID}
+		mustDo(t, s.nq.SaveTarget(b, []string{n6}))
+		for _, x := range []*nq.Target{a, b} {
+			_, err := s.store.DB.Exec(`INSERT INTO nq_m(sid,tid,ts,avg,sent,recv) VALUES('n',?,1,1,1,1)`, x.ID)
+			mustDo(t, err)
+		}
+		return
+	}
+	post := func(what string, ids, keep, drop []string) {
+		t.Helper()
+		q := func(l []string, obj bool) string {
+			out := []string{}
+			for _, x := range l {
+				if obj {
+					x = `{"id":"` + x + `"}`
+				} else {
+					x = `"` + x + `"`
+				}
+				out = append(out, x)
+			}
+			return "[" + strings.Join(out, ",") + "]"
+		}
+		if r := do(save, "POST", "/", `{"ids":`+q(ids, false)+`,"update":`+q(keep, true)+`,"delete":`+q(drop, false)+`}`); r["_status"] != 200 {
+			t.Fatalf("%s：没存上 %v", what, r)
+		}
+	}
+	// 等删掉的那条的记录清完，再看留着的那条的记录还在不在
+	history := func(gone, kept string) int {
+		t.Helper()
+		for range 100 {
+			if count(t, s, `SELECT count(*) FROM nq_kv WHERE k=?`, "purge."+gone)+count(t, s, `SELECT count(*) FROM nq_m WHERE tid=?`, gone) == 0 {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		return count(t, s, `SELECT count(*) FROM nq_m WHERE tid=?`, kept)
+	}
+	child := func(id string) (n int) {
+		for _, x := range s.nq.Targets() {
+			if x.DualParentID == id {
+				n++
+			}
+		}
+		return
+	}
+
+	a, b := pair("a.example.com", "n4", "n6")
+	post("只去掉 IPv4 那行", []string{a.ID, b.ID}, []string{b.ID}, []string{a.ID})
+	if x := s.nq.Target(b.ID); s.nq.Target(a.ID) != nil || x == nil || x.DualParentID != "" || x.AddressFamily != "ipv6" || fmt.Sprint(s.nq.Bindings(b.ID)) != "[n6]" {
+		t.Errorf("只去掉 IPv4 那行：IPv4 %v，IPv6 %+v，绑着 %v", s.nq.Target(a.ID), x, s.nq.Bindings(b.ID))
+	}
+	if n := history(a.ID, b.ID); n != 1 {
+		t.Errorf("只去掉 IPv4 那行：留着的 IPv6 的记录剩 %d 条", n)
+	}
+
+	a, b = pair("b.example.com", "n4", "n6")
+	post("只去掉 IPv6 那行", []string{a.ID, b.ID}, []string{a.ID}, []string{b.ID})
+	if x := s.nq.Target(a.ID); s.nq.Target(b.ID) != nil || x == nil || x.AddressFamily != "ipv4" || child(a.ID) != 0 || fmt.Sprint(s.nq.Bindings(a.ID)) != "[n4]" {
+		t.Errorf("只去掉 IPv6 那行：IPv6 %v，IPv4 %+v，又配了 %d 条，绑着 %v", s.nq.Target(b.ID), x, child(a.ID), s.nq.Bindings(a.ID))
+	}
+	if n := history(b.ID, a.ID); n != 1 {
+		t.Errorf("只去掉 IPv6 那行：留着的 IPv4 的记录剩 %d 条", n)
+	}
+
+	// 两条合成一行显示的：去掉这一行，两条都去掉
+	a, b = pair("c.example.com", "n", "n")
+	post("去掉合成一行的", []string{a.ID}, nil, []string{a.ID})
+	if s.nq.Target(a.ID) != nil || s.nq.Target(b.ID) != nil {
+		t.Errorf("去掉合成一行的：IPv4 %v，IPv6 %v", s.nq.Target(a.ID), s.nq.Target(b.ID))
+	}
+	// 两行都留着：还是一对，各存各的
+	a, b = pair("d.example.com", "n4", "n6")
+	post("两行都留着", []string{a.ID, b.ID}, []string{a.ID, b.ID}, nil)
+	if x := s.nq.Target(b.ID); x == nil || x.DualParentID != a.ID || child(a.ID) != 1 || fmt.Sprint(s.nq.Bindings(b.ID)) != "[n6]" {
+		t.Errorf("两行都留着：IPv6 %+v，配了 %d 条，绑着 %v", x, child(a.ID), s.nq.Bindings(b.ID))
 	}
 }
 

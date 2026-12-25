@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -232,11 +233,42 @@ func TestHomeHidesLines(t *testing.T) {
 
 func TestSkipSlots(t *testing.T) {
 	v := func(xs ...any) []any { return xs }
-	if got := skipSlots(v(1.0, nil, nil, 1.0, nil, nil, nil, nil, nil, 1.0), 60, 180); len(got) != 2 || got[0] != 1 || got[1] != 2 {
+	at := func(step int64, n int) (ts []int64) {
+		for i := range n {
+			ts = append(ts, 1000+int64(i)*step)
+		}
+		return
+	}
+	always := func(sec int64) func(int64) int64 { return func(int64) int64 { return sec } }
+	if got := skipSlots(v(1.0, nil, nil, 1.0, nil, nil, nil, nil, nil, 1.0), at(60, 10), 60, always(180)); len(got) != 2 || got[0] != 1 || got[1] != 2 {
 		t.Errorf("只跳过两次探测之间的空格，真断线的不跳：%v", got)
 	}
-	if got := skipSlots(v(1.0, nil, 1.0), 300, 60); got != nil {
+	if got := skipSlots(v(1.0, nil, 1.0), at(300, 3), 300, always(60)); got != nil {
 		t.Errorf("探测间隔比一格短，不用跳：%v", got)
+	}
+	// 间隔从 3 分钟改成了 1 分钟：改之前那段隔两格一个点，要连起来；改之后空着的是真断线
+	was := func(ts int64) int64 {
+		if ts < 1000+6*60 {
+			return 180
+		}
+		return 60
+	}
+	if got := skipSlots(v(1.0, nil, nil, 1.0, nil, nil, 1.0, 1.0, nil, 1.0), at(60, 10), 60, was); fmt.Sprint(got) != "[1 2 4 5]" {
+		t.Errorf("改过间隔：改之前那段要连起来，改之后的空格是真断线：%v", got)
+	}
+}
+
+// 改过探测间隔：每个时刻按当时的间隔算。
+func TestIntervalAt(t *testing.T) {
+	s := fullServer(t)
+	if got := s.intervalAt()(time.Now().Unix()); got != s.nq.Interval() {
+		t.Errorf("没改过：%d", got)
+	}
+	now := time.Now().Unix()
+	mustDo(t, s.nq.SetKV("interval.log", []intervalStep{{0, 600}, {now - 7200, 300}, {now - 3600, 1}}))
+	at := s.intervalAt()
+	if a, b, c := at(now-9000), at(now-5000), at(now-10); a != 600 || b != 300 || c != s.nq.Interval() {
+		t.Errorf("三段应该是 600、300、现在的 %d：%d %d %d", s.nq.Interval(), a, b, c)
 	}
 }
 

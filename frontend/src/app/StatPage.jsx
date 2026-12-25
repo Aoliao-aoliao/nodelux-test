@@ -4156,7 +4156,13 @@ const DISK_KIND_NAMES = {
   small: "小分区",
   dataset: "数据集",
 };
-const diskKindName = (kind) => DISK_KIND_NAMES[kind] ?? kind;
+// 探针没说是哪一类的算「其他」，不然会显示成 undefined
+const diskKindName = (kind) =>
+  typeof kind !== "string" || !kind
+    ? "其他"
+    : Object.prototype.hasOwnProperty.call(DISK_KIND_NAMES, kind)
+      ? DISK_KIND_NAMES[kind]
+      : kind;
 function diskLabel(disk) {
   if (disk.pool) {
     return {

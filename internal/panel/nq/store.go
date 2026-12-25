@@ -301,7 +301,7 @@ type Saved struct {
 type Change struct {
 	Region *Region
 	Save   []Saved
-	Delete []string // 双栈的配对目标跟着一起删
+	Delete []string // 双栈的配对目标跟着一起删；配对目标这次也在 Save 里的不删，它从此自己单过
 }
 
 func (e *Engine) Apply(c Change) error {
@@ -318,11 +318,19 @@ func (e *Engine) Apply(c Change) error {
 			return err
 		}
 	}
-	gone := e.withPairs(c.Delete)
+	// 编辑框里只去掉了 IPv4 那行、IPv6 那行还留着：留着的不跟着删，记录和绑定的节点都不动
+	kept := map[string]bool{}
+	for _, x := range c.Save {
+		kept[x.Target.ID] = !x.New && x.Target.ID != ""
+	}
+	gone := slices.DeleteFunc(e.withPairs(c.Delete), func(id string) bool { return kept[id] && !slices.Contains(c.Delete, id) })
 	if err := deleteTargets(tx, gone); err != nil {
 		return err
 	}
 	for _, x := range c.Save {
+		if x.Target.DualParentID != "" && slices.Contains(gone, x.Target.DualParentID) {
+			x.Target.DualParentID = ""
+		}
 		if x.New || x.Target.ID == "" {
 			last.Int64++
 			x.Target.ID = cmp.Or(x.Target.ID, randID())

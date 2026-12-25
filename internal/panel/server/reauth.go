@@ -19,10 +19,13 @@ var (
 )
 
 // reauthView 验证身份能用哪些方式。twoFactor 是开没开两步验证：只开了 Telegram 或邮件的，在这里用不上，但不能说成没开。
+// 管理员资料没读出来时是 null：不知道开没开，页面不提。
 func (s *Server) reauthView() map[string]any {
-	m, two := []string{"password"}, false
+	m := []string{"password"}
+	var two any
 	if a, err := s.adminAuth(); err == nil {
-		if two = a.anyTwoFA(); a.TOTPEnabled {
+		two = a.anyTwoFA()
+		if a.TOTPEnabled {
 			m = append(m, "code")
 		}
 	}

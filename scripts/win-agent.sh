@@ -69,6 +69,29 @@ check "有文件被占用、删不掉：写明没卸载干净和留着的目录�
 wait $HOLD
 R=$(PS "irm '$B/nodelux/install-nodelux-agent.ps1' | iex; Uninstall-NodeluxAgent"); sleep 7
 check "进程、目录、计划任务都没了" '[[ -z $(apid) && $(PS "Test-Path \"$BASE\"") == False && -z $(PS "Get-ScheduledTask \"Nodelux Agent\" -ErrorAction SilentlyContinue") ]]' "$R $(apid)"
+echo "== 4.5 普通用户装在自己名下，换管理员来卸载"
+# 临时建一个不是管理员的用户，用它的身份跑安装命令；再用管理员（跑测试的这个账号）卸载。结果写到文件里，不看输出（另一个用户的窗口编码不一样）
+PUBD='C:\Users\Public\nlx'; mkdir -p "$(cygpath "$PUBD")"; cp $N "$(cygpath "$PUBD")/agent.exe"
+cat > "$(cygpath "$PUBD")/as-user.ps1" <<EOF
+\$out = '$PUBD\result.txt'
+try {
+    \$env:NODELUX_AGENT_FILE = '$PUBD\agent.exe'
+    Invoke-RestMethod '$B/nodelux/install-nodelux-agent.ps1' | Invoke-Expression
+    Install-NodeluxAgent -RegistrationKey '$(tok)' -ServerUrl '$B' -Mode 'active-report'
+    [IO.File]::WriteAllText(\$out, "OK\`n\$env:LOCALAPPDATA\`n\$([Security.Principal.WindowsIdentity]::GetCurrent().Name)\`nadmin=\$(Test-NodeluxAdmin)\`n")
+} catch { [IO.File]::WriteAllText(\$out, "ERR \$(\$_.Exception.Message)\`n") }
+EOF
+R=$(PS "\$pw = (-join ((48..57 + 65..90 + 97..122) | Get-Random -Count 24 | % { [char]\$_ })) + 'aZ9!'; \$sec = ConvertTo-SecureString \$pw -AsPlainText -Force
+New-LocalUser -Name nlxuser -Password \$sec | Out-Null; Add-LocalGroupMember -Group Users -Member nlxuser
+Start-Process powershell.exe -Credential (New-Object Management.Automation.PSCredential('nlxuser', \$sec)) -LoadUserProfile -WorkingDirectory 'C:\Users\Public' -Wait -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','$PUBD\as-user.ps1'")
+RES=$(tr -d '\r' < "$(cygpath "$PUBD")/result.txt" 2>/dev/null); UD="$(sed -n 2p <<<"$RES")\\Nodelux"
+check "普通用户把探针装在了自己名下" '[[ $(sed -n 1p <<<"$RES") == OK && $RES == *nlxuser* && $RES == *admin=False* && $(PS "Test-Path \"$UD\\nodelux-agent.exe\"") == True && $(PS "Test-Path \"$UD\\agent.json\"") == True ]]' "$RES | $R"
+check "计划任务是他的，程序指向他的用户目录" '[[ $(PS "(Get-ScheduledTask \"Nodelux Agent\").Principal.UserId") == *nlxuser* && $(PS "(Get-ScheduledTask \"Nodelux Agent\").Actions[0].Arguments") == *nlxuser*Nodelux*nodelux-agent.exe* ]]' "$(PS "(Get-ScheduledTask \"Nodelux Agent\" -ErrorAction SilentlyContinue).Principal.UserId")"
+PS "Set-Content \"$UD\\mine.txt\" 'x'" >/dev/null   # 目录里别的文件不该被顺手删掉
+R=$(PS "irm '$B/nodelux/install-nodelux-agent.ps1' | iex; Uninstall-NodeluxAgent"); sleep 3
+check "管理员卸载：他目录里的程序和配置、计划任务、进程都没了" '[[ $R == *已卸载* && -z $(apid) && $(PS "Test-Path \"$UD\\nodelux-agent.exe\"") == False && $(PS "Test-Path \"$UD\\agent.json\"") == False && -z $(PS "Get-ScheduledTask \"Nodelux Agent\" -ErrorAction SilentlyContinue") ]]' "$R $(apid) $(PS "Get-ChildItem -Force \"$UD\" | % Name")"
+check "目录里别的文件没有动，并且说明了" '[[ $R == *还有别的文件* && $(PS "Test-Path \"$UD\\mine.txt\"") == True ]]' "$R"
+PS "Remove-Item -Force \"$UD\\mine.txt\"; Remove-LocalUser -Name nlxuser" >/dev/null
 echo "== 5 已经发布出去的探针（当时的安装脚本和程序）装好，再在线升级"
 # 前面的 0.3.5 是新代码改了个版本号；这里才是用户机器上真正在跑的那几版
 for T in 0.1.2 0.1.3; do

@@ -146,6 +146,10 @@ func (p *plugMgr) load() error {
 	p.mu.Lock()
 	for _, r := range list {
 		have[r.ID] = true
+		// 升级时换目录换到一半断电的：新版还没放上去，旧版在留着的那个目录里，先换回来
+		if _, err := os.Stat(p.pkgDir(r.ID)); os.IsNotExist(err) {
+			_ = os.Rename(p.prevDir(r.ID), p.pkgDir(r.ID))
+		}
 		m, err := p.readInstalled(r.ID, r.Source)
 		if err != nil && r.Source == "bundled" {
 			if m, err = p.restoreBundled(r); err == nil {
@@ -171,12 +175,21 @@ func (p *plugMgr) load() error {
 		p.s.pluginStatusAlert(r.ID, r.ID, "插件「"+r.ID+"」没有运行："+r.Err)
 	}
 	p.s.dropPluginRules(func(id string) bool { return !have[id] && p.get(id) == nil })
-	// 中途升级失败留下的临时目录
+	// 中途升级失败留下的临时目录清掉。升级还没做完就重启的不清：新版启动成功之前旧版留着，接着等结果
 	ents, _ := os.ReadDir(p.dataDir())
 	for _, e := range ents {
-		if strings.HasPrefix(e.Name(), ".") {
-			_ = os.RemoveAll(filepath.Join(p.dataDir(), e.Name()))
+		if !strings.HasPrefix(e.Name(), ".") {
+			continue
 		}
+		if id, ok := strings.CutPrefix(e.Name(), plugPrev); ok {
+			if rec := p.get(id); rec != nil {
+				if old := p.pendingOld(rec); old != nil {
+					go p.watchUpgrade(rec, old)
+					continue
+				}
+			}
+		}
+		_ = os.RemoveAll(filepath.Join(p.dataDir(), e.Name()))
 	}
 	return nil
 }
@@ -672,7 +685,16 @@ func (p *plugMgr) boot(r *plugRec, pp *plugProc) {
 		return
 	}
 	ctx := context.Background()
+	// 数据是第几版以数据库里记的为准：上次存这个数时数据库正好断开的话，分不清存没存上，按没存上再迁移一遍会把数据弄坏
+	saved, err := p.savedDataVer(pp.id)
+	if err != nil {
+		dbFail("没有启动", err)
+		return
+	}
 	p.mu.Lock()
+	if saved > 0 {
+		r.DataVer = saved
+	}
 	from := r.DataVer
 	p.mu.Unlock()
 	want := r.m.dataVersion()
@@ -730,6 +752,13 @@ func (p *plugMgr) boot(r *plugRec, pp *plugProc) {
 	p.mu.Unlock()
 	p.s.log.Info("插件已启动", "source", "plugin:"+pp.id, "version", r.Version)
 	p.s.rulesChanged()
+}
+
+// savedDataVer 数据库里记的数据版本；没有安装记录是 0。
+func (p *plugMgr) savedDataVer(id string) (int, error) {
+	v := 0
+	_, err := plugRead(p.s.store.DB.QueryRow(`SELECT data_version FROM plugin_pkgs WHERE id=?`, id).Scan(&v))
+	return v, err
 }
 
 func (p *plugMgr) hasData(id string) (bool, error) {
@@ -797,7 +826,10 @@ func (p *plugMgr) commitData(pp *plugProc, r *plugRec, ver int) error {
 		return errPlugGone
 	}
 	if err := p.inTx(append(dropPlugData(plugPrev+pp.id), plugStmt{`UPDATE plugin_pkgs SET data_version=? WHERE id=?`, []any{ver, pp.id}})...); err != nil {
-		return err
+		// 提交那一刻数据库正好断开，分不清存没存上：再看一眼，存上了就算数
+		if saved, e := p.savedDataVer(pp.id); e != nil || saved != ver {
+			return err
+		}
 	}
 	pp.kept = false
 	p.mu.Lock()

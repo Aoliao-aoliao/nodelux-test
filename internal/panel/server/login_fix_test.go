@@ -147,6 +147,16 @@ func TestReauthTwoFactor(t *testing.T) {
 			t.Errorf("%+v：%v", c.a, v)
 		}
 	}
+	// 管理员资料没读出来：不知道开没开，不能说成没开
+	mustDo(t, s.saveAdminAuth(&AdminAuth{PasswordHash: "x", TOTPEnabled: true}))
+	withoutTable(t, s, "settings", func() {
+		if v := s.reauthView(); v["twoFactor"] != nil || fmt.Sprint(v["methods"]) != "[password]" {
+			t.Errorf("管理员资料没读出来时：%v", v)
+		}
+	})
+	if v := s.reauthView(); v["twoFactor"] != true {
+		t.Errorf("读得出来了：%v", v)
+	}
 }
 
 // 关掉演示模式以后，以前进过演示后台的人不能变成站长；一直刷演示入口会被拦下，不影响正常登录的次数。

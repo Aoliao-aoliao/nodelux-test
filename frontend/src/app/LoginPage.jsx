@@ -16,6 +16,7 @@ import "./runtime";
 import "./format";
 import "./traffic-libs";
 const captchaLoads = new Map();
+const captchaFails = new Map();
 let captchaPending = 0;
 let captchaReady = false;
 let capAssets = null;
@@ -52,10 +53,14 @@ function loadCaptcha(e) {
   }
   const u = new Promise((resolve, reject) => {
     const scriptElement = document.createElement("script");
+    const fails = captchaFails.get(e_provider) || 0;
+    // 模块脚本同一个地址失败过一次，有的浏览器不会再去取：重新加载时换个地址
     scriptElement.src =
       e.provider === "turnstile"
         ? `${e.scriptSrc}?render=explicit`
-        : e.scriptSrc;
+        : fails && e.provider === "cap"
+          ? `${e.scriptSrc}?retry=${fails}`
+          : e.scriptSrc;
     if (e.provider === "cap") {
       scriptElement.type = "module";
     }
@@ -73,6 +78,10 @@ function loadCaptcha(e) {
     };
     scriptElement.onerror = () => {
       g();
+      // 没加载出来的不留着，下次要用时重新加载，不用刷新页面
+      scriptElement.remove();
+      captchaLoads.delete(e_provider);
+      captchaFails.set(e_provider, fails + 1);
       reject(new Error("captcha"));
     };
     document.head.appendChild(scriptElement);
@@ -81,7 +90,7 @@ function loadCaptcha(e) {
   return u;
 }
 const CAPTCHA_ERRORS = {
-  loadFailed: "人机验证组件加载失败，刷新页面重试",
+  loadFailed: "人机验证没有加载出来，点「登录」会重新加载；还不行就刷新页面",
   expired: "人机验证已过期，请重新验证",
   failed: "人机验证出错，请重试",
 };
@@ -92,6 +101,7 @@ function useCaptcha(e) {
     reset: () => {},
   });
   const u = useRef("");
+  const [again, setAgain] = useState(0);
   useEffect(() => {
     u.current = "";
     if (!e.enabled || !container.current) {
@@ -129,7 +139,20 @@ function useCaptcha(e) {
         }
       };
     }
-    loadCaptcha(e)
+    // 网络抖一下就加载不出来：隔 1.5 秒、3 秒各再试一次，都不行才报错
+    const load = (n) =>
+      loadCaptcha(e).catch((error) => {
+        if (n >= 2 || abortController.signal.aborted) {
+          throw error;
+        }
+        return new Promise((resolve) => setTimeout(resolve, 1500 * (n + 1))).then(() => {
+          if (abortController.signal.aborted) {
+            throw error;
+          }
+          return load(n + 1);
+        });
+      });
+    load(0)
       .then(() => {
         if (!abortController.signal.aborted) {
           if (e.provider === "turnstile" && _window.turnstile) {
@@ -196,12 +219,18 @@ function useCaptcha(e) {
         _window.CAP_CUSTOM_FETCH = s_CAP_CUSTOM_FETCH;
       }
     };
-  }, [e]);
+  }, [e, again]);
   return {
     container,
     token: () => o.current.token(),
     reset: () => o.current.reset(),
     problem: () => u.current,
+    // 没加载出来的再加载一次
+    reload: () => {
+      if (u.current === CAPTCHA_ERRORS.loadFailed) {
+        setAgain((n) => n + 1);
+      }
+    },
   };
 }
 const TWO_FACTOR_ORDER = ["telegram", "totp", "email", "backup"];
@@ -1757,6 +1786,7 @@ export function LoginContent({ view }) {
     }
     w("");
     r.passwordLogin(a, s, view.captcha.enabled, z.token(), z.problem());
+    z.reload();
   };
   const v = async (p) => {
     p.preventDefault();

@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"io"
 	"net"
 	"strings"
 	"sync"
@@ -178,6 +179,8 @@ func (c *wrapConn) QueryContext(ctx context.Context, q string, args []driver.Nam
 		return nil, noteWrite(err, write)
 	case write:
 		return wrapRows{rows}, nil
+	case c.gate:
+		return readRows{rows}, nil
 	}
 	return rows, nil
 }
@@ -186,8 +189,20 @@ func (c *wrapConn) QueryContext(ctx context.Context, q string, args []driver.Nam
 func counted(rows driver.Rows, err error) (driver.Rows, error) {
 	if err != nil {
 		readFails.Add(1)
+		return rows, err
 	}
-	return rows, err
+	return readRows{rows}, nil
+}
+
+// readRows 读到一半出错（数据库连接断了）也算没读出来：前面读到的那几行不是全部。
+type readRows struct{ driver.Rows }
+
+func (r readRows) Next(dest []driver.Value) error {
+	err := r.Rows.Next(dest)
+	if err != nil && err != io.EOF {
+		readFails.Add(1)
+	}
+	return err
 }
 
 // wrapRows 带 RETURNING 的写入，要到取完结果、关闭时才真正存盘，写不进去的错误可能那时才报。

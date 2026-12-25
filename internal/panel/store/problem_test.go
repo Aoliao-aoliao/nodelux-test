@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"fmt"
@@ -90,7 +91,20 @@ func (fullConn) QueryContext(context.Context, string, []driver.NamedValue) (driv
 	return nil, errFull
 }
 
-// 面板自己的库没读出来，页面要知道，不能当成没有；预编译的查询也算。写入失败、查别的库不算。
+// halfway 第一行读得出来，第二行算不出来（整数溢出）
+const halfway = `SELECT abs(x) FROM (SELECT 1 AS x UNION ALL SELECT -9223372036854775807-1) AS t`
+
+func readAll(rows *sql.Rows, err error) error {
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+	}
+	return rows.Err()
+}
+
+// 面板自己的库没读出来，页面要知道，不能当成没有；预编译的查询也算，读到一半出错的也算。写入失败、查别的库不算。
 func TestReadFails(t *testing.T) {
 	st, err := Open(t.TempDir())
 	if err != nil {
@@ -120,6 +134,17 @@ func TestReadFails(t *testing.T) {
 		}, 1},
 		{"写不进去", func() error { _, err := st.DB.Exec(`INSERT INTO nope VALUES(1)`); return err }, 0},
 		{"别的库读不到", func() error { return other.QueryRow(`SELECT COUNT(*) FROM nope`).Scan(&n) }, 0},
+		// 读到一半出错（数据库连接断了也是这样）：前面读到的那几行不是全部
+		{"读到一半出错", func() error { return readAll(st.DB.Query(halfway)) }, 1},
+		{"预编译的读到一半出错", func() error {
+			q, err := st.DB.Prepare(halfway)
+			if err != nil {
+				return err
+			}
+			defer q.Close()
+			return readAll(q.Query())
+		}, 1},
+		{"别的库读到一半出错", func() error { return readAll(other.Query(halfway)) }, 0},
 	} {
 		before := ReadFails()
 		if err := c.run(); (err == nil) != (c.name == "读得到") {

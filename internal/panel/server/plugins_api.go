@@ -190,7 +190,8 @@ func (p *plugMgr) install(files pkgFS, o installOpts) (*plugRec, string, error) 
 	return p.get(m.ID), action, nil
 }
 
-// finishUpgrade 看新版起来了没有：起来了删掉旧版；起不来就退回旧版，返回原因；还在迁移、启动的返回 false，先什么都不动。
+// finishUpgrade 看新版起来了没有：启动成功了才删掉旧版；起不来就退回旧版，返回原因。
+// 还没启动成功过的（在迁移数据、中途被停用、等批准权限、运行环境还在下载）返回 false，旧版先留着：这时候删了，之后起不来就退不回去了。
 // 调用时已持有 pkgMu。
 func (p *plugMgr) finishUpgrade(rec, old *plugRec) (done bool, _ error) {
 	id := rec.ID
@@ -200,11 +201,11 @@ func (p *plugMgr) finishUpgrade(rec, old *plugRec) (done bool, _ error) {
 	switch {
 	case cur != rec: // 等的时候又装了一次，或者卸载了，那边会收拾
 		return true, nil
-	case !ran && (st == "starting" || st == "stopping"):
-		return false, nil
-	case ran || st != "failed": // 启动成功过的不退：数据已经是新版的格式，旧版读不了
+	case ran: // 启动成功过的不退：数据已经是新版的格式，旧版读不了
 		_ = os.RemoveAll(p.prevDir(id))
 		return true, nil
+	case st != "failed" || why == nodeWaitMsg:
+		return false, nil
 	}
 	if _, err := os.Stat(p.prevDir(id)); err != nil { // 等的时候又传过一次包，更早的旧版已经删了：没有能退回去的，留着现在的文件
 		return true, nil
@@ -239,11 +240,16 @@ func (p *plugMgr) finishUpgrade(rec, old *plugRec) (done bool, _ error) {
 	return true, &pmError{Code: "PLUGIN_UPGRADE_FAILED", Message: msg, Status: 409}
 }
 
-// watchUpgrade 在后台等新版有结果。页面早就回过了，退回旧版的话要另外说一声
+// watchUpgrade 在后台等新版有结果。页面早就回过了，退回旧版的话要另外说一声。
+// 插件一直停用着的话会等很久，过了头一分钟就看得稀一些。
 func (p *plugMgr) watchUpgrade(rec, old *plugRec) {
 	defer guard(p.s.log, "插件升级收尾")
-	for {
-		time.Sleep(time.Second)
+	for n := 0; !p.stopAll.Load(); n++ {
+		wait := time.Second
+		if n > 60 {
+			wait = 5 * time.Second
+		}
+		time.Sleep(wait)
 		p.pkgMu.Lock()
 		done, err := p.finishUpgrade(rec, old)
 		p.pkgMu.Unlock()
@@ -255,6 +261,26 @@ func (p *plugMgr) watchUpgrade(rec, old *plugRec) {
 			return
 		}
 	}
+}
+
+// pendingOld 面板重启前升级还没做完时留下的旧版：新版启动成功之前不删，起不来还能退回去。
+// 返回按旧版文件拼出来的安装记录；不是这种情况的返回 nil（目录不完整、不是更低的版本、数据已经转成新版的格式也就是新版启动成功过）。
+func (p *plugMgr) pendingOld(rec *plugRec) *plugRec {
+	files, err := readDirPkg(p.prevDir(rec.ID))
+	if err != nil {
+		return nil
+	}
+	m, err := parseManifest(files, "", rec.Source != "dev")
+	if err != nil || m.ID != rec.ID || cmpSemver(m.Version, rec.Version) >= 0 {
+		return nil
+	}
+	old := p.copyRec(rec)
+	if m.dataVersion() != rec.m.dataVersion() && old.DataVer == rec.m.dataVersion() {
+		return nil
+	}
+	old.Version, old.Digest, old.m = m.Version, files.digest(), m
+	old.Enabled, old.State, old.Failure, old.Err, old.ran = true, "disabled", "", "", false // 要退回去，一定是新版开着却起不来
+	return &old
 }
 
 func coversHigh(have, want []string) bool {

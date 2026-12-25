@@ -141,6 +141,68 @@ func TestDropOfflineSFTP(t *testing.T) {
 	}
 }
 
+// 节点断了网：打开它的文件管理、正在进行的操作，几秒就该报错，不能等到系统放弃（十几分钟）。
+func TestOfflineSFTPFast(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("用的是本机的目录，Windows 的路径写法不一样")
+	}
+	defer func(a, p, w time.Duration) { sftpAsk, sftpPing, sftpPingWait = a, p, w }(sftpAsk, sftpPing, sftpPingWait)
+	sftpAsk, sftpPing, sftpPingWait = 500*time.Millisecond, 100*time.Millisecond, 500*time.Millisecond
+	e := newSecEnv(t, "public")
+	dir := t.TempDir()
+	list := func() (int, string, time.Duration) {
+		t0 := time.Now()
+		code, body := e.sftp("GET", "list?path="+dir, nil)
+		return code, body, time.Since(t0)
+	}
+	c, offline := sftpNode(t)
+	e.useSFTP(c)
+	if code, body, _ := list(); code != 200 {
+		t.Fatalf("节点在线时打不开：%d %s", code, body)
+	}
+	offline()
+	if code, body, took := list(); code == 200 || took > 8*time.Second {
+		t.Errorf("节点断网后打开文件管理：等了 %v，回的是 %d %s", took.Round(time.Millisecond), code, body)
+	}
+	sftpMu.Lock()
+	for _, x := range sftpPool {
+		if x == c {
+			t.Error("断了的连接还留着")
+		}
+	}
+	sftpMu.Unlock()
+
+	// 操作到一半断网：隔一会儿问一句的那边发现没回话，把连接断开，操作马上报错
+	c, offline = sftpNode(t)
+	go c.watch(sftpPing, sftpPingWait)
+	if _, err := c.sftp.ReadDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	offline()
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.sftp.ReadDir(dir)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if code, _, msg := sftpErr(err); err == nil || code != 424 || !strings.Contains(msg, "连接断了") {
+			t.Errorf("操作到一半断网，回的是 %d %q（%v）", code, msg, err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("操作到一半断网：一直卡着")
+	}
+
+	// 节点好好的：问了很多句也不会把连接断开
+	c, _ = sftpNode(t)
+	go c.watch(20*time.Millisecond, 2*time.Second)
+	time.Sleep(300 * time.Millisecond)
+	if _, err := c.sftp.ReadDir(dir); err != nil {
+		t.Errorf("节点在线，连接却被断开了：%v", err)
+	}
+	c.close()
+}
+
 // 名字前后带空格、换行的是另一个文件：删的、改名的都得是点中的那个。
 func TestSFTPExactName(t *testing.T) {
 	if runtime.GOOS == "windows" {

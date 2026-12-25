@@ -188,9 +188,9 @@ function ReauthDialogBody({ request }) {
         w(z);
         v(z[0]);
         if (!z.some(isTwoFactorMethod)) {
-          // 只开了 Telegram 或邮件两步验证的，这里也只有密码能用，要问过面板才能说没开；没问到就不提
+          // 只开了 Telegram 或邮件两步验证的，这里也只有密码能用，要问过面板才能说没开；没问到、面板自己也没读出来的就不提
           apiGet("/api/admin/v1/auth/reauth").then(
-            (R) => t && setNoTwoFactor(R?.twoFactor !== true),
+            (R) => t && setNoTwoFactor(R?.twoFactor === false),
             () => {},
           );
         }

@@ -399,6 +399,7 @@ func (s *Server) nqSeries(w http.ResponseWriter, admin bool, rng string, sids []
 
 func (s *Server) seriesLines(sid string, targets []*nq.Target, gran nq.Gran, start, end, step int64, ts []int64, minmax bool) []map[string]any {
 	rows, _ := s.nq.Fetch(gran, sid, "", start, end)
+	every := s.intervalAt()
 	byT := map[string]map[int64]nq.Row{}
 	for _, rw := range rows {
 		if byT[rw.TID] == nil {
@@ -431,7 +432,7 @@ func (s *Server) seriesLines(sid string, targets []*nq.Target, gran nq.Gran, sta
 			}
 		}
 		line := map[string]any{"id": t.ID, "lat": lat, "loss": loss, "lossPeak": lossPeak, "peakLoss": r3(peakLoss), "lastLossAt": lastLoss}
-		if sk := skipSlots(loss, step, s.nq.Interval()); len(sk) > 0 {
+		if sk := skipSlots(loss, ts, step, every); len(sk) > 0 {
 			line["skip"] = sk
 		}
 		if minmax {
@@ -443,19 +444,19 @@ func (s *Server) seriesLines(sid string, targets []*nq.Target, gran nq.Gran, sta
 }
 
 // skipSlots 探测间隔比一格长时，两次探测之间的空格不是断线：告诉图表跳过它们，把线连起来。
-func skipSlots(vals []any, step, interval int64) []int {
-	if interval <= step {
-		return nil
-	}
+// 间隔按那两次探测当时的算：间隔从 10 分钟改成 1 分钟以后，改之前那段还是 10 分钟一个点，也要连起来，不能散成一个个点。
+func skipSlots(vals []any, ts []int64, step int64, every func(ts int64) int64) []int {
 	var out []int
 	last := -1
 	for i, v := range vals {
 		if v == nil {
 			continue
 		}
-		if last >= 0 && int64(i-last)*step <= interval+step {
-			for k := last + 1; k < i; k++ {
-				out = append(out, k)
+		if last >= 0 && i-last > 1 {
+			if gap := max(every(ts[last]), every(ts[i])); gap > step && int64(i-last)*step <= gap+step {
+				for k := last + 1; k < i; k++ {
+					out = append(out, k)
+				}
 			}
 		}
 		last = i

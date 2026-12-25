@@ -37,6 +37,21 @@ const step = async (name, fn) => {
     await p.route('**/api/admin/security/captcha-settings', async (r) => { await sleep(1500); await r.continue().catch(() => {}); }); await p.goto(BASE + '/admin/security-settings#captcha', { waitUntil: 'load' });
     await until(() => p.locator('[role=dialog]:visible,dialog[open]').filter({ hasText: '启用登录人机验证' }).count(), 25000, '设置没打开'); const f = await p.evaluate(() => window.__flash); must(!f.length, '闪过「' + [...new Set(f)].join('」「') + '」'); return '读取的时候显示占位条';
   });
+  await step('人机验证的脚本头两次没下到，不用刷新页面也能出来', async (keep) => { // 面板没开人机验证，登录页拿到的设置在半路改成开着
+    const p = keep(await open('')), cap = { enabled: true, provider: 'cap', endpoint: '/api/captcha/cap/', scriptSrc: '/vendor/cap/cap.min.js', wasmUrl: '/vendor/cap/cap_wasm_bg.wasm', pakoUrl: '/vendor/cap/pako_inflate.min.js' }; let n = 0, set = false;
+    await p.context().clearCookies(); await p.route(/\/vendor\/cap\/cap\.min\.js/, (r) => (n++ < 2 ? r.abort() : r.continue()));
+    await p.route((u) => u.pathname === '/login', async (r) => { if (r.request().resourceType() !== 'document') return r.continue(); const res = await r.fetch(), was = await res.text(), body = was.replace('"captcha":{"enabled":false}', '"captcha":' + JSON.stringify(cap)); set = body !== was; await r.fulfill({ response: res, body }); });
+    await p.goto(BASE + '/login', { waitUntil: 'load' }); must(set, '登录页里没找到人机验证的设置，这一项测不了');
+    const got = await until(() => p.evaluate(() => !!customElements.get('cap-widget') && !!document.querySelector('cap-widget')), 20000, '').catch(() => 0);
+    must(got, `验证组件一直没出来：脚本要了 ${n} 次，页面提示「${((await text(p)).match(/人机验证[^。]{0,30}/) || ['没有提示'])[0]}」`); return `要到第 ${n} 次才下到，组件自己出来了`;
+  });
+  await step('探针没说是哪一类的「其他挂载」不显示 undefined', async (keep) => { // 真探针这一项是空的：把页面收到的数据在半路加上一条
+    const p = keep(await open(`/stats/${SID}/`, { wait: 5000, init: () => {
+      const add = (o, d = 0) => { if (!o || typeof o !== 'object' || d > 8) return o; if (Array.isArray(o.disksDisplay)) o.disksOther = [{ mount: '/mnt/x', used: 1048576, total: 2097152 }]; for (const k in o) add(o[k], d + 1); return o; };
+      const parse = JSON.parse; JSON.parse = function (...a) { return add(parse.apply(this, a)); }; const json = Response.prototype.json; Response.prototype.json = function () { return json.call(this).then((v) => add(v)); };
+    } }));
+    const t = await until(async () => ((await text(p)).match(/其他挂载 ?1.{0,20}/) || [])[0], 20000, '详情页里没出现「其他挂载」，这一项测不了'); must(!/undefined/.test(t), `页面写着「${t}」`); must(/其他 1/.test(t), `没写成「其他 1」：「${t}」`); return t;
+  });
   await step('手机上系统设置顶部的卡片', async (keep) => {
     const p = keep(await open('/admin/settings', { phone: true })); const r = await p.evaluate(() => { let n = 0; const out = []; for (const e of document.querySelectorAll('.admin-settings-strip *')) { const t = e.children.length ? '' : e.innerText.trim(); if (t.length < 3 || !e.getClientRects().length) continue; n++; const g = document.createRange(); g.selectNodeContents(e); const l = new Set([...g.getClientRects()].map((x) => Math.round(x.top))).size; if (l > 2 && t.length / l < 2.5) out.push(`「${t.slice(0, 16)}」折成 ${l} 行`); } return { n, out }; });
     must(r.n > 2, '没找到顶部的卡片'); must(!r.out.length, r.out.join('、')); return `${r.n} 段字都没有挤成一字一行`;

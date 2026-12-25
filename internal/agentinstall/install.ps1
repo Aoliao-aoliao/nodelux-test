@@ -149,21 +149,48 @@ function Install-NodeluxAgent {
     Write-NodeluxInfo "程序和配置在 $($d.Base)，日志 $($d.Log)"
 }
 
+# 探针装在哪个目录，从计划任务里认：别的用户装在他自己名下的，程序在他的用户目录里，不在当前用户这边
+function Get-NodeluxTaskDir {
+    $task = Get-ScheduledTask -TaskName $script:NodeluxTask -ErrorAction SilentlyContinue
+    if (-not $task) { return $null }
+    foreach ($a in @($task.Actions)) {
+        if ("$($a.Arguments)" -match "& '((?:[^']|'')+)' run --config ") {
+            $exe = $Matches[1].Replace("''", "'")
+            $base = Split-Path -Parent $exe
+            if ((Split-Path -Leaf $exe) -eq 'nodelux-agent.exe' -and (Split-Path -Leaf $base) -eq 'Nodelux') { return $base }
+        }
+    }
+    return $null
+}
+
 function Uninstall-NodeluxAgent {
     if ((Test-Path (Get-NodeluxDirs $true).Base) -and -not (Test-NodeluxAdmin)) {
         throw '这台机器装的是系统级探针，要以管理员身份打开 PowerShell，再运行卸载命令'
     }
+    $mine = @((Get-NodeluxDirs $false).Base, (Get-NodeluxDirs $true).Base)
+    $other = Get-NodeluxTaskDir   # 要在删计划任务之前看
+    if ($other -and ($mine -contains $other)) { $other = $null }
     Stop-NodeluxAgent
     Unregister-ScheduledTask -TaskName $script:NodeluxTask -Confirm:$false -ErrorAction SilentlyContinue
     $left = @()
     if (Get-ScheduledTask -TaskName $script:NodeluxTask -ErrorAction SilentlyContinue) { $left += "计划任务「$($script:NodeluxTask)」" }
-    foreach ($system in @($false, $true)) {
-        $base = (Get-NodeluxDirs $system).Base
+    foreach ($base in $mine) {
         for ($i = 0; $i -lt 5 -and (Test-Path $base); $i++) { # 刚停掉的探针可能还占着文件，多试几次
             if ($i -gt 0) { Start-Sleep -Seconds 1 }
             try { Remove-Item -Recurse -Force $base } catch { }
         }
         if (Test-Path $base) { $left += "目录 $base" }
+    }
+    if ($other -and (Test-Path -LiteralPath $other)) {
+        # 别人的用户目录：只删探针自己的那几个文件，不整个目录往下删。那个用户可以把目录换成指向别处的链接，往下删会删到别的地方去
+        $files = @('nodelux-agent.exe', 'nodelux-agent.exe.old', 'nodelux-agent.new.exe', 'agent.json', 'agent.log') | ForEach-Object { Join-Path $other $_ }
+        for ($i = 0; $i -lt 5 -and ($files | Where-Object { Test-Path -LiteralPath $_ }); $i++) {
+            if ($i -gt 0) { Start-Sleep -Seconds 1 }
+            foreach ($f in $files) { try { Remove-Item -LiteralPath $f -Force -ErrorAction Stop } catch { } }
+        }
+        try { [IO.Directory]::Delete($other, $false) } catch { }
+        if ($files | Where-Object { Test-Path -LiteralPath $_ }) { $left += "目录 $other" }
+        elseif (Test-Path -LiteralPath $other) { Write-NodeluxWarn "探针的程序和配置已删掉；$other 里还有别的文件，没有动，不需要的话请手动删除" }
     }
     if ($left) { throw "没有卸载干净，还留着：$($left -join '、')。先关掉正在用这些文件的程序（或重启电脑），再以管理员身份打开 PowerShell，运行一次卸载命令" }
     Write-NodeluxInfo '已卸载（节点和历史数据还在面板上）'
