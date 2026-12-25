@@ -10331,7 +10331,7 @@ const API_MODE_OPTIONS = [
     value: "passive",
     label: "被动模式",
     description:
-      "面板连接节点 API 端口（默认 9999）获取监控数据并下发任务，需放行该端口；数据不加密，跨公网建议用主动模式",
+      "面板连接节点 API 端口（默认 9999）获取监控数据并下发任务，需放行该端口；探针 0.3.8 起数据加密",
   },
 ];
 function trimSlash(t) {
@@ -15289,7 +15289,7 @@ ${tt.message}`
                         <p className="srv-muted-note">
                           <strong className="srv-field-label">被动模式</strong>
                           ：面板连接节点 API 端口（默认
-                          9999）获取监控数据并下发任务，需放行该端口；数据不加密，跨公网建议用主动模式。
+                          9999）获取监控数据并下发任务，需放行该端口；探针 0.3.8 起数据加密。
                         </p>
                         <p className="srv-muted-note">
                           新增节点的默认模式：一条命令接入为主动模式（可在接入设置中修改），手动

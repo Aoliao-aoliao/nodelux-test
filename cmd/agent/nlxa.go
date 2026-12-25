@@ -32,8 +32,8 @@ const (
 	dsaLog     = "/var/log/nodelux-agent.log"
 )
 
-// passiveExecWarn 被动模式的连接不加密
-const passiveExecWarn = "注意：被动模式的数据不加密。同时允许面板运行脚本时，线路上的人可能篡改命令，请只在内网或 VPN 里这样用"
+// passiveExecWarn 旧版面板用被动模式时不加密
+const passiveExecWarn = "注意：面板是 0.1.5 或更早的版本时，被动模式的数据不加密，线路上的人可能篡改命令。要允许面板运行脚本，先把面板更新到新版"
 
 func dsaConfigPath() string {
 	if p := os.Getenv("NODELUX_AGENT_CONFIG"); p != "" {

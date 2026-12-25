@@ -424,6 +424,42 @@ func TestRegisterDBDown(t *testing.T) {
 	}
 }
 
+// 给某一台单独生成的安装授权只能用一次；没存成的不算用过；一键安装的可以装很多台。
+func TestRegisterOnce(t *testing.T) {
+	s := testServer(t)
+	s.agents = map[string]*agentConn{}
+	saveNode(t, s, &store.Server{SID: "a", Status: 1})
+	mustDo(t, s.store.CreateEnrollment(store.Enrollment{ID: "one", Token: "one", TargetSID: "a", GroupID: "default", ExpiresAt: time.Now().Add(time.Hour).Unix()}))
+	mustDo(t, s.store.CreateEnrollment(store.Enrollment{ID: "many", Token: "many", GroupID: "default"}))
+	reg := func(tok, host string) any {
+		return do(s.agentRegister, "POST", "/", `{"registrationKey":"`+tok+`","hello":{"hostname":"`+host+`"}}`)["_status"]
+	}
+	if c := reg("one", "h"); c != 200 {
+		t.Fatal(c)
+	}
+	key := getNode(t, s, "a").APIKey
+	if c := reg("one", "h"); c != 403 || getNode(t, s, "a").APIKey != key {
+		t.Errorf("用过的又能用：%v", c)
+	}
+	if e, err := s.store.EnrollmentByID("one"); err != nil || s.enrollUsable(e) {
+		t.Errorf("记录要留着给后台看是哪台连上了，但不能再用：%v", err)
+	}
+	if a, b := reg("many", "h1"), reg("many", "h2"); a != 200 || b != 200 {
+		t.Errorf("一键安装的要能装多台：%v %v", a, b)
+	}
+	e := store.Enrollment{ID: "back", Token: "back", TargetSID: "a", ExpiresAt: time.Now().Add(time.Hour).Unix()}
+	mustDo(t, s.store.CreateEnrollment(e))
+	for i, want := range []bool{true, false} {
+		if ok, err := s.store.UseEnrollment("back", time.Now().Unix()); err != nil || ok != want {
+			t.Errorf("第 %d 次：%v %v", i+1, ok, err)
+		}
+	}
+	mustDo(t, s.store.ReopenEnrollment(&e))
+	if ok, _ := s.store.UseEnrollment("back", time.Now().Unix()); !ok {
+		t.Error("退回去以后应该还能用")
+	}
+}
+
 // 探针重连的一瞬间：旧连接收尾只能拿掉自己，不能把刚接上的新连接一起删掉，不然这台一直显示离线。
 func TestDropAgentKeepsNew(t *testing.T) {
 	s := testServer(t)

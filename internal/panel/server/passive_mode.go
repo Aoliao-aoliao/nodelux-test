@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"slices"
@@ -19,8 +18,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/coder/websocket"
 
 	"nodelux/internal/panel/store"
 	"nodelux/internal/protocol"
@@ -217,33 +214,30 @@ func (s *Server) syncMode(sid string) {
 
 var passiveHTTP = &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
+const passiveSecure = "0.3.8" // 从这版起，被动模式双方互相确认、数据加密
+
 // passiveDial 连一次被动探针；连上后阻塞到会话结束
 func (s *Server) passiveDial(ctx context.Context, v *store.Server, host string, port int) error {
 	base := "http://" + net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port))
 	cctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(cctx, http.MethodGet, base+"/nodelux/challenge", nil)
-	if err != nil {
+	at := net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port))
+	// 上次连上时就是旧版的，才许它按旧的方式连：不然冒充的人自称旧版就绕过去了
+	old := v.AgentVersion != "" && !verGE(v.AgentVersion, passiveSecure)
+	c, code, err := protocol.DialPassive(cctx, passiveHTTP, base, v.APIKey, old)
+	switch {
+	case errors.Is(err, protocol.ErrPassiveAddr):
 		return fmt.Errorf("节点地址不正确：只填 IP 或域名，不要带 http:// 和路径")
-	}
-	resp, err := passiveHTTP.Do(req)
-	if err != nil {
-		return fmt.Errorf("连接 %s 失败，检查端口有没有放行、节点上是不是已经切到被动模式", net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port)))
-	}
-	var ch struct {
-		Nonce string `json:"nonce"`
-	}
-	_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&ch)
-	resp.Body.Close()
-	if len(ch.Nonce) != 32 {
-		return fmt.Errorf("对方不是 Nodelux 探针或版本过旧（HTTP %d）", resp.StatusCode)
-	}
-	h := http.Header{}
-	h.Set("X-Nodelux-Nonce", ch.Nonce)
-	h.Set("X-Nodelux-Auth", protocol.PassiveAuth(v.APIKey, ch.Nonce))
-	c, _, err := websocket.Dial(cctx, "ws"+strings.TrimPrefix(base, "http")+"/nodelux/ws", &websocket.DialOptions{HTTPHeader: h, HTTPClient: passiveHTTP})
-	if err != nil {
+	case errors.Is(err, protocol.ErrPassivePeer):
+		return fmt.Errorf("对方不是 Nodelux 探针或版本过旧（HTTP %d）", code)
+	case errors.Is(err, protocol.ErrPassiveOld):
+		return fmt.Errorf("%s 上的探针版本太旧，到节点上重新运行一次安装命令；没换过探针的话，这个地址可能已经不是你的机器了", at)
+	case errors.Is(err, protocol.ErrPassiveAuth):
 		return fmt.Errorf("握手失败（通信密钥不一致？）")
+	case errors.Is(err, protocol.ErrPassiveProof):
+		return fmt.Errorf("%s 上的不是这台节点的探针（通信密钥对不上），没有给它发数据", at)
+	case err != nil:
+		return fmt.Errorf("连接 %s 失败，检查端口有没有放行、节点上是不是已经切到被动模式", at)
 	}
 	cancel()
 	s.agentSession(ctx, c, v, host, "", "passive", port)

@@ -187,11 +187,13 @@ func TestRespCache(t *testing.T) {
 		n++
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, n)
-	})
+	}, "a", "b")
+	saveNode(t, s, &store.Server{SID: "x", Status: 2})
+	link, _ := s.createShare("x", 3600, "")
 	get := func(p string, share bool) string {
 		r := httptest.NewRequest("GET", p, nil)
 		if share {
-			r.AddCookie(&http.Cookie{Name: shareCookieName("x"), Value: "t"})
+			r.AddCookie(&http.Cookie{Name: shareCookieName("x"), Value: link.Token})
 		}
 		w := httptest.NewRecorder()
 		h(w, r)
@@ -209,6 +211,16 @@ func TestRespCache(t *testing.T) {
 	if get("/x?a=1&b=2", true) != "3" || get("/x?a=1&b=2", false) != "1" {
 		t.Error("带分享链接的不能进缓存，也不能用别人的缓存")
 	}
+	if get("/x?a=1&b=2", true) != "3" {
+		t.Error("同一个分享链接看的也只算一次")
+	}
+	fake := httptest.NewRequest("GET", "/x?a=1&b=2", nil)
+	fake.AddCookie(&http.Cookie{Name: shareCookieName("x"), Value: "t"})
+	fake.AddCookie(&http.Cookie{Name: shareCookieName("y"), Value: link.Token}) // 换了名字的不算
+	w := httptest.NewRecorder()
+	if h(w, fake); w.Body.String() != "1" || get("/x?a=1&b=2&share_token=t", false) != "1" || get("/x?a=1&b=2&zz=9&a=7", false) != "1" {
+		t.Error("乱写分享码、加没用的参数，不能让面板重算")
+	}
 	s.resp.clear()
 	if get("/x?a=1&b=2", false) != "4" {
 		t.Error("后台改动后要重新算")
@@ -225,8 +237,68 @@ func TestRespCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { accCache = nil }()
-	if a, b := post(`{"a":1}`), post(`{"a":1}`); a != "7" || b != "8" {
-		t.Errorf("还没输口令的访客不能用缓存：%s %s", a, b)
+	if a, b := post(`{"a":1}`), post(`{"a":1}`); a != "7" || b != "7" {
+		t.Errorf("还没输口令的访客不能用别人的缓存，自己的也只算一次：%s %s", a, b)
+	}
+}
+
+// 一个来源一直换参数刷，用完这一分钟的时间就不给算了；别的来源、内网和已经算好的不受影响。
+func TestRespCacheBudget(t *testing.T) {
+	s := fullServer(t)
+	n := 0
+	h := s.cached(func(w http.ResponseWriter, _ *http.Request) { n++; fmt.Fprint(w, "ok") }, "a")
+	get := func(ip, p string) int {
+		r := httptest.NewRequest("GET", p, nil)
+		r.RemoteAddr = net.JoinHostPort(ip, "1234")
+		w := httptest.NewRecorder()
+		h(w, r)
+		return w.Code
+	}
+	if c := get("198.51.100.7", "/x?a=1"); c != 200 {
+		t.Fatal(c)
+	}
+	s.resp.spend("198.51.100.7", respBudget)
+	s.resp.spend(limitKey("2001:db8:1:2::1"), respBudget)
+	for _, c := range []struct {
+		ip, p string
+		want  int
+	}{{"198.51.100.7", "/x?a=2", 429}, {"198.51.100.7", "/x?a=1", 200}, {"2001:db8:1:2::9", "/x?a=3", 429}, {"198.51.100.8", "/x?a=2", 200}, {"192.168.1.5", "/x?a=4", 200}} {
+		if got := get(c.ip, c.p); got != c.want {
+			t.Errorf("%s 看 %s：%d，应该是 %d", c.ip, c.p, got, c.want)
+		}
+	}
+	if n != 3 {
+		t.Errorf("算了 %d 次", n)
+	}
+	s.resp.mu.Lock()
+	s.resp.use["198.51.100.7"] = respUse{since: time.Now().Add(-time.Minute), used: time.Hour}
+	s.resp.mu.Unlock()
+	if c := get("198.51.100.7", "/x?a=5"); c != 200 {
+		t.Errorf("过了一分钟应该又能看：%d", c)
+	}
+}
+
+// 凭分享链接看私有节点的数据，缓存以后也不会给没有链接的人看到。
+func TestRespCacheShareLeak(t *testing.T) {
+	s := fullServer(t)
+	saveNode(t, s, &store.Server{SID: "priv", Status: 2})
+	link, _ := s.createShare("priv", 3600, "")
+	h := s.cached(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, s.sharedNode(r, "priv")) })
+	get := func(p string) string {
+		w := httptest.NewRecorder()
+		h(w, httptest.NewRequest("GET", p, nil))
+		return w.Body.String()
+	}
+	for range 2 {
+		if a, b, c := get("/x?share_token="+link.Token), get("/x"), get("/x?share_token=no"); a != "true" || b != "false" || c != "false" {
+			t.Fatalf("有链接 %s，没链接 %s，乱写的 %s", a, b, c)
+		}
+	}
+	if _, err := s.store.DB.Exec(`UPDATE share_tokens SET revoked_at=1`); err != nil {
+		t.Fatal(err)
+	}
+	if a := get("/x?share_token=" + link.Token); a != "false" {
+		t.Error("撤销以后还能看到缓存里的")
 	}
 }
 

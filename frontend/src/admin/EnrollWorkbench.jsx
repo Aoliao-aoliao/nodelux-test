@@ -110,6 +110,14 @@ function installScriptFrom(panelUrl, installScriptUrl) {
   const i = normalizeHttpUrl(panelUrl);
   return i ? `${i}/nodelux/install-nodelux-agent.sh` : installScriptUrl;
 }
+// 地址里只有平常的字符时不加引号，命令短一点
+function shellUrl(n) {
+  return /^[\w:/.%~-]+$/.test(n) ? n : shellQuote(n);
+}
+// 放进 -Command "…" 里的地址：这几个字符在双引号里有别的意思
+function powershellUrl(n) {
+  return powershellQuote(String(n).replace(/["$`]/g, encodeURIComponent));
+}
 function linuxInstallCommand(n) {
   const i = String(n.registrationKey || "").trim();
   const a = normalizeMode(n.mode);
@@ -117,7 +125,7 @@ function linuxInstallCommand(n) {
   const s = normalizeInstallScriptUrl(installScriptFrom(n.panelUrl, n.installScriptUrl));
   const b = trimTrailingSlash(n.panelUrl);
   const C = n.allowExec === true ? "env NODELUX_ALLOW_EXEC=1 bash" : "bash";
-  const S = `curl -fsSL ${s} | ${C} -s -- ${shellQuote(i)} ${shellQuote(b)}`;
+  const S = `curl -fsSL ${shellUrl(s)} | ${C} -s -- ${shellQuote(i)} ${shellQuote(b)}`;
   if (a === "active") {
     if (l === 9999) {
       return `${S} 'active-report'`;
@@ -146,16 +154,16 @@ function windowsInstallCommand(n) {
   const s = [
     "Install-NodeluxAgent",
     `-RegistrationKey ${powershellQuote(String(n.registrationKey || "").trim())}`,
-    `-ServerUrl ${powershellQuote(trimTrailingSlash(n.panelUrl))}`,
+    `-ServerUrl ${powershellUrl(trimTrailingSlash(n.panelUrl))}`,
     `-Mode ${powershellQuote(i)}`,
   ];
   if (a !== 9999) {
     s.push(`-Port ${a}`);
   }
-  return `powershell -NoProfile -ExecutionPolicy Bypass -Command "irm ${powershellQuote(l)} | iex; ${s.join(" ")}"`;
+  return `powershell -NoProfile -ExecutionPolicy Bypass -Command "irm ${powershellUrl(l)} | iex; ${s.join(" ")}"`;
 }
 function linuxUninstallCommand(n) {
-  const i = normalizeInstallScriptUrl(n);
+  const i = shellUrl(normalizeInstallScriptUrl(n));
   const a = `curl -fsSL ${i} | bash -s -- uninstall`;
   const l = `curl -fsSL ${i} | sudo bash -s -- uninstall`;
   // 已经是 root、没装 sudo、或是 macOS（默认装在当前用户下）时不加 sudo
@@ -163,7 +171,7 @@ function linuxUninstallCommand(n) {
 }
 function windowsUninstallCommand(n) {
   const i = windowsScriptUrl(n);
-  return `powershell -NoProfile -ExecutionPolicy Bypass -Command "irm ${powershellQuote(i)} | iex; Uninstall-NodeluxAgent"`;
+  return `powershell -NoProfile -ExecutionPolicy Bypass -Command "irm ${powershellUrl(i)} | iex; Uninstall-NodeluxAgent"`;
 }
 function parseProxyUrl(n) {
   const i = String(n || "").trim();
@@ -1756,7 +1764,7 @@ function EnrollWorkbench({
                     value: "passive",
                     label: "被动模式",
                     description:
-                      "面板连接节点 API 端口（默认 9999）获取监控数据并下发任务，需放行该端口；数据不加密，跨公网建议用主动模式",
+                      "面板连接节点 API 端口（默认 9999）获取监控数据并下发任务，需放行该端口；探针 0.3.8 起数据加密",
                   },
                 ]}
                 onChange={(defaultCommunicationMode) =>

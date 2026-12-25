@@ -139,6 +139,11 @@ func TestSQLUnlockAndNode(t *testing.T) {
 	v := getNode(t, s, "a")
 	v.Data = json.RawMessage(`{"ssh":{"host":"192.0.2.7","port":22,"username":"root"}}`)
 	s.retargetCred(v)
+	if n := count(t, s, `SELECT count(*) FROM ssh_credentials WHERE target='old'`); n != 1 {
+		t.Error("从没连上过、没记过指纹，存着的密码不能跟着换地址")
+	}
+	ex(`INSERT INTO ssh_host_keys(sid,addr,key,seen_at) VALUES('a','192.0.2.6:22','k',1)`)
+	s.retargetCred(v)
 	if n := count(t, s, `SELECT count(*) FROM ssh_credentials WHERE target LIKE '%192.0.2.7%'`); n != 1 {
 		t.Error("SSH 认证没有换到新地址")
 	}

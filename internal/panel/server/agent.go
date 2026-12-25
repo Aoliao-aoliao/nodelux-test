@@ -89,6 +89,17 @@ func (s *Server) agentRegister(w http.ResponseWriter, r *http.Request) {
 	if lacking(w, lack) { // 分组、要不要审核、是不是重装没读到：接着装会分错组、绕过审核，或者多出一台节点
 		return
 	}
+	if e.TargetSID != "" { // 给这台单独生成的只能用一次：命令行里看得到它，同一台机器上的别人不能再拿去顶替
+		once, err := s.store.UseEnrollment(e.ID, time.Now().Unix())
+		if err != nil {
+			fail(w, 503, "DB_READ_FAILED", dbDownText)
+			return
+		}
+		if !once {
+			fail(w, 403, "ENROLLMENT_INVALID", "安装授权无效或已过期，请在后台重新复制安装命令")
+			return
+		}
+	}
 	// 每次注册都换新密钥，旧探针自动失效
 	v.APIKey = randHex(24)
 	if req.Listen > 0 && req.Listen <= 65535 { // 用被动模式安装：面板去连探针
@@ -111,6 +122,9 @@ func (s *Server) agentRegister(w http.ResponseWriter, r *http.Request) {
 		v.LocationCode = s.locate(v.Host, req.Hello.IPv4, clientIP(r))
 	}
 	if goneOrFailed(w, s.store.SaveServer(v), "目标服务器已被删除") {
+		if e.TargetSID != "" {
+			_ = s.store.ReopenEnrollment(e)
+		}
 		return
 	}
 	if mid := machineKey(req.Hello.MachineID); mid != "" {
@@ -128,7 +142,7 @@ func (s *Server) agentRegister(w http.ResponseWriter, r *http.Request) {
 // ---------- 上报长连接 ----------
 
 type agentConn struct {
-	c    *websocket.Conn
+	c    protocol.Conn
 	once sync.Once
 	wmu  sync.Mutex
 	seq  uint64
@@ -204,7 +218,7 @@ func (s *Server) agentWS(w http.ResponseWriter, r *http.Request) {
 }
 
 // agentSession 一条探针连接上的完整会话。mode：active = 探针连面板，passive = 面板连探针（port 为探针监听端口）。
-func (s *Server) agentSession(ctx context.Context, c *websocket.Conn, v *store.Server, ip, from, mode string, port int) {
+func (s *Server) agentSession(ctx context.Context, c protocol.Conn, v *store.Server, ip, from, mode string, port int) {
 	c.SetReadLimit(4 << 20)
 	ac := &agentConn{c: c, ip: ip, origin: from}
 	sid := v.SID

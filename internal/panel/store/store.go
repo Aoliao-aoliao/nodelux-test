@@ -614,10 +614,11 @@ func (s *Store) DeleteSession(id string) error {
 type SessionRow struct {
 	ID, IP, UA           string
 	CreatedAt, ExpiresAt int64
+	Demo                 bool // 演示访客，不是管理员
 }
 
 func (s *Store) ListSessions() ([]SessionRow, error) {
-	rows, err := s.DB.Query(`SELECT id,ip,ua,created_at,expires_at FROM sessions WHERE expires_at>? ORDER BY created_at DESC`, time.Now().Unix())
+	rows, err := s.DB.Query(`SELECT id,ip,ua,created_at,expires_at,demo FROM sessions WHERE expires_at>? ORDER BY created_at DESC`, time.Now().Unix())
 	if err != nil {
 		return nil, err
 	}
@@ -625,7 +626,7 @@ func (s *Store) ListSessions() ([]SessionRow, error) {
 	var out []SessionRow
 	for rows.Next() {
 		var v SessionRow
-		if err := rows.Scan(&v.ID, &v.IP, &v.UA, &v.CreatedAt, &v.ExpiresAt); err != nil {
+		if err := rows.Scan(&v.ID, &v.IP, &v.UA, &v.CreatedAt, &v.ExpiresAt, &v.Demo); err != nil {
 			return nil, err
 		}
 		out = append(out, v)
@@ -663,6 +664,22 @@ func (s *Store) EnrollmentByToken(tok string) (*Enrollment, error) {
 		return nil, ErrNotFound
 	}
 	return &e, err
+}
+
+// UseEnrollment 用掉一条给某台节点单独生成的安装授权，只能用一次；已经用过或过期的返回 false。记录留着，后台还要看是哪台连上了。
+func (s *Store) UseEnrollment(id string, now int64) (bool, error) {
+	res, err := s.DB.Exec(`UPDATE enrollments SET expires_at=1 WHERE id=? AND (expires_at=0 OR expires_at>=?)`, id, now)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// ReopenEnrollment 注册没存成时退回去，还能再试。
+func (s *Store) ReopenEnrollment(e *Enrollment) error {
+	_, err := s.DB.Exec(`UPDATE enrollments SET expires_at=? WHERE id=?`, e.ExpiresAt, e.ID)
+	return err
 }
 
 func (s *Store) DeleteEnrollment(id string) error {

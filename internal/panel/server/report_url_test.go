@@ -1,6 +1,7 @@
 package server
 
 import (
+	"crypto/tls"
 	"io"
 	"net/http/httptest"
 	"os"
@@ -36,6 +37,42 @@ func TestReportURLUsesLiveConnection(t *testing.T) {
 	delete(s.agents, "a")
 	if v.HostInfo = []byte(`{"panel":"https://last.example.com"}`); s.panelOf(v) != "https://last.example.com" {
 		t.Errorf("离线时应用上次连着的地址：%q", s.panelOf(v))
+	}
+}
+
+// 装探针用的地址：设置过的 > 打开后台的，不听节点自己报的；两边对不上时 SSH 安装先让站长确认。
+func TestInstallURL(t *testing.T) {
+	s := testServer(t)
+	s.agents = map[string]*agentConn{}
+	for _, c := range []struct{ name, open, node, own, want, why string }{
+		{"没连过", "http://panel.example.com", "", "", "http://panel.example.com", ""},
+		{"同一个地址", "https://panel.example.com", "https://panel.example.com", "", "https://panel.example.com", ""},
+		{"反代没告诉面板外面是 https", "http://panel.example.com", "https://PANEL.example.com:443", "", "https://panel.example.com", ""},
+		{"节点报成 http，不降级", "https://panel.example.com", "http://panel.example.com", "", "https://panel.example.com", ""},
+		{"节点报了别的地址", "https://panel.example.com", "https://evil.example", "", "https://panel.example.com", "evil.example"},
+		{"地址里夹带命令", "https://panel.example.com", "https://panel.example.com;id", "", "https://panel.example.com", ";id"},
+		{"同一台机器上的探针", "https://panel.example.com", "http://127.0.0.1:8080", "", "https://panel.example.com", ""},
+		{"设置过的为准", "http://192.168.1.2:8080", "https://evil.example", "https://real.example", "https://real.example", ""},
+	} {
+		v := &store.Server{SID: "a", Name: "a", Status: 1}
+		if c.own != "" {
+			if _, msg := s.applyAgentConf(v, map[string]any{"reportServer": c.own}); msg != "" {
+				t.Fatal(msg)
+			}
+		}
+		ac := &agentConn{}
+		ac.panel.Store(c.node)
+		s.agents["a"] = ac
+		r := httptest.NewRequest("GET", c.open+"/admin", nil)
+		if strings.HasPrefix(c.open, "https://") {
+			r.TLS = &tls.ConnectionState{}
+		}
+		if got := s.installURL(r, v); got != c.want {
+			t.Errorf("%s：%q，应该是 %q", c.name, got, c.want)
+		}
+		if why := s.installWhy(r, v); (why == "") != (c.why == "") || !strings.Contains(why, c.why) {
+			t.Errorf("%s：%q", c.name, why)
+		}
 	}
 }
 

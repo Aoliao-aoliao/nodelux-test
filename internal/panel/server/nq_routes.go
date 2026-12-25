@@ -38,16 +38,20 @@ func readBody(r *http.Request) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(r.Body, 1<<20))
 }
 
+func (s *Server) nqOverviewCached() http.HandlerFunc {
+	return s.cached(s.apiNQOverview, "view", "timeRange", "end", "sid", "sids", "fields", "granularity", "charts", "maxPoints", "series", "include", "groupId", "region", "status", "q")
+}
+
 func (s *Server) nqPublicRoutes(m *http.ServeMux) {
-	m.HandleFunc("GET /api/network-quality/nodes-overview", s.cached(s.apiNQOverview))
+	m.HandleFunc("GET /api/network-quality/nodes-overview", s.nqOverviewCached())
 	m.HandleFunc("POST /api/monitor/batch-network-summary", s.cached(s.apiBatchNetworkSummary))
 	m.HandleFunc("GET /api/monitor/targets", s.apiMonitorTargets)
-	m.HandleFunc("GET /api/monitor/data", s.cached(s.apiMonitorData))
+	m.HandleFunc("GET /api/monitor/data", s.cached(s.apiMonitorData, "node_id", "target_id", "time_range", "granularity", "include_external"))
 	m.HandleFunc("GET /api/monitor/nodes", s.apiMonitorNodes)
 	m.HandleFunc("GET /api/service-status", s.cached(s.apiServiceStatus))
-	m.HandleFunc("GET /api/service-status/services/{key}", s.cached(s.apiServiceDetail))
+	m.HandleFunc("GET /api/service-status/services/{key}", s.cached(s.apiServiceDetail, "range"))
 	m.HandleFunc("GET /api/servers/{sid}/ip-info", s.apiIPInfo)
-	m.HandleFunc("GET /api/network-quality/target/{id}", s.cached(s.apiLegacyTarget))
+	m.HandleFunc("GET /api/network-quality/target/{id}", s.cached(s.apiLegacyTarget, "sid", "timeRange", "granularity", "full"))
 	m.HandleFunc("GET /api/wallpaper-proxy", s.apiWallpaperProxy)
 	m.HandleFunc("POST /api/stats/batch-traffic", s.apiBatchTraffic)
 }

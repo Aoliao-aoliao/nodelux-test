@@ -2,10 +2,14 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"errors"
 	"io"
 	"net/http"
+	"net/netip"
+	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -14,12 +18,13 @@ import (
 )
 
 // 访客能反复打开的统计接口（网络质量、服务状态）每次都要从库里算很多数据，而探针上报用的是同一个库。
-// 同样的请求 20 秒内只算一次，同时最多算两份，人多时也不会拖慢面板。
+// 同样的请求 20 秒内只算一次，同时最多算两份，人多时也不会拖慢面板；同一个来源每分钟最多算 30 秒，换着参数一直刷也占不满。
 
 const (
 	respTTL      = 20 * time.Second
 	respErrTTL   = 2 * time.Second // 出错的结果只留一会儿：数据库恢复后马上能看到数据，又不会让排队的人挨个去试
 	respMaxBytes = 16 << 20
+	respBudget   = 30 * time.Second // 每个来源每分钟能用的计算时间
 )
 
 type respEntry struct {
@@ -32,6 +37,44 @@ type respCache struct {
 	mu   sync.Mutex
 	m    map[string]*respEntry
 	size int
+	use  map[string]respUse // 按来源记这一分钟算了多久
+}
+
+type respUse struct {
+	since time.Time
+	used  time.Duration
+}
+
+// spend 给一个来源记上 d，返回这一分钟是不是已经用完了。
+func (c *respCache) spend(ip string, d time.Duration) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := time.Now()
+	if c.use == nil || len(c.use) > 5000 {
+		keep := map[string]respUse{}
+		for k, u := range c.use {
+			if now.Sub(u.since) < time.Minute {
+				keep[k] = u
+			}
+		}
+		c.use = keep
+	}
+	u := c.use[ip]
+	if now.Sub(u.since) >= time.Minute {
+		u = respUse{since: now}
+	}
+	u.used += d
+	c.use[ip] = u
+	return u.used >= respBudget
+}
+
+// respSource 按哪个来源计时。内网地址不计：反向代理没把访客地址传过来时，所有人看着都是同一个。
+func respSource(r *http.Request) string {
+	a, err := netip.ParseAddr(clientIP(r))
+	if err != nil || a.Unmap().IsLoopback() || a.Unmap().IsPrivate() {
+		return ""
+	}
+	return limitKey(a.String())
 }
 
 var respSlots = make(chan struct{}, 2)
@@ -104,28 +147,36 @@ func (b *bufWriter) sendTo(w http.ResponseWriter) {
 	_, _ = w.Write(b.body.Bytes())
 }
 
-func hasShareCookie(r *http.Request) bool {
-	for _, ck := range r.Cookies() {
-		if strings.HasPrefix(ck.Name, shareCookie) {
-			return true
-		}
-	}
-	return r.URL.Query().Has("share_token")
-}
-
-// cached 只缓存普通访客的请求：管理员要马上看到改动；拿着分享链接的人能看到别人看不到的节点，不能混在一起。
-// POST 的按请求内容分开算；还没输口令、进不了站的访客看到的也不一样，不缓存。
-func (s *Server) cached(h http.HandlerFunc) http.HandlerFunc {
+// cached 只缓存访客的请求：管理员要马上看到改动。params 是这个接口认的参数，别的一律去掉，不然随便加个参数就要重算一次。
+// 看到的内容不一样的分开存：凭有效的分享链接能多看几台节点；还没输口令、进不了站；演示后台。POST 的再按请求内容分开。
+func (s *Server) cached(h http.HandlerFunc, params ...string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sess, err := s.session(r)
 		if err != nil { // 不知道是不是管理员：当成访客的话，看到的会少一截
 			dbDown(w, r)
 			return
 		}
-		if sess != nil {
+		if sess != nil && !sess.Demo {
 			h(w, r)
 			return
 		}
+		shares, err := s.sharedSIDs(r)
+		if err != nil { // 分不清能看哪些节点，算出来的不能给别人用
+			dbDown(w, r)
+			return
+		}
+		all, q := r.URL.Query(), url.Values{}
+		for _, p := range params {
+			if all.Has(p) {
+				q.Set(p, all.Get(p))
+			}
+		}
+		key := strings.Join([]string{r.URL.Path, q.Encode(), strconv.FormatBool(sess != nil), strconv.FormatBool(s.accessOpen(r, s.accessConf())), strings.Join(shares, ",")}, "\n")
+		u := *r.URL
+		u.RawQuery = q.Encode()
+		r = r.WithContext(context.WithValue(r.Context(), sharedKey{}, shares)) // 算的时候只认上面查到的这几台
+		r.URL = &u
+		src := respSource(r)
 		// run 占一个名额算出结果。算完就让出来，再慢慢发给访客：网速慢的人占着的话，别人都打不开
 		run := func() (*bufWriter, bool) {
 			wait := time.NewTimer(10 * time.Second)
@@ -133,6 +184,15 @@ func (s *Server) cached(h http.HandlerFunc) http.HandlerFunc {
 			select {
 			case respSlots <- struct{}{}:
 				defer func() { <-respSlots }()
+				if src != "" {
+					if s.resp.spend(src, 0) {
+						b := &bufWriter{head: http.Header{}}
+						fail(b, http.StatusTooManyRequests, "TOO_MANY_REQUESTS", "请求太频繁，请稍后再试")
+						return b, false
+					}
+					start := time.Now()
+					defer func() { s.resp.spend(src, time.Since(start)) }()
+				}
 				b, lack := &bufWriter{head: http.Header{}}, unread()
 				h(b, r)
 				b.WriteHeader(http.StatusOK)
@@ -145,17 +205,11 @@ func (s *Server) cached(h http.HandlerFunc) http.HandlerFunc {
 			fail(b, http.StatusServiceUnavailable, "BUSY", "现在访问的人太多，请稍后再试")
 			return b, false
 		}
-		key, own := r.URL.Path+"?"+r.URL.Query().Encode(), hasShareCookie(r)
 		if r.Method == http.MethodPost {
 			b, _ := readBody(r)
 			r.Body = io.NopCloser(bytes.NewReader(b))
 			sum := sha256.Sum256(b)
-			key, own = key+"#"+string(sum[:]), own || !s.accessOpen(r, s.accessConf())
-		}
-		if own {
-			b, _ := run()
-			b.sendTo(w)
-			return
+			key += "#" + string(sum[:])
 		}
 		s.resp.get(key, run).sendTo(w)
 	}

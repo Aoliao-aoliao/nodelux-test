@@ -346,7 +346,11 @@ func (s *Server) upgradeRoutes(a func(string, http.HandlerFunc)) {
 			resp(w, false, "none", "SSH_CONFIG_MISSING", why+"，且没有保存 SSH 认证。请在编辑页保存 SSH 后重试，或在节点上重新执行安装命令", "", false)
 			return
 		}
-		cred, panel := au, s.reportURL(r, v)
+		if why := s.installWhy(r, v); why != "" {
+			resp(w, false, "none", "REPORT_SERVER_UNCONFIRMED", why, "", false)
+			return
+		}
+		cred, panel := au, s.installURL(r, v)
 		s.remoteRun(w, v.SID, "升级 Agent", func() map[string]any {
 			defer cred.wipe()
 			log, code, err := s.reinstallSSH(panel, v, cred)

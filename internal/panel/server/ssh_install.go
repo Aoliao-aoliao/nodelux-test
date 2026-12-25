@@ -91,8 +91,8 @@ func cleanLog(log, secret string) string {
 	return log
 }
 
-// reportURL 安装、重装这台节点时让它连的地址：节点单独设置 > 全局 > 现在连着的 > 打开后台的地址。
-// 只用来给命令和填表单；节点真正连着哪个地址看 panelOf。
+// reportURL 编辑页里显示的上报地址：节点单独设置 > 全局 > 现在连着的 > 打开后台的地址。
+// 只用来显示和填表单：现在连着的是节点自己报的，装探针用哪个看 installURL，节点真正连着哪个看 panelOf。
 func (s *Server) reportURL(r *http.Request, v *store.Server) string {
 	if u := s.wantPanel(v); u != "" {
 		return u
@@ -103,6 +103,45 @@ func (s *Server) reportURL(r *http.Request, v *store.Server) string {
 		}
 	}
 	return origin(r)
+}
+
+// installURL 安装、重装命令和 SSH 安装里的面板地址：节点单独设置 > 全局 > 打开后台的地址。
+// 不用节点自己报的：脚本和程序从这个地址下载、用 root 运行，拿到一台节点密钥的人不能指定它。
+func (s *Server) installURL(r *http.Request, v *store.Server) string {
+	if u := s.wantPanel(v); u != "" {
+		return u
+	}
+	o := origin(r)
+	if h, https := panelHost(o); !https { // 反向代理没告诉面板外面是 https，节点却是用 https 连同一个域名的
+		if nh, nhttps := panelHost(s.panelOf(v)); nhttps && h != "" && nh == h {
+			return "https://" + h
+		}
+	}
+	return o
+}
+
+// panelHost 面板地址里的域名和端口（默认端口去掉、统一小写），是不是 https；不是正常地址时为空。
+func panelHost(u string) (host string, https bool) {
+	p, err := url.Parse(u)
+	if err != nil || p.Host == "" || p.User != nil || p.Scheme != "http" && p.Scheme != "https" {
+		return "", false
+	}
+	https = p.Scheme == "https"
+	return strings.TrimSuffix(strings.ToLower(p.Host), map[bool]string{true: ":443", false: ":80"}[https]), https
+}
+
+// installWhy 要不要先让站长确认地址再经 SSH 安装：没设过上报地址，节点上次连的又不是打开后台的这个地址。
+// 直接用哪个都可能不对：节点报的不可信，打开后台用的（比如内网 IP）节点不一定访问得到。不用确认时返回空。
+func (s *Server) installWhy(r *http.Request, v *store.Server) string {
+	if s.wantPanel(v) != "" {
+		return ""
+	}
+	last, o := s.panelOf(v), origin(r)
+	h, _ := panelHost(o)
+	if nh, _ := panelHost(last); last == "" || loopbackURL(last) || nh == h {
+		return ""
+	}
+	return "这台节点上次连的是 " + truncate(last, 200) + "，和你现在打开后台的地址 " + o + " 不一样。先在编辑页的「上报地址」里填好正确的地址并保存，再试一次"
 }
 
 // installScriptPath 安装脚本的位置。命令里要拼在上报地址后面：节点能连的是那个地址，打开后台的地址（比如内网 IP）它不一定访问得到。
@@ -125,13 +164,13 @@ func (s *Server) globalReport() string {
 	return s.agentStrategy().ReportServer
 }
 
-// enrollURL 安装命令里的面板地址：重装某台节点用它自己的上报地址，新节点用全局默认。
+// enrollURL 安装命令里的面板地址：重装某台节点用给它单独设的，新节点用全局默认。
 func (s *Server) enrollURL(r *http.Request, sid string) string {
 	v, err := s.store.Server(sid)
 	if err != nil {
 		v = &store.Server{}
 	}
-	return s.reportURL(r, v)
+	return s.installURL(r, v)
 }
 
 func (s *Server) sshInstallRoutes(a func(string, http.HandlerFunc)) {
@@ -152,7 +191,11 @@ func (s *Server) sshInstallRoutes(a func(string, http.HandlerFunc)) {
 			writeJSON(w, 200, sshFailed("SSH_CONFIG_MISSING", "该节点没有 SSH 认证，请先在编辑页保存，或输入一次性认证", "", false))
 			return
 		}
-		cred, panel := au, s.reportURL(r, v)
+		if why := s.installWhy(r, v); why != "" {
+			writeJSON(w, 200, sshFailed("REPORT_SERVER_UNCONFIRMED", why, "", false))
+			return
+		}
+		cred, panel := au, s.installURL(r, v)
 		s.remoteRun(w, v.SID, "安装 Agent", func() map[string]any {
 			defer cred.wipe()
 			gid := "default"
@@ -199,7 +242,7 @@ func (s *Server) sshInstallRoutes(a func(string, http.HandlerFunc)) {
 		au, okA := s.authFor(r, v, b.Override)
 		defer au.wipe()
 		if !okA {
-			writeJSON(w, 200, sshFailed("SSH_CONFIG_MISSING", "该节点没有 SSH 认证；也可以在节点上执行：curl -fsSL "+s.reportURL(r, v)+installScriptPath+" | bash -s -- uninstall", "", false))
+			writeJSON(w, 200, sshFailed("SSH_CONFIG_MISSING", "该节点没有 SSH 认证；也可以在节点上执行：curl -fsSL "+shQuote(s.installURL(r, v)+installScriptPath)+" | bash -s -- uninstall", "", false))
 			return
 		}
 		cred := au

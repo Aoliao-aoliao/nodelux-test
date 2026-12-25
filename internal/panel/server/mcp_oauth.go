@@ -77,11 +77,13 @@ type oauthPair struct {
 // oauthRetryTTL 刚换掉的刷新令牌还能重试多久：客户端开两个窗口同时刷新，或没收到回复又重试时，给回同一对新令牌，不当成泄露。
 const oauthRetryTTL = time.Minute
 
+const oauthMaxClients = 200 // 登记过的客户端最多留这么多，有授权的另算
+
 var (
 	oauthMu    sync.Mutex               // 读改写 oauthData 串行
 	oauthRetry = map[string]oauthPair{} // 刚换掉的刷新令牌哈希 → 换给它的新令牌
 	oauthCodes = map[string]oauthCode{}
-	oauthRegs  = map[string][]time.Time{} // IP → 最近注册时间（限流）
+	oauthRegs  = map[string][]time.Time{} // 来源 → 最近注册时间（限流）
 )
 
 func (s *Server) oauthLoad() oauthData {
@@ -269,7 +271,7 @@ func (s *Server) oauthRoutes(m *http.ServeMux, a func(string, http.HandlerFunc))
 			oauthErr(w, code, map[bool]string{true: "temporarily_unavailable", false: "access_denied"}[code == 503], why)
 			return
 		}
-		ip := clientIP(r)
+		ip := limitKey(clientIP(r)) // IPv6 按整段算，不然一个人能有数不清的地址
 		oauthMu.Lock()
 		now := time.Now()
 		var recent []time.Time
@@ -285,7 +287,11 @@ func (s *Server) oauthRoutes(m *http.ServeMux, a func(string, http.HandlerFunc))
 		}
 		oauthRegs[ip] = append(recent, now)
 		if len(oauthRegs) > 5000 {
-			oauthRegs = map[string][]time.Time{}
+			for k, ts := range oauthRegs { // 只清过期的，没到时间的次数不能清零
+				if now.Sub(ts[len(ts)-1]) >= time.Hour {
+					delete(oauthRegs, k)
+				}
+			}
 		}
 		oauthMu.Unlock()
 		var b struct {
@@ -318,13 +324,13 @@ func (s *Server) oauthRoutes(m *http.ServeMux, a func(string, http.HandlerFunc))
 		oauthMu.Lock()
 		d := s.oauthLoad()
 		d.Clients = append(d.Clients, c)
-		if len(d.Clients) > 50 { // 只留最近的；有授权的保留
+		if len(d.Clients) > oauthMaxClients { // 只留最近的；有授权的保留
 			used := map[string]bool{}
 			for _, g := range d.Grants {
 				used[g.ClientID] = true
 			}
 			var keep []oauthClient
-			drop := len(d.Clients) - 50
+			drop := len(d.Clients) - oauthMaxClients
 			for _, x := range d.Clients {
 				if drop > 0 && !used[x.ID] && x.ID != c.ID {
 					drop--

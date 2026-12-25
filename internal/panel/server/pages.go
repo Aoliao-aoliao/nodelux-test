@@ -154,7 +154,7 @@ func (s *Server) pagePublic(w http.ResponseWriter, r *http.Request) {
 		if _, okR := specFor(rng, time.Now().Unix()); !okR {
 			rng = "24h"
 		}
-		board := s.captureData(s.cached(s.apiNQOverview), r, "/api/network-quality/nodes-overview?view=board&timeRange="+rng)
+		board := s.captureData(s.nqOverviewCached(), r, "/api/network-quality/nodes-overview?view=board&timeRange="+rng)
 		pd = jsonScript("ds-page-data", map[string]any{"path": r.URL.Path + qs(r), "page": "network-quality",
 			"data": map[string]any{"range": rng, "board": board, "rangeDenied": false}})
 	case path == "/access/passphrase":

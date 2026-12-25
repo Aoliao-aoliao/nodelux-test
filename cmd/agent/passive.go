@@ -2,7 +2,8 @@ package main
 
 // 被动模式：探针在本机端口监听，面板来连。
 //   1. 面板 GET /nodelux/challenge 拿一个一次性随机数（30 秒有效）；
-//   2. 面板带上 X-Nodelux-Nonce 和 X-Nodelux-Auth（用通信密钥对随机数签名）连 /nodelux/ws；
+//   2. 面板带上随机数和签名连 /nodelux/ws，双方用通信密钥互相确认，之后的数据加密（见 protocol/passive.go）；
+//      没升级的面板不带 X-Nodelux-Panel-Nonce，按旧的方式只验面板、不加密；
 //   3. 校验通过后，这条连接上的会话和主动模式完全一样。
 // 通信密钥本身不在网络上传输；同一时间只保留一个面板连接（新连接顶掉旧的）。
 
@@ -56,14 +57,14 @@ func (b *nonceBox) issue(now time.Time) string {
 	return hex.EncodeToString(append(buf, b.tag(buf)...))
 }
 
-// take 校验随机数和签名；通过后这个随机数作废
-func (b *nonceBox) take(n, sig, key string, now time.Time) bool {
+// take 校验随机数和签名（want 是正确的签名）；通过后这个随机数作废
+func (b *nonceBox) take(n, sig, want string, now time.Time) bool {
 	raw, err := hex.DecodeString(n)
 	if err != nil || len(raw) != 16 || !hmac.Equal(raw[8:], b.tag(raw[:8])) {
 		return false
 	}
 	age := now.Unix() - int64(binary.BigEndian.Uint32(raw))
-	if age < 0 || age > int64(nonceTTL/time.Second) || !hmac.Equal([]byte(sig), []byte(protocol.PassiveAuth(key, n))) {
+	if age < 0 || age > int64(nonceTTL/time.Second) || !hmac.Equal([]byte(sig), []byte(want)) {
 		return false
 	}
 	n = hex.EncodeToString(raw) // 大小写统一，防止换个写法重放
@@ -90,18 +91,30 @@ func runPassive(ctx context.Context, cfg config, col *collector.Collector, log *
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /nodelux/challenge", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"nonce": box.issue(time.Now()), "version": version})
+		_ = json.NewEncoder(w).Encode(map[string]any{"nonce": box.issue(time.Now()), "version": version, "v": 2})
 	})
 	mux.HandleFunc("GET /nodelux/ws", func(w http.ResponseWriter, r *http.Request) {
-		if !box.take(r.Header.Get("X-Nodelux-Nonce"), r.Header.Get("X-Nodelux-Auth"), cfg.APIKey, time.Now()) {
+		n, pn := r.Header.Get(protocol.HeadNonce), r.Header.Get(protocol.HeadPanelNonce)
+		want := protocol.PassiveAuth(cfg.APIKey, n)
+		if pn != "" {
+			want = protocol.PassivePanelAuth(cfg.APIKey, pn, n)
+		}
+		if pn != "" && !protocol.PassiveNonceOK(pn) || !box.take(n, r.Header.Get(protocol.HeadAuth), want, time.Now()) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
+		}
+		if pn != "" {
+			w.Header().Set(protocol.HeadProof, protocol.PassiveAgentProof(cfg.APIKey, pn, n))
 		}
 		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 		if err != nil {
 			return
 		}
 		c.SetReadLimit(4 << 20)
+		var conn protocol.Conn = c
+		if pn != "" {
+			conn = protocol.SecurePassive(c, cfg.APIKey, pn, n, false)
+		}
 		sctx, sc := context.WithCancel(ctx)
 		curMu.Lock()
 		if cancel != nil {
@@ -110,7 +123,7 @@ func runPassive(ctx context.Context, cfg config, col *collector.Collector, log *
 		cancel = sc
 		curMu.Unlock()
 		log.Info("面板已连接（被动模式）", "from", r.RemoteAddr)
-		err = serve(sctx, c, cfg.Panel, col, log)
+		err = serve(sctx, conn, cfg.Panel, col, log)
 		sc()
 		log.Warn("面板连接断开（被动模式）", "err", err)
 	})

@@ -29,12 +29,12 @@ tok(){ post -d '{"validityMinutes":30}' $B/api/admin/v1/node-enrollments | grep 
 inst(){ NODELUX_INSTALL_SCOPE=System NODELUX_AGENT_FILE=$(cygpath -w $1) PS "irm '$B/nodelux/install-nodelux-agent.ps1' | iex; Install-NodeluxAgent -RegistrationKey '$(tok)' -ServerUrl '$B' -Mode 'active-report'"; }
 
 echo "== 1 系统级安装"
-PS "New-Item -ItemType Directory -Force '$BASE' | Out-Null; Set-Content '$BASE\\version.dll' 'x'" >/dev/null   # 普通用户抢先放进来的文件
+PS "New-Item -ItemType Directory -Force '$BASE' | Out-Null; Set-Content '$BASE\\version.dll' 'x'; icacls '$BASE' /grant '*S-1-5-32-546:(OI)(CI)F' '*S-1-1-0:(OI)(CI)F'" >/dev/null   # 普通用户抢先放进来的文件、给自己加的权限
 R=$(inst $D/ancient.exe)
 check "安装完成" '[[ $R == *安装完成* ]]' "$R"
 check "很旧的探针 0.3.4 上线" 'waitver 0.3.4' "$(ver) $(tail -5 $D/panel.log)"
 R=$(PS "(Get-Acl '$BASE').Access | % { \$_.IdentityReference.Value }; (Get-Acl '$BASE\\nodelux-agent.exe').Access | % { \$_.IdentityReference.Value }; (Get-Acl '$BASE\\agent.json').Access | % { \$_.IdentityReference.Value }")
-check "程序目录、程序、配置都只许 SYSTEM 和管理员访问" '[[ $R == *SYSTEM* && $R == *Administrators* && $R != *Users* && $R != *Everyone* ]]' "$R"
+check "程序目录、程序、配置都只许 SYSTEM 和管理员访问" '[[ $R == *SYSTEM* && $R == *Administrators* && $R != *Users* && $R != *Everyone* && $R != *Guests* ]]' "$R"
 check "别人提前放进目录的文件已清掉" '[[ $(PS "Test-Path \"$BASE\\version.dll\"") == False ]]' ""
 
 echo "== 1.5 重装没装成，不影响原来的探针"

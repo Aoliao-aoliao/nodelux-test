@@ -450,6 +450,26 @@ func TestSecMCP(t *testing.T) {
 }
 
 // 演示站的只读会话：一处都不能改，也看不到密钥和令牌。
+// 演示后台里看不到能用的分享码；演示访客不算登录过的站长。
+func TestSecDemoShare(t *testing.T) {
+	e := newSecEnv(t, "public")
+	link, _ := e.s.createShare(secPub, 3600, "")
+	b := string(demoRedactJSON(mustJSON(e.s.shareView(httptest.NewRequest("GET", "/", nil), link))))
+	if link.Token == "" || strings.Contains(b, link.Token) {
+		t.Errorf("分享码没打码：%s", b)
+	}
+	e.exec(`DELETE FROM sessions`)
+	r := httptest.NewRequest("GET", "/", nil)
+	e.session("demo-only", time.Hour, true)
+	if !e.s.spoofable(r, "203.0.113.9") {
+		t.Error("只进过演示后台的地址，不能跳过全站的密码次数限制")
+	}
+	e.session("real", time.Hour, false)
+	if e.s.spoofable(r, "203.0.113.9") {
+		t.Error("站长登录过的地址不受全站次数限制")
+	}
+}
+
 func TestSecDemo(t *testing.T) {
 	t.Setenv("NODELUX_DEMO", "1")
 	e := newSecEnv(t, "public")

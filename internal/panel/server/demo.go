@@ -130,7 +130,7 @@ func (d *demoRec) Flush()                      {}
 const demoMask = "••••••（演示环境已隐藏）"
 
 // 字段名（去掉 _ - 后小写）命中这些就打码
-var demoSecretKey = regexp.MustCompile(`(apikey|secret|password|passwd|passphrase|privatekey|bottoken|webhook|credential|installkey|enrollkey|accesskey|authkey|smtppass|^token$|token$|^key$|cookie|installcommand|installcmd|command$|signature|^script$)`)
+var demoSecretKey = regexp.MustCompile(`(apikey|secret|password|passwd|passphrase|privatekey|bottoken|webhook|credential|installkey|enrollkey|accesskey|authkey|smtppass|^token$|token$|^key$|cookie|tokenvalue|installcommand|installcmd|command$|signature|^script$)`)
 
 // 值里出现安装脚本、密钥参数的也打码
 var demoSecretVal = regexp.MustCompile(`(?i)(/nodelux/install\.sh|bash -s --|--key[= ]|api_key=|token=)`)
@@ -176,7 +176,7 @@ func demoWalk(v any, key string) any {
 }
 
 // demoRedactText HTML 页面里内嵌的启动数据：把明显的密钥参数打码。
-var demoTextSecret = regexp.MustCompile(`(?i)("(?:api_?key|apiKey|secret|password|token|installCommand)"\s*:\s*")[^"]+(")`)
+var demoTextSecret = regexp.MustCompile(`(?i)("(?:api_?key|apiKey|secret|password|token|tokenValue|installCommand)"\s*:\s*")[^"]+(")`)
 
 func demoRedactText(b []byte) []byte {
 	return demoTextSecret.ReplaceAll(b, []byte("${1}"+demoMask+"${2}"))

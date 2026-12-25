@@ -36,8 +36,18 @@ function Protect-NodeluxDir($Dirs, [bool]$Installed) {
     # 普通用户能提前在这里放一个指向别处的链接：那样改权限、清文件动的就是别的目录
     if ((Get-Item -Force $Dirs.Base).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "$($Dirs.Base) 是指向别处的链接，先删掉它再安装" }
     & icacls.exe $Dirs.Base /setowner '*S-1-5-32-544' /T /C /Q | Out-Null
-    & icacls.exe $Dirs.Base /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /Q | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "设置目录权限失败：$($Dirs.Base)" }
+    # 整份权限换成新的：目录要是别人提前建好的，里面可能单独写了给他自己的权限，只去掉继承的不够
+    $only = @('S-1-5-18', 'S-1-5-32-544')
+    $acl = New-Object Security.AccessControl.DirectorySecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    $acl.SetOwner((New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-544'))
+    foreach ($s in $only) {
+        $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier $s),
+            'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')))
+    }
+    Set-Acl -LiteralPath $Dirs.Base -AclObject $acl
+    $left = (Get-Acl -LiteralPath $Dirs.Base).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference.Value -notin $only }
+    if ($left) { throw "设置目录权限失败：$($Dirs.Base)" }
     $keep = @('agent.json', 'agent.log')
     if ($Installed) { $keep += @('nodelux-agent.exe', 'nodelux-agent.exe.old') }
     Get-ChildItem -Force $Dirs.Base | Where-Object { $_.Name -notin $keep } | Remove-Item -Recurse -Force

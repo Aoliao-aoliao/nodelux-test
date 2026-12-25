@@ -78,15 +78,16 @@ fi
 C="$(ask "将修改面板数据库，输入「继续」确认：")"
 [ "$C" = "继续" ] || { echo "已取消"; exit 1; }
 
-# 备份（SQLite）
+# 备份（SQLite）。data 目录面板自己能写，备份放在它外面：面板万一被人控制，也不能借 root 去读写别的文件
 DB="$DIR/data/nodelux.db"
 backup() { # 没有 sqlite3 时主库和 -wal（最近的改动在里面）一起拷；拷的时候面板刚好把 -wal 并进主库就重拷，免得两边对不上
   if command -v sqlite3 >/dev/null 2>&1; then sqlite3 "$DB" ".backup '$B'"; return; fi
   local i m
   for i in 1 2 3 4 5; do
     m="$(stat -c %y "$DB")"; rm -f "$B-wal"
-    cp -p "$DB" "$B" || return 1
-    if [ -f "$DB-wal" ]; then cp -p "$DB-wal" "$B-wal" || return 1; fi
+    cp -pP "$DB" "$B" || return 1   # -P：不跟着链接走
+    if [ -f "$DB-wal" ]; then cp -pP "$DB-wal" "$B-wal" || return 1; fi
+    [ ! -L "$B" ] && [ ! -L "$B-wal" ] || return 1
     [ "$(stat -c %y "$DB")" = "$m" ] && return 0
   done
   return 1
@@ -96,14 +97,18 @@ DBT=""
 [ "$MODE" = docker ] && DBT="$(docker compose -p nodelux --project-directory "$DIR" exec -T nodelux printenv DB_TYPE </dev/null 2>/dev/null)"
 [ -n "$DBT" ] || DBT="$(sed -n 's/^ *"type": *"\([a-z]*\)".*/\1/p' "$DIR/data/database.json" 2>/dev/null | head -1)"
 case "$DBT" in postgres*|pg) PG=1 ;; *) PG=0 ;; esac
+if [ "$PG" = 0 ] && { [ -L "$DB" ] || [ -L "$DB-wal" ] || [ -L "$DIR/data" ]; }; then
+  red "$DIR/data 里的数据库是指向别处的链接，没有做任何修改。自己把数据挪到了别的盘的话，用挂载，不要用链接；不是你弄的，面板可能被人动过"
+  exit 1
+fi
 if [ "$PG" = 0 ] && [ -f "$DB" ]; then
-  # data 目录容器里也能写：备份的位置上已经有东西（刚做的另一份备份，或指向别处的链接）就换个名字，不碰它
+  # 备份的位置上已经有东西（刚做的另一份备份）就换个名字，不碰它
   for i in 1 2 3 4 5; do
-    B="$DB.rescue-$(date +%Y%m%d%H%M%S)"
+    B="$DIR/nodelux.db.rescue-$(date +%Y%m%d%H%M%S)"
     [ -e "$B" ] || [ -L "$B" ] || [ -L "$B-wal" ] || break
     B=""; sleep 1
   done
-  [ -n "$B" ] || { red "备份文件的位置被别的文件占着（$DB.rescue-…），没有做任何修改"; exit 1; }
+  [ -n "$B" ] || { red "备份文件的位置被别的文件占着（$DIR/nodelux.db.rescue-…），没有做任何修改"; exit 1; }
   { backup && [ -s "$B" ]; } || { rm -f "$B" "$B-wal"; red "数据库备份失败（看看磁盘空间够不够），没有做任何修改"; exit 1; }
   chmod 600 "$B" "$B-wal" 2>/dev/null
   green "已备份数据库：$B"

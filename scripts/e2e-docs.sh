@@ -23,7 +23,7 @@ check "首页、干净地址的页面能打开" '[[ $(code $DS/) == 200 && $(cod
 check "xxx.html 跳到干净地址" '[[ $(curl -s -o /dev/null -w "%{http_code} %{redirect_url}" $DS/ai.html) == "301 $DS/ai" ]]' ""
 check "探针安全说明页：原则、签名公钥、验证命令、本机切被动" '[[ $(curl -s $DS/agent-allow-exec) == *探针安全说明* && $(curl -s $DS/agent-allow-exec) == *oaA7treK1forEroBngsB* && $(curl -s $DS/agent-allow-exec) == *pkeyutl* && $(curl -s $DS/agent-nlxa) == *"nlxa mode passive"* ]]' ""
 check "官网和文档顶栏都有 GitHub 入口" '[[ $(curl -s $DS/quick-start | grep -c "VPSocialLink no-icon.*github.com/Aoliao-aoliao/nodelux") -ge 1 && $(curl -s -A Mozilla/5.0 $WS/) == *"#ni-github"* ]]' ""
-check "探针安全说明写明被动模式不加密" '[[ $(curl -s $DS/agent-allow-exec) == *被动模式的数据不加密* ]]' ""
+check "探针安全说明写明被动模式从哪版起加密" '[[ $(curl -s $DS/agent-allow-exec) == *探针\ 0.3.8\ 起，被动模式会互相确认身份，数据加密* ]]' ""
 check "不存在的页面 404" '[[ $(code $DS/no-such-page) == 404 ]]' ""
 check "顶栏有 Logo，点标题回文档首页" '[[ $(curl -s $DS/quick-start) == *'"'"'<img class="VPImage logo" src="/favicon.svg"'"'"'* && $(curl -s $DS/quick-start) == *'"'"'\"logo\":\"/favicon.svg\"'"'"'* && $(code $DS/favicon.svg) == 200 ]]' ""
 check "脚本、样式、图片、搜索索引都在" '[[ $(code $DS/assets/chunks/theme.BmokNdm7n17.js) == 200 && $(code "$DS/assets/chunks/@localSearchIndexroot.pUuxYCjMn17.js") == 200 && $(code $DS/assets/style.De6JlFw4n17.css) == 200 && $(code $DS/access-control-modes-v3.webp) == 200 ]]' ""
@@ -87,7 +87,7 @@ check "准备：开了随机入口和两步验证，不经入口登录不了" '[
 rp(){ printf "$1" | bash $D/rp.sh "${@:2}" 2>&1; }
 R=$(rp "4\n" --install-dir $D/inst)
 check "4 仅检查状态：显示密码登录、随机入口、通知、2FA" '[[ $R == *密码登录：开启* && $R == *随机入口\ $ENTRY* && $R == *通知渠道* && $R == *动态码\ 开启* && $R == *备用码\ 2\ 个* ]]' "$R"
-check "4 不备份不改库" '[[ -z $(ls $D/inst/data | grep rescue) ]]' ""
+check "4 不备份不改库" '[[ -z $(ls $D/inst | grep rescue) ]]' ""
 R=$(rp "$D/nope\n4\n")
 check "目录不对：说明找不到面板" '[[ $R == *没找到面板* ]]' "$R"
 R=$(rp "1\nNew-Pass-456\nNew-Pass-456\n算了\n" --install-dir $D/inst)
@@ -98,15 +98,15 @@ R=$(rp "1\nNew-Pass-456\nOther-Pass\n" --install-dir $D/inst)
 check "两次输入不一致：拒绝" '[[ $R == *两次输入不一致* ]]' "$R"
 R=$(rp "1\nNew-Pass-456\nNew-Pass-456\n继续\n" --install-dir $D/inst)
 SQ=1; [ -f $D/inst/data/nodelux.db ] || SQ=0   # 用 PostgreSQL 跑时没有这个文件，下面几项备份的检查不适用
-[ $SQ = 0 ] || check "1 重置密码：先备份数据库，再改" '[[ $R == *已备份数据库* && $R == *已重置管理员密码* && -n $(ls $D/inst/data | grep nodelux.db.rescue-) ]]' "$R"
+[ $SQ = 0 ] || check "1 重置密码：先备份数据库，再改" '[[ $R == *已备份数据库* && $R == *已重置管理员密码* && -n $(ls $D/inst | grep nodelux.db.rescue-) ]]' "$R"
 [ $SQ = 1 ] || check "1 重置密码：写明 PostgreSQL 不做文件备份，再改" '[[ $R == *使用\ PostgreSQL* && $R != *已备份数据库* && $R == *已重置管理员密码* ]]' "$R"
 check "新密码能用（还在随机入口、还要 2FA），旧密码不行" '[[ $(login New-Pass-456 $ENTRY) == *requireTwoFactor\":true* && $(login Old-Pass-123 $ENTRY) != *requireTwoFactor\":true* ]]' "$(login New-Pass-456 $ENTRY)"
 # 没装 sqlite3 时主库和 -wal 一起拷；备份不了就停下，不改数据
 nosql(){ ( command(){ [ "${2:-}" = sqlite3 ] && return 1; builtin command "$@"; }; export -f command; rp "$@" ); }
 pwhash(){ python3 -c "import sqlite3,json,sys; print(json.loads(sqlite3.connect(sys.argv[1]).execute(\"select v from settings where k='admin.auth'\").fetchone()[0])['passwordHash'])" $1; }
 if [ $SQ = 1 ]; then
-rm -f $D/inst/data/*.rescue-*; H=$(pwhash $D/inst/data/nodelux.db)
-R=$(nosql "1\nNew-Pass-456\nNew-Pass-456\n继续\n" --install-dir $D/inst); BK=$(ls $D/inst/data/nodelux.db.rescue-* | grep -v -- -wal)
+rm -f $D/inst/*.rescue-*; H=$(pwhash $D/inst/data/nodelux.db)
+R=$(nosql "1\nNew-Pass-456\nNew-Pass-456\n继续\n" --install-dir $D/inst); BK=$(ls $D/inst/nodelux.db.rescue-* | grep -v -- -wal)
 check "没有 sqlite3：备份里是改之前的最新数据" '[[ -n $H && $R == *已备份数据库* && $(pwhash $BK) == $H && $(pwhash $D/inst/data/nodelux.db) != $H ]]' "$R"
 H=$(pwhash $D/inst/data/nodelux.db)
 R=$(cp(){ return 1; }; export -f cp; nosql "1\nOther-Pass-1\nOther-Pass-1\n继续\n" --install-dir $D/inst)
@@ -128,8 +128,13 @@ check "6 关闭强制 HTTPS：几秒后 http 地址又能打开" '[[ $R == *已�
 R=$(rp "3\n继续\n" --install-dir $D/inst)
 check "3 恢复 /login：随机入口关掉，/login 能登录" '[[ $R == *恢复为\ /login* && $(login New-Pass-456) == *'"'"'"success":true'"'"'* ]]' "$R $(login New-Pass-456)"
 if [ $SQ = 1 ]; then
-for i in 0 1; do echo keep > $D/inst/data/nodelux.db.rescue-$(date -d "+$i sec" +%Y%m%d%H%M%S); done; R=$(rp "3\n继续\n" --install-dir $D/inst)
-check "备份的位置已经有文件：换个名字，原来的文件不动" '[[ $R == *已备份数据库* && $(grep -lax keep $D/inst/data/nodelux.db.rescue-* | wc -l) == 2 ]]' "$R"
+for i in 0 1; do echo keep > $D/inst/nodelux.db.rescue-$(date -d "+$i sec" +%Y%m%d%H%M%S); done; R=$(rp "3\n继续\n" --install-dir $D/inst)
+check "备份的位置已经有文件：换个名字，原来的文件不动" '[[ $R == *已备份数据库* && $(grep -lax keep $D/inst/nodelux.db.rescue-* | wc -l) == 2 ]]' "$R"
+# 数据库或 -wal 被换成链接（另放一个目录试，不动正在跑的面板）
+mkdir -p $D/inst2/data $D/away; cp $D/inst/nodelux-panel $D/inst2/; cp $D/inst/data/nodelux.db $D/away/real.db; H=$(sha256sum < $D/away/real.db)
+ln -s $D/away/real.db $D/inst2/data/nodelux.db; R=$(rp "3\n继续\n" --install-dir $D/inst2)
+rm -f $D/inst2/data/nodelux.db; cp $D/away/real.db $D/inst2/data/nodelux.db; ln -s /etc/hostname $D/inst2/data/nodelux.db-wal; R2=$(rp "3\n继续\n" --install-dir $D/inst2)
+check "数据库是指向别处的链接：不复制，也不改" '[[ $R == *指向别处的链接* && $R2 == *指向别处的链接* && -z $(ls $D/inst2 | grep rescue) && $(sha256sum < $D/away/real.db) == "$H" && $(sha256sum < $D/inst2/data/nodelux.db) == "$H" ]]' "$R $R2"
 fi
 $D/inst/nodelux-panel login-path --data $D/inst/data random >/dev/null
 R=$(rp "2\n\n继续\n" --install-dir $D/inst)

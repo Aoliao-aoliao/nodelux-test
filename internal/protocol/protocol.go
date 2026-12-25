@@ -9,7 +9,7 @@ import (
 	"encoding/json"
 )
 
-var Version = "0.3.7"
+var Version = "0.3.8"
 
 // FeatureUpgrade 探针支持面板在线下发升级（0.3.0 起）。
 const FeatureUpgrade = "upgrade"
@@ -44,7 +44,7 @@ type ModeSwitch struct {
 	Port int    `json:"port,omitempty"`
 }
 
-// PassiveAuth 被动模式握手：面板先取一次性随机数，再用通信密钥对它签名，密钥本身不在网络上传输。
+// PassiveAuth 旧的被动模式握手（探针 0.3.7 及更早，新的见 passive.go）：面板先取一次性随机数，再用通信密钥对它签名，密钥本身不在网络上传输。
 func PassiveAuth(key, nonce string) string {
 	m := hmac.New(sha256.New, []byte(key))
 	m.Write([]byte("nodelux-passive:" + nonce))

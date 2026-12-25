@@ -197,6 +197,11 @@ func sshTarget(v *store.Server) sshAuth {
 
 type savedCred struct{ password, key, passphrase, target string }
 
+// fits 存的密码是不是给这个地址用的。存的时候还没有主机地址、后来由探针上报补上的也算。
+func (c savedCred) fits(t sshAuth) bool {
+	return c.target == "" || c.target == targetKey(t.Host, t.Port, t.Username) || c.target == targetKey("", t.Port, t.Username)
+}
+
 func (s *Server) loadCred(sid string) (savedCred, bool) {
 	var c savedCred
 	err := s.store.DB.QueryRow(`SELECT password, private_key, passphrase, target FROM ssh_credentials WHERE sid=?`, sid).
@@ -232,6 +237,9 @@ func (s *Server) savedAuth(v *store.Server) (sshAuth, bool) {
 		a.wipe()
 		return a, false
 	}
+	if !c.fits(a) { // 地址换了、又认不出是不是同一台，密码不发过去，见 retargetCred
+		a.Password = ""
+	}
 	return a, a.hasSecret()
 }
 
@@ -239,11 +247,16 @@ var errSSHPasswordRequired = errors.New("SSH 地址、端口或用户名改过�
 
 // retargetCred 节点地址由探针上报自动更新时，已存的密码跟着换到新地址。
 // 记住的主机指纹也带过去：换了地址还是同一台机器；报来的地址指到别的机器时，连接会提示指纹不一致，不会把密码发过去。
+// 还没记过指纹的（面板从没连上过）认不出是不是同一台，存着密码就不跟着换，要重新输入。
 func (s *Server) retargetCred(v *store.Server) {
 	t := sshTarget(v)
 	var fp string
+	c, _ := s.loadCred(v.SID)
 	if s.store.DB.QueryRow(`SELECT key FROM ssh_host_keys WHERE sid=? ORDER BY seen_at DESC LIMIT 1`, v.SID).Scan(&fp) == nil {
 		_, _ = s.store.DB.Exec(`INSERT INTO ssh_host_keys(sid,addr,key,seen_at) VALUES(?,?,?,?) ON CONFLICT(sid,addr) DO NOTHING`, v.SID, t.addr(), fp, time.Now().Unix())
+	} else if c.password != "" && !c.fits(t) {
+		dropSFTPNode(v.SID)
+		return
 	}
 	_, _ = s.store.DB.Exec(`UPDATE ssh_credentials SET target=? WHERE sid=?`, targetKey(t.Host, t.Port, t.Username), v.SID)
 	dropSFTPNode(v.SID)

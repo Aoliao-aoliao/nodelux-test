@@ -226,7 +226,7 @@ func (s *Server) spoofable(r *http.Request, ip string) bool {
 		return false
 	}
 	list, _ := s.store.ListSessions()
-	return !slices.ContainsFunc(list, func(v store.SessionRow) bool { return limitKey(v.IP) == limitKey(ip) })
+	return !slices.ContainsFunc(list, func(v store.SessionRow) bool { return !v.Demo && limitKey(v.IP) == limitKey(ip) })
 }
 
 // limitKey IPv6 按 /64 计：一个用户通常拿到整个 /64，按单个地址计等于没限制。key 可以带 "agent:" 这类前缀。

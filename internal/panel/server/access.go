@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -247,6 +248,9 @@ func (s *Server) sharedNode(r *http.Request, sid string) bool {
 	if sid == "" || sid == siteSID || s.accessConf().Mode == "private" {
 		return false
 	}
+	if l, ok := r.Context().Value(sharedKey{}).([]string); ok { // 已经查过，见 cached
+		return slices.Contains(l, sid)
+	}
 	toks := []string{r.URL.Query().Get("share_token")}
 	for _, n := range []string{shareCookieName(sid), shareCookie} {
 		if ck, err := r.Cookie(n); err == nil {
@@ -262,6 +266,40 @@ func (s *Server) sharedNode(r *http.Request, sid string) bool {
 		}
 	}
 	return false
+}
+
+type sharedKey struct{}
+
+// sharedSIDs 这次请求凭有效的分享链接能看的节点，按编号排好；数据库读不到时返回错误。
+func (s *Server) sharedSIDs(r *http.Request) ([]string, error) {
+	out := []string{}
+	if s.accessConf().Mode == "private" {
+		return out, nil
+	}
+	type cand struct{ name, tok string } // name 为空是地址里带的
+	var cs []cand
+	if tok := r.URL.Query().Get("share_token"); tok != "" {
+		cs = append(cs, cand{"", tok})
+	}
+	for _, ck := range r.Cookies() {
+		if (ck.Name == shareCookie || strings.HasPrefix(ck.Name, shareCookie+"_")) && ck.Value != "" && len(cs) < 20 {
+			cs = append(cs, cand{ck.Name, ck.Value})
+		}
+	}
+	for _, c := range cs {
+		t, err := s.shareByToken(c.tok)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if t.SID != siteSID && t.status() == "active" && (c.name == "" || c.name == shareCookie || c.name == shareCookieName(t.SID)) {
+			out = append(out, t.SID)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out), nil
 }
 
 // hasShare 带着至少一个有效的分享链接。

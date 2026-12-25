@@ -313,7 +313,7 @@ func (b *resultBox) flush(ctx context.Context, send func(protocol.AgentTaskResul
 const panelSilence = 100 * time.Second
 
 // serve 一条已建立的连接上的完整会话；主动模式（探针连面板）和被动模式（面板连探针）共用。
-func serve(ctx context.Context, c *websocket.Conn, panel string, col *collector.Collector, log *slog.Logger) error {
+func serve(ctx context.Context, c protocol.Conn, panel string, col *collector.Collector, log *slog.Logger) error {
 	defer c.CloseNow()
 	c.SetReadLimit(4 << 20) // 面板下发的脚本 / 文件内容可能较大（默认只有 32KB）
 
