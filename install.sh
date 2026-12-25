@@ -38,16 +38,22 @@ red()   { printf '\033[31m%s\033[0m\n' "$*"; }
 green() { printf '\033[32m%s\033[0m\n' "$*"; }
 info()  { printf '%s\n' "$*"; }
 die()   { red "错误：$*"; exit 1; }
-latest() { # 最新版本号：stable 是 GitHub 上标着 Latest 的那个，dev 是最新发布的一个（包括预发布）。GitHub 偶尔回 503，隔一两秒再试；根本连不上的不反复等
+fetch() { # 下载：GitHub 偶尔回 503，隔一两秒自动再试，最后还是不行才说原因；根本连不上的不反复等。nlx 里也用它
+  local e r=0
+  { e="$(curl -fsSL --connect-timeout 15 --retry 4 --retry-max-time 15 "$@" 2>&1 >&3)" || r=$?; } 3>&1
+  [ $r = 0 ] || printf '%s\n' "$e" | tail -n 1 >&2
+  return $r
+}
+latest() { # 最新版本号：stable 是 GitHub 上标着 Latest 的那个，dev 是最新发布的一个（包括预发布）
   local u
-  if [ "$1" = dev ]; then curl -fsSL --connect-timeout 15 --retry 4 --retry-max-time 15 "$API/releases?per_page=1" | tr ',' '\n' | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p' | head -1
-  else u="$(curl -fsSLI --connect-timeout 15 --retry 4 --retry-max-time 15 -o /dev/null -w '%{url_effective}' "$GH/releases/latest")"; case "$u" in */tag/v*) echo "${u##*/tag/v}" ;; esac; fi
+  if [ "$1" = dev ]; then fetch "$API/releases?per_page=1" | tr ',' '\n' | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p' | head -1
+  else u="$(fetch -I -o /dev/null -w '%{url_effective}' "$GH/releases/latest")"; case "$u" in */tag/v*) echo "${u##*/tag/v}" ;; esac; fi
 }
 
 for a in "$@"; do
   if [ "$a" = --native ]; then
     rest=(); for b in "$@"; do [ "$b" = --native ] || rest+=("$b"); done
-    curl -fsSL --connect-timeout 15 --retry 4 --retry-max-time 15 "$RAW/install-native.sh" | bash -s -- ${rest[@]+"${rest[@]}"}
+    fetch "$RAW/install-native.sh" | bash -s -- ${rest[@]+"${rest[@]}"}
     exit $?
   fi
 done
@@ -245,7 +251,7 @@ if ! docker image inspect "$REPO:$VER" >/dev/null 2>&1; then
   trap 'rm -rf "$TMP"' EXIT
   info "下载镜像 $VER（$ARCH）…"
   curl -fSL --connect-timeout 15 --retry 3 --progress-bar -o "$TMP/$FILE" "$GH/releases/download/v$VER/$FILE" || die "下载失败（连不上 GitHub、没有这个版本，或者磁盘空间不足）"
-  curl -fsSL --connect-timeout 15 --retry 3 -o "$TMP/$FILE.sha256" "$GH/releases/download/v$VER/$FILE.sha256" || die "下载校验文件失败"
+  fetch -o "$TMP/$FILE.sha256" "$GH/releases/download/v$VER/$FILE.sha256" || die "下载校验文件失败"
   ( cd "$TMP" && echo "$(cut -d' ' -f1 "$FILE.sha256")  $FILE" | sha256sum -c - >/dev/null 2>&1 ) || die "文件校验不通过，可能下载不完整，请重试"   # 不用 --quiet：Alpine 自带的 sha256sum 不认
   gunzip -c "$TMP/$FILE" | docker load >/dev/null || die "导入镜像失败，可能是磁盘空间不足"
   rm -rf "$TMP"; trap - EXIT
@@ -308,6 +314,7 @@ cat > "$DS.new" <<EOF
 # Nodelux 管理命令（Docker 版，安装脚本生成）
 DIR="$DIR"
 RAW="$RAW"
+$(declare -f fetch)
 EOF
 cat >> "$DS.new" <<'EOF'
 set -u
@@ -316,7 +323,7 @@ dc() { docker compose -p nodelux --project-directory "$DIR" "$@"; }
 conf() { sed -n "s/^$1=//p" "$DIR/.nodelux.env" 2>/dev/null | head -1; }
 port() { conf SAVED_PORT; }
 run() { # 先把安装脚本下载完再运行：连不上时说清楚，也不会只跑半截
-  local s; s="$(curl -fsSL --connect-timeout 15 --retry 4 --retry-max-time 15 "$RAW/install.sh")" || { echo "没有下载到安装脚本：看看这台服务器能不能连上 raw.githubusercontent.com"; return 1; }
+  local s; s="$(fetch "$RAW/install.sh")" || { echo "没有下载到安装脚本：看看这台服务器能不能连上 raw.githubusercontent.com"; return 1; }
   printf '%s\n' "$s" | bash -s -- "$@"
 }
 auto() { # 自动更新现在的状态：固定了版本号时定时器还开着，但不会换版本
@@ -333,7 +340,7 @@ case "${1:-help}" in
   restart) dc restart ;;
   logs)    shift; if [ "${1:-}" = -f ]; then dc logs -f --tail 100; else dc logs --tail "${1:-100}"; fi ;;
   login)   dc exec -T nodelux /app/entrypoint.sh login ;;
-  reset-password) T="$(mktemp)"; curl -fsSL --connect-timeout 15 --retry 4 --retry-max-time 15 "$RAW/scripts/reset-password.sh" -o "$T" && bash "$T" --install-dir "$DIR"; R=$?; rm -f "$T"; exit $R ;;
+  reset-password) T="$(mktemp)"; fetch "$RAW/scripts/reset-password.sh" -o "$T" && bash "$T" --install-dir "$DIR"; R=$?; rm -f "$T"; exit $R ;;
   reset-admin) dc exec -T nodelux /app/entrypoint.sh reset-admin ;;
   version) sed -n 's#^ *image: .*:\(.*\)#\1#p' "$DIR/docker-compose.yml" | head -1 ;;
   ip)      case "${2:-}" in

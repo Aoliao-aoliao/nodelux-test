@@ -80,6 +80,7 @@ want "换下来的新数据库还留着" '[[ -s $I/data/broken/nodelux.db ]]'; w
 
 say "4 等新版修好了再更新上来（这一次 GitHub 每个地址第一次都回 503）"
 pack; touch "$REL/flaky"; N=$(links); [[ $WHAT == docker ]] && N=0; OUT=$(nlx update 2>&1); show "$OUT"
+[[ $WHAT == native ]] || want "再试的时候不冒出报错" '[[ $OUT != *"curl: ("* ]]' "$OUT"   # 直装版下载安装包时带进度条，会说「过一秒再试」
 want "又更新到 $NEW（没有被指定过的旧版本号拦住）" '[[ $(wait_up 60) != 没* && $(ver) == "$NEW" ]]' "$(ver)"; want "密码、节点都在" '[[ $(login; echo $?) == 0 && $(names) == "$WAS" ]]' "$(names)"; login
 want "探针连回来" 'back $N' "$(tail -3 "$W/agent.log")"; want "日志没有报错" '[[ -z $(errors) ]]' "$(errors)"
 [[ $WHAT == native ]] || { touch "$REL/flaky"; OUT=$(auto); want "GitHub 第一次回 503，每天的自动更新也会再试" '[[ $OUT == *"已是最新版本 $NEW"* ]]' "$OUT"; }
