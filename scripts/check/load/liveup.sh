@@ -49,6 +49,11 @@ want "原来的密码能登录" login; want "旧探针自己连回来，有数�
 
 say "3 在后台升级探针"
 A1=$(api /admin/settings/agent-releases | grep -oE '"latestVersion":"[^"]+"' | cut -d'"' -f4)
+if [[ -n $A1 && $A1 == "$A0" ]]; then # 这一版没有新探针：后台要说已经是最新；再换上更早的官方探针（0.1.2 里的），照样真升级一次
+  OUT=$(T=200 api "/admin/servers/$SID/probe-upgrade" "" POST); want "探针没有新版：后台说已是最新 $A1" '[[ $OUT == *"已是最新版本 v$A1"* ]]' "$OUT"
+  python3 "$HERE/../oldver.py" 0.1.2 "$W/oldagent"; systemctl stop nodelux-agent; install -m 755 "$W/oldagent/agents/nodelux-agent-linux-amd64" $A; systemctl start nodelux-agent; A0=$($A version)
+  want "换上更早的官方探针 $A0，上线" '[[ -n $A0 && $A0 != "$A1" ]] && online "$A0"' "$(aver) $(live) $(alog)"
+fi
 OUT=$(T=200 api "/admin/servers/$SID/probe-upgrade" "" POST); want "从 $A0 升级到 $A1，官方签名通过" '[[ -n $A1 && $A1 != "$A0" && $OUT == *"已升级到 v$A1"* ]]' "$OUT $(alog)"
 want "以新版本连上，有数据" 'online "$A1" && [[ $($A version) == "$A1" ]]' "$(aver) $(live) $(alog)"
 python3 "$HERE/../oldver.py" "$V" "$W/rel"; F=$W/rel/agents/nodelux-agent-linux-amd64; want "和 GitHub 上发布的是同一个文件" 'cmp -s "$F" $A' "$(sha256sum "$F" $A)"
