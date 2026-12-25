@@ -122,7 +122,7 @@ func runPassive(ctx context.Context, cfg config, col *collector.Collector, log *
 		}
 		cancel = sc
 		curMu.Unlock()
-		log.Info("面板已连接（被动模式）", "from", r.RemoteAddr)
+		log.Info("面板已连接（被动模式）", "from", r.RemoteAddr, "encrypted", pn != "")
 		err = serve(sctx, conn, cfg.Panel, col, log)
 		sc()
 		log.Warn("面板连接断开（被动模式）", "err", err)

@@ -2,8 +2,15 @@ package server
 
 import (
 	"context"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 
 	"nodelux/internal/panel/store"
 )
@@ -14,6 +21,34 @@ func TestPassiveDialBadHost(t *testing.T) {
 	for _, h := range []string{"https://example.com/t", "a b", "fe80::1%eth0", "%zz"} {
 		if err := s.passiveDial(context.Background(), &store.Server{SID: "x", APIKey: "k"}, h, 1); err == nil {
 			t.Errorf("%q 应该报错", h)
+		}
+	}
+}
+
+// 自称旧版的：只有上次连上时确实是旧版的才接着连；已经用过新版的，说明对面不是原来那台。
+func TestPassiveDialDowngrade(t *testing.T) {
+	e := newSecEnv(t, "public")
+	var got atomic.Int32
+	m := http.NewServeMux()
+	m.HandleFunc("/nodelux/challenge", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"nonce":"00112233445566778899aabbccddeeff","version":"0.3.7"}`))
+	})
+	m.HandleFunc("/nodelux/ws", func(w http.ResponseWriter, r *http.Request) {
+		got.Add(1)
+		if c, err := websocket.Accept(w, r, nil); err == nil {
+			_ = c.Close(websocket.StatusNormalClosure, "")
+		}
+	})
+	srv := httptest.NewServer(m)
+	defer srv.Close()
+	host, p, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	port, _ := strconv.Atoi(p)
+	v := getNode(t, e.s, secPub)
+	for ver, ok := range map[string]bool{"": false, "0.3.8": false, "0.4.0": false, "0.3.7": true} {
+		got.Store(0)
+		v.AgentVersion = ver
+		if err := e.s.passiveDial(t.Context(), v, host, port); (err == nil) != ok || (got.Load() == 1) != ok {
+			t.Errorf("记着的版本是 %q：%v，连了 %d 次", ver, err, got.Load())
 		}
 	}
 }
