@@ -5,8 +5,7 @@ set -u
 D=/tmp/nlx-old; OLD=0.1.2
 pkill -f "listen :1820[0-9]" 2>/dev/null; pkill -f "$D/agent run" 2>/dev/null; sleep 1
 rm -rf $D; mkdir -p $D/oldbin
-U=https://github.com/Aoliao-aoliao/nodelux/releases/download/v$OLD
-curl -fsSL --retry 3 $U/nodelux-$OLD-linux-amd64.tar.gz | tar xz -C $D/oldbin && curl -fsSL --retry 3 -o $D/agent $U/nodelux-agent-linux-amd64 && chmod +x $D/agent || { echo "下载旧版本失败"; exit 1; }
+python3 "$(dirname "$0")/check/oldver.py" $OLD $D/oldbin && cp $D/oldbin/agents/nodelux-agent-linux-amd64 $D/agent || { echo "下载旧版本失败"; exit 1; }
 systemctl start postgresql
 su postgres -c "psql -q -c 'DROP DATABASE IF EXISTS nlxold' -c 'DROP ROLE IF EXISTS nlxold' -c \"CREATE ROLE nlxold LOGIN PASSWORD 'e2e-Pass-9'\" -c 'CREATE DATABASE nlxold OWNER nlxold'" >/dev/null 2>&1
 cat > $D/t.py <<'PY'

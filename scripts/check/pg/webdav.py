@@ -3,7 +3,7 @@
 按份数清理、中文和空格路径、密码错、目录不存在、空间不够、超过大小限制、断线后再试。"""
 import threading, base64, gzip, hashlib, json, os, re, sqlite3, sys, time, urllib.parse, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)) + "/lib")
-from panel import Panel, check, done, note, sh, wait
+from panel import Panel, check, done, note, oldver, sh, wait
 
 W, PASS = "/tmp/nlx-dav", os.environ.get("PASS", "dav pass-密码1")
 ONLY = set(sys.argv[1].split(",")) if len(sys.argv) > 1 and sys.argv[1] else set()
@@ -185,8 +185,7 @@ if not ONLY or "sync" in ONLY:
 if "slow" in ONLY:
     print("== 网速慢、备份大：传 10 分钟以上", flush=True)
     # 同时用已发布的旧版对照：一次请求最多 10 分钟，到点就断
-    sh("mkdir -p /tmp/old-panel && curl -fsSL https://github.com/Aoliao-aoliao/nodelux/releases/download/v0.1.2/nodelux-0.1.2-linux-amd64.tar.gz | tar xz -C /tmp/old-panel")
-    old = Panel(18702, W + "/old", exe="/tmp/old-panel/nodelux-panel"); old.start(); old.first(); old.reauth()
+    old = Panel(18702, W + "/old", exe=oldver("0.1.2", "/tmp/old-panel")); old.start(); old.first(); old.reauth()
     conf("http://127.0.0.1:8102", "/slow"); old.post("/admin/setting", {K + "enabled": True, K + "base_url": "http://127.0.0.1:8102", K + "username": "dav", K + "password": PASS, K + "root_path": "/slow-old"}, timeout=60)
     for d in ("p", "old"):
         c = sqlite3.connect(f"{W}/{d}/nodelux.db"); c.execute("create table if not exists junk(b blob)"); c.executemany("insert into junk values(randomblob(5000000))", [()] * 20); c.commit(); c.close()

@@ -3,11 +3,11 @@
 重启、停掉几分钟、停着时面板重启、改密码、连接数占满、网络不通、空闲断开、表被锁、磁盘写满（lite 是 SQLite 的）、切换数据库到一半数据库没了；
 oldver 是已发布的旧版自己切换过数据库的，换成新版能不能照常启动。
 用法（root）：outage.py <PostgreSQL 版本> [只跑哪几节，逗号分开]"""
-import glob, http.server, json, os, re, signal, sqlite3, subprocess, sys, threading, time
+import http.server, json, os, re, signal, sqlite3, subprocess, sys, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)) + "/lib")
 import pgdb, websocket
 from ws import Term
-from panel import Panel, check, done, note, sh, wait, PW
+from panel import Panel, check, done, note, oldver, sh, wait, PW
 
 V = sys.argv[1] if len(sys.argv) > 1 else "16"
 ONLY = set(sys.argv[2].split(",")) if len(sys.argv) > 2 and sys.argv[2] else set()
@@ -304,9 +304,8 @@ if on("lite"):
 
 if on("oldver"):
     print("== 8c 已发布的旧版自己切换过数据库的，换成新版照常启动", flush=True)
-    for ver in ("0.1.0", "0.1.1", "0.1.2"):
-        d = f"{W}/old-{ver}"; os.makedirs(d); sh(f"curl -fsSL --retry 3 https://github.com/Aoliao-aoliao/nodelux/releases/download/v{ver}/nodelux-{ver}-linux-amd64.tar.gz | tar xz -C {d}", 300)
-        ox = (glob.glob(d + "/**/nodelux-panel", recursive=True) + [""])[0]
+    for ver in ("0.1.0", "0.1.1", "0.1.2", "0.1.3"):
+        d = f"{W}/old-{ver}"; os.makedirs(d); ox = oldver(ver, d)
         if not check(f"{ver}：下载已发布的旧版本", ox):
             continue
         db = "old" + ver.replace(".", ""); pgdb.newdb(db); q = Panel(18504, d + "/data", exe=ox); check(f"{ver}：旧版启动、登录", q.start() and q.first(), q.tail()); sid = q.add("旧版的节点")

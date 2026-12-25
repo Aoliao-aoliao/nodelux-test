@@ -27,6 +27,13 @@ def sh(cmd, timeout=300, **kw):
     return (r.stdout + r.stderr).strip()
 
 
+def oldver(ver, out):
+    """取已发布的旧版本（见 scripts/check/oldver.py），返回面板程序的位置，没取到返回空。"""
+    note("取旧版本：", sh(["python3", os.path.dirname(os.path.abspath(__file__)) + "/../../oldver.py", ver, out], 600)[-300:])
+    f = out + "/nodelux-panel"
+    return f if os.path.exists(f) else ""
+
+
 def wait(f, sec=60, step=0.5):
     """等到 f() 为真，返回它的值；超时返回 None。"""
     end = time.time() + sec

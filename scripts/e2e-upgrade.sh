@@ -68,11 +68,11 @@ real(){ systemctl cat nodelux-agent 2>/dev/null | grep '^ExecStart' | grep -qv '
 pkill -f "$D/bin/nodelux-agent run"; sleep 1
 if [[ $(id -u) != 0 || ! -d /run/systemd/system ]] || real; then echo "  （要 root 和 systemd，机器上也不能已经装了探针，跳过这一节）"; else
 systemctl disable --now nodelux-agent >/dev/null 2>&1; rm -f /etc/systemd/system/nodelux-agent.service; systemctl daemon-reload
-for T in v0.1.1 v0.1.2; do
-  rm -rf $D/src; git clone -q --depth 1 -b $T https://github.com/Aoliao-aoliao/nodelux.git $D/src 2>&1 | grep -v "detached\|^$" | head -3
-  (export PATH=$PATH:/usr/local/go/bin; cd $D/src && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w ${PUB:+-X main.agentSignPub=$PUB}" -o $D/old-$T ./cmd/agent) || { bad "$T 的探针编译 :: 没编译成"; continue; }
-  OV=$($D/old-$T version); K=$(post -d '{"validityMinutes":30}' $B/api/admin/v1/node-enrollments | grep -oE '"token":"[^"]+"' | cut -d'"' -f4)
-  R=$(NODELUX_AGENT_FILE=$D/old-$T bash $D/src/internal/agentinstall/install.sh "$K" "$B" active-report 2>&1); SID=$(grep -oE '"sid": "[a-z0-9]+"' /etc/nodelux/agent.json | cut -d'"' -f4)
+for T in 0.1.1 0.1.2 0.1.3; do
+  O=$D/real-$T; python3 "$(dirname "$0")/check/oldver.py" $T $O "$PUB" || { bad "取已发布的 $T :: 没取到"; continue; }
+  OV=$($O/agents/nodelux-agent-linux-amd64 version); [[ $OV == "$NEWV" ]] && { echo "  （$T 的探针就是现在这一版 $OV，不用升级，跳过）"; continue; }
+  K=$(post -d '{"validityMinutes":30}' $B/api/admin/v1/node-enrollments | grep -oE '"token":"[^"]+"' | cut -d'"' -f4)
+  R=$(NODELUX_AGENT_FILE=$O/agents/nodelux-agent-linux-amd64 bash $O/install.sh "$K" "$B" active-report 2>&1); SID=$(grep -oE '"sid": "[a-z0-9]+"' /etc/nodelux/agent.json | cut -d'"' -f4)
   check "$T 的探针 $OV 用当时的脚本装好，连上新面板" '[[ -n $SID ]] && waitver $OV' "$(ver) $R"
   R=$(post -X POST $B/admin/servers/$SID/probe-upgrade); check "$OV 在线升级成功" '[[ $R == *"已升级到 v$NEWV"* ]]' "$R"
   check "以新版本重新连上，照常上报" 'waitver $NEWV && sleep 5 && [[ $(live) == True && $(/usr/local/bin/nodelux-agent version) == $NEWV ]]' "$(ver) $(live) $(journalctl -u nodelux-agent -n 5 --no-pager -o cat 2>&1)"

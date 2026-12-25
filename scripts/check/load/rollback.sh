@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# 更新后想退回原来的版本：用已发布的旧版和当时的安装脚本装好、攒点数据，更新到现在这一版，再照文档「连版本一起退回」的命令一条条执行，最后重新升上来。
+# 更新后想退回原来的版本：用已发布的旧版和当时的安装脚本装好、攒点数据，更新到现在的代码，再照文档「连版本一起退回」的命令一条条执行，最后重新升上来。
 # 命令直接从文档网页里取，文档改了测的也跟着改。探针不会跟着退回，所以还要看新探针连旧面板能不能用。
-# 用法：rollback.sh native|docker [旧版本号 0.1.2]。要 root，会在这台机器上真装一遍（测完卸载）
+# 用法：rollback.sh native|docker [旧版本号，不写就用 GitHub 上最新的正式版]。要 root，会在这台机器上真装一遍（测完卸载）
 set -u; PORT=18130; source "$(dirname "$0")/lib.sh"
-WHAT=${1:-docker}; OLD=${2:-0.1.2}; I=/opt/nodelux; S=http://127.0.0.1:18131; REL=$W/releases
-R=Aoliao-aoliao/nodelux; RAW=https://raw.githubusercontent.com/$R; GH=https://github.com/$R; LIVE=https://www.cccw.xyz   # v0.1.2 和更早的安装脚本、Docker 镜像包只在官网上有，之后的都在 GitHub
-SRC=$(cd "$HERE/../../.." && pwd); NEW=$(sed -n 's/^const AppVersion = "\(.*\)"/\1/p' "$SRC/internal/panel/server/server.go"); DB=$I/data/nodelux.db
+WHAT=${1:-docker}; I=/opt/nodelux; S=http://127.0.0.1:18131; REL=$W/releases
+R=Aoliao-aoliao/nodelux; RAW=https://raw.githubusercontent.com/$R; GH=https://github.com/$R
+OLD=${2:-$(curl -fsSLI --retry 3 -o /dev/null -w '%{url_effective}' $GH/releases/latest)}; OLD=${OLD##*/tag/v}
+NEW=1.0.2   # nodelux-panel-new 是现在的代码，只把版本号写大了（见 check-load.yml）：刚发布完、版本号还没往上加的时候也能测
+SRC=$(cd "$HERE/../../.." && pwd); DB=$I/data/nodelux.db
 show() { sed -E 's/\x1b\[[0-9;]*m//g; s/^/  | /' <<< "$1" | grep -vE $'\r|^  \| *$' | cut -c1-200 | tail -"${2:-14}"; }
 clean() {
   pkill -f "$W/agent" 2> /dev/null; pkill -f "fakegh.py --listen 127.0.0.1:18131" 2> /dev/null
@@ -23,7 +25,7 @@ back() { # 探针重新连上，并且有新数据：$1 是之前连上过几次
 }
 errors() { logs | grep -aE "level=ERROR|panic|readonly|no such (table|column)" | tail -5; }
 pack() { # 把现在这一版做成安装包（Docker 版直接做成镜像；安装脚本会清掉别的版本，每次更新前都要做）
-  mkdir -p "$W/pkg/agents" "$REL/$NEW"; install -m755 "$BIN/nodelux-panel" "$W/pkg/nodelux-panel"; cp "$BIN/nodelux-agent" "$W/pkg/agents/nodelux-agent-linux-amd64"
+  mkdir -p "$W/pkg/agents" "$REL/$NEW"; install -m755 "$BIN/nodelux-panel-new" "$W/pkg/nodelux-panel"; cp "$BIN/nodelux-agent" "$W/pkg/agents/nodelux-agent-linux-amd64"
   if [[ $WHAT == native ]]; then local f=nodelux-$NEW-linux-amd64.tar.gz; tar czf "$REL/$NEW/$f" -C "$W/pkg" nodelux-panel agents; (cd "$REL/$NEW" && sha256sum "$f" > "$f.sha256")
   else cp "$SRC/Dockerfile.release" "$W/pkg/Dockerfile"; cp "$SRC/deploy/entrypoint.sh" "$W/pkg/"; mkdir -p "$W/pkg/data"; docker build -q -t "nodelux/nodelux:$NEW" "$W/pkg" > /dev/null; fi
 }
@@ -33,8 +35,8 @@ fresh; clean; mkdir -p "$REL/$OLD"
 
 say "1 用已发布的 $OLD 和当时的安装脚本装好，攒点数据"
 SH=install.sh; F=nodelux-image-$OLD-linux-amd64.tar.gz; [[ $WHAT == native ]] && { SH=install-native.sh; F=nodelux-$OLD-linux-amd64.tar.gz; }
-for f in "$F" "$F.sha256"; do curl -fsSL --retry 3 -o "$REL/$OLD/$f" "$GH/releases/download/v$OLD/$f" || curl -fsSL --retry 3 -o "$REL/$OLD/$f" "$LIVE/releases/$OLD/$f" || { echo "下载 $f 失败"; exit 1; }; done
-{ curl -fsSL --retry 3 "$RAW/v$OLD/$SH" || curl -fsSL --retry 3 "$LIVE/$SH"; } | sed "s#$RAW/main#$S#g; s#https://api.github.com/repos/$R#$S/api#g; s#$GH#$S#g; s#$LIVE#$S#g" > "$W/old-install.sh"
+for f in "$F" "$F.sha256"; do curl -fsSL --retry 3 -o "$REL/$OLD/$f" "$GH/releases/download/v$OLD/$f" || { echo "下载 $f 失败"; exit 1; }; done
+curl -fsSL --retry 3 "$RAW/v$OLD/$SH" | sed "s#$RAW/main#$S#g; s#https://api.github.com/repos/$R#$S/api#g; s#$GH#$S#g" > "$W/old-install.sh"
 curl -fsSL --retry 3 -o "$W/agent-old" "$GH/releases/download/v$OLD/nodelux-agent-linux-amd64" && chmod +x "$W/agent-old"
 stable "$OLD"; python3 "$HERE/../fakegh.py" --listen 127.0.0.1:18131 --site-url $S --releases "$REL" > "$W/site.log" 2>&1 &   # 安装脚本和安装包都从它这里下载
 for _ in $(seq 1 40); do curl -fs "$S/health" > /dev/null && break; sleep 0.25; done

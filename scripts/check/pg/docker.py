@@ -4,9 +4,9 @@
   bind     自己挂数据目录（属于 root）            pg       面板和 PostgreSQL 写在同一个 compose 里
   v6only   只有 IPv6 的 Docker 网络
 用法（root）：docker.py [节，逗号分开]；需要 dist/ 里编好的安装包。安装脚本和安装包从 scripts/check/fakegh.py 下载。"""
-import glob, json, os, re, subprocess, sys, time
+import json, os, re, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)) + "/lib")
-from panel import Panel, check, done, note, sh, wait, PW, AGENT, EXE
+from panel import Panel, check, done, note, oldver, sh, wait, PW, AGENT, EXE
 
 W = "/tmp/nlx-dk"
 SRC = os.path.abspath(os.path.dirname(__file__) + "/../../..")
@@ -126,7 +126,7 @@ if "install" in WHICH:
     check("database.json 写错：面板不启动，日志说清楚文件在哪、第几行、怎么改", "ok" not in sh("curl -s -m 3 http://127.0.0.1:5601/health") and all(x in lg for x in ("/opt/nodelux/data/database.json", "第 3 行", "nlx restart")), lg)
     os.rename(f, f + ".bak"); o = sh("nlx restart", 200); check("照提示改名、再 nlx restart：能用，原来的数据都在", wait(lambda: "ok" in sh("curl -s http://127.0.0.1:5601/health"), 60, 1) and (q.token() or q.login()) and sid in json.dumps(q.get("/api/admin/v1/servers/overview")), o[-300:] + q.tail())
     # 从已发布的旧版本升级（旧数据是直装版攒的，拷过来属于 root）
-    old = "0.1.1"; sh(f"mkdir -p {W}/old; curl -fsSL https://github.com/Aoliao-aoliao/nodelux/releases/download/v{old}/nodelux-{old}-linux-amd64.tar.gz | tar xz -C {W}/old", 300); ox = (glob.glob(W + "/old/**/nodelux-panel", recursive=True) + [""])[0]
+    old = "0.1.1"; ox = oldver(old, W + "/old")
     if check("下载已发布的旧版本", ox):
         c = W + "/oimg"; sh(f"mkdir -p {c}; cp -r {os.path.dirname(ox)}/. {c}/; cp {SRC}/Dockerfile.release {c}/Dockerfile; cp {SRC}/deploy/entrypoint.sh {c}/; mkdir -p {c}/data; touch {c}/data/.keep"); o = sh(f"docker build -q -t nodelux/nodelux:{old} {c}", 600)
         note("旧版镜像放到更新源：", sh(f"mkdir -p {W}/rel/{old}; docker save nodelux/nodelux:{old} | gzip -1 > {W}/rel/{old}/nodelux-image-{old}-linux-amd64.tar.gz; cd {W}/rel/{old} && sha256sum nodelux-image-{old}-linux-amd64.tar.gz > nodelux-image-{old}-linux-amd64.tar.gz.sha256; ls -l", 600)[-200:])
