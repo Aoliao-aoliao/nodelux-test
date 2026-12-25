@@ -22,7 +22,9 @@ require('./lib')(async (t) => {
       for (const w of [1440, 1100, 820, 640, 390]) {
         await p.setViewportSize({ width: w, height: 1000 }); await k.go(p, '/admin/dashboard'); const l = p.locator('#timeline');
         for (const r of ['7d', '30d']) {
-          await k.wait(async () => { await l.locator(`[data-range="${r}"]`).click({ timeout: 3000 }); return true; }, 20000); await l.locator(r === '7d' ? '.dash-tl-track' : 'button[data-timeline-day]').first().waitFor(); await p.waitForTimeout(600);
+          // 窄屏上这张图在很下面，滚到那里才加载
+          for (let n = 0; ; n++) try { await l.scrollIntoViewIfNeeded({ timeout: 3000 }); await l.locator(`[data-range="${r}"]`).click({ timeout: 3000 }); break; } catch (e) { if (n > 5) throw new Error(`${w} 宽 ${r}：时间轴没有加载出来：` + e.message.split('\n')[0]); }
+          await l.locator(r === '7d' ? '.dash-tl-track' : 'button[data-timeline-day]').first().waitFor(); await p.waitForTimeout(600);
           const m = await l.evaluate((e) => { const q = (x) => [...e.querySelectorAll(x)], box = (x) => { const b = x.getBoundingClientRect(); return { l: b.left, r: b.right }; }, row = q('[data-timeline-lane]')[0].parentElement, c = [...row.querySelectorAll('.dash-tl-track, button[data-timeline-day]')].map(box); return { l: c[0].l, r: c[c.length - 1].r, last: q('.dash-tl-latest').map(box)[0], ticks: q('.dash-tl-tick').map((x) => ({ ...box(x), edge: x.dataset.edge, pct: parseFloat(x.style.left), text: x.textContent })) }; });
           t.must(m.last && m.ticks.length, `${w} 宽 ${r}：没有时间或者没有「最新」：` + JSON.stringify(m)); let end = -1e9;
           for (const x of m.ticks) { const at = m.l + (m.r - m.l) * x.pct / 100, got = x.edge === 'start' ? x.l : x.edge === 'end' ? x.r : (x.l + x.r) / 2; t.must(Math.abs(got - at) <= 2, `${w} 宽 ${r}：「${x.text}」和色块差 ${Math.round(got - at)} 像素`); t.must(x.l > end, `${w} 宽 ${r}：「${x.text}」和前一个叠在一起`); t.must(x.r < m.last.l, `${w} 宽 ${r}：「${x.text}」和「最新」叠在一起`); end = x.r; }
