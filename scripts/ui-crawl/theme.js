@@ -72,7 +72,7 @@ void main();
   const b = await chromium.launch({ executablePath: process.env.CHROME || '/usr/bin/google-chrome' });
   const errs = []; // 主题页面上的报错
   const open = async (ctx, tag) => { const p = await ctx.newPage(); p.setDefaultTimeout(15000); p.on('pageerror', (e) => errs.push(`${tag} 页面报错 ${e.message}`)); p.on('console', (m) => { if (m.type() === 'error') errs.push(`${tag} 控制台 ${m.text()} ${m.location().url || ''}`); }); return p; };
-  const noErr = (name) => { check(name, !errs.length, errs.slice(0, 6)); errs.length = 0; };
+  const noErr = (name) => { const bad = errs.filter((x) => !x.includes('nosuchnode')); check(name, !bad.length, bad.slice(0, 6)); errs.length = 0; }; // nosuchnode 是下面故意要的、不存在的节点，它的报错可能晚一步才到
   const guest = () => b.newContext({ viewport: { width: 1280, height: 900 }, locale: 'zh-CN' });
   const themed = (p) => p.evaluate(() => !!document.getElementById('ds-theme')).catch(() => null);
 
@@ -274,7 +274,7 @@ n.ready(); window.__same = n === window.NodeluxTheme; window.__ready = true;`;
   check('剩余价值、流量视图能切换并写进网址', N.value.data.currency === 'CNY' && N.traffic.data.availableViews.length > 0 && (N.traffic.data.availableViews.length < 2 || (N.after && N.after.effectiveView === 'period' && N.url.includes('view=period'))), [N.value, N.traffic.data && N.traffic.data.availableViews, N.after && N.after.effectiveView, N.url]);
   const nq = N.q['1h'].data; check('网络归档：线路名、延迟、成功率', nq.targets.length === 1 && nq.targets[0].target.name === '上海电信' && nq.targets[0].summary.latencyMs !== null && nq.targets[0].summary.successPct === 100 && nq.targets[0].latencyMs.length === nq.t.length, nq.targets.map((x) => [x.target, x.summary]));
   check('不存在的节点：明确说不存在，不给数据', N.none.data === null && N.none.error && N.none.error.code === 'NOT_FOUND', N.none);
-  errs.splice(0, errs.length, ...errs.filter((x) => !x.includes('nosuchnode'))); noErr('节点详情页没有报错'); // 上面故意要了一台不存在的
+  noErr('节点详情页没有报错');
 
   });
   await part('网络质量', async () => {

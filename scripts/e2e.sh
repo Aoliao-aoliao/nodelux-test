@@ -50,7 +50,12 @@ R2=$(curl -s -b $J $B/theme/orbit); check "Orbit 球体材质、强调色按后�
 R=$(curl -s -b $J $B/admin/dashboard); check "后台菜单里没有已经下线的页面" '[[ $R != *'"'"'"id":"license-management"'"'"'* ]]' "${#R}"
 R=$(post -H "X-CSRF-Token: $CSRF" -d '{"personalization":{"glassmorphism":{"enabled":true}}}' $B/admin/personalization); check "右上角主题菜单开关能保存（毛玻璃）" '[[ $R == *'"'"'"code":1'"'"'* ]]' "${R:0:160}"
 R=$(curl -s -b $J $B/admin/dashboard); check "后台也按个性化显示（毛玻璃开着）" 'grep -qE "\"glass\":\{[^}]*\"enabled\":true" <<<"$R"' "$(grep -oE '"glass":\{[^}]*' <<<"$R" | head -c 200)"
-R=$(curl -s -b $J --max-time 20 $B/api/version/check-update); check "检查新版本：返回当前版本和 GitHub 上的最新版本，未登录查不了" '[[ $R == *'"'"'"newVersion":'"'"'* && $R == *'"'"'"currentVersion":"'"'"'* && $R == *'"'"'"latestStable":"'"'"'[0-9]* && $(curl -s -o /dev/null -w "%{http_code}" $B/api/version/check-update) != 200 ]]' "${R:0:200}"
+R=$(curl -s -b $J --max-time 20 $B/api/version/check-update); GH=没试 NV="检查新版本：返回当前版本和 GitHub 上的最新版本，未登录查不了" LS='"latestStable":"[0-9]'
+if [[ $R == *'"latestStable":null'* ]]; then # 没查到：看是不是 GitHub 把这台测试机限流了（每个 IP 每小时 60 次，测试机的 IP 是公用的）
+  GH=$(curl -s -o /dev/null --max-time 10 -w "%{http_code}" https://api.github.com/repos/Aoliao-aoliao/nodelux/releases/latest)
+  [[ $GH == 403 || $GH == 429 ]] && { NV="检查新版本：这台测试机被 GitHub 限流（$GH），面板如实返回没查到，未登录查不了"; LS='"latestStable":null'; }
+fi
+check "$NV" '[[ $R == *'"'"'"newVersion":'"'"'* && $R == *'"'"'"currentVersion":"'"'"'* && $R =~ $LS && $(curl -s -o /dev/null -w "%{http_code}" $B/api/version/check-update) != 200 ]]' "这台机器直接访问 GitHub：$GH ${R:0:200}"
 R=$(post -H "X-CSRF-Token: $CSRF" -d '{"includeBilling":true}' $B/admin/servers/orphan-stats); R2=$(post -H "X-CSRF-Token: $CSRF" -d '{"includeBilling":false}' $B/admin/servers/cleanup-orphans); check "清理遗留数据：能扫描、能清理" '[[ $R == *'"'"'"total":'"'"'* && $R2 == *已清理* ]]' "${R:0:160} ${R2:0:120}"
 R=$(post -H "X-CSRF-Token: $CSRF" -d '{"personalization":{"footer":{"showGithub":false,"showVersion":false}}}' $B/api/admin/personalization); H=$(curl -s $B/); M=$(curl -s -b $J $B/api/admin/personalization)
 check "页脚自定义保存后前台按设置显示" '[[ $M != *LicenseAllowed* ]] && grep -q "\"showGithub\":false" <<<"$H" && grep -q "\"showVersion\":false" <<<"$H"' "$(grep -o '"footer":{[^}]*' <<<"$H" | head -c 300)"
