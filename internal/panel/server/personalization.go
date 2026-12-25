@@ -740,7 +740,7 @@ func (s *Server) applyBootHome(home, site map[string]any, admin bool) {
 	home["fields"] = map[string]any{"latency": on(fv, "latency"), "packetLoss": on(fv, "packetLoss"), "expireTime": on(fv, "expireTime"),
 		"uptime": on(fv, "uptime"), "resourceValues": is(fv, "resourceValues")}
 
-	// 页脚：按后台「页脚」设置；Nodelux / GitHub 链接默认显示（和后台默认一致）
+	// 页脚：按后台「页脚」设置；Nodelux / GitHub 链接和作者默认显示（和后台默认一致）
 	ft := sub(site, "footer")
 	// 后台「页脚」存在 footer 里（老数据可能在 footerView）
 	fw := sec("footer")
@@ -749,8 +749,8 @@ func (s *Server) applyBootHome(home, site map[string]any, admin bool) {
 	}
 	ft["showNodeluxLink"] = true
 	ft["showGithub"] = true
-	ft["showCredits"] = false
-	for _, k := range []string{"showFooter", "showVersion", "showNodeluxLink", "showGithub"} {
+	ft["showCredits"] = true // 作者
+	for _, k := range []string{"showFooter", "showVersion", "showNodeluxLink", "showGithub", "showCredits"} {
 		if v, ok := fw[k].(bool); ok {
 			ft[k] = v
 		}

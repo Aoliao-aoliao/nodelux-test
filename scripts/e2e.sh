@@ -300,7 +300,7 @@ for p in / /login /network-quality /img/flags/SG.SVG /nodelux/install.sh /nodelu
   C=$(curl -s -o /dev/null -w %{http_code} $B$p); check "GET $p" '[[ $C == 200 ]]' "$C"; done
 C=$(curl -s -o /dev/null -w %{http_code} $B/theme/orbit); check "Orbit 大屏没启用：访客打不开" '[[ $C == 404 ]]' "$C"
 C=$(curl -s -o /dev/null -w %{http_code} $B/img/themes/orbit-preview-n3.jpg); check "Orbit 预览图" '[[ $C == 200 ]]' "$C"
-H=$(curl -s $B/); check "页脚没有致谢行、默认显示 Nodelux 和 GitHub 链接" '! grep -q NekoNekoStatus <<<"$H" && grep -q "\"showGithub\":true" <<<"$H" && grep -q "\"showNodeluxLink\":true" <<<"$H"' "$(grep -o '"footer":{[^}]*' <<<"$H" | head -c 300)"
+H=$(curl -s $B/); check "页脚默认显示 Nodelux、GitHub 链接和作者" 'grep -q "\"showCredits\":true" <<<"$H" && grep -q "\"showGithub\":true" <<<"$H" && grep -q "\"showNodeluxLink\":true" <<<"$H"' "$(grep -o '"footer":{[^}]*' <<<"$H" | head -c 300)"
 C=$(curl -s -o /dev/null -w "%{http_code} %{redirect_url}" $B/stats/x/); check "不存在的节点：访客跳登录页" '[[ $C == "302 "*/login ]]' "$C"
 C=$(curl -s -H "Accept: text/html" -o $D/404.html -w %{http_code} $B/nope-404); check "页面 404：错误页带站名和 logo" '[[ $C == 404 ]] && grep -q "<title>页面不存在 - " $D/404.html && grep -q "rel=\"icon\"" $D/404.html' "$C"
 C=$(curl -s -o /dev/null -w %{http_code} $B/api/nope-404); check "接口 404 仍返回 JSON" '[[ $C == 404 ]]' "$C"

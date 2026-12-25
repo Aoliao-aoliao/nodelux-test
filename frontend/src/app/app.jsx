@@ -401,7 +401,7 @@ function SiteFooter() {
                 target="_blank"
                 rel="noopener noreferrer"
               >
-                Nodelux
+                {site.name === "Nodelux" ? "官网" : "Nodelux"}
               </a>
             )}
             {site_footer.showGithub && site_footer.githubUrl && (
@@ -412,6 +412,16 @@ function SiteFooter() {
                 rel="noopener noreferrer"
               >
                 View on GitHub
+              </a>
+            )}
+            {site_footer.showCredits && (
+              <a
+                href="https://t.me/caocong_bot"
+                className="font-medium"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                作者：草丛
               </a>
             )}
             {site_footer.showVersion && (

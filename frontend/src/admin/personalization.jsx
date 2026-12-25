@@ -3041,6 +3041,10 @@ const FOOTER_TOGGLES = [
     title: "GitHub 链接",
   },
   {
+    key: "showCredits",
+    title: "作者",
+  },
+  {
     key: "showVersion",
     title: "版本号",
   },

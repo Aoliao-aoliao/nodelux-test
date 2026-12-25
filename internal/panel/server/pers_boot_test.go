@@ -111,7 +111,7 @@ func TestBootPersonalization(t *testing.T) {
 	const css = "@media (width < 600px) { a { color: red } }"
 	setPersonalization(t, s, map[string]any{"publicUserCustomCss": map[string]any{"enabled": true, "css": css},
 		"branding": map[string]any{"logo": "/media/a.png"},
-		"footer":   map[string]any{"customLinks": []any{map[string]any{"text": "a", "url": "/", "iconKey": "brandGithub"}}}})
+		"footer":   map[string]any{"customLinks": []any{map[string]any{"text": "a", "url": "/", "iconKey": "brandGithub"}}, "showCredits": false}})
 	r := httptest.NewRequest("GET", "/", nil)
 	boot := s.publicBootstrap(r)
 	if got := mm(boot["theme"])["customCss"]; got != css {
@@ -123,6 +123,9 @@ func TestBootPersonalization(t *testing.T) {
 	links, _ := mm(mm(boot["site"])["footer"])["customLinks"].([]any)
 	if len(links) != 1 || mm(links[0])["icon"] != "brand-github" {
 		t.Errorf("页脚链接：%v", links)
+	}
+	if got := mm(mm(boot["site"])["footer"])["showCredits"]; got != false {
+		t.Errorf("后台关了作者，页脚还显示：%v", got)
 	}
 	w := httptest.NewRecorder()
 	s.renderStatus(w, 200, "<!--ds:icon-->\n<link href=\"/old.png\" />\n<!--/ds:icon--><title>{{TITLE}}</title>{{BOOTSTRAP}}", "t", boot, "")

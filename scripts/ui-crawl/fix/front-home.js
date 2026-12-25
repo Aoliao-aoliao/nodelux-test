@@ -45,6 +45,16 @@ require('./lib')(async (t) => {
     await menu(); t.must(await sw.count(), '刷新后找不到「自定义样式」开关，没法再打开'); await flip(); t.must(await sw.getAttribute('aria-checked') === 'true' && await on(p) && saved() === true, '再打开没有生效'); await g.reload(); t.must(await on(g), '再打开后访客没有样式');
   });
 
+  // ---------- 页脚 ----------
+  await t.step('新 页脚默认写着作者，点了到作者的 Telegram；站点还叫 Nodelux 时不会出现两个 Nodelux；后台能关掉', async (open) => {
+    const g = await open({ guest: true });
+    const links = async () => { await g.goto(t.BASE + '/'); await t.until(g, /香港机/, 30000); return g.locator('.ds-footer a').evaluateAll((l) => l.map((e) => [e.innerText.trim(), e.href])); };
+    const a1 = await links(), me = a1.find((x) => x[0] === '作者：草丛'), n = a1.filter((x) => x[0] === 'Nodelux').length;
+    t.must(me?.[1] === 'https://t.me/caocong_bot', '页脚没有作者，或者链接不对：' + JSON.stringify(a1)); t.must(n <= 1, `页脚有 ${n} 个 Nodelux`); t.must(a1.some((x) => /cccw\.xyz/.test(x[1])), '页脚没有官网链接');
+    const set = (v) => api('/api/admin/personalization', { personalization: { footer: { showCredits: v } } });
+    await set(false); const a2 = await links(); await set(true); t.must(!a2.some((x) => /作者/.test(x[0])) && a2.length === a1.length - 1, '关掉以后页脚是：' + JSON.stringify(a2));
+  });
+
   // ---------- 地区筛选 ----------
   await t.step('13 先选地区，再排序、选分组、选标签、搜索、换视图、展开工具栏，地区还在；点空白处才取消', async (open) => {
     const gid = t.rows("select id from groups where name='亚太'")[0].id; await api(`/admin/servers/${hk}/edit`, { group_ids: [gid], data: { location: { manual: true, code: 'HK' } } }); await api(`/admin/servers/${sidOf('东京机')}/edit`, { data: { location: { manual: true, code: 'JP' } } }); await api(`/api/servers/${hk}/tags`, { name: '主力', color: '#6366f1' });
