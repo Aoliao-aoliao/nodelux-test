@@ -27,4 +27,20 @@ for f in nodelux-agent-*; do
 done
 [ "$n" -ge 10 ] || { echo "只有 $n 个探针，应该有 10 个"; exit 1; }
 for a in amd64 arm64; do diff -r . "$T/nodelux-$VER-linux-$a/agents" || { echo "面板安装包（$a）里带的探针不一样"; exit 1; }; done
+# 镜像是在一种机器上打两种架构的：里面的 node 和系统程序要是对的那种
+if [ -n "$ALL" ]; then for a in amd64 arm64; do python3 - "$OLDPWD/nodelux-image-$VER-linux-$a.tar.gz" $a <<'P' || exit 1; done; fi
+import io, json, sys, tarfile
+want, seen = {"amd64": 0x3E, "arm64": 0xB7}[sys.argv[2]], {}
+with tarfile.open(sys.argv[1]) as t:
+    for l in json.load(t.extractfile("manifest.json"))[0]["Layers"]:
+        with tarfile.open(fileobj=io.BytesIO(t.extractfile(l).read())) as x:
+            for m in x:
+                n = m.name.removeprefix("./")
+                if m.isfile() and n.rsplit("/", 1)[-1] in ("node", "busybox", "nodelux-panel") or m.isfile() and "/libstdc++.so" in "/" + n:
+                    h = x.extractfile(m).read(20)
+                    if h[:4] == b"\x7fELF":
+                        seen[n] = h[18] == want
+if len(seen) < 4 or not all(seen.values()):
+    sys.exit(f"镜像（{sys.argv[2]}）里的程序不对：{seen}")
+P
 echo "核对好了：${#want[@]} 个文件都在，$n 个探针的签名都对，面板安装包里带的也是这些"

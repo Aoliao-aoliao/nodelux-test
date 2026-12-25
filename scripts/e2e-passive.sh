@@ -125,7 +125,8 @@ check "运行日志没有报错" '[[ $(grep -ciE "panic|fatal" $D/panel.log $D/a
 
 echo "== 10 已发布的旧版：面板先更新，被动模式的旧探针照常连上，能在线升级；面板换回旧版也连得上"
 panel(){ pkill -f "listen :18132"; sleep 1; ( $1 serve --listen :18132 --data $D/old/data > $D/panel-$2.log 2>&1 & ); for i in $(seq 1 20); do curl -s $B/health | grep -q ok && break; sleep 0.5; done; }
-over(){ curl -s -b $J $B/api/admin/servers/active-probes/status | python3 -c "import json,sys; print(next((x.get('agentVersion') or '' for x in json.load(sys.stdin)['data']['servers'] if x['sid']=='$SID'),''))" 2>/dev/null; }
+over(){ curl -s -b $J $B/api/admin/v1/servers/$SID/detail | J1 'd["data"]["server"]["runtime"]["agentVersion"]' 2>/dev/null; }
+why(){ echo "$(mode) $(over) $(cfg | J1 'd["data"]["passiveError"]') $(ss -ltnp | grep 1813)"; tail -4 $D/agent.log; tail -6 $D/panel-$1.log; }
 waitver(){ for i in $(seq 1 60); do [[ $(over) == "$1" ]] && return 0; sleep 1; done; return 1; }
 pkill -f "$D/bin/nodelux-agent run"; PUB=$(cat /opt/nodelux/agent-sign.pub 2>/dev/null); NEWV=$(/opt/nodelux/data/agents/nodelux-agent-linux-amd64 version)
 if python3 "$(dirname "$0")/check/oldver.py" 0.1.5 $D/real "$PUB"; then
@@ -139,13 +140,13 @@ if python3 "$(dirname "$0")/check/oldver.py" 0.1.5 $D/real "$PUB"; then
   TOK=$(post -d '{"validityMinutes":30}' $B/api/admin/v1/node-enrollments | grep -oE '"token":"[^"]+"' | cut -d'"' -f4)
   rm -f $D/agent.json; R=$($D/bin/nodelux-agent register --panel $B --key "$TOK" --config $D/agent.json --listen 18133); SID=$(J1 'd["sid"]' < $D/agent.json)
   post -d '{"data":{"api":{"mode":false,"port":18133,"host":"127.0.0.1"}}}' $B/admin/servers/$SID/edit >/dev/null; startagent
-  check "旧面板 + 旧探针 0.3.7：连上" 'waitver 0.3.7' "$R $(over) $(tail -3 $D/panel-old.log)"
+  check "旧面板 + 旧探针 0.3.7：连上" 'waitver 0.3.7' "$R $(why old)"
   cp /opt/nodelux/data/agents/* $D/old/data/agents/; panel /opt/nodelux/nodelux-panel new; lg
-  check "面板更新后：旧探针照常连上" 'waitm "passive True" && waitver 0.3.7' "$(mode) $(over) $(tail -3 $D/panel-new.log)"
+  check "面板更新后：旧探针照常连上" 'waitm "passive True" && waitver 0.3.7' "$(why new)"
   R=$(post -X POST $B/admin/servers/$SID/probe-upgrade); check "在线升级到 $NEWV" '[[ $R == *"已升级到 v$NEWV"* ]] && waitver $NEWV' "$R $(over)"
   check "升级后重新连上，数据是加密的" 'waitm "passive True" && [[ $(grep 面板已连接 $D/agent.log | tail -1) == *encrypted=true* ]]' "$(grep 面板已连接 $D/agent.log | tail -3)"
   panel $D/real/nodelux-panel back; lg
-  check "面板换回旧版：新探针照样连得上" 'waitm "passive True"' "$(mode) $(tail -3 $D/panel-back.log)"
+  check "面板换回旧版：新探针照样连得上" 'waitm "passive True"' "$(why back)"
 else bad "取已发布的 0.1.5 :: 没取到"; fi
 
 pkill -f "listen :18132" 2>/dev/null; pkill -f "$D/bin/nodelux-agent" 2>/dev/null

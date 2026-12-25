@@ -30,6 +30,7 @@ inst(){ NODELUX_INSTALL_SCOPE=System NODELUX_AGENT_FILE=$(cygpath -w $1) PS "irm
 
 echo "== 1 系统级安装"
 PS "New-Item -ItemType Directory -Force '$BASE' | Out-Null; Set-Content '$BASE\\version.dll' 'x'; icacls '$BASE' /grant '*S-1-5-32-546:(OI)(CI)F' '*S-1-1-0:(OI)(CI)F'" >/dev/null   # 普通用户抢先放进来的文件、给自己加的权限
+R=$(PS "(Get-Acl '$BASE').Access | ? { -not \$_.IsInherited } | % { \$_.IdentityReference.Value }"); check "准备：别人提前给自己加了权限" '[[ $R == *Everyone* && $R == *Guests* ]]' "$R"
 R=$(inst $D/ancient.exe)
 check "安装完成" '[[ $R == *安装完成* ]]' "$R"
 check "很旧的探针 0.3.4 上线" 'waitver 0.3.4' "$(ver) $(tail -5 $D/panel.log)"

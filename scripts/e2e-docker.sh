@@ -41,6 +41,8 @@ check "容器里的面板能访问" '[[ $(curl -s $B/health) == *ok* ]]' "$(dc l
 for i in $(seq 1 40); do [[ $(docker inspect -f "{{.State.Health.Status}}" nlxtest-nodelux-1) == healthy ]] && break; sleep 2; done
 check "健康检查为 healthy" '[[ $(docker inspect -f "{{.State.Health.Status}}" nlxtest-nodelux-1) == healthy ]]' "$(docker inspect -f '{{.State.Health.Status}}' nlxtest-nodelux-1)"
 check "以非 root 运行" '[[ $(dcx id -u) == 10001 ]]' "$(dcx id -u)"
+R=$(dcx node --permission -p "process.version + ' ' + process.permission.has('fs.read')" 2>&1); check "插件要用的 node 能运行、能限制权限，不带 npm" '[[ $R == v26.*\ false && -z $(dcx sh -c "ls /usr/local/bin/npm /usr/local/lib/node_modules 2>/dev/null") ]]' "$R"
+check "临时目录能写、有访问 https 要的证书" '[[ $(dcx sh -c "touch /tmp/x && test -s /etc/ssl/certs/ca-certificates.crt && echo ok") == ok ]]' "$(dcx sh -c "ls -ld /tmp /etc/ssl/certs/ca-certificates.crt" 2>&1)"
 check "探针安装包已同步到数据卷" '[[ $(dcx ls /data/agents | wc -l) -ge 7 ]]' ""
 check "安装脚本可下载" '[[ $(curl -s $B/nodelux/install.sh) == *nodelux-agent* ]]' ""
 
