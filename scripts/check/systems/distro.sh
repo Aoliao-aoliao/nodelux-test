@@ -69,7 +69,11 @@ pm(){ G "if command -v apt-get >/dev/null; then apt-get update -qq >/dev/null 2>
 nat(){ G "curl -fsSL $SITE/install-native.sh | bash -s -- $*"; }
 left(){ G 'ls -d /etc/systemd/system/nodelux.service /usr/local/bin/nlx /usr/local/bin/nodelux 2>/dev/null; pgrep -xa nodelux-panel'; }
 G command -v curl >/dev/null || { R=$(nat); echo "    没有 curl 时：$R"; pm curl; }
-G command -v tar >/dev/null || { R=$(nat); check "系统自带没有 tar：写明正在装，自动装上，面板照样装好" '[[ $R == *正在从系统软件源安装\ tar*安装完成* && -n $(G "command -v tar") ]]' "$R"; G 'nlx uninstall; rm -rf /opt/nodelux' >/dev/null; }
+# 软件源第一次连不上：放一个假的 dnf 在前面，第一次直接失败，后面交给真的
+G command -v tar >/dev/null || { G 'dnf makecache || dnf makecache' >/dev/null 2>&1
+  G 'D=$(command -v dnf) && printf "#!/bin/sh\n[ -e /root/.dnf1 ] || { touch /root/.dnf1; exit 1; }\nexec $D \"\$@\"\n" > /usr/local/sbin/dnf && chmod +x /usr/local/sbin/dnf'
+  R=$(nat); [[ -n $(G 'ls /root/.dnf1') ]] || R="假的 dnf 没被用到 $R"; G 'rm -f /usr/local/sbin/dnf /root/.dnf1'
+  check "系统自带没有 tar：写明正在装，第一次没装上会再试，面板照样装好" '[[ $R != 假的* && $R == *正在从系统软件源安装\ tar*安装完成* && -n $(G "command -v tar") ]]' "$R"; G 'nlx uninstall; rm -rf /opt/nodelux' >/dev/null; }
 
 echo "== 1 出错提示"
 R=$(U "curl -fsSL $SITE/install-native.sh | bash"); check "普通账号运行：写明要用 root" '[[ $R == *请用\ root\ 运行* && -z $(left) ]]' "$R"

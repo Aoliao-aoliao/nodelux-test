@@ -34,10 +34,10 @@ half() { # 脚本名：只给前面百分之几，看会不会执行
 }
 OUT=$(half install.sh; half install-native.sh)
 check "两个安装脚本只下载到一半：一句都不执行，什么都没留下" '[[ $(grep -cx "返回 2" <<<"$OUT") == 14 && -z $(grep -vE "^bash: |^返回 2$" <<<"$OUT") && ! -e $IDIR && ! -e /usr/local/bin/nlx ]]' "$OUT"
-CMD=$(grep -oE 'curl -fsSL [^|]*/install\.sh \| bash' "$(dirname "$0")/../README.md" | head -1 | sed "s#https://raw.githubusercontent.com/Aoliao-aoliao/nodelux/main#$SU#")
+CMD=$(grep -oE 'curl -fsSL [^|]*/install\.sh \| bash' "$(dirname "$0")/../web/site/files/index.html" | head -1 | sed "s#https://raw.githubusercontent.com/Aoliao-aoliao/nodelux/main#$SU#")
 touch /opt/nodelux-site/releases/flaky   # 放着它，每个地址第一次来都回 503
 OUT=$(bash -c "${CMD:-false} -s -- --port=$P --install-dir=$IDIR" 2>&1); rm -f /opt/nodelux-site/releases/flaky
-check "照 README 的命令安装，GitHub 第一次回 503 会自己再试" '[[ $CMD == *"$SU/install.sh"* && $(grep -c "GET /install.sh .* 503" /tmp/nlx-dki-site.log) == 1 && $OUT == *安装完成* ]]' "$CMD ---- $OUT"
+check "照官网的命令安装，GitHub 第一次回 503 会自己再试" '[[ $CMD == *"$SU/install.sh"* && $(grep -c "GET /install.sh .* 503" /tmp/nlx-dki-site.log) == 1 && $OUT == *安装完成* ]]' "$CMD ---- $OUT"
 check "安装成功：自动拉起 Docker、下载并导入镜像，给出首次登录码" '[[ $OUT == *安装完成* && $OUT == *登录码* ]]' "$OUT"
 VER=$(curl -s $SU/releases/manifest.json | python3 -c "import json,sys;print(json.load(sys.stdin)['stable'])")
 check "容器在跑，镜像是当前稳定版" '[[ $(docker inspect -f "{{.State.Status}} {{.Config.Image}}" nodelux) == "running nodelux/nodelux:$VER" ]]' "$(docker ps -a)"

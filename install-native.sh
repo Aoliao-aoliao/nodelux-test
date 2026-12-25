@@ -118,8 +118,8 @@ pkg() { # 自动装一个系统软件包：$1 是 Debian、Ubuntu 上的名字�
   command -v apt-get >/dev/null 2>&1 || command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1 || return 0
   info "正在从系统软件源安装 $2（软件源慢的要等几分钟）…"   # 不写的话，慢的时候看着像卡死了
   if command -v apt-get >/dev/null 2>&1; then apt-get install -y -qq "$1" || { apt-get update -qq && apt-get install -y -qq "$1"; }
-  elif command -v dnf >/dev/null 2>&1; then dnf install -y -q "$2"
-  elif command -v yum >/dev/null 2>&1; then yum install -y -q "$2"
+  elif command -v dnf >/dev/null 2>&1; then dnf install -y -q "$2" || dnf install -y -q "$2"   # 软件源偶尔一时连不上，再试一次
+  elif command -v yum >/dev/null 2>&1; then yum install -y -q "$2" || yum install -y -q "$2"
   fi </dev/null >/dev/null 2>&1 || true   # </dev/null：脚本是从管道读进来的，不能让包管理器把后面的内容吃掉
 }
 command -v tar  >/dev/null 2>&1 || pkg tar tar   # openEuler、龙蜥 23 的官方镜像里都没有
