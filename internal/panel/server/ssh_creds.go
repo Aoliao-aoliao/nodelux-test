@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -432,6 +433,27 @@ func (s *Server) resolveAuth(r *http.Request, v *store.Server) (sshAuth, string,
 
 var errHostKeyChanged = errors.New("服务器 SSH 指纹与上次记录不一致，为防止中间人攻击已拒绝连接；确认服务器重装过后，在编辑页点「测试 SSH 连接」，再点「信任新指纹」")
 
+// seenKey 调用的人在 ctx 里放一个 *atomic.Int64，dialSSH 就把最近一次从节点收到数据的时刻记在里面（从 sshEpoch 算起的纳秒）。
+// 文件管理靠它分清「节点断网了」和「网慢，数据还在来」。
+type seenKey struct{}
+
+var sshEpoch = time.Now()
+
+func sinceEpoch() int64 { return int64(time.Since(sshEpoch)) }
+
+type seenConn struct {
+	net.Conn
+	at *atomic.Int64
+}
+
+func (c seenConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if n > 0 {
+		c.at.Store(sinceEpoch())
+	}
+	return n, err
+}
+
 // dialSSH 连接节点。主机指纹第一次见到时记录，之后不一致就拒绝。
 func (s *Server) dialSSH(ctx context.Context, sid string, a sshAuth) (*ssh.Client, error) {
 	var methods []ssh.AuthMethod
@@ -485,6 +507,9 @@ func (s *Server) dialSSH(ctx context.Context, sid string, a sshAuth) (*ssh.Clien
 	conn, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("无法连接 %s：%s", addr, shortNetErr(err))
+	}
+	if at, ok := ctx.Value(seenKey{}).(*atomic.Int64); ok {
+		conn = seenConn{conn, at}
 	}
 	_ = conn.SetDeadline(time.Now().Add(20 * time.Second)) // 对方连上后不回应时，握手不会一直卡住
 	c, chans, reqs, err := ssh.NewClientConn(conn, addr, cfg)

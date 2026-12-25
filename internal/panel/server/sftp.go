@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pkg/sftp"
@@ -27,6 +28,7 @@ const sftpMaxFile = 50 << 20
 type sftpConn struct {
 	ssh  *ssh.Client
 	sftp *sftp.Client
+	seen *atomic.Int64 // 最近一次从节点收到数据的时刻，见 seenKey
 	used time.Time
 	busy int // 正在进行的操作，大文件传输超过 5 分钟也不能断
 }
@@ -37,26 +39,39 @@ func (c *sftpConn) close() {
 	c.sftp.Close()
 }
 
-// 节点多久没回话算断网了。打开文件管理时连接空着，问一句几秒就该有回话，没回话就重新连，重新连也只等几秒；
-// 传文件的中途隔一会儿问一句，这句话排在正传着的数据后面，网慢时回得晚，所以多等一会儿。
+// 节点多久一点动静都没有算断网了。打开文件管理时先问一句，这么久里节点什么都没传过来就重新连，重新连也只等几秒；
+// 之后隔一会儿问一句。
 var sftpAsk, sftpRedial, sftpPing, sftpPingWait = 5 * time.Second, 6 * time.Second, 15 * time.Second, 30 * time.Second
 
-// alive 问节点一句，d 之内有没有回话。
-func (c *sftpConn) alive(d time.Duration) bool {
+// alive 问节点一句话。问了以后 wait 这么久里节点什么都没传过来，算断网。
+// 看的是「有没有数据过来」，不是「这句话回了没有」：网慢、正在下载大文件时，回话排在已经要的那些数据后面（最多 2MB），
+// 可能要等几十秒，这期间数据一直在来，不能当成断网把传到一半的文件掐掉。
+func (c *sftpConn) alive(wait time.Duration) bool {
+	asked := sinceEpoch()
 	done := make(chan error, 1)
 	go func() {
 		_, err := c.sftp.Getwd()
 		done <- err
 	}()
-	select {
-	case err := <-done:
-		return err == nil
-	case <-time.After(d):
-		return false
+	tick := time.NewTicker(min(max(wait/5, 10*time.Millisecond), time.Second))
+	defer tick.Stop()
+	for {
+		select {
+		case err := <-done:
+			return err == nil
+		case <-tick.C:
+			last := asked
+			if c.seen != nil {
+				last = max(last, c.seen.Load())
+			}
+			if time.Duration(sinceEpoch()-last) > wait {
+				return false
+			}
+		}
 	}
 }
 
-// watch 隔一会儿问节点一句，没回话就把连接断开：节点断了网，卡在这条连接上的操作马上报错，不用等到系统放弃（十几分钟）。
+// watch 隔一会儿问节点一句，节点一点动静都没有就把连接断开：节点断了网，卡在这条连接上的操作马上报错，不用等到系统放弃（十几分钟）。
 // 连接断开后自己结束。
 func (c *sftpConn) watch(every, wait time.Duration) {
 	for {
@@ -133,7 +148,7 @@ func (s *Server) sftpClient(r *http.Request, sid string) (*sftp.Client, string, 
 		c.used = time.Now()
 		busy := c.busy > 0
 		sftpMu.Unlock()
-		// 正传着文件的不问：回话排在数据后面，几秒等不到不代表断了，断没断由 watch 看着
+		// 正传着文件的不问：回话排在数据后面，要等到前面的数据传完，白白拖住这次操作；断没断由 watch 看着
 		if busy || c.alive(sftpAsk) {
 			return c.sftp, key, nil
 		}
@@ -147,7 +162,8 @@ func (s *Server) sftpClient(r *http.Request, sid string) (*sftp.Client, string, 
 	if !okA {
 		return nil, "", errNoSSHCred
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), wait)
+	seen := new(atomic.Int64)
+	ctx, cancel := context.WithTimeout(context.WithValue(r.Context(), seenKey{}, seen), wait)
 	defer cancel()
 	cli, err := s.dialSSH(ctx, v.SID, au)
 	if err != nil {
@@ -158,7 +174,7 @@ func (s *Server) sftpClient(r *http.Request, sid string) (*sftp.Client, string, 
 		cli.Close()
 		return nil, "", errors.New("节点不支持 SFTP（sshd 未启用 sftp 子系统）")
 	}
-	c := &sftpConn{ssh: cli, sftp: sc, used: time.Now()}
+	c := &sftpConn{ssh: cli, sftp: sc, seen: seen, used: time.Now()}
 	sftpMu.Lock()
 	old := sftpPool[key]
 	if old == nil {

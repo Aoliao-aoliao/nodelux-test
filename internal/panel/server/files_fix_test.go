@@ -4,6 +4,7 @@ package server
 // 还有节点页上的各种工具：没读到节点时不说成节点不存在。
 
 import (
+	"context"
 	"crypto/ed25519"
 	"encoding/json"
 	"io"
@@ -12,7 +13,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,9 +24,28 @@ import (
 )
 
 // deafConn 模拟节点断网：stuck 关掉以后，对方发来的内容全当没收到，连接也不断开。
+// slow 不是 0 时模拟网慢：节点发出去的内容每秒只放过去这么多字节。
 type deafConn struct {
 	net.Conn
 	stuck, done chan struct{}
+	slow        *atomic.Int64
+}
+
+func (c *deafConn) Write(b []byte) (int, error) {
+	rate := c.slow.Load()
+	if rate <= 0 {
+		return c.Conn.Write(b)
+	}
+	step, sent := int(max(rate/50, 1)), 0 // 每 20 毫秒放过去一小段
+	for sent < len(b) {
+		n, err := c.Conn.Write(b[sent:min(sent+step, len(b))])
+		sent += n
+		if err != nil {
+			return sent, err
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return sent, nil
 }
 
 func (c *deafConn) Read(b []byte) (int, error) {
@@ -40,6 +62,21 @@ func (c *deafConn) Read(b []byte) (int, error) {
 // sftpNode 临时起一个带文件管理的 SSH 服务端当节点，读写的就是本机文件；调 offline 以后它就像断了网。
 func sftpNode(t *testing.T) (c *sftpConn, offline func()) {
 	t.Helper()
+	addr, offline, _ := sshNode(t)
+	raw, err := net.DialTimeout("tcp", addr, 5*time.Second)
+	mustDo(t, err)
+	seen := new(atomic.Int64)
+	cc, chans, reqs, err := ssh.NewClientConn(seenConn{raw, seen}, addr, &ssh.ClientConfig{HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second})
+	mustDo(t, err)
+	cli := ssh.NewClient(cc, chans, reqs)
+	sc, err := sftp.NewClient(cli)
+	mustDo(t, err)
+	return &sftpConn{ssh: cli, sftp: sc, seen: seen, used: time.Now()}, offline
+}
+
+// sshNode 起那个当节点的 SSH 服务端，返回它的地址；slow(每秒字节数) 让它发出去的内容变慢，0 是不限。
+func sshNode(t *testing.T) (addr string, offline func(), slow func(int)) {
+	t.Helper()
 	_, key, err := ed25519.GenerateKey(nil)
 	mustDo(t, err)
 	signer, err := ssh.NewSignerFromKey(key)
@@ -48,15 +85,13 @@ func sftpNode(t *testing.T) (c *sftpConn, offline func()) {
 	conf.AddHostKey(signer)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	mustDo(t, err)
-	defer ln.Close()
-	stuck, done := make(chan struct{}), make(chan struct{})
-	t.Cleanup(func() { close(done) })
-	go func() {
-		raw, err := ln.Accept()
-		if err != nil {
-			return
-		}
-		_, chans, reqs, err := ssh.NewServerConn(&deafConn{raw, stuck, done}, conf)
+	stuck, done, rate := make(chan struct{}), make(chan struct{}), new(atomic.Int64)
+	t.Cleanup(func() {
+		ln.Close()
+		close(done)
+	})
+	serve := func(raw net.Conn) {
+		_, chans, reqs, err := ssh.NewServerConn(&deafConn{raw, stuck, done, rate}, conf)
 		if err != nil {
 			return
 		}
@@ -80,12 +115,67 @@ func sftpNode(t *testing.T) (c *sftpConn, offline func()) {
 				ch.Close()
 			}()
 		}
+	}
+	go func() {
+		for {
+			raw, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go serve(raw)
+		}
 	}()
-	cli, err := ssh.Dial("tcp", ln.Addr().String(), &ssh.ClientConfig{HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second})
+	return ln.Addr().String(), func() { close(stuck) }, func(n int) { rate.Store(int64(n)) }
+}
+
+// 网很慢、正在下载大文件：问的那句话排在文件数据后面，很久才有回话，但数据一直在来，不能当成断网把连接断开。
+func TestSlowSFTPNotCut(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("用的是本机的目录，Windows 的路径写法不一样")
+	}
+	addr, _, slow := sshNode(t)
+	host, port, err := net.SplitHostPort(addr)
+	mustDo(t, err)
+	pn, err := strconv.Atoi(port)
+	mustDo(t, err)
+	// 走面板真正用的那条路去连，「最近收到数据的时刻」才是它自己记的
+	e, seen := newSecEnv(t, "public"), new(atomic.Int64)
+	cli, err := e.s.dialSSH(context.WithValue(context.Background(), seenKey{}, seen), "test:slow", sshAuth{Host: host, Port: pn, Username: "root", Password: "x"})
 	mustDo(t, err)
 	sc, err := sftp.NewClient(cli)
 	mustDo(t, err)
-	return &sftpConn{ssh: cli, sftp: sc, used: time.Now()}, func() { close(stuck) }
+	c := &sftpConn{ssh: cli, sftp: sc, seen: seen, used: time.Now()}
+	defer c.close()
+	before := seen.Load()
+	if before == 0 {
+		t.Fatal("连上了，却没记下收到过数据")
+	}
+	time.Sleep(5 * time.Millisecond)
+	if _, err := sc.Getwd(); err != nil || seen.Load() <= before {
+		t.Fatalf("节点回了话，收到数据的时刻却没更新：%v", err)
+	}
+
+	const size = 600 << 10
+	p := filepath.Join(t.TempDir(), "big")
+	mustDo(t, os.WriteFile(p, make([]byte, size), 0o600))
+	slow(200 << 10) // 每秒 200KB：这个文件要传 3 秒左右
+	go c.watch(50*time.Millisecond, time.Second)
+	f, err := sc.Open(p)
+	mustDo(t, err)
+	defer f.Close()
+	t0 := time.Now()
+	n, err := io.Copy(io.Discard, f)
+	took := time.Since(t0).Round(time.Millisecond)
+	if err != nil || n != size {
+		t.Fatalf("网慢时下载被打断了：传了 %d / %d，用了 %v，%v", n, size, took, err)
+	}
+	if took < 2*time.Second {
+		t.Fatalf("这段网没有慢下来（只用了 %v），等于没测", took)
+	}
+	slow(0)
+	if _, err := sc.ReadDir(filepath.Dir(p)); err != nil {
+		t.Errorf("传完以后连接被断开了：%v", err)
+	}
 }
 
 func poolSFTP(key string, c *sftpConn) {
