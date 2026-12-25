@@ -90,6 +90,7 @@ click 10001 "nlx2fa:ok:ffffffffffffffffffffffff"; sleep 4
 check "伪造的按钮编号 → 已过期或已处理" '[[ $(grep ANSWERCALLBACKQUERY $D/tg.log | tail -1) == *已过期或已处理* && $(status $TT) == *pending* ]]' "$(tail -2 $D/tg.log)"
 click 10001 "nlx2fa:ok:$N"; R=$(waitst $TT)
 check "点「是我」→ 登录页自动登录成功" '[[ $R == *"\"accessToken\":\"cookie\""* && $(curl -s -o /dev/null -w "%{http_code}" -b $D/jar2 $B/admin/servers) == 200 ]]' "$R"
+for i in $(seq 1 20); do [[ $(grep EDITMESSAGETEXT $D/tg.log | tail -1) == *已确认登录* ]] && break; sleep 0.5; done   # 面板先放行登录，再改这条消息
 check "Telegram 里提示已确认，按钮被去掉" '[[ $(grep ANSWERCALLBACKQUERY $D/tg.log | tail -1) == *已确认* && $(grep EDITMESSAGETEXT $D/tg.log | tail -1) == *已确认登录* && $(grep EDITMESSAGETEXT $D/tg.log | tail -1) == *"\"inline_keyboard\": []"* ]]' "$(tail -2 $D/tg.log)"
 check "同一个临时凭证不能再用" '[[ $(status $TT) == *expired* ]]' "$(status $TT)"
 
