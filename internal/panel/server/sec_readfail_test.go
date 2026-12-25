@@ -49,6 +49,13 @@ func TestSecReadFail(t *testing.T) {
 		e.s.resp.clear()
 		e.exec(`ALTER TABLE ` + name + ` RENAME TO zz_away`)
 		for _, x := range pages {
+			// 首页的流量 5 秒内算过的直接用，读不出来先用上次的（有意这样，不能显示成 0，TestLiveDBDown 单独测）。
+			// 这里让它一直算「刚算过」：不然机器慢、隔了 5 秒它会去读，读不到又用了上次的，会被下面当成「没读到却说成功」，时过时不过。
+			e.s.trafMu.Lock()
+			if e.s.trafCache != nil {
+				e.s.trafAt = time.Now()
+			}
+			e.s.trafMu.Unlock()
 			e.h = inner
 			n := store.ReadFails()
 			w := e.do("GET", x.url, "", e.asAdmin)
