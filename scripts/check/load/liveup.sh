@@ -26,7 +26,7 @@ want "GitHub 上现在的正式版是 $V" '[[ $V =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]'
 [[ -n $OLD ]] || { echo "GitHub 上只有一个正式版，没有旧版可以升级，跳过"; finish; exit; }
 
 say "1 装旧版面板和探针"
-CMD="curl -fsSL $RAW/v$OLD/$SH | bash -s -- --image-tag=$OLD"; [[ $HOW != auto ]] || CMD+=" --enable-watchtower"   # 当时的安装脚本
+CMD="curl -fsSL --retry 5 $RAW/v$OLD/$SH | bash -s -- --image-tag=$OLD"; [[ $HOW != auto ]] || CMD+=" --enable-watchtower"   # 当时的安装脚本
 echo "运行：$CMD"; OUT=$(bash -c "$CMD" 2>&1); RC=$?; show "$OUT"; wait_up 60 > /dev/null; V0=$(ver)
 [[ $HOW != auto ]] || sed -i 's/^SAVED_PIN=.*/SAVED_PIN=/' $I/.nodelux.env   # 写了版本号装的不会自动更新；去掉这个记号，就和当时直接装的一样
 want "装好了旧版 $V0" '[[ $RC == 0 && $OUT == *安装完成* && -n $V0 && $V0 != "$V" ]]' "返回 $RC，$V0"
