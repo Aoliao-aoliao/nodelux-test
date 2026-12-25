@@ -27,7 +27,7 @@ check "探针安全说明写明被动模式从哪版起加密" '[[ $(curl -s $DS
 check "不存在的页面 404" '[[ $(code $DS/no-such-page) == 404 ]]' ""
 check "顶栏有 Logo，点标题回文档首页" '[[ $(curl -s $DS/quick-start) == *'"'"'<img class="VPImage logo" src="/favicon.svg"'"'"'* && $(curl -s $DS/quick-start) == *'"'"'\"logo\":\"/favicon.svg\"'"'"'* && $(code $DS/favicon.svg) == 200 ]]' ""
 check "脚本、样式、图片、搜索索引都在" '[[ $(code $DS/assets/chunks/theme.BmokNdm7n17.js) == 200 && $(code "$DS/assets/chunks/@localSearchIndexroot.pUuxYCjMn17.js") == 200 && $(code $DS/assets/style.De6JlFw4n17.css) == 200 && $(code $DS/access-control-modes-v3.webp) == 200 ]]' ""
-check "带哈希的文件长期缓存，页面不缓存" '[[ $(curl -sI $DS/assets/app.CV8UmmOAn17.js) == *immutable* && $(curl -sI $DS/quick-start) == *no-cache* ]]' ""
+check "带哈希的文件长期缓存，页面不缓存" '[[ $(curl -sI $DS/assets/app.CV8UmmOAn17.js) == *immutable* && $(curl -sI $DS/quick-start) == *no-cache* && $(curl -sI "$DS/$(cd "$ROOT/web/docs/files" && ls assets/chunks/@localSearchIndex*.js | head -1)") == *no-cache* ]]' ""
 check "已经下线的页面打不开，首页和安装指南里没有过时的说法" '[[ $(curl -s -o /dev/null -w "%{http_code}" $DS/license-management) == 404 && $(curl -s -o /dev/null -w "%{http_code}" $DS/showcase) == 404 && $(curl -s $DS/) == *节点数不限* && $(curl -s $DS/quick-start) != *已有许可证* && $(curl -s $DS/quick-start) != *license-management* && $(code $DS/theme-sdk-publish) == 200 && $(curl -s $DS/theme-sdk-publish) != *投稿* && $(curl -s $DS/theme-sdk-publish) == *主题打包与安装* ]]' "$(curl -s -o /dev/null -w "%{http_code}" $DS/license-management)"
 LEFT=""
 for f in $(curl -s $DS/ | grep -oE "href=\"/[a-z0-9-]+\"" | cut -d'"' -f2 | sort -u) /changelog-2026-03 /changelog-2026-10 /1panel /synology; do

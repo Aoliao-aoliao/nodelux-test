@@ -96,6 +96,8 @@ func (d *docsServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case isPage:
 			h.Set("Cache-Control", "no-cache")
 			h.Set("X-Frame-Options", "SAMEORIGIN")
+		case strings.Contains(name, "localSearchIndex"): // 搜索的内容会原地更新，文件名不变
+			h.Set("Cache-Control", "no-cache")
 		case strings.HasPrefix(name, "assets/"):
 			h.Set("Cache-Control", "public, max-age=31536000, immutable") // 文件名带哈希
 		default:
