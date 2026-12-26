@@ -313,7 +313,7 @@ func (s *Server) apiIPInfo(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		msg := "IP 信息暂时读取不到，请稍后再试"
 		if s.currentSession(r) != nil { // 报错原文里有节点的 IP，只给管理员看
-			msg = "IP 信息读取失败：" + err.Error()
+			msg = err.Error() // 只回原因：页面会在前面加上「读取 IP 信息失败：」
 		}
 		fail(w, 424, "IP_INFO_FAILED", msg)
 		return
@@ -336,7 +336,7 @@ func (s *Server) apiIPRefresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		fail(w, 424, "IP_INFO_FAILED", "IP 信息更新失败："+err.Error())
+		fail(w, 424, "IP_INFO_FAILED", err.Error()) // 只回原因：页面会在前面加上「更新 IP 信息失败：」，这里再带一遍就说了两遍
 		return
 	}
 	okMsg(w, "IP 信息已更新", d)
