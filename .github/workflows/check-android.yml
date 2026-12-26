@@ -1,0 +1,29 @@
+# 手动运行：安卓模拟器（真的安卓系统和它自带的 Chrome）里用文件管理上传文件。做了什么见 scripts/check/android/run.sh
+name: check-android
+on:
+  workflow_dispatch:
+    inputs:
+      api: { description: "安卓版本（API 级别，例如 35）；空着按 36、35、34 的顺序试", required: false, default: "" }
+concurrency: { group: "check-android-${{ github.run_id }}", cancel-in-progress: false }   # 每次各跑各的，不取消正在跑的
+jobs:
+  upload:
+    name: 安卓上传
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.27", check-latest: true }
+      - uses: actions/setup-node@v4
+        with: { node-version: 26 }
+      - name: 编译面板和探针
+        run: |
+          mkdir -p bin; CGO_ENABLED=0 go build -trimpath -o bin/nodelux-agent-linux-amd64 ./cmd/agent & A=$!
+          CGO_ENABLED=0 go build -trimpath -o bin/nodelux-panel ./cmd/panel && wait $A && ls -la bin
+      - name: 开模拟器，在手机 Chrome 里上传
+        env: { API: "${{ inputs.api }}" }
+        run: bash scripts/check/android/run.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: android-out, path: out, retention-days: 3 }
