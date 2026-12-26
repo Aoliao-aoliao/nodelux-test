@@ -28,6 +28,8 @@ const sha = (f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest
   const [W, H] = adb('shell', 'wm', 'size').match(/(\d+)x(\d+)/).slice(1).map(Number); log(`${device.model()}，${NAME}，屏幕 ${W}x${H}`);
   const s = p.locator('section[aria-label="文件管理"]'), state = () => s.locator('.sftp-status').innerText(), box = s.locator('input[aria-label="目录路径"]');
 
+  // 页面现在每秒刷新几帧：两秒里数一数。模拟器没有显卡，画面靠处理器算，本来就慢；一帧都没有才是页面不动了
+  const fps = () => p.evaluate(() => new Promise((r) => { let k = 0; const t0 = performance.now(), done = () => r(Math.round(k / ((performance.now() - t0) / 1000) * 10) / 10), f = () => { k++; if (performance.now() - t0 < 2000) requestAnimationFrame(f); else done(); }; requestAnimationFrame(f); setTimeout(done, 3000); }));
   // 上一步没做完留下的选择器按返回键收掉；Chrome 自己弹的「保存密码」「翻译这个网页」往上划走（真手机上也会弹，过一会儿自己消失）；
   // 模拟器慢的时候系统会弹「某某没有响应」，点「等待」（它挡着的时候页面不在最前面，不刷新画面）
   const tidy = async () => {
@@ -45,7 +47,7 @@ const sha = (f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest
     must(live, `页面不刷新画面（${await p.evaluate(() => document.visibilityState + (document.hasFocus() ? '，在最前面' : '，不在最前面'))}），屏幕上是 ${seen(ui())}`); await p.fill('input[type=password]', PASS); await p.click('button[type=submit]'); await p.waitForURL((u) => !u.pathname.startsWith('/login')); await p.waitForLoadState('load'); shot('登录后');
     await p.goto(`${BASE}/stats/${SID}/#terminal`); await p.locator('button[aria-label="文件管理"]').click(); await s.waitFor(); await wait(async () => /\d+ 项/.test(await state()), async () => '目录没有打开：' + await state().catch(() => '读不到'));
     await box.fill(TO); await box.press('Enter'); await wait(async () => (await box.inputValue()) === TO && /\d+ 项/.test(await state()), async () => `没有进到 ${TO}：` + await state()); shot('文件管理');
-    const v = await p.evaluate(() => ({ w: innerWidth, h: innerHeight, k: devicePixelRatio, ua: navigator.userAgent })); return `页面 ${v.w}x${v.h}（一个点 ${v.k} 个像素），${v.ua}`;
+    const v = await p.evaluate(() => ({ w: innerWidth, h: innerHeight, k: devicePixelRatio, ua: navigator.userAgent })); return `页面 ${v.w}x${v.h}（一个点 ${v.k} 个像素），每秒刷新 ${await fps()} 帧，${v.ua}`;
   });
 
   // 手指点页面上的一样东西。先在整个页面上盖一层看不见的东西，点一下屏幕正中，看页面说点在哪，就知道页面和屏幕差多少；撤掉那一层，再去点真正要点的地方。
@@ -90,15 +92,16 @@ const sha = (f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest
     await wait(() => to.every((f, i) => fs.existsSync(f) && fs.statSync(f).size === fs.statSync(files[i]).size), async () => '文件没有传到节点上，' + await why(), 120000);
     for (const [i, f] of files.entries()) must(sha(f) === sha(to[i]), `${names[i]} 传到节点上的内容和手机里的不一样`);
     await wait(async () => (await state()).includes(`已上传 ${names.length} / ${names.length}`), async () => '文件传上去了，页面没有写已上传，' + await why()); const list = await s.innerText();
-    // 从选择器回来以后页面要接着刷新画面（模拟器画得慢，等两帧再截图，不然截到的是回来之前那一帧）
-    must(await p.evaluate(() => new Promise((r) => { const t = setTimeout(() => r(false), 8000); requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(t); r(document.visibilityState === 'visible'); })); })), '选完文件回到页面以后，页面不再刷新画面'); await sleep(2500); shot('传完');
+    // 从选择器回来以后页面要接着刷新画面。模拟器画得慢，屏幕上的画面会比页面晚几秒，所以「传完」这张截图可能还是传到一半的样子，最后那张「最后」才是停下来以后的
+    const rate = await fps(); must(rate > 0 && await p.evaluate(() => document.visibilityState === 'visible'), `选完文件回到页面以后，页面不再刷新画面（每秒 ${rate} 帧）`); shot('传完');
     for (const n of names) must(list.includes(n), `文件列表里没有 ${n}`); must(!errs.length, '页面报错：' + errs.join('；'));
-    return `手指点到「${hit.label}」${hit.tries > 1 ? `（先点屏幕正中对位置，第 ${hit.tries} 下页面才收到）` : ''}，${did.join('、')}；${files.map((f, i) => `${names[i]}（${size(fs.statSync(f).size)}）`).join('、')} 传到节点上内容一样，页面写着「${(await state()).replace(/\s+/g, ' ')}」`;
+    return `手指点到「${hit.label}」${hit.tries > 1 ? `（先点屏幕正中对位置，第 ${hit.tries} 下页面才收到）` : ''}，${did.join('、')}；${files.map((f, i) => `${names[i]}（${size(fs.statSync(f).size)}）`).join('、')} 传到节点上内容一样，页面写着「${(await state()).replace(/\s+/g, ' ')}」，回到页面后每秒刷新 ${rate} 帧`;
   };
   if (ok) {
     await step('手指点「上传文件」，在系统的选择器里选一个名字带中文和空格的小文件', () => upload([FILES[0]]));
     await step('再传一个几兆的大文件', () => upload([FILES[1]]));
     await step('一次选两个文件', () => upload([FILES[2], FILES[3]]));
+    await sleep(8000); shot('最后');   // 不碰屏幕等 8 秒再截一张：屏幕上应该已经是传完的样子（已上传 2 / 2，四个文件都在）
   }
   console.log(`结果：对 ${ok}，不对 ${bad}`); await ctx.close().catch(() => {}); await device.close().catch(() => {});
 })().catch((e) => { console.log(`FOUND [脚本] ${String(e.stack || e).replace(/\s+/g, ' ').slice(0, 600)}`); console.log('结果：对 0，不对 1'); process.exit(0); });

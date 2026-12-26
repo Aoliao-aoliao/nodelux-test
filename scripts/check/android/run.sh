@@ -24,7 +24,8 @@ FLAGS=${EMU_FLAGS:--gpu $G}; say "模拟器参数：$FLAGS"
 nohup emulator -avd nlx -no-window -no-audio -no-boot-anim -no-snapshot -memory 3072 -cores 3 $FLAGS > "$OUT/emulator.txt" 2>&1 & EMU=$!
 adb start-server >/dev/null 2>&1; up() { [[ $(timeout 10 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r') == 1 ]]; }
 for _ in $(seq 150); do up && break; kill -0 $EMU 2>/dev/null || break; sleep 3; done; up || stop "模拟器没开起来：$(tail -3 "$OUT/emulator.txt" | tr '\n' ' ')"; say "开机完成"
-adb shell 'settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0; input keyevent 82; wm dismiss-keyguard' >/dev/null 2>&1
+# 模拟器慢，桌面（Pixel Launcher）常被系统判成「没有响应」，弹窗挡住屏幕、手指点不到页面：不让系统弹这类窗（没响应的程序它自己关掉重开）。还是弹出来的话 upload.js 会点「等待」
+adb shell 'settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0; settings put global hide_error_dialogs 1; input keyevent 82; wm dismiss-keyguard' >/dev/null 2>&1
 V=$(adb shell dumpsys package com.android.chrome | grep -m1 -oE 'versionName=[^ ]+' | tr -d '\r')
 [[ -n $V ]] || stop "这个安卓系统里没有 Chrome（$IMG），有的是：$(adb shell pm list packages | grep -iE 'chrome|browser|webview' | tr -d '\r' | tr '\n' ' ')"; say "Chrome ${V#versionName=}"
 # 第一次打开时系统会问 Chrome 能不能发通知、用相机和麦克风（选文件时可以现拍），这里先允许，免得弹窗挡住；弹出来的话 upload.js 也会点允许
