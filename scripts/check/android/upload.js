@@ -39,10 +39,9 @@ const sha = (f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest
   // 手指点页面上的一样东西。先在整个页面上盖一层看不见的东西，点一下屏幕正中，看页面说点在哪，就知道页面和屏幕差多少；撤掉那一层，再去点真正要点的地方。
   // 返回页面收到的那一下：点到的按钮、是不是触摸、是不是真的操作（不是脚本模拟的）
   const finger = async (loc, label) => {
-    await loc.scrollIntoViewIfNeeded(); await sleep(500);
+    await loc.scrollIntoViewIfNeeded(); await sleep(500); const off = () => p.evaluate(() => document.querySelectorAll('#nlx-probe').forEach((x) => x.remove())); await off();
     await p.evaluate(() => { const d = document.createElement('div'); d.id = 'nlx-probe'; d.style.cssText = 'position:fixed;inset:0;z-index:2147483647'; window.__probe = null; d.addEventListener('pointerdown', (e) => { window.__probe = { x: e.clientX, y: e.clientY }; }); document.body.appendChild(d); });
-    adb('shell', 'input', 'tap', W / 2, H / 2); const at = await wait(() => p.evaluate(() => window.__probe), () => '点屏幕正中，页面没有收到，上面盖着别的东西：' + seen(ui()), 8000);
-    await sleep(400); await p.evaluate(() => document.getElementById('nlx-probe').remove());
+    adb('shell', 'input', 'tap', W / 2, H / 2); const at = await wait(() => p.evaluate(() => window.__probe), () => '点屏幕正中，页面没有收到，上面盖着别的东西：' + seen(ui()), 8000).finally(async () => { await sleep(400); await off(); });
     const k = await p.evaluate(() => devicePixelRatio * visualViewport.scale), r = await loc.boundingBox(), x = Math.round(W / 2 + (r.x + r.width / 2 - at.x) * k), y = Math.round(H / 2 + (r.y + r.height / 2 - at.y) * k);
     await p.evaluate(() => { window.__hits = []; if (!window.__spy) { window.__spy = 1; addEventListener('click', (e) => window.__hits.push({ label: ((e.target.closest && e.target.closest('button')) || e.target).getAttribute('aria-label'), real: e.isTrusted, kind: e.pointerType }), true); } });
     adb('shell', 'input', 'tap', x, y); const hit = await wait(() => p.evaluate(() => window.__hits[0]), `手指点了屏幕上的 ${x},${y}，页面没有收到点击`, 8000);
@@ -62,15 +61,25 @@ const sha = (f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest
       }
       if (!left.length && (n = has(nodes, /^(Select|Open|选择|打开)$/i))) { shot('选好了'); tap(n); did.push(`点「${n.text || n.desc}」`); continue; }
       if (!left.length) continue;
-      if ((n = has(nodes, /^(Files|文件)$/))) { shot('选择操作'); tap(n); did.push('点「文件」'); continue; }
+      // Chrome 先问用什么选：拍照、录像，还是从手机里选。从手机里选的那一项，各个系统叫法不一样
+      if (/intentresolver|^android$/.test(pkg) && (n = has(nodes, /^(Files|Photos & videos|Media picker|文件|照片和视频|媒体选择器)$/))) { shot('选择操作'); tap(n); did.push(`点「${n.text || n.desc}」`); continue; }
       if (/chrome/.test(pkg)) continue;   // 选择器还没出来
       if (down < 2 && (n = has(nodes, /^(Downloads?|下载|下载内容)$/))) { down++; shot('选择器'); tap(n); did.push('进「下载」'); continue; }
       if ((n = has(nodes, /^(Show roots|显示根目录)$/))) { down = 0; shot('选择器'); tap(n); did.push('打开侧边栏'); continue; }
     }
     throw new Error(`在系统的文件选择器里没有选成，点过：${did.join('、') || '什么都没点'}；屏幕上最后是 ${last}`);
   };
+  // 上一步没做完留下的选择器按返回键收掉；Chrome 自己弹的「保存密码」「翻译这个网页」往上划走（真手机上也会弹，过一会儿自己消失）
+  const tidy = async () => {
+    for (let i = 0; i < 6; i++) {
+      const nodes = ui(); if (!nodes) { await sleep(800); continue; } let n;
+      if (!/chrome/.test(top(nodes))) { adb('shell', 'input', 'keyevent', 4); await sleep(1200); continue; }
+      if (!(n = has(nodes, /^(Save password\?|Translate page\?|要保存密码吗？|翻译此网页？)$/))) return;
+      adb('shell', 'input', 'swipe', Math.round(n.x), Math.round(n.y), Math.round(n.x), Math.round(n.y) - 400, 120); await sleep(1200);
+    }
+  };
   const upload = async (files) => {
-    const names = files.map((f) => path.basename(f)), to = names.map((n) => path.join(TO, n)); for (const f of to) fs.rmSync(f, { force: true });
+    const names = files.map((f) => path.basename(f)), to = names.map((n) => path.join(TO, n)); for (const f of to) fs.rmSync(f, { force: true }); await tidy();
     const hit = await finger(s.locator('button[aria-label="上传文件"]'), '上传文件'), did = await pick(names), why = async () => `页面上写着「${await state().catch(() => '读不到')}」${errs.length ? '，页面报错：' + errs.join('；') : ''}`;
     await wait(() => to.every((f, i) => fs.existsSync(f) && fs.statSync(f).size === fs.statSync(files[i]).size), async () => '文件没有传到节点上，' + await why(), 120000);
     for (const [i, f] of files.entries()) must(sha(f) === sha(to[i]), `${names[i]} 传到节点上的内容和手机里的不一样`);

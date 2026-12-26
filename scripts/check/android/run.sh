@@ -17,8 +17,9 @@ yes 2>/dev/null | "$T/sdkmanager" --licenses >/dev/null 2>&1
 IMG=; for a in ${API:-36 35 34}; do i="system-images;android-$a;google_apis;x86_64"; yes 2>/dev/null | "$T/sdkmanager" --install "$i" emulator platform-tools 2>&1 | tr '\r' '\n' | grep -vE '^\[|^$' | tail -2; [[ -d $SDK/system-images/android-$a/google_apis/x86_64 ]] && { IMG=$i; break; }; done
 [[ -n $IMG ]] || stop "安卓系统没装上"; say "系统装好：$IMG"
 for d in pixel_6 pixel_5 pixel; do echo no | "$T/avdmanager" create avd -n nlx -k "$IMG" -d $d --force >/tmp/avd.log 2>&1 && break; done; tr '\r' '\n' < /tmp/avd.log | grep -vE '^\[|^$' | tail -1; ls "$ANDROID_AVD_HOME" | tr '\n' ' '; echo
-# 这台机器没有显卡，画面用处理器算。默认不让手机里的程序用 Vulkan：安卓 16 里的 Chrome 一用它，模拟器就崩（Segmentation fault），页面不再刷新、按钮点不了
-FLAGS=${EMU_FLAGS:--gpu swiftshader_indirect -feature -Vulkan}; say "模拟器参数：$FLAGS"
+# 这台机器没有显卡，画面用处理器算。试下来：安卓 16 要用 swangle_indirect（用 swiftshader_indirect 的话 Chrome 一画页面模拟器就崩，Segmentation fault）；
+# 安卓 15 用 swiftshader_indirect 可以；加 -feature -Vulkan 反而更糟（14、16 崩，15 页面不刷新）
+FLAGS=${EMU_FLAGS:--gpu swangle_indirect}; say "模拟器参数：$FLAGS"
 nohup emulator -avd nlx -no-window -no-audio -no-boot-anim -no-snapshot -memory 3072 -cores 3 $FLAGS > "$OUT/emulator.txt" 2>&1 & EMU=$!
 adb start-server >/dev/null 2>&1; up() { [[ $(timeout 10 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r') == 1 ]]; }
 for _ in $(seq 150); do up && break; kill -0 $EMU 2>/dev/null || break; sleep 3; done; up || stop "模拟器没开起来：$(tail -3 "$OUT/emulator.txt" | tr '\n' ' ')"; say "开机完成"
