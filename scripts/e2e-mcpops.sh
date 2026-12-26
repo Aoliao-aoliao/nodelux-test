@@ -42,7 +42,9 @@ post -d '{"secret":"Test-Pass-123"}' $B/api/admin/v1/auth/reauth >/dev/null
 R=$(post -d '{"name":"Claude Code"}' $B/api/admin/v1/mcp/tokens); TK=$(echo "$R" | J1 'd["data"]["token"]'); TID=$(echo "$R" | J1 'd["data"]["id"]')
 put -d '{"enabled":true}' $B/api/admin/v1/mcp/settings >/dev/null
 for i in $(seq 1 20); do curl -s $B/api/allnode_status | grep -q '"cpu"' && break; sleep 1; done
-check "准备：探针在线（允许运行脚本）、MCP 已启用" '[[ $TK == nlx_mcp_* && -n $SA && -n $SB && $(curl -s -b $J $B/admin/servers/$SA/agent-exec | J1 "d[\"data\"][\"state\"]") == on ]]' "$R"
+# 「允许运行脚本」是探针连上以后另外报的一条，比第一份监控数据晚一点到：等它到了再查，不然偶尔查早了
+for i in $(seq 1 20); do EX=$(curl -s -b $J $B/admin/servers/$SA/agent-exec | J1 'd["data"]["state"]' 2>/dev/null); [[ $EX == on ]] && break; sleep 1; done
+check "准备：探针在线（允许运行脚本）、MCP 已启用" '[[ $TK == nlx_mcp_* && -n $SA && -n $SB && $EX == on ]]' "运行脚本的状态：${EX:-没读到}"
 
 echo "== 1 工具权限"
 R=$(curl -s -b $J $B/api/admin/v1/mcp)

@@ -131,7 +131,17 @@ if "1panel" in WHICH or "split-1panel" in WHICH:
     free(); host(f"cd {W} && git clone -q --depth 1 --filter=blob:none --sparse https://github.com/1Panel-dev/appstore as && cd as && git sparse-checkout set apps/openresty", 300)
     vs = sorted(os.listdir(W + "/as/apps/openresty")); ver = [x for x in vs if x[0].isdigit()][-1]; app = f"{W}/as/apps/openresty/{ver}"; note("1Panel 应用商店里的 OpenResty：", ver)
     raw = lambda f: urllib.request.urlopen(f"https://raw.githubusercontent.com/1Panel-dev/1Panel/dev-v2/agent/cmd/server/nginx_conf/{f}", timeout=30).read().decode()
-    TPL = {f: host(f"curl -fsSL --retry 5 --retry-all-errors https://raw.githubusercontent.com/1Panel-dev/1Panel/dev-v2/agent/cmd/server/nginx_conf/{f}") for f in ("proxy.conf", "website_default.conf", "ssl.conf")}
+
+    def tpl(f):
+        """下到文件里再读：接在管道后面的话，下到一半断了重试时，前半截内容和报错会混进模板，写出来的配置 nginx 起不来。"""
+        for _ in range(3):
+            o = host(f"curl -fsSL --retry 5 --retry-all-errors -o {W}/tpl-{f} https://raw.githubusercontent.com/1Panel-dev/1Panel/dev-v2/agent/cmd/server/nginx_conf/{f} 2>&1; echo rc=$?")
+            s = open(f"{W}/tpl-{f}").read() if os.path.exists(f"{W}/tpl-{f}") else ""
+            if o.strip().endswith("rc=0") and s.strip() and "curl: (" not in s:
+                return s
+            time.sleep(5)
+        check("1Panel 官方模板没下载下来（GitHub 那边的问题），测不了，换一台重跑", False, o[-300:]); done()
+    TPL = {f: tpl(f) for f in ("proxy.conf", "website_default.conf", "ssl.conf")}
 
     def site1p(dom, body=None):
         """照 1Panel 的做法建一个反向代理网站并开 HTTPS（http 自动跳 https）。"""

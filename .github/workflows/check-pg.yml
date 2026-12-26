@@ -15,6 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       what: { description: "只跑哪几项（留空全部）", required: false, default: "" }
+      os: { description: "real 这组用哪种机器（留空 ubuntu-latest）。机器自带的程序占了 80 / 443、代理检查测不了时，换 ubuntu-24.04 试", required: false, default: "" }
 env:
   GOTOOLCHAIN: local
 jobs:
@@ -124,7 +125,7 @@ jobs:
     needs: build
     if: needs.build.outputs.ok == '1' && needs.build.outputs.real != '' && needs.build.outputs.real != '[]'
     continue-on-error: true
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.os || 'ubuntu-latest' }}
     timeout-minutes: 40
     strategy:
       fail-fast: false
