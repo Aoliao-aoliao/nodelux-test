@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -92,10 +93,16 @@ func UnsureCause(err error) error {
 // Unsure err 是不是「说不准有没有存上」：页面要照实说不确定，不能说成没存上。
 func Unsure(err error) bool { return UnsureCause(err) != nil }
 
+var againMu sync.Mutex
+
 // Again 做一次写入；说不准有没有存上的（见 Unsure），马上再做一遍。只能用在「做两遍结果一样」的写入上：整行覆盖、按主键删除。
 // 第一遍其实存上了，第二遍等于没改；没存上，第二遍补上——存上了就接着往下做，不用让人去刷新确认。
 // 第二遍也不成（数据库还没恢复），回第一遍的错：到底存没存上还是不知道。加一条、加一笔这类做两遍会变成两份的不能用。
+// 一次写入连同它的第二遍排在一起做（againMu），中间不让另一条这样的写入插进来：连接断开时排在后面的写入会先拿到新连接，
+// 插进来的话，第二遍会把人家刚写的盖回旧值。write 里只能写库，不能再调用别的 Again（会自己等自己）。
 func Again(write func() error) error {
+	againMu.Lock()
+	defer againMu.Unlock()
 	err := write()
 	if Unsure(err) && write() == nil {
 		return nil

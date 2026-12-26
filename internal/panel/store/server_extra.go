@@ -139,6 +139,12 @@ func (s *Store) updateServer(v *Server, gids, tags string) error {
 		col("data", cur, string(v.Data))
 	}
 	if len(set) == 0 {
+		if string(v.Data) != was.data {
+			// 要改的库里已经是这样了（别处先改成了一样的；或者上一遍其实存上了、这是说不准之后的第二遍）：
+			// 记着的「读出来时的样子」跟上，不然这个节点再存一次、把哪一项改回原值时，会被当成没改过
+			v.was = nil
+			v.was = &loaded{v: *v, groups: gids, tags: tags, data: string(v.Data)}
+		}
 		return nil
 	}
 	r, err := tx.Exec(`UPDATE servers SET `+strings.Join(set, ",")+` WHERE sid=?`, append(args, v.SID)...)

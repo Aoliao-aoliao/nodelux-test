@@ -82,3 +82,43 @@ func TestSaveServerKeepsOtherChanges(t *testing.T) {
 		t.Error("已删除的节点又出现了")
 	}
 }
+
+// 存节点时要改的那几项库里已经是这样了（上一遍其实存上了、连接却在等回话时断开，这是再做的第二遍；或者别处先改成了一样的）：
+// 没有东西要写，但记着的「读出来时的样子」要跟上，不然同一个节点接着把那一项改回原值时，会被当成没改过、不写。
+func TestSaveServerSecondPass(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.DB.Close()
+	first := &Server{SID: "a", Name: "hk", Status: 1}
+	first.SetData("device", "eth0")
+	if err := s.SaveServer(first); err != nil {
+		t.Fatal(err)
+	}
+	get := func() *Server {
+		v, err := s.Server("a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	mine, landed := get(), get()
+	// 「上一遍」其实存上了：库里已经是 eth9，手里这个节点还不知道
+	landed.SetData("device", "eth9")
+	if err := s.SaveServer(landed); err != nil {
+		t.Fatal(err)
+	}
+	mine.SetData("device", "eth9")
+	if err := s.SaveServer(mine); err != nil { // 第二遍：没有东西要写
+		t.Fatal(err)
+	}
+	// 同一个节点接着改回原值：要真的写进去
+	mine.SetData("device", "eth0")
+	if err := s.SaveServer(mine); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := get().Data2Raw("device"); string(got) != `"eth0"` {
+		t.Errorf("改回原值没有存上：%s", got)
+	}
+}

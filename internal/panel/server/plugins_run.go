@@ -258,12 +258,14 @@ func (p *plugMgr) save(r *plugRec) error {
 		en = 1
 	}
 	// 整行覆盖，做两遍结果一样：提交那一刻连接断开、说不准有没有存上的再存一遍（见 store.Again）。
-	// 不然装插件时会按没存上把文件换回旧版，记录其实已经是新版的话，两边就对不上了
+	// 不然装插件时会按没存上把文件换回旧版，记录其实已经是新版的话，两边就对不上了。
+	// 要写的值先取出来：两遍写的是同一份，不会第二遍写进去一半新一半旧
+	args := []any{r.ID, r.Version, r.Source, r.From, r.DevDir, r.Digest, en, string(appr), r.DataVer, r.flags, r.InstalledAt, r.UpdatedAt}
 	return store.Again(func() error {
 		_, err := p.s.store.DB.Exec(`INSERT INTO plugin_pkgs(id,version,source,install_from,dev_dir,digest,enabled,approved,data_version,flags,installed_at,updated_at)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET version=excluded.version, source=excluded.source, install_from=excluded.install_from,
 		dev_dir=excluded.dev_dir, digest=excluded.digest, enabled=excluded.enabled, approved=excluded.approved,
-		flags=excluded.flags, updated_at=excluded.updated_at`, r.ID, r.Version, r.Source, r.From, r.DevDir, r.Digest, en, string(appr), r.DataVer, r.flags, r.InstalledAt, r.UpdatedAt)
+		flags=excluded.flags, updated_at=excluded.updated_at`, args...)
 		return err
 	})
 }

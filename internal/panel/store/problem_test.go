@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io/fs"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -256,5 +258,31 @@ func TestAgain(t *testing.T) {
 		if got != c.want {
 			t.Errorf("%s：回的是 %v，应该是 %v", c.name, got, c.want)
 		}
+	}
+
+	// 一次写入和它的第二遍中间，别的这样的写入插不进来：插进来的话，第二遍会把人家刚写的盖回旧值
+	var mu sync.Mutex
+	var order []string
+	note := func(s string) { mu.Lock(); order = append(order, s); mu.Unlock() }
+	started, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		n := 0
+		_ = Again(func() error {
+			n++
+			note(fmt.Sprint("a", n))
+			if n == 1 {
+				close(started)
+				time.Sleep(100 * time.Millisecond) // 留出时间，看另一条会不会插进来
+				return unsure
+			}
+			return nil
+		})
+	}()
+	<-started
+	_ = Again(func() error { note("b"); return nil })
+	<-done
+	if got := strings.Join(order, " "); got != "a1 a2 b" {
+		t.Errorf("两遍中间被别的写入插进来了：%s，应该是 a1 a2 b", got)
 	}
 }
