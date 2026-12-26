@@ -6,19 +6,20 @@
 set -u; cd "$(dirname "$0")/../../.."; W=$PWD; B=http://127.0.0.1:18140; D=/tmp/nlx-ui; J=$D/jar; export OUT=$W/out; mkdir -p "$OUT"; chmod -R +x bin
 T0=$(date +%s); say() { echo "[$(( $(date +%s) - T0 )) 秒] $*"; }; stop() { echo "FOUND [脚本] $*"; echo "结果：对 0，不对 1"; exit 0; }; exec > >(tee -a "$OUT/log.txt") 2>&1
 SDK=${ANDROID_HOME:-/usr/local/lib/android/sdk}; T=$SDK/cmdline-tools/latest/bin; export PATH=$SDK/platform-tools:$SDK/emulator:$PATH
+export ANDROID_AVD_HOME=$HOME/.android/avd; mkdir -p "$ANDROID_AVD_HOME"   # 不写的话建模拟器的工具和开模拟器的程序各找各的目录，建好了也说找不到
 say "$(nproc) 核 $(free -g | awk '/^Mem/{print $2}') GB，硬盘剩 $(df -h / | awk 'END{print $4}')"
 # 模拟器要用这台机器的虚拟化（KVM），默认只有 root 能用
 echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null; sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm; sleep 1
 [[ -w /dev/kvm ]] || stop "这台机器用不了 KVM，模拟器开不了"
 nohup bash scripts/ui-crawl/seed.sh "$W/bin" > /tmp/seed.log 2>&1 & SEED=$!
 (mkdir -p /tmp/pw && cd /tmp/pw && npm init -y >/dev/null && npm i -s playwright-core@1.66.1) > /tmp/npm.log 2>&1 & NPM=$!
-yes | "$T/sdkmanager" --licenses >/dev/null 2>&1
-IMG=; for a in ${API:-36 35 34}; do i="system-images;android-$a;google_apis;x86_64"; yes | "$T/sdkmanager" --install "$i" emulator platform-tools 2>&1 | tr '\r' '\n' | grep -vE '^\[|^$' | tail -2; [[ -d $SDK/system-images/android-$a/google_apis/x86_64 ]] && { IMG=$i; break; }; done
+yes 2>/dev/null | "$T/sdkmanager" --licenses >/dev/null 2>&1
+IMG=; for a in ${API:-36 35 34}; do i="system-images;android-$a;google_apis;x86_64"; yes 2>/dev/null | "$T/sdkmanager" --install "$i" emulator platform-tools 2>&1 | tr '\r' '\n' | grep -vE '^\[|^$' | tail -2; [[ -d $SDK/system-images/android-$a/google_apis/x86_64 ]] && { IMG=$i; break; }; done
 [[ -n $IMG ]] || stop "安卓系统没装上"; say "系统装好：$IMG"
-for d in pixel_6 pixel_5 pixel; do echo no | "$T/avdmanager" create avd -n nlx -k "$IMG" -d $d --force >/tmp/avd.log 2>&1 && break; done; tail -1 /tmp/avd.log
-nohup emulator -avd nlx -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 3072 -cores 3 > "$OUT/emulator.txt" 2>&1 &
-adb start-server >/dev/null 2>&1; timeout 240 adb wait-for-device; up() { [[ $(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r') == 1 ]]; }
-for _ in $(seq 120); do up && break; sleep 3; done; up || stop "模拟器没开起来：$(tail -3 "$OUT/emulator.txt" | tr '\n' ' ')"; say "开机完成"
+for d in pixel_6 pixel_5 pixel; do echo no | "$T/avdmanager" create avd -n nlx -k "$IMG" -d $d --force >/tmp/avd.log 2>&1 && break; done; tr '\r' '\n' < /tmp/avd.log | grep -vE '^\[|^$' | tail -1; ls "$ANDROID_AVD_HOME" | tr '\n' ' '; echo
+nohup emulator -avd nlx -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 3072 -cores 3 > "$OUT/emulator.txt" 2>&1 & EMU=$!
+adb start-server >/dev/null 2>&1; up() { [[ $(timeout 10 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r') == 1 ]]; }
+for _ in $(seq 150); do up && break; kill -0 $EMU 2>/dev/null || break; sleep 3; done; up || stop "模拟器没开起来：$(tail -3 "$OUT/emulator.txt" | tr '\n' ' ')"; say "开机完成"
 adb shell 'settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0; input keyevent 82; wm dismiss-keyguard' >/dev/null 2>&1
 V=$(adb shell dumpsys package com.android.chrome | grep -m1 -oE 'versionName=[^ ]+' | tr -d '\r')
 [[ -n $V ]] || stop "这个安卓系统里没有 Chrome（$IMG），有的是：$(adb shell pm list packages | grep -iE 'chrome|browser|webview' | tr -d '\r' | tr '\n' ' ')"; say "Chrome ${V#versionName=}"
