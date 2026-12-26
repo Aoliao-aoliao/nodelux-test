@@ -671,3 +671,208 @@ func TestPluginUpgradeKeepsOld(t *testing.T) {
 	}
 	enable("再传的包没存进去、原来那个新版起来了", "2.0.0", "new", 2)
 }
+
+// 「，10 秒后自动重启」这句是 retryLater 加在失败原因后面的：升级退回旧版时要去得掉，每一档等待时间都要认得。
+func TestPluginRetryNote(t *testing.T) {
+	s := plugServer(t)
+	p := s.plugins()
+	r := &plugRec{ID: "x", Enabled: true, State: "failed", Failure: "exit", m: &pmManifest{Name: "X"}}
+	p.recs["x"] = r
+	pp := &plugProc{id: "x", born: monoMs()}
+	for i := range plugRetryWaits {
+		r.Err = "出错"
+		if !p.retryLater(pp, r) || r.Err == "出错" || plugRetryNote.ReplaceAllString(r.Err, "") != "出错" {
+			t.Errorf("第 %d 次：%q，后面那句应该去得掉", i+1, r.Err)
+		}
+	}
+	p.mu.Lock()
+	p.dropRetry("x")
+	p.mu.Unlock()
+}
+
+// 升级后新版没启动成，是因为数据库连不上（不是这一版坏了）：不退回旧版，新旧两版的文件都留着，等自动重启；
+// 之后新版真的起不来才退回去，起来了才删旧版。退回去的旧版要是没在跑（还要批准权限），也要照实说。
+func TestPluginUpgradeDBDown(t *testing.T) {
+	needShell(t)
+	s := plugServer(t)
+	p := s.plugins()
+	p.nodeBin = filepath.Join(t.TempDir(), "node")
+	mustDo(t, os.WriteFile(p.nodeBin, []byte(fakeNode), 0o755))
+	t.Cleanup(p.shutdown)
+	set(t, s, settingPluginDevMode, true)
+	const id = "nlx-t"
+	const plain, secret, admin = `["notify","storage"]`, `["notify","storage","secrets"]`, `["notify","storage","http:admin"]` // 包申请的权限
+	dev := installOpts{source: "dev"}
+	pkg := func(ver string, dataVer int, perms string, more ...string) pkgFS {
+		files := testPkg(ver, dataVer)
+		files["manifest.json"] = []byte(strings.NewReplacer(`"fresh":false`, `"fresh":true`, `["notify"]`, perms).Replace(string(files["manifest.json"])))
+		for _, x := range more {
+			files[x] = []byte("1")
+		}
+		return files
+	}
+	hasPrev := func() bool {
+		_, err := os.Stat(p.prevDir(id))
+		return err == nil
+	}
+	kept := func() string { // 留着等着退回去的是哪一版
+		files, err := readDirPkg(p.prevDir(id))
+		if err != nil {
+			return "没有"
+		}
+		m, err := parseManifest(files, "", false)
+		if err != nil {
+			return err.Error()
+		}
+		return m.Version
+	}
+	// fresh 从头装好 1.0.0 并跑起来，存一条数据
+	fresh := func(perms string) *plugRec {
+		t.Helper()
+		if p.get(id) != nil {
+			mustDo(t, p.uninstall(id, "delete"))
+		}
+		_, _, err := p.install(pkg("1.0.0", 1, perms), dev)
+		mustDo(t, err)
+		if perms == secret { // 申请了高风险权限的，批准了才会跑
+			_, err = p.approve(id, []string{"secrets"}, false)
+			mustDo(t, err)
+		}
+		_, err = p.hostCall(context.Background(), &plugProc{id: id}, "storage.put", map[string]any{"collection": "c", "key": "k", "value": "old"})
+		mustDo(t, err)
+		r := p.waitSettled(id)
+		if r == nil || p.copyRec(r).State != "enabled" {
+			t.Fatalf("1.0.0 没跑起来：%+v", r)
+		}
+		return r
+	}
+	// down 升级到 ver，这时候插件设置那张表读不到，和数据库断开时一样：新版启动的第一步（看有没有留底的数据）就读不到。
+	// 装是装上了，没启动成，旧版留着；等新版的进程退干净、排上自动重启再返回
+	down := func(ver string, files pkgFS, o installOpts) (rec *plugRec) {
+		t.Helper()
+		var err error
+		withoutTable(t, s, "plugin_settings", func() { rec, _, err = p.install(files, o) })
+		mustDo(t, err)
+		retry := false
+		for i := 0; i < 200 && !retry; i++ {
+			time.Sleep(50 * time.Millisecond)
+			p.mu.Lock()
+			retry = p.retries[id] != nil
+			p.mu.Unlock()
+		}
+		c := p.copyRec(rec)
+		m, err := p.readInstalled(id, "dev")
+		mustDo(t, err)
+		if !retry || c.Version != ver || m.Version != ver || c.State != "failed" || !c.dbWait || !strings.Contains(c.Err, dbDownText) || !strings.Contains(c.Err, "后自动重启") || kept() != "1.0.0" {
+			t.Fatalf("数据库连不上时装 v%s：装着的是 v%s（文件 v%s）%s %s，算数据库的问题 %v，排上自动重启 %v，留着的旧版 %s", ver, c.Version, m.Version, c.State, c.Err, c.dbWait, retry, kept())
+		}
+		return
+	}
+	// settle 等它落定：应该是哪一版在跑、数据是什么样；留着的旧版、留底的数据都不该还在
+	settle := func(what, ver, value string, dataVer int) {
+		t.Helper()
+		var c plugRec
+		for range 80 {
+			if r := p.get(id); r != nil {
+				c = p.copyRec(r)
+			}
+			if c.Version == ver && c.State == "enabled" && !hasPrev() {
+				break
+			}
+			time.Sleep(250 * time.Millisecond)
+		}
+		m, err := p.readInstalled(id, "dev")
+		mustDo(t, err)
+		var v string
+		mustDo(t, s.store.DB.QueryRow(`SELECT v FROM plugin_kv WHERE plugin='nlx-t' AND coll='c' AND k='k'`).Scan(&v))
+		saved, left := count(t, s, `SELECT data_version FROM plugin_pkgs WHERE id='nlx-t'`), count(t, s, `SELECT COUNT(*) FROM plugin_settings WHERE plugin LIKE '.prev-%'`)
+		if c.Version != ver || m.Version != ver || c.State != "enabled" || v != `"`+value+`"` || saved != dataVer || left != 0 || hasPrev() {
+			t.Errorf("%s：v%s（文件 v%s）%s %s，数据 %s（库里第 %d 版），留底 %d 份，旧版目录还在 %v", what, c.Version, m.Version, c.State, c.Err, v, saved, left, hasPrev())
+		}
+	}
+
+	// 数据库连不上：新版没启动成，但不退回旧版；回给页面的话要说这次升级还没确认
+	v1 := fresh(plain)
+	rec := down("2.0.0", pkg("2.0.0", 2, plain, "bad"), dev)
+	p.pkgMu.Lock()
+	done, err := p.finishUpgrade(rec, v1) // 在后台等结果的那个，也是这样每秒看一次
+	p.pkgMu.Unlock()
+	if done || err != nil || kept() != "1.0.0" {
+		t.Fatalf("数据库的问题不该退回旧版：%v %v，留着的旧版 %s", done, err, kept())
+	}
+	// 页面弹的提示是它自己拼的，只看内容：那句话在 notice 里也要有一份
+	if msg, data := p.installedReply(rec, "已安装", "upgraded"); !strings.Contains(msg, "还没有确认") || !strings.Contains(msg, dbDownText) || strings.Contains(msg, "秒后自动重启") || data["notice"] != msg {
+		t.Errorf("回给页面的话要说这次升级还没确认、为什么：%s，notice 里是 %v", msg, data["notice"])
+	}
+	// 自动重启的时间到了，数据库好了，这一版自己起不来：这才退回旧版
+	p.apply(id)
+	settle("数据库好了、新版真的起不来", "1.0.0", "old", 1)
+	if msg, data := p.installedReply(p.get(id), "已安装", "upgraded"); msg != "已安装" || data["notice"] != nil {
+		t.Errorf("没有在等数据库的，回给页面的话照旧：%s，notice 里是 %v", msg, data["notice"])
+	}
+
+	// 数据其实已经转好、数据版本也存上了，只是提交那一刻连接断开、当时没读到：重新启动时才从库里读出来。
+	// 这以后新版就算真的起不来也不退：旧版读不了新格式的数据，库里的数据版本也不能被旧版的记录盖回去
+	rec = down("2.0.0", pkg("2.0.0", 2, plain, "bad"), dev)
+	_, err = s.store.DB.Exec(`UPDATE plugin_pkgs SET data_version=2 WHERE id='nlx-t'`)
+	mustDo(t, err)
+	p.apply(id)
+	c := p.copyRec(rec)
+	for i := 0; i < 80 && (c.State != "failed" || c.dbWait || hasPrev()); i++ {
+		time.Sleep(250 * time.Millisecond)
+		c = p.copyRec(rec)
+	}
+	m, err := p.readInstalled(id, "dev")
+	mustDo(t, err)
+	if saved := count(t, s, `SELECT data_version FROM plugin_pkgs WHERE id='nlx-t'`); p.get(id) != rec || m.Version != "2.0.0" || c.State != "failed" || c.dbWait || !strings.Contains(c.Err, "boom") || saved != 2 || hasPrev() {
+		t.Errorf("数据已经是新版的格式，不该退回旧版：文件 v%s，%s %s，库里第 %d 版，旧版目录还在 %v", m.Version, c.State, c.Err, saved, hasPrev())
+	}
+
+	// 数据版本已经存上了，面板这边记着的还是旧的（当时没读到），这时又传了一个包：库里的数据版本不能被记着的旧值盖回去，
+	// 不然转好的数据下次启动会被再转一遍。这里的数据其实没转过，被再转的话那条记录会变成 new
+	fresh(plain)
+	down("2.0.0", pkg("2.0.0", 2, plain), dev)
+	_, err = s.store.DB.Exec(`UPDATE plugin_pkgs SET data_version=2 WHERE id='nlx-t'`)
+	mustDo(t, err)
+	_, _, err = p.install(pkg("3.0.0", 2, plain), dev)
+	mustDo(t, err)
+	settle("数据版本已经存上、又传了一个包", "3.0.0", "old", 2)
+
+	// 新版开着、却因为数据库一次都没启动成功过，这时又传了一个包，它是真的起不来：当场退回的是跑得好好的 1.0.0
+	fresh(plain)
+	down("2.0.0", pkg("2.0.0", 2, plain), dev)
+	_, _, err = p.install(pkg("3.0.0", 2, plain, "bad"), dev)
+	var pe *pmError
+	if !errors.As(err, &pe) || pe.Code != "PLUGIN_UPGRADE_FAILED" || pe.Message != "v3.0.0 启动失败，已退回 v1.0.0：boom" {
+		t.Errorf("又传的包起不来，应该当场退回 1.0.0，旧版在跑就不用多说：%v", err)
+	}
+	settle("又传的包也起不来", "1.0.0", "old", 1)
+
+	// 等数据库的时候面板重启了：旧版照样留着，接着等；数据库好了、新版起来了，才删旧版
+	down("2.0.0", pkg("2.0.0", 2, plain), dev)
+	p.mu.Lock()
+	p.dropRetry(id) // 重启以后，排着的自动重启也没了
+	p.mu.Unlock()
+	mustDo(t, p.load())
+	if r := p.get(id); r == nil || r.Version != "2.0.0" || kept() != "1.0.0" {
+		t.Fatalf("面板重启后旧版要留着：留着的旧版 %s，%+v", kept(), r)
+	}
+	p.startAll()
+	settle("重启过、数据库好了新版起来了", "2.0.0", "new", 2)
+
+	// 退回去的旧版还要批准权限才能跑：新版不再要「保存密钥」、另加了一项权限，确认以后记下的是新版要的那几项，旧版不够用。
+	// 不替站长补批准，但不能只说「已退回」
+	fresh(secret)
+	down("2.0.0", pkg("2.0.0", 2, admin), installOpts{source: "dev", acceptPerms: true})
+	_, _, err = p.install(pkg("3.0.0", 2, admin, "bad"), dev)
+	if !errors.As(err, &pe) || pe.Code != "PLUGIN_UPGRADE_FAILED" || !strings.Contains(pe.Message, "已退回 v1.0.0：boom。旧版待批准权限") {
+		t.Errorf("退回去的旧版没在跑，要说出来：%v", err)
+	}
+	var v string
+	mustDo(t, s.store.DB.QueryRow(`SELECT v FROM plugin_kv WHERE plugin='nlx-t' AND coll='c' AND k='k'`).Scan(&v))
+	if r := p.get(id); r == nil || hasPrev() || v != `"old"` {
+		t.Errorf("退回 1.0.0 以后：%+v，数据 %s，旧版目录还在 %v", r, v, hasPrev())
+	} else if c := p.copyRec(r); c.Version != "1.0.0" || c.State != "pending-approval" || strings.Contains(fmt.Sprint(c.Approved), "secrets") {
+		t.Errorf("退回的 1.0.0 应该等着批准，批准过的权限不能多出来：v%s %s %v", c.Version, c.State, c.Approved)
+	}
+}

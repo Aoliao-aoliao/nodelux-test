@@ -65,6 +65,7 @@ type plugRec struct {
 	State, Failure, Err string
 	Revoked             string
 	ran                 bool // 这一版启动成功过
+	dbWait              bool // 这次没启动成是数据库的问题（boot 里写，再启动时清掉），不是这一版坏了：升级时不因为它退回旧版，见 finishUpgrade
 }
 
 func (r *plugRec) dev() bool { return r.Source == "dev" }
@@ -248,6 +249,8 @@ func (p *plugMgr) restoreBundled(r *plugRec) (*pmManifest, error) {
 	return m, p.save(r)
 }
 
+// save 存安装记录。已经有记录的不动数据版本：那个数只在新版启动成功时改（见 commitData）。
+// 面板这边记着的可能是旧的（存的那一刻数据库正好断开、没读到），照它写回去的话，转好的数据下次启动会被再转一遍。
 func (p *plugMgr) save(r *plugRec) error {
 	appr, _ := json.Marshal(nonNil(r.Approved))
 	en := 0
@@ -256,7 +259,7 @@ func (p *plugMgr) save(r *plugRec) error {
 	}
 	_, err := p.s.store.DB.Exec(`INSERT INTO plugin_pkgs(id,version,source,install_from,dev_dir,digest,enabled,approved,data_version,flags,installed_at,updated_at)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET version=excluded.version, source=excluded.source, install_from=excluded.install_from,
-		dev_dir=excluded.dev_dir, digest=excluded.digest, enabled=excluded.enabled, approved=excluded.approved, data_version=excluded.data_version,
+		dev_dir=excluded.dev_dir, digest=excluded.digest, enabled=excluded.enabled, approved=excluded.approved,
 		flags=excluded.flags, updated_at=excluded.updated_at`, r.ID, r.Version, r.Source, r.From, r.DevDir, r.Digest, en, string(appr), r.DataVer, r.flags, r.InstalledAt, r.UpdatedAt)
 	return err
 }
@@ -337,6 +340,7 @@ func (p *plugMgr) apply(id string) *plugRec {
 		p.mu.Lock()
 		r.State = st
 		r.Err = msg
+		r.dbWait = false // 这回不是数据库的问题了
 		if st == "failed" {
 			r.Failure = "start"
 		} else {
@@ -357,7 +361,7 @@ func (p *plugMgr) apply(id string) *plugRec {
 func (p *plugMgr) setState(id, state, failure, msg string) {
 	p.mu.Lock()
 	if r := p.recs[id]; r != nil {
-		r.State, r.Failure, r.Err = state, failure, msg
+		r.State, r.Failure, r.Err, r.dbWait = state, failure, msg, false
 	}
 	p.mu.Unlock()
 }
@@ -653,6 +657,7 @@ func (p *plugMgr) boot(r *plugRec, pp *plugProc) {
 		p.mu.Lock()
 		if p.procs[pp.id] == pp && r.State == "starting" { // 已经被停用、换掉的，状态由那边写
 			r.State, r.Failure, r.Err = "failed", "start", msg
+			r.dbWait = pp.again.Load() // 和状态一起写：升级那边一看到「失败」，就要知道是不是数据库的问题
 		}
 		p.mu.Unlock()
 		p.kill(pp)
@@ -1156,6 +1161,9 @@ type plugRetry struct {
 
 // plugRetryWaits 每次自动重启前等多久；都试过还不行就停下，等人来处理
 var plugRetryWaits = []time.Duration{10 * time.Second, time.Minute, 5 * time.Minute}
+
+// plugRetryNote retryLater 加在失败原因后面的那句「，10 秒后自动重启」。升级退回旧版时不会再重启这一版，原因里要去掉这句
+var plugRetryNote = regexp.MustCompile(`，\d+ (秒|分钟)后自动重启$`)
 
 // retryLater 运行中异常退出的插件，过一会儿自动重启。返回 false 表示不会再自动重启
 func (p *plugMgr) retryLater(pp *plugProc, r *plugRec) bool {

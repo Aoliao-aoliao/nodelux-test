@@ -238,12 +238,21 @@ async function uninstallPackage(n, a, s) {
     },
   );
 }
-// 升级数据可能要几分钟，面板会先回页面：还在启动的，不能说成已经更新好
+// 升级数据可能要几分钟，面板会先回页面：还在启动的，不能说成已经更新好。
+// 装上了却没启动成功的也一样：升级还没确认的（数据库的问题，旧版先留着）面板会在 notice 里说清楚，别的照实说没启动成功。
 function notifyInstalled(result, text) {
+  const failed = result.plugin?.state === "failed";
   if (result.plugin?.state === "starting") {
     n_2(
       `「${result.name}」v${result.version} 正在启动${result.action === "upgraded" ? "，启动不了会自动退回原来的版本" : ""}`,
       "info",
+    );
+  } else if (failed && result.notice) {
+    n_2(`「${result.name}」${result.notice}`, "warning");
+  } else if (failed) {
+    n_2(
+      `「${result.name}」v${result.version} 已经装上，但没有启动成功${result.plugin.error ? `：${result.plugin.error}` : ""}`,
+      "warning",
     );
   } else {
     n_2(text, "success");
