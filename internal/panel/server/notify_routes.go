@@ -233,7 +233,7 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 			return
 		}
 		if err := s.saveRule(rule); err != nil {
-			fail(w, 500, "INTERNAL", "创建规则失败")
+			fail(w, 500, "INTERNAL", "创建规则失败", err)
 			return
 		}
 		okMsg(w, "规则已创建", ruleView(rule))
@@ -390,7 +390,7 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 			return
 		}
 		if err := s.store.SetSetting(keyPolicy, p); err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+			fail(w, 500, "INTERNAL", "保存失败", err)
 			return
 		}
 		okMsg(w, "通知设置已保存", p)
@@ -455,7 +455,7 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 		}
 		c.Enabled, c.ChatIDs, c.Webhook, c.BaseAPIURL = req.Enabled, ids, req.Webhook, base
 		if err := s.store.SetSetting(keyTG, c); err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+			fail(w, 500, "INTERNAL", "保存失败", err)
 			return
 		}
 		out := map[string]any{"enabled": c.Enabled, "hasToken": c.Token != "", "chatIds": ids, "webhook": c.Webhook, "baseApiUrl": c.BaseAPIURL}
@@ -549,7 +549,7 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 			req.RatePerMin = 60
 		}
 		if err := s.store.SetSetting(keyEmail, req); err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+			fail(w, 500, "INTERNAL", "保存失败", err)
 			return
 		}
 		out := emailView(req)
@@ -620,7 +620,7 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 			list = append(list, req)
 		}
 		if err := s.store.SetSetting(keyWebhooks, list); err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+			fail(w, 500, "INTERNAL", "保存失败", err)
 			return
 		}
 		s.audit(r, "notification_webhook_config_upserted", map[string]any{"name": req.Name})
@@ -636,7 +636,7 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 			}
 		}
 		if err := s.store.SetSetting(keyWebhooks, out); err != nil {
-			fail(w, 500, "INTERNAL", "删除失败")
+			fail(w, 500, "INTERNAL", "删除失败", err)
 			return
 		}
 		s.audit(r, "notification_webhook_config_deleted", nil)
@@ -709,7 +709,7 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 			}
 		}
 		if err := s.store.SetSetting(keyLogMode, until); err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+			fail(w, 500, "INTERNAL", "保存失败", err)
 			return
 		}
 		s.audit(r, "notification_logs_mode_updated", map[string]any{"mode": req.Mode})
@@ -769,7 +769,7 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 			return
 		}
 		if err := s.store.SetSetting(keyNodeMute, m); err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+			fail(w, 500, "INTERNAL", "保存失败", err)
 			return
 		}
 		okMsg(w, "已更新静默设置", map[string]any{"config": c})
@@ -810,7 +810,7 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 			}
 		}
 		if err := s.store.SetSetting(keyNodeMute, m); err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+			fail(w, 500, "INTERNAL", "保存失败", err)
 			return
 		}
 		okMsg(w, fmt.Sprintf("已更新 %d 个节点的通知静默", n), map[string]any{"total": n, "message": fmt.Sprintf("已更新 %d 个节点的通知静默", n)})

@@ -167,7 +167,7 @@ func (s *Server) preferenceRoutes(m *http.ServeMux) {
 		err := s.store.SetSetting(settingAccountPrefs, all)
 		persMu.Unlock()
 		if err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+			fail(w, 500, "INTERNAL", "保存失败", err)
 			return
 		}
 		ok(w, map[string]any{"key": key, "value": v, "updatedAt": all[key].UpdatedAt})
@@ -184,7 +184,7 @@ func (s *Server) preferenceRoutes(m *http.ServeMux) {
 		err := s.store.SetSetting(settingAccountPrefs, all)
 		persMu.Unlock()
 		if err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+			fail(w, 500, "INTERNAL", "保存失败", err)
 			return
 		}
 		ok(w, map[string]any{"key": key})

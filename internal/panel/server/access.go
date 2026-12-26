@@ -600,7 +600,7 @@ func (s *Server) accessRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 		old := c.Mode
 		c.Mode = b.Mode
 		if err := s.saveAccess(c); err != nil {
-			fail(w, 500, "SAVE_FAILED", "保存失败")
+			fail(w, 500, "SAVE_FAILED", "保存失败", err)
 			return
 		}
 		s.audit(r, "access_mode_changed", map[string]any{"from": old, "to": b.Mode})
@@ -619,7 +619,7 @@ func (s *Server) accessRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 		}
 		sealed, err := s.seal(p)
 		if err != nil {
-			fail(w, 500, "SAVE_FAILED", "保存失败")
+			fail(w, 500, "SAVE_FAILED", "保存失败", err)
 			return
 		}
 		defer editing("access.control")()
@@ -630,7 +630,7 @@ func (s *Server) accessRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 			c.Mode = "passphrase"
 		}
 		if err := s.saveAccess(c); err != nil {
-			fail(w, 500, "SAVE_FAILED", "保存失败")
+			fail(w, 500, "SAVE_FAILED", "保存失败", err)
 			return
 		}
 		s.audit(r, "access_passphrase_changed", nil)
@@ -648,7 +648,7 @@ func (s *Server) accessRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 		}
 		c.Passphrase, c.Secret = "", randHex(32)
 		if err := s.saveAccess(c); err != nil {
-			fail(w, 500, "SAVE_FAILED", "保存失败")
+			fail(w, 500, "SAVE_FAILED", "保存失败", err)
 			return
 		}
 		s.audit(r, "access_passphrase_cleared", nil)
@@ -674,7 +674,7 @@ func (s *Server) accessRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 		st := r.URL.Query().Get("status")
 		rows, err := s.store.DB.Query(`SELECT ` + shareCols + ` FROM share_tokens ORDER BY created_at DESC LIMIT 500`)
 		if err != nil {
-			fail(w, 500, "DB_ERROR", "读取失败")
+			fail(w, 500, "DB_ERROR", "读取失败", err)
 			return
 		}
 		var list []shareToken
@@ -727,7 +727,7 @@ func (s *Server) accessRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)
 	a("GET /api/admin/v1/stats-share-tokens/{id}/access-logs", func(w http.ResponseWriter, r *http.Request) {
 		rows, err := s.store.DB.Query(`SELECT id,accessed_at,ip_masked,path,referer,ua FROM share_access_logs WHERE token_id=? ORDER BY id DESC LIMIT 100`, r.PathValue("id"))
 		if err != nil {
-			fail(w, 500, "DB_ERROR", "读取失败")
+			fail(w, 500, "DB_ERROR", "读取失败", err)
 			return
 		}
 		defer rows.Close()
@@ -860,7 +860,7 @@ func (s *Server) createShare(sid string, sec int, remark string) (shareToken, st
 	t := shareToken{ID: randHex(8), SID: sid, Token: randHex(24), Remark: remark, CreatedAt: now, ExpiresAt: now + int64(sec)}
 	if _, err := s.store.DB.Exec(`INSERT INTO share_tokens(id,sid,token,remark,created_at,expires_at) VALUES(?,?,?,?,?,?)`,
 		t.ID, t.SID, t.Token, t.Remark, t.CreatedAt, t.ExpiresAt); err != nil {
-		return shareToken{}, saveText("保存失败")
+		return shareToken{}, saveText("保存失败", err)
 	}
 	return t, ""
 }

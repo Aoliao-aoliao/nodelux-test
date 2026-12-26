@@ -61,8 +61,8 @@ func explain(status int, msg string) string {
 		}
 	}
 	if at != nil || msg == "保存失败" || status == http.StatusInternalServerError {
-		if store.WriteUnsure() && !strings.Contains(msg, unsureText) { // 比下面那条优先：说的就是刚才这一次
-			return msg + "：" + unsureText
+		if strings.Contains(msg, store.UnsureText) { // 已经照实说了「不确定有没有存上」，不再补别的原因
+			return msg
 		}
 		if why := store.WriteProblem(); why != "" && !strings.Contains(msg, why) {
 			return msg + "：" + why
@@ -71,13 +71,28 @@ func explain(status int, msg string) string {
 	return msg
 }
 
-// unsureText 数据库在别的机器上，写入发出去了、连接却在等回话时断开：这一次存没存上，面板不知道。
-// 照实说，不一口咬定没存上：其实存上了的，再做一遍有些会变成两份（加节点、续费、记一笔账）。
-const unsureText = "和数据库的连接正好在保存时断开了，这一次不确定有没有存上。请刷新页面看一下，没存上再做一次"
+// unsureNote 这一次写入里只要有一个错误是「说不准有没有存上」（见 store.Unsure），就把这句话补到提示后面，返回 true。
+// 数据库在别的机器上，写入发出去了、连接却在等回话时断开：存没存上面板不知道，要照实说，不能一口咬定没存上。
+// 认的是这次请求自己拿到的错误：后台写监控数据时断开的、别的请求遇到的，都不会让这里多说这一句。
+func unsureNote(msg *string, errs ...error) bool {
+	for _, err := range errs {
+		if cause := store.UnsureCause(err); cause != nil {
+			slog.Warn("写入发出去以后和数据库的连接断了，说不准有没有存上", "err", cutUTF8(cause.Error(), 500))
+			if !strings.Contains(*msg, store.UnsureText) {
+				*msg += "：" + store.UnsureText
+			}
+			return true
+		}
+	}
+	return false
+}
 
 // saveText 给不走 fail 的回复用：没存进去时把原因补上。写文件失败的把 err 传进来：
 // 写一个大文件空间不够，不等于数据库也存不进去，所以只说这一次，不记到 WriteProblem 里（那边会发通知）。
 func saveText(msg string, errs ...error) string {
+	if unsureNote(&msg, errs...) {
+		return msg
+	}
 	for _, err := range errs {
 		if why := store.WhyNot(err); why != "" && !strings.Contains(msg, why) {
 			return msg + "：" + why
@@ -94,9 +109,13 @@ func whyText(err error) string {
 	return err.Error()
 }
 
-func fail(w http.ResponseWriter, status int, code, msg string) {
+// fail 回一个失败。errs 是这次没存上时手里的错误（没有就不传）：里面有「说不准有没有存上」的，提示里照实说。
+func fail(w http.ResponseWriter, status int, code, msg string, errs ...error) {
+	if !unsureNote(&msg, errs...) {
+		msg = explain(status, msg)
+	}
 	writeJSON(w, status, map[string]any{
-		"success": false, "message": explain(status, msg), "errorCode": code,
+		"success": false, "message": msg, "errorCode": code,
 		"timestamp": time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
 	})
 }
@@ -113,7 +132,7 @@ func uploadFail(w http.ResponseWriter, err error, code, msg string) {
 // saveFailed 没写进数据库就告诉页面，返回 true。硬盘满了、正在切换数据库时读得出来、写不进去，不能照样说「已删除」「已撤销」。
 func saveFailed(w http.ResponseWriter, err error) bool {
 	if err != nil {
-		fail(w, 500, "SAVE_FAILED", "保存失败")
+		fail(w, 500, "SAVE_FAILED", "保存失败", err)
 	}
 	return err != nil
 }

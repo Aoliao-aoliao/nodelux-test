@@ -1215,7 +1215,7 @@ func (s *Server) mtrRoutes(a func(string, http.HandlerFunc), m *http.ServeMux) {
 					for _, r := range rules {
 						r["enabled"] = false
 						if err := s.updateRule(r); err != nil && !errors.Is(err, store.ErrNotFound) {
-							fail(w, 500, "INTERNAL", "停用关联告警失败，计划没有修改")
+							fail(w, 500, "INTERNAL", "停用关联告警失败，计划没有修改", err)
 							return
 						}
 					}
@@ -1336,7 +1336,7 @@ func (s *Server) mtrRoutes(a func(string, http.HandlerFunc), m *http.ServeMux) {
 	a("DELETE /api/admin/v1/servers/{sid}/mtr/snapshots/{id}", func(w http.ResponseWriter, r *http.Request) {
 		res, err := s.store.DB.Exec(`DELETE FROM mtr_snapshots WHERE sid=? AND id=?`, r.PathValue("sid"), r.PathValue("id"))
 		if err != nil {
-			fail(w, 500, "INTERNAL", "删除失败，请稍后再试")
+			fail(w, 500, "INTERNAL", "删除失败，请稍后再试", err)
 			return
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
@@ -1348,7 +1348,7 @@ func (s *Server) mtrRoutes(a func(string, http.HandlerFunc), m *http.ServeMux) {
 	a("DELETE /api/admin/v1/servers/{sid}/mtr/snapshots", func(w http.ResponseWriter, r *http.Request) {
 		res, err := s.store.DB.Exec(`DELETE FROM mtr_snapshots WHERE sid=? AND trigger_type='manual'`, r.PathValue("sid"))
 		if err != nil {
-			fail(w, 500, "INTERNAL", "清理失败，请稍后再试")
+			fail(w, 500, "INTERNAL", "清理失败，请稍后再试", err)
 			return
 		}
 		n, _ := res.RowsAffected()

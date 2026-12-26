@@ -186,7 +186,7 @@ func (s *Server) loginEntryRoutes(m *http.ServeMux) {
 		}
 		e, err := SetLoginEntry(s.store, false, "")
 		if err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+			fail(w, 500, "INTERNAL", "保存失败", err)
 			return
 		}
 		s.issueEntryCookie(w, r, e)
@@ -254,7 +254,7 @@ func (s *Server) switchEntry(w http.ResponseWriter, r *http.Request, path string
 	}
 	e, err := SetLoginEntry(s.store, true, path)
 	if err != nil {
-		fail(w, 500, "INTERNAL", "保存失败")
+		fail(w, 500, "INTERNAL", "保存失败", err)
 		return false
 	}
 	s.issueEntryCookie(w, r, e)

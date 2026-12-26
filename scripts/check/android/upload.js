@@ -38,8 +38,9 @@ const sha = (f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest
     const ctx = await device.launchBrowser(), p = await ctx.newPage(), errs = []; p.setDefaultTimeout(30000); p.on('pageerror', (e) => errs.push(String(e.message).slice(0, 200)));
     const s = p.locator('section[aria-label="文件管理"]'), state = () => s.locator('.sftp-status').innerText(), box = s.locator('input[aria-label="目录路径"]');
 
-    // 页面现在每秒刷新几帧：两秒里数一数。模拟器没有显卡，画面靠处理器算，本来就慢；一帧都没有才是页面不动了
-    const fps = () => p.evaluate(() => new Promise((r) => { let k = 0; const t0 = performance.now(), done = () => r(Math.round(k / ((performance.now() - t0) / 1000) * 10) / 10), f = () => { k++; if (performance.now() - t0 < 2000) requestAnimationFrame(f); else done(); }; requestAnimationFrame(f); setTimeout(done, 3000); }));
+    // 页面现在每秒刷新几帧：等到第一帧以后再数两秒。模拟器没有显卡，画面靠处理器算，本来就慢（每秒不到一帧也有，
+    // 所以第一帧最多等 10 秒）；10 秒里一帧都没有才是页面不动了，返回 0
+    const fps = () => p.evaluate(() => new Promise((r) => { let k = 0, t1 = 0; const t0 = performance.now(), done = () => r(k ? Math.max(0.1, Math.round(k / ((performance.now() - t0) / 1000) * 10) / 10) : 0), f = () => { k++; t1 = t1 || performance.now(); if (performance.now() - t1 < 2000) requestAnimationFrame(f); else done(); }; requestAnimationFrame(f); setTimeout(done, 10000); }));
     // 上一步没做完留下的选择器按返回键收掉；Chrome 自己弹的「保存密码」「翻译这个网页」往上划走（真手机上也会弹，过一会儿自己消失）；
     // 模拟器慢的时候系统会弹「某某没有响应」，点「等待」（它挡着的时候页面不在最前面，不刷新画面）
     const tidy = async () => {
@@ -83,8 +84,14 @@ const sha = (f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest
         if ((n = has(nodes, /^(While using the app|Only this time|Allow|仅在使用该应用时允许|允许)$/i))) { tap(n); did.push('允许权限'); continue; }
         if (left.length && (n = nodes.find((x) => x.text === left[0]))) {
           if (left.length === names.length) shot('选择器里的文件');
-          if (names.length > 1 && left.length === names.length) adb('shell', 'input', 'swipe', n.x, n.y, n.x, n.y, 900); else tap(n);
-          did.push(`${names.length > 1 && left.length === names.length ? '长按' : '点'}「${left.shift()}」`); continue;
+          if (names.length > 1 && left.length === names.length) {
+            // 选几个要先长按第一个，进到多选。模拟器慢的时候长按会没按上：这时去点第二个，选择器当成只选它一个就关了。
+            // 所以长按以后先看屏幕上有没有「已选 1 个」，没有就再按一次
+            adb('shell', 'input', 'swipe', n.x, n.y, n.x, n.y, 1200); await sleep(1500); const now = ui();
+            if (!now || !has(now, /\bselected\b|已选/)) { did.push('长按没按上'); if (did.filter((x) => x === '长按没按上').length > 5) break; continue; }
+            did.push(`长按「${left.shift()}」`); continue;
+          }
+          tap(n); did.push(`点「${left.shift()}」`); continue;
         }
         if (!left.length && (n = has(nodes, /^(Select|Open|选择|打开)$/i))) { shot('选好了'); tap(n); did.push(`点「${n.text || n.desc}」`); continue; }
         if (!left.length) continue;

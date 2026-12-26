@@ -204,7 +204,7 @@ func (s *Server) mcpRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)) {
 			return
 		}
 		if err := s.store.SetSetting(settingMCP, c); err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+			fail(w, 500, "INTERNAL", "保存失败", err)
 			return
 		}
 		if wasOn && !c.Enabled { // 停用 MCP：所有外部客户端立即断开，正在跑的命令一起取消
@@ -242,7 +242,7 @@ func (s *Server) mcpRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)) {
 		t := mcpToken{ID: randHex(8), Name: safeText(b.Name), Hash: mcpHash(plain), Last4: plain[len(plain)-4:], CreatedAt: now}
 		keep = append(keep, t)
 		if err := s.store.SetSetting(settingMCPTokens, keep); err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+			fail(w, 500, "INTERNAL", "保存失败", err)
 			return
 		}
 		s.audit(r, "mcp_token_create", map[string]any{"name": t.Name, "id": t.ID})
@@ -268,7 +268,7 @@ func (s *Server) mcpRoutes(m *http.ServeMux, a func(string, http.HandlerFunc)) {
 			return
 		}
 		if err := s.store.SetSetting(settingMCPTokens, out); err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+			fail(w, 500, "INTERNAL", "保存失败", err)
 			return
 		}
 		n := mcpCancelCred("token:" + id)

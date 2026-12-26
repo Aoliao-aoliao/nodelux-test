@@ -30,7 +30,7 @@ func (s *Server) twoFactorRoutes(a func(string, http.HandlerFunc)) {
 		}
 		key, err := totp.Generate(totp.GenerateOpts{Issuer: s.site().Name, AccountName: "admin"})
 		if err != nil {
-			fail(w, 500, "INTERNAL", "生成动态码密钥失败")
+			fail(w, 500, "INTERNAL", "生成动态码密钥失败", err)
 			return
 		}
 		img, err := key.Image(240, 240)
@@ -90,7 +90,7 @@ func (s *Server) twoFactorRoutes(a func(string, http.HandlerFunc)) {
 			}
 		}
 		if err := s.saveAdminAuth(au); err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+			fail(w, 500, "INTERNAL", "保存失败", err)
 			return
 		}
 		s.audit(r, "2fa_enabled", nil)
@@ -124,7 +124,7 @@ func (s *Server) twoFactorRoutes(a func(string, http.HandlerFunc)) {
 			au.BackupCodes, au.Trusted, au.Preferred = nil, nil, ""
 		}
 		if err := s.saveAdminAuth(au); err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+			fail(w, 500, "INTERNAL", "保存失败", err)
 			return
 		}
 		s.audit(r, "2fa_disabled", nil)

@@ -40,7 +40,7 @@ func (s *Server) serverActionRoutes(m *http.ServeMux) {
 				err = s.store.SaveServer(v)
 			}
 			if err != nil && !errors.Is(err, store.ErrNotFound) {
-				fail(w, 500, "INTERNAL", "排序没有全部保存，请刷新后重试")
+				fail(w, 500, "INTERNAL", "排序没有全部保存，请刷新后重试", err)
 				return
 			}
 		}
@@ -193,7 +193,7 @@ func (s *Server) apiBulkEdit(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if err := s.store.SaveServer(v); err != nil {
-			res["message"], res["errorCode"] = saveText("保存失败"), "INTERNAL"
+			res["message"], res["errorCode"] = saveText("保存失败", err), "INTERNAL"
 			if errors.Is(err, store.ErrNotFound) {
 				res["message"], res["errorCode"] = "服务器不存在", "NOT_FOUND"
 			}
@@ -201,7 +201,7 @@ func (s *Server) apiBulkEdit(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if err := s.saveAutoUpgrade(sid, ac); err != nil {
-			res["message"], res["errorCode"] = saveText("自动升级开关保存失败"), "INTERNAL"
+			res["message"], res["errorCode"] = saveText("自动升级开关保存失败", err), "INTERNAL"
 			results = append(results, res)
 			continue
 		}

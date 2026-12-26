@@ -125,8 +125,8 @@ func (s *Server) dashboardRoutes(a func(string, http.HandlerFunc)) {
 		ign := s.idleIgnores()
 		if !slices.Contains(ign, v.SID) {
 			ign = append(ign, v.SID)
-			if s.store.SetSetting(settingIdleIgnores, ign) != nil {
-				fail(w, 500, "INTERNAL", "保存失败")
+			if err := s.store.SetSetting(settingIdleIgnores, ign); err != nil {
+				fail(w, 500, "INTERNAL", "保存失败", err)
 				return
 			}
 		}
@@ -136,8 +136,8 @@ func (s *Server) dashboardRoutes(a func(string, http.HandlerFunc)) {
 		sid := r.PathValue("sid")
 		defer editing(settingIdleIgnores)()
 		ign := slices.DeleteFunc(s.idleIgnores(), func(x string) bool { return x == sid })
-		if s.store.SetSetting(settingIdleIgnores, ign) != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+		if err := s.store.SetSetting(settingIdleIgnores, ign); err != nil {
+			fail(w, 500, "INTERNAL", "保存失败", err)
 			return
 		}
 		okMsg(w, "已恢复", map[string]any{"sid": sid})

@@ -421,7 +421,7 @@ func (s *Server) strategyRoutes(a func(string, http.HandlerFunc)) {
 			st.AutoUpgradeEnabled = v
 		}
 		if err := s.store.SetSetting("agents.strategy", st); err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+			fail(w, 500, "INTERNAL", "保存失败", err)
 			return
 		}
 		s.agentsMu.Lock()

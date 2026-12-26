@@ -69,20 +69,28 @@ func noteWrite(err error, main bool) error {
 	return err
 }
 
-// 写库时连接正好断开（命令发出去了，没等到数据库回话）：这一次有没有存上，面板不知道。见 driver.go 的 noteUnsure。
-// 只管紧跟着的那一次报错：别的请求过一会儿再失败，不该也说成「说不准」。
-var lastUnsure atomic.Int64 // 最近一次是什么时候（UnixNano），0 是没有过
+// UnsureText 写库时连接正好断开（命令发出去了，没等到数据库回话）：这一次有没有存上，面板不知道。
+// 照实说，不一口咬定没存上：其实存上了的，再做一遍有些会变成两份（加节点、续费、记一笔账）。
+const UnsureText = "和数据库的连接正好在保存时断开了，这一次不确定有没有存上。请刷新页面看一下，没存上再做一次"
 
-const unsureFresh = 3 * time.Second
+// unsureErr 这一次写入说不准有没有存上（见 driver.go 的 unsure）。包在数据库报的错外面，跟着错误一路回到发起这次写入的地方：
+// 谁的写入被掐断，谁拿到它。直接显示出来的就是 UnsureText，数据库的英文原话用 UnsureCause 取。
+type unsureErr struct{ cause error }
 
-// UnsureFresh 「说不准」只对这么久以内的报错说。
-func UnsureFresh() time.Duration { return unsureFresh }
+func (e *unsureErr) Error() string { return UnsureText }
+func (e *unsureErr) Unwrap() error { return e.cause }
 
-// WriteUnsure 刚才那次写入是不是说不准有没有存上。
-func WriteUnsure() bool {
-	at := lastUnsure.Load()
-	return at != 0 && time.Since(time.Unix(0, at)) < unsureFresh
+// UnsureCause err 是「说不准有没有存上」时，返回数据库当时报的错（记日志用）；不是就返回 nil。
+func UnsureCause(err error) error {
+	var u *unsureErr
+	if errors.As(err, &u) {
+		return u.cause
+	}
+	return nil
 }
+
+// Unsure err 是不是「说不准有没有存上」：页面要照实说不确定，不能说成没存上。
+func Unsure(err error) bool { return UnsureCause(err) != nil }
 
 var readFails atomic.Int64
 

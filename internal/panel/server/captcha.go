@@ -433,7 +433,7 @@ func (s *Server) captchaRoutes(m *http.ServeMux, a func(string, http.HandlerFunc
 			}
 		}
 		if err := s.store.SetSetting(settingCaptcha, n); err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+			fail(w, 500, "INTERNAL", "保存失败", err)
 			return
 		}
 		s.audit(r, "captcha_settings", map[string]any{"enabled": n.Enabled, "provider": n.Provider})

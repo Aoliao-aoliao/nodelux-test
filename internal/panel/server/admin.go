@@ -58,7 +58,7 @@ func (s *Server) adminRoutes(m *http.ServeMux) {
 	a("POST /api/admin/v1/auth/second-factor/reminder/actions/snooze", func(w http.ResponseWriter, r *http.Request) {
 		until := time.Now().Add(7 * 24 * time.Hour).Unix()
 		if err := s.store.SetSetting("2fa_reminder_snooze", until); err != nil {
-			fail(w, 500, "INTERNAL", "暂停提醒失败")
+			fail(w, 500, "INTERNAL", "暂停提醒失败", err)
 			return
 		}
 		okMsg(w, "已暂停提醒 7 天", map[string]any{"snoozedUntil": until})
@@ -156,7 +156,7 @@ func (s *Server) adminRoutes(m *http.ServeMux) {
 				return
 			}
 			if err := s.saveAutoUpgrade(v.SID, b); err != nil {
-				fail(w, 500, "INTERNAL", "自动升级开关保存失败")
+				fail(w, 500, "INTERNAL", "自动升级开关保存失败", err)
 				return
 			}
 			if dm != "" {
@@ -580,12 +580,12 @@ func (s *Server) apiServerAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.SaveServer(v); err != nil {
-		fail(w, 500, "INTERNAL", "保存失败")
+		fail(w, 500, "INTERNAL", "保存失败", err)
 		return
 	}
 	if err := f.saveRest(s, v); err != nil { // 认证没存上：节点也不留，重新提交不会多出一台
 		_ = s.dropServer(v.SID)
-		fail(w, 500, "INTERNAL", "保存失败："+whyText(err))
+		fail(w, 500, "INTERNAL", "保存失败："+whyText(err), err)
 		return
 	}
 	defer s.pushProbes(v.SID)
@@ -672,7 +672,7 @@ func (s *Server) apiServerEdit(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if restErr != nil {
-		fail(w, 500, "INTERNAL", "节点设置已保存，但"+restErr.Error()+"，请再保存一次")
+		fail(w, 500, "INTERNAL", "节点设置已保存，但"+restErr.Error()+"，请再保存一次", restErr)
 		return
 	}
 	writeJSON(w, 200, res)
@@ -765,7 +765,7 @@ func (s *Server) apiServerDelete(w http.ResponseWriter, r *http.Request) {
 		err = s.dropServer(sid)
 	}
 	if err != nil {
-		fail(w, 500, "INTERNAL", "删除失败，节点还在："+whyText(err))
+		fail(w, 500, "INTERNAL", "删除失败，节点还在："+whyText(err), err)
 		return
 	}
 	s.audit(r, "server_deleted", map[string]any{"sid": sid, "server": v.Name, "retainHistory": req.Retain})
@@ -827,7 +827,7 @@ func (s *Server) apiEnrollCreate(w http.ResponseWriter, r *http.Request) {
 		validity = nil
 	}
 	if err := s.store.CreateEnrollment(e); err != nil {
-		fail(w, 500, "INTERNAL", "生成安装授权失败")
+		fail(w, 500, "INTERNAL", "生成安装授权失败", err)
 		return
 	}
 	if req.Replace && e.TargetSID == "" {
@@ -851,7 +851,7 @@ func (s *Server) apiEnrollRevoke(w http.ResponseWriter, r *http.Request) {
 		err = s.store.DeleteEnrollment(id)
 	}
 	if err != nil {
-		fail(w, 500, "INTERNAL", "撤销安装授权失败")
+		fail(w, 500, "INTERNAL", "撤销安装授权失败", err)
 		return
 	}
 	okMsg(w, "已撤销", map[string]any{})

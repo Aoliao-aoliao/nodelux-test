@@ -141,9 +141,7 @@ type wrapTx struct {
 }
 
 func (t wrapTx) Commit() error {
-	err := t.Tx.Commit()
-	t.c.noteUnsure(err, true)
-	return noteWrite(err, t.c.gate)
+	return t.c.unsure(noteWrite(t.Tx.Commit(), t.c.gate), true)
 }
 
 // autoCommit 现在不在事务里：接下来这条写入自己就是一次提交。不是 PostgreSQL 时返回 false。
@@ -152,17 +150,21 @@ func (c *wrapConn) autoCommit() bool {
 	return pc != nil && pc.TxStatus() == 'I'
 }
 
-// noteUnsure 写入报错以后，记下「这一次说不准有没有存上」：PostgreSQL 在别的机器上，命令已经发出去，连接却在等回话时断了。
+// unsure 写入报错以后，看这一次是不是「说不准有没有存上」：PostgreSQL 在别的机器上，命令已经发出去，连接却在等回话时断了。
+// 是的话把错误包一层再还回去（Unsure 认得出来），别的原样还回去。
 // commit：这条命令本身就是一次提交（不在事务里的写入，或者提交事务）；事务中途断开的整个事务都不算数，不用猜。
-// 还没发出去就失败的、数据库明确回了错（连接还在）的，都确定没存上，不记。SQLite 在本机，报错就是没存上，也不记。
-func (c *wrapConn) noteUnsure(err error, commit bool) {
+// 还没发出去就失败的、数据库明确回了错（连接还在）的，都确定没存上，不包。SQLite 在本机，报错就是没存上，也不包。
+// 跟着错误走，不记成全局的：这条连接上跑得最多的是后台自己写的监控数据，它被掐断时，旁边正好失败的别的请求不该跟着说「说不准」；
+// 反过来，回话慢了几秒的那一次也不会漏掉。
+func (c *wrapConn) unsure(err error, commit bool) error {
 	pc := c.pgConn()
 	if unsureAfter(err, commit && c.gate, pc != nil && pc.IsClosed()) {
-		lastUnsure.Store(time.Now().UnixNano())
+		return &unsureErr{err}
 	}
+	return err
 }
 
-// unsureAfter 见 noteUnsure。closed：报错以后这条 PostgreSQL 连接已经断了。
+// unsureAfter 见 unsure。closed：报错以后这条 PostgreSQL 连接已经断了。
 func unsureAfter(err error, commit, closed bool) bool {
 	return err != nil && commit && closed && !errors.Is(err, driver.ErrBadConn) && !pgconn.SafeToRetry(err)
 }
@@ -178,8 +180,8 @@ func (c *wrapConn) ExecContext(ctx context.Context, q string, args []driver.Name
 	}
 	auto := c.autoCommit()
 	r, err := e.ExecContext(ctx, q2, args)
-	c.noteUnsure(err, auto)
-	return r, noteWrite(err, c.gate && !strings.EqualFold(firstWord(q), "VACUUM")) // 压缩要临时占一倍空间，它不够不等于硬盘满了
+	err = noteWrite(err, c.gate && !strings.EqualFold(firstWord(q), "VACUUM")) // 压缩要临时占一倍空间，它不够不等于硬盘满了
+	return r, c.unsure(err, auto)
 }
 
 func (c *wrapConn) QueryContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Rows, error) {
@@ -204,8 +206,7 @@ func (c *wrapConn) QueryContext(ctx context.Context, q string, args []driver.Nam
 		if c.gate && !write {
 			readFails.Add(1)
 		}
-		c.noteUnsure(err, write && idle)
-		return nil, noteWrite(err, write)
+		return nil, c.unsure(noteWrite(err, write), write && idle)
 	case write:
 		return wrapRows{rows, c, idle}, nil
 	case c.gate:
@@ -243,16 +244,14 @@ type wrapRows struct {
 
 func (r wrapRows) Next(dest []driver.Value) error {
 	err := r.Rows.Next(dest)
-	if err != io.EOF {
-		r.c.noteUnsure(err, r.auto)
+	if err == io.EOF { // 取完了，不是出错；要原样还回去，上面靠它知道结束
+		return err
 	}
-	return noteWrite(err, true)
+	return r.c.unsure(noteWrite(err, true), r.auto)
 }
 
 func (r wrapRows) Close() error {
-	err := r.Rows.Close()
-	r.c.noteUnsure(err, r.auto)
-	return noteWrite(err, true)
+	return r.c.unsure(noteWrite(r.Rows.Close(), true), r.auto)
 }
 
 // pgConn 底下的 PostgreSQL 连接，不是 PostgreSQL 返回 nil。
@@ -326,8 +325,7 @@ func (s *wrapStmt) Exec(args []driver.Value) (driver.Result, error) {
 	}
 	auto := s.write && s.c.autoCommit()
 	r, err := s.inner.Exec(args) //nolint:staticcheck
-	s.c.noteUnsure(err, auto)
-	return r, noteWrite(err, s.write)
+	return r, s.c.unsure(noteWrite(err, s.write), auto)
 }
 func (s *wrapStmt) Query(args []driver.Value) (driver.Rows, error) {
 	if s.write && paused.Load() {
@@ -347,8 +345,7 @@ func (s *wrapStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (d
 	} else {
 		r, err = s.inner.Exec(namedToValues(args)) //nolint:staticcheck
 	}
-	s.c.noteUnsure(err, auto)
-	return r, noteWrite(err, s.write)
+	return r, s.c.unsure(noteWrite(err, s.write), auto)
 }
 func (s *wrapStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
 	if s.write && paused.Load() {

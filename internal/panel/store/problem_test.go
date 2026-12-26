@@ -10,7 +10,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -190,7 +189,7 @@ func (notSent) Error() string     { return "write failed" }
 func (notSent) SafeToRetry() bool { return true }
 
 // 写入报错以后，说不准有没有存上的只有一种：这条命令本身就是一次提交、已经发出去、连接在等回话时断了。
-// 别的都确定没存上。记下来的也只管紧跟着的那一次报错。
+// 别的都确定没存上。说不准的包一层跟着错误走，只有发起那次写入的地方拿得到。
 func TestUnsureAfter(t *testing.T) {
 	sent := errors.New("unexpected EOF")
 	for _, c := range []struct {
@@ -211,17 +210,21 @@ func TestUnsureAfter(t *testing.T) {
 			t.Errorf("%s：说不准 %v，应该是 %v", c.name, got, c.want)
 		}
 	}
-	defer lastUnsure.Store(0)
-	lastUnsure.Store(0)
-	if WriteUnsure() {
-		t.Error("从来没有过，却说说不准")
+	// 说不准的错误包一层再还回去：外面再包几层也认得出，显示的是给人看的那句话，数据库的原话还取得出来
+	raw := &pgconn.PgError{Code: "57P01", Message: "terminating connection due to administrator command"}
+	var err error = &unsureErr{raw}
+	outer := errors.Join(errors.New("保存节点"), err)
+	var pe *pgconn.PgError
+	if !Unsure(err) || !Unsure(outer) {
+		t.Error("包起来以后要认得出是说不准，外面再包一层也一样")
 	}
-	lastUnsure.Store(time.Now().UnixNano())
-	if !WriteUnsure() {
-		t.Error("刚发生的，要说得出来")
+	if Unsure(raw) || Unsure(nil) || Unsure(sent) {
+		t.Error("别的错误不能认成说不准")
 	}
-	lastUnsure.Store(time.Now().Add(-2 * unsureFresh).UnixNano())
-	if WriteUnsure() {
-		t.Error("过了一会儿别的请求再失败，不该还说成说不准")
+	if err.Error() != UnsureText {
+		t.Errorf("显示出来的应该是给人看的那句话：%s", err.Error())
+	}
+	if UnsureCause(outer) != error(raw) || UnsureCause(sent) != nil || !errors.As(outer, &pe) || pe.Code != "57P01" {
+		t.Error("数据库的原话要取得出来")
 	}
 }

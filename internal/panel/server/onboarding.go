@@ -173,7 +173,7 @@ func (s *Server) onboardingRoutes(a func(string, http.HandlerFunc)) {
 		err := s.store.SetSetting(settingAccountPrefs, all)
 		persMu.Unlock()
 		if err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+			fail(w, 500, "INTERNAL", "保存失败", err)
 			return
 		}
 		okMsg(w, msg, s.onboardingState())

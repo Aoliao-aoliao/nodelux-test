@@ -265,7 +265,7 @@ func (s *Server) autodiscoveryRoutes(a func(string, http.HandlerFunc)) {
 			c.RequireApproval = v
 		}
 		if err := s.store.SetSetting("autodiscovery.config", c); err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+			fail(w, 500, "INTERNAL", "保存失败", err)
 			return
 		}
 		s.audit(r, "autodiscovery_config_updated", map[string]any{"requireApproval": c.RequireApproval, "defaultGroup": c.DefaultGroup})
@@ -347,8 +347,8 @@ func (s *Server) autodiscoveryRoutes(a func(string, http.HandlerFunc)) {
 		if rowMissing(w, err, "待审核节点不存在") {
 			return
 		}
-		if s.dropServer(v.SID) != nil {
-			fail(w, 500, "INTERNAL", "移除失败")
+		if err := s.dropServer(v.SID); err != nil {
+			fail(w, 500, "INTERNAL", "移除失败", err)
 			return
 		}
 		s.audit(r, "autodiscovery_rejected", map[string]any{"sid": v.SID, "name": v.Name})
@@ -363,7 +363,7 @@ func (s *Server) autodiscoveryRoutes(a func(string, http.HandlerFunc)) {
 			return
 		}
 		if err := s.dropKeepingBill(v); err != nil {
-			fail(w, 500, "INTERNAL", "删除失败，节点还在："+whyText(err))
+			fail(w, 500, "INTERNAL", "删除失败，节点还在："+whyText(err), err)
 			return
 		}
 		s.audit(r, "autodiscovery_deleted", map[string]any{"sid": v.SID, "name": v.Name})

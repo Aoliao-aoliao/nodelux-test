@@ -588,7 +588,7 @@ func (s *Server) inboundRoutes(a func(string, http.HandlerFunc), base string) {
 			return
 		}
 		if err := s.inboundNewToken(e); err != nil {
-			fail(w, 500, "KEY_UNAVAILABLE", "凭据主密钥不可用，无法生成地址")
+			fail(w, 500, "KEY_UNAVAILABLE", "凭据主密钥不可用，无法生成地址", err)
 			return
 		}
 		if saveFailed(w, s.inboundSave(e)) {
@@ -674,7 +674,7 @@ func (s *Server) inboundRoutes(a func(string, http.HandlerFunc), base string) {
 	a("POST "+base+"/inbound/endpoints/{id}/actions/regenerate-token", func(w http.ResponseWriter, r *http.Request) {
 		e := s.inboundEdit(w, r.PathValue("id"), func(e *inboundEP) bool {
 			if err := s.inboundNewToken(e); err != nil {
-				fail(w, 500, "KEY_UNAVAILABLE", "凭据主密钥不可用，无法生成地址")
+				fail(w, 500, "KEY_UNAVAILABLE", "凭据主密钥不可用，无法生成地址", err)
 				return false
 			}
 			e.Updated = time.Now().UnixMilli()

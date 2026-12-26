@@ -592,7 +592,7 @@ func (s *Server) themeSDKRoutes(m *http.ServeMux, a func(string, http.HandlerFun
 		err := s.store.SetSetting(themeSettingsKey(meta.ID), rec)
 		themeMu.Unlock()
 		if err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+			fail(w, 500, "INTERNAL", "保存失败", err)
 			return
 		}
 		s.audit(r, "frontend_theme_settings", map[string]any{"id": meta.ID, "revision": rec.Revision})
@@ -609,7 +609,7 @@ func (s *Server) themeSDKRoutes(m *http.ServeMux, a func(string, http.HandlerFun
 		err := s.store.SetSetting(themeSettingsKey(meta.ID), themeSettingsRec{Settings: map[string]any{}, Revision: rec.Revision + 1})
 		themeMu.Unlock()
 		if err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+			fail(w, 500, "INTERNAL", "保存失败", err)
 			return
 		}
 		s.audit(r, "frontend_theme_settings_reset", map[string]any{"id": meta.ID})

@@ -206,7 +206,7 @@ func (s *Server) savePers(patch map[string]any, reset bool) (map[string]any, str
 	}
 	keepWallpaper(saved)
 	if err := s.store.SetSetting("personalization", saved); err != nil {
-		return nil, saveText("保存失败")
+		return nil, saveText("保存失败", err)
 	}
 	cur := def
 	deepMerge(cur, saved)
@@ -494,7 +494,7 @@ func (s *Server) saveMediaSettings(b map[string]any) string {
 	}
 	if changed {
 		if err := s.store.SetSetting("media.config", c); err != nil {
-			return saveText("保存失败，请重试")
+			return saveText("保存失败，请重试", err)
 		}
 	}
 	return ""

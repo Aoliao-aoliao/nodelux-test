@@ -617,7 +617,7 @@ func (s *Server) sshCredRoutes(a func(string, http.HandlerFunc)) {
 		}
 		sid := r.PathValue("sid")
 		if _, err := s.store.DB.Exec(`DELETE FROM ssh_host_keys WHERE sid=?`, sid); err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+			fail(w, 500, "INTERNAL", "保存失败", err)
 			return
 		}
 		s.audit(r, "ssh_host_key_reset", map[string]any{"sid": sid})

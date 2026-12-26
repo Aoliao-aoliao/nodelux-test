@@ -61,7 +61,7 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 			return
 		}
 		if err := s.dropTarget(r.PathValue("id")); err != nil {
-			fail(w, 500, "INTERNAL", "删除失败")
+			fail(w, 500, "INTERNAL", "删除失败", err)
 			return
 		}
 		okMsg(w, "已删除", nil)
@@ -90,7 +90,7 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 			}
 		}
 		if deleted == 0 && lost != nil {
-			fail(w, 500, "DELETE_FAILED", "删除失败")
+			fail(w, 500, "DELETE_FAILED", "删除失败", lost)
 			return
 		}
 		writeJSON(w, 200, map[string]any{"success": true, "deleted": deleted, "failed": failed})
@@ -117,7 +117,7 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 			return
 		}
 		if err := s.nq.SetOrder(ids); err != nil {
-			fail(w, 500, "INTERNAL", "保存目标顺序失败")
+			fail(w, 500, "INTERNAL", "保存目标顺序失败", err)
 			return
 		}
 		ok(w, map[string]any{"ids": ids})
@@ -176,7 +176,7 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 			return
 		}
 		if err := s.nq.SaveRegion(&g); err != nil {
-			fail(w, 500, "INTERNAL", "新增分组失败")
+			fail(w, 500, "INTERNAL", "新增分组失败", err)
 			return
 		}
 		ok(w, g)
@@ -207,7 +207,7 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 			return
 		}
 		if err := s.nq.SaveRegion(&g); err != nil {
-			fail(w, 500, "INTERNAL", "更新分组失败")
+			fail(w, 500, "INTERNAL", "更新分组失败", err)
 			return
 		}
 		ok(w, g)
@@ -215,7 +215,7 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 	a("DELETE /api/admin/monitor/regions/{id}", func(w http.ResponseWriter, r *http.Request) {
 		defer editing("nq.targets")()
 		if err := s.nq.DeleteRegion(r.PathValue("id")); err != nil {
-			fail(w, 500, "INTERNAL", "删除分组失败")
+			fail(w, 500, "INTERNAL", "删除分组失败", err)
 			return
 		}
 		okMsg(w, "已删除", nil)
@@ -233,7 +233,7 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 		c.ProbeTimeoutSec = clampInt(c.ProbeTimeoutSec, 1, 10)
 		c.ProbeIntervalMs = clampInt(c.ProbeIntervalMs, 0, 2000)
 		if err := s.nq.SetKV("sched.config", c); err != nil {
-			fail(w, 500, "INTERNAL", "保存探测调度参数失败")
+			fail(w, 500, "INTERNAL", "保存探测调度参数失败", err)
 			return
 		}
 		if c.IntervalSec != was {
@@ -248,7 +248,7 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 		c.MaxTests = clampInt(c.MaxTests, 1, 2000)
 		c.MaxPerNode = clampInt(c.MaxPerNode, 1, 100)
 		if err := s.nq.SetKV("sched.concurrency", c); err != nil {
-			fail(w, 500, "INTERNAL", "保存并发保护设置失败")
+			fail(w, 500, "INTERNAL", "保存并发保护设置失败", err)
 			return
 		}
 		ok(w, c)
@@ -277,7 +277,7 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 			}
 		}
 		if err := s.nq.SetKV("status_page", c); err != nil {
-			fail(w, 500, "INTERNAL", "保存状态页设置失败")
+			fail(w, 500, "INTERNAL", "保存状态页设置失败", err)
 			return
 		}
 		ok(w, c)
@@ -327,7 +327,7 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 			cfg.RoutePolicy = req.RoutePolicy
 		}
 		if err := s.nq.SetKV("isp", cfg); err != nil {
-			fail(w, 500, "INTERNAL", "保存三网展示目标失败")
+			fail(w, 500, "INTERNAL", "保存三网展示目标失败", err)
 			return
 		}
 		s.apiISPDisplay(w, r)
@@ -347,7 +347,7 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 			cfg.Nodes[sid] = v
 		}
 		if err := s.nq.SetKV("isp", cfg); err != nil {
-			fail(w, 500, "INTERNAL", "保存三网展示目标失败")
+			fail(w, 500, "INTERNAL", "保存三网展示目标失败", err)
 			return
 		}
 		ok(w, map[string]any{"cleared": n})
@@ -390,7 +390,7 @@ func (s *Server) nqAdminRoutes(a func(string, http.HandlerFunc)) {
 		n = req.nodeISPPatch.apply(n)
 		cfg.Nodes[v.SID] = n
 		if err := s.nq.SetKV("isp", cfg); err != nil {
-			fail(w, 500, "INTERNAL", "保存节点三网配置失败")
+			fail(w, 500, "INTERNAL", "保存节点三网配置失败", err)
 			return
 		}
 		cfg = s.ispConfig()
@@ -1113,7 +1113,7 @@ func (s *Server) apiTargetCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := s.saveWithDual(t, nodes); err != nil {
-		fail(w, 500, "INTERNAL", "创建监控目标失败")
+		fail(w, 500, "INTERNAL", "创建监控目标失败", err)
 		return
 	}
 	ok(w, s.savedTarget(t, true))
@@ -1147,7 +1147,7 @@ func (s *Server) apiTargetUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.savePaired(t, dual, nodes); err != nil {
-		fail(w, 500, "INTERNAL", "更新监控目标失败")
+		fail(w, 500, "INTERNAL", "更新监控目标失败", err)
 		return
 	}
 	ok(w, s.savedTarget(t, true))
@@ -1286,7 +1286,7 @@ func (s *Server) apiSchemeSave(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := s.nq.Apply(c); err != nil {
-		fail(w, 500, "INTERNAL", "保存失败，原来的监控都没有变")
+		fail(w, 500, "INTERNAL", "保存失败，原来的监控都没有变", err)
 		return
 	}
 	if len(c.Delete) > 0 {
@@ -1375,7 +1375,7 @@ func (s *Server) apiTargetBatch(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if err := s.saveWithDual(t, nodes); err != nil {
-			failed = append(failed, map[string]any{"name": t.Name, "host": t.Host, "error": saveText("保存失败")})
+			failed = append(failed, map[string]any{"name": t.Name, "host": t.Host, "error": saveText("保存失败", err)})
 			continue
 		}
 		existing[t.IdentityKey()] = true

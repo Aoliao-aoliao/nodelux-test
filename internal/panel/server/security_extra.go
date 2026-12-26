@@ -110,7 +110,7 @@ func (s *Server) securityExtraRoutes(a func(string, http.HandlerFunc)) {
 			return
 		}
 		if err := s.store.SetSetting(settingHTTPSec, h); err != nil {
-			fail(w, 500, "SAVE_FAILED", "保存失败")
+			fail(w, 500, "SAVE_FAILED", "保存失败", err)
 			return
 		}
 		httpSecCur.Store(&h)
@@ -152,7 +152,7 @@ func (s *Server) securityExtraRoutes(a func(string, http.HandlerFunc)) {
 		}
 		c := cspConf{Enabled: b.Enabled, Domains: out}
 		if err := s.store.SetSetting("security.csp", c); err != nil {
-			fail(w, 500, "SAVE_FAILED", "保存失败")
+			fail(w, 500, "SAVE_FAILED", "保存失败", err)
 			return
 		}
 		applyCSP(c)

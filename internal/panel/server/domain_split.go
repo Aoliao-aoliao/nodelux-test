@@ -289,7 +289,7 @@ func (s *Server) domainSplitRoutes(a func(string, http.HandlerFunc)) {
 			}
 			c.HostOnly = c.Enabled && sameHost(r.Host, c.AdminDomain)
 			if err := s.saveSplit(c); err != nil {
-				reply(false, saveText("保存失败"), cur, nil)
+				reply(false, saveText("保存失败", err), cur, nil)
 				return
 			}
 			s.audit(r, "domain_split_save", map[string]any{"public": c.PublicDomain, "admin": c.AdminDomain})
@@ -309,7 +309,7 @@ func (s *Server) domainSplitRoutes(a func(string, http.HandlerFunc)) {
 			}
 			c.Enabled, c.HostOnly = true, sameHost(r.Host, c.AdminDomain)
 			if err := s.saveSplit(c); err != nil {
-				reply(false, saveText("保存失败"), cur, nil)
+				reply(false, saveText("保存失败", err), cur, nil)
 				return
 			}
 			s.audit(r, "domain_split_enable", map[string]any{"public": c.PublicDomain, "admin": c.AdminDomain})
@@ -317,7 +317,7 @@ func (s *Server) domainSplitRoutes(a func(string, http.HandlerFunc)) {
 		case "disable":
 			c.Enabled = false
 			if err := s.saveSplit(c); err != nil {
-				reply(false, saveText("保存失败"), cur, nil)
+				reply(false, saveText("保存失败", err), cur, nil)
 				return
 			}
 			s.audit(r, "domain_split_disable", nil)

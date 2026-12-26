@@ -335,7 +335,7 @@ func (s *Server) twoFactorChannelRoutes(a func(string, http.HandlerFunc)) {
 			au.Trusted = nil
 		}
 		if err := s.saveAdminAuth(au); err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+			fail(w, 500, "INTERNAL", "保存失败", err)
 			return
 		}
 		s.audit(r, "2fa_login_policy", map[string]any{"policy": b.LoginPolicy})
@@ -361,7 +361,7 @@ func (s *Server) twoFactorChannelRoutes(a func(string, http.HandlerFunc)) {
 		}
 		au.Preferred = b.PreferredMethod
 		if err := s.saveAdminAuth(au); err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+			fail(w, 500, "INTERNAL", "保存失败", err)
 			return
 		}
 		okMsg(w, "已保存", s.secondFactorView(r))
@@ -378,7 +378,7 @@ func (s *Server) twoFactorChannelRoutes(a func(string, http.HandlerFunc)) {
 		}
 		au.Trusted = nil
 		if err := s.saveAdminAuth(au); err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+			fail(w, 500, "INTERNAL", "保存失败", err)
 			return
 		}
 		http.SetCookie(w, &http.Cookie{Name: trustCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true})
@@ -403,7 +403,7 @@ func (s *Server) twoFactorChannelRoutes(a func(string, http.HandlerFunc)) {
 		plain, hashed := newBackupCodes()
 		au.BackupCodes = hashed
 		if err := s.saveAdminAuth(au); err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+			fail(w, 500, "INTERNAL", "保存失败", err)
 			return
 		}
 		s.audit(r, "2fa_backup_regenerated", nil)
@@ -497,7 +497,7 @@ func (s *Server) twoFactorChannelRoutes(a func(string, http.HandlerFunc)) {
 			plain, au.BackupCodes = newBackupCodes()
 		}
 		if err := s.saveAdminAuth(au); err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+			fail(w, 500, "INTERNAL", "保存失败", err)
 			return
 		}
 		name := map[string]string{"telegram": "Telegram 验证码", "email": "邮件验证码"}[ch]
@@ -528,7 +528,7 @@ func (s *Server) twoFactorChannelRoutes(a func(string, http.HandlerFunc)) {
 			au.BackupCodes, au.Trusted, au.Preferred = nil, nil, ""
 		}
 		if err := s.saveAdminAuth(au); err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+			fail(w, 500, "INTERNAL", "保存失败", err)
 			return
 		}
 		name := map[string]string{"telegram": "Telegram 验证码", "email": "邮件验证码"}[ch]

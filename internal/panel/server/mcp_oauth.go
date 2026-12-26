@@ -343,7 +343,7 @@ func (s *Server) oauthRoutes(m *http.ServeMux, a func(string, http.HandlerFunc))
 		err := s.oauthSave(d)
 		oauthMu.Unlock()
 		if err != nil {
-			oauthErr(w, 500, "server_error", saveText("保存失败"))
+			oauthErr(w, 500, "server_error", saveText("保存失败", err))
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
@@ -578,8 +578,8 @@ label{display:block;font-size:14px;margin:16px 0 8px}input[type=password]{width:
 				d.Grants = append(d.Grants, g)
 				gone = d.trimGrants(c.IdleExpiryDays, now.UnixMilli(), g.ID)
 			}
-			if s.oauthSave(d) != nil {
-				oauthErr(w, 500, "server_error", saveText("保存失败"))
+			if err := s.oauthSave(d); err != nil {
+				oauthErr(w, 500, "server_error", saveText("保存失败", err))
 				return
 			}
 			for _, x := range gone { // 和后台撤销一样，正在执行的命令一起取消
@@ -692,7 +692,7 @@ label{display:block;font-size:14px;margin:16px 0 8px}input[type=password]{width:
 		}
 		oauthMu.Unlock()
 		if err != nil {
-			oauthErr(w, 503, "server_error", saveText("保存失败，请重试"))
+			oauthErr(w, 503, "server_error", saveText("保存失败，请重试", err))
 			return
 		}
 		for _, g := range gone { // 和后台撤销一样，正在执行的命令一起取消
@@ -725,7 +725,7 @@ label{display:block;font-size:14px;margin:16px 0 8px}input[type=password]{width:
 		err := s.oauthSave(d)
 		oauthMu.Unlock()
 		if err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+			fail(w, 500, "INTERNAL", "保存失败", err)
 			return
 		}
 		n := mcpCancelCred("oauth:" + r.PathValue("id"))

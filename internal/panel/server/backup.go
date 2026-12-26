@@ -626,7 +626,7 @@ func (s *Server) downloadCurrent(kind string) http.HandlerFunc {
 		tmp := filepath.Join(dir, ".dl-"+randHex(6)+".db")
 		defer os.Remove(tmp)
 		if err := s.snapshotDB(tmp); err != nil {
-			fail(w, 500, "BACKUP_FAILED", "生成快照失败："+s.roomErr(err).Error())
+			fail(w, 500, "BACKUP_FAILED", "生成快照失败："+s.roomErr(err).Error(), err)
 			return
 		}
 		name := "nodelux-" + stamp(time.Now())
@@ -636,7 +636,7 @@ func (s *Server) downloadCurrent(kind string) http.HandlerFunc {
 		}
 		if kind == "lite" {
 			if err := liteStrip(tmp); err != nil {
-				fail(w, 500, "BACKUP_FAILED", "生成轻量备份失败")
+				fail(w, 500, "BACKUP_FAILED", "生成轻量备份失败", err)
 				return
 			}
 			name += "-lite"
@@ -650,7 +650,7 @@ func (s *Server) downloadCurrent(kind string) http.HandlerFunc {
 		gz := tmp + ".gz"
 		defer os.Remove(gz)
 		if err := gzipFile(tmp, gz); err != nil {
-			fail(w, 500, "BACKUP_FAILED", "压缩失败")
+			fail(w, 500, "BACKUP_FAILED", "压缩失败", err)
 			return
 		}
 		serveFileDownload(w, gz, name+".db.gz")

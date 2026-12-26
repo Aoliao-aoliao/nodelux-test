@@ -420,7 +420,7 @@ func (s *Server) pluginThemeRoutes(m *http.ServeMux, a func(string, http.Handler
 			return
 		}
 		if err := s.store.SetSetting(settingFrontTheme, frontTheme{Active: id}); err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+			fail(w, 500, "INTERNAL", "保存失败", err)
 			return
 		}
 		s.audit(r, "frontend_theme", map[string]any{"active": id})
@@ -522,7 +522,7 @@ func (s *Server) deleteThemeHandler(w http.ResponseWriter, r *http.Request, id s
 	}
 	if cur == id {
 		if err := s.store.SetSetting(settingFrontTheme, frontTheme{}); err != nil {
-			fail(w, 500, "INTERNAL", "没能换回官方页面，主题没有删除")
+			fail(w, 500, "INTERNAL", "没能换回官方页面，主题没有删除", err)
 			return
 		}
 	}
@@ -537,7 +537,7 @@ func (s *Server) deleteThemeHandler(w http.ResponseWriter, r *http.Request, id s
 	}
 	themePrevMu.Unlock()
 	if err != nil {
-		fail(w, 500, "INTERNAL", "删除失败")
+		fail(w, 500, "INTERNAL", "删除失败", err)
 		return
 	}
 	s.audit(r, "frontend_theme_delete", map[string]any{"id": id})

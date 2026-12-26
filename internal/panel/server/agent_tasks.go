@@ -170,7 +170,7 @@ func (s *Server) apiDiagTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		fail(w, 500, "INTERNAL", "读取任务失败")
+		fail(w, 500, "INTERNAL", "读取任务失败", err)
 		return
 	}
 	out := map[string]any{"taskId": t.ID, "kind": t.Kind, "status": t.Status, "error": t.Error, "expireAt": t.ExpireAt,

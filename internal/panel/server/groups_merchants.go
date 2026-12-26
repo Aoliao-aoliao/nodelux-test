@@ -29,7 +29,7 @@ func (s *Server) groupMerchantRoutes(m *http.ServeMux) {
 		}
 		g, err := s.store.AddGroup(name)
 		if err != nil {
-			fail(w, 500, "INTERNAL", "添加分组失败")
+			fail(w, 500, "INTERNAL", "添加分组失败", err)
 			return
 		}
 		row := map[string]any{"id": g.ID, "name": g.Name, "top": g.Top, "is_default": 0, "server_count": 0}
@@ -53,7 +53,7 @@ func (s *Server) groupMerchantRoutes(m *http.ServeMux) {
 		case errors.Is(err, store.ErrNotFound):
 			fail(w, 404, "NOT_FOUND", "分组不存在")
 		case err != nil:
-			fail(w, 500, "INTERNAL", "删除分组失败")
+			fail(w, 500, "INTERNAL", "删除分组失败", err)
 		default:
 			s.onGroupsChanged()
 			legacyOK(w, "分组已删除")
@@ -77,7 +77,7 @@ func (s *Server) groupMerchantRoutes(m *http.ServeMux) {
 			return
 		}
 		if err := s.store.OrderGroups(body.Groups); err != nil {
-			fail(w, 500, "INTERNAL", "保存排序失败")
+			fail(w, 500, "INTERNAL", "保存排序失败", err)
 			return
 		}
 		s.onGroupsChanged()
@@ -95,7 +95,7 @@ func (s *Server) groupMerchantRoutes(m *http.ServeMux) {
 		}
 		id, err := s.store.AddMerchant(m)
 		if err != nil {
-			fail(w, 500, "INTERNAL", "添加商家失败")
+			fail(w, 500, "INTERNAL", "添加商家失败", err)
 			return
 		}
 		legacyOK(w, map[string]any{"id": id})
@@ -146,7 +146,7 @@ func (s *Server) groupMerchantRoutes(m *http.ServeMux) {
 		}
 		cfg := affTagCfg{Inject: body.InjectOnFirstBind, Purchase: body.Candidates.Purchase.Enabled, MerchantName: body.Candidates.MerchantName.Enabled}
 		if err := s.store.SetSetting("merchant_aff_tags", cfg); err != nil {
-			fail(w, 500, "INTERNAL", "保存失败")
+			fail(w, 500, "INTERNAL", "保存失败", err)
 			return
 		}
 		legacyOK(w, s.affTagSettings())
@@ -390,7 +390,7 @@ func (s *Server) backfillMerchantTags() map[string]any {
 			skipped++
 			continue
 		} else if err != nil {
-			errs = append(errs, map[string]any{"sid": v.SID, "message": saveText("保存失败")})
+			errs = append(errs, map[string]any{"sid": v.SID, "message": saveText("保存失败", err)})
 			continue
 		}
 		updated++

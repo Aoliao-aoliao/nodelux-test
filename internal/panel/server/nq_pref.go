@@ -56,7 +56,7 @@ func (s *Server) netPrefRoutes(a func(string, http.HandlerFunc)) {
 			m[v.SID] = nodeNetPref{TargetID: id, SourceMode: mode}
 		}
 		if err := s.nq.SetKV("nodePref", m); err != nil {
-			fail(w, 500, "INTERNAL", "保存默认显示目标失败")
+			fail(w, 500, "INTERNAL", "保存默认显示目标失败", err)
 			return
 		}
 		ok(w, map[string]any{"sid": v.SID, "targetId": nilIfEmpty(id)})
