@@ -288,7 +288,9 @@ func (s *Server) sshInstallRoutes(a func(string, http.HandlerFunc)) {
 			fail(w, 400, "BAD_FIELD", "只能查看密码或私钥口令")
 			return
 		}
-		s.audit(r, "ssh_secret_revealed", map[string]any{"sid": v.SID, "field": b.Field})
+		if unrecorded(w, s.auditErr(r, "ssh_secret_revealed", map[string]any{"sid": v.SID, "field": b.Field}), "这次查看没能记进操作记录，所以没有显示") {
+			return
+		}
 		s.securityEvent("sensitiveExport", "SSH 密码已被查看", "服务器「"+v.Name+"」保存的 SSH 密码或私钥口令已被管理员查看（来源 IP "+clientIP(r)+"）")
 		ok(w, map[string]any{b.Field: val})
 	})

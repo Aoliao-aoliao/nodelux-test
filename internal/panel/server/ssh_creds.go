@@ -648,10 +648,12 @@ func (s *Server) sshCredRoutes(a func(string, http.HandlerFunc)) {
 			fail(w, 404, "SSH_CONFIG_MISSING", "该节点没有保存 SSH 认证")
 			return
 		}
-		s.audit(r, "ssh_credentials_exported", map[string]any{"sid": v.SID})
+		defer a.wipe()
+		if unrecorded(w, s.auditErr(r, "ssh_credentials_exported", map[string]any{"sid": v.SID}), "这次导出没能记进操作记录，所以没有导出") {
+			return
+		}
 		s.securityEvent("sensitiveExport", "SSH 认证已被导出", "服务器「"+v.Name+"」保存的 SSH 认证已被管理员导出（来源 IP "+clientIP(r)+"）")
 		ok(w, map[string]any{"auth": map[string]any{"password": a.Password, "privateKey": a.PrivateKey, "passphrase": a.Passphrase}})
-		a.wipe()
 	})
 	a("POST /admin/test-ssh", func(w http.ResponseWriter, r *http.Request) {
 		var b struct {

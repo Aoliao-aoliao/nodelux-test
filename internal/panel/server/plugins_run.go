@@ -257,18 +257,24 @@ func (p *plugMgr) save(r *plugRec) error {
 	if r.Enabled {
 		en = 1
 	}
-	_, err := p.s.store.DB.Exec(`INSERT INTO plugin_pkgs(id,version,source,install_from,dev_dir,digest,enabled,approved,data_version,flags,installed_at,updated_at)
+	// 整行覆盖，做两遍结果一样：提交那一刻连接断开、说不准有没有存上的再存一遍（见 store.Again）。
+	// 不然装插件时会按没存上把文件换回旧版，记录其实已经是新版的话，两边就对不上了
+	return store.Again(func() error {
+		_, err := p.s.store.DB.Exec(`INSERT INTO plugin_pkgs(id,version,source,install_from,dev_dir,digest,enabled,approved,data_version,flags,installed_at,updated_at)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET version=excluded.version, source=excluded.source, install_from=excluded.install_from,
 		dev_dir=excluded.dev_dir, digest=excluded.digest, enabled=excluded.enabled, approved=excluded.approved,
 		flags=excluded.flags, updated_at=excluded.updated_at`, r.ID, r.Version, r.Source, r.From, r.DevDir, r.Digest, en, string(appr), r.DataVer, r.flags, r.InstalledAt, r.UpdatedAt)
-	return err
+		return err
+	})
 }
 
 // saveSwitch 只存开关和批准。数据版本不能一起写：插件可能正在启动，那边刚存的会被盖回去
 func (p *plugMgr) saveSwitch(r plugRec) error {
 	appr, _ := json.Marshal(nonNil(r.Approved))
-	_, err := p.s.store.DB.Exec(`UPDATE plugin_pkgs SET enabled=?, approved=?, flags=?, updated_at=? WHERE id=?`, boolInt(r.Enabled), string(appr), r.flags, r.UpdatedAt, r.ID)
-	return err
+	return store.Again(func() error { // 改成同样的值，做两遍结果一样
+		_, err := p.s.store.DB.Exec(`UPDATE plugin_pkgs SET enabled=?, approved=?, flags=?, updated_at=? WHERE id=?`, boolInt(r.Enabled), string(appr), r.flags, r.UpdatedAt, r.ID)
+		return err
+	})
 }
 
 func (p *plugMgr) get(id string) *plugRec {
@@ -797,6 +803,12 @@ func (p *plugMgr) inTx(list ...plugStmt) error {
 		}
 	}
 	return tx.Commit()
+}
+
+// inTxAgain 同 inTx；提交那一刻连接断开、说不准有没有做成的，整个再做一遍（见 store.Again）。
+// 只能用在做两遍结果一样的几句上（按插件删）。还原留底那种先删后挪的不行：第二遍会把刚挪回来的删掉。
+func (p *plugMgr) inTxAgain(list ...plugStmt) error {
+	return store.Again(func() error { return p.inTx(list...) })
 }
 
 func dropPlugData(id string) (list []plugStmt) {

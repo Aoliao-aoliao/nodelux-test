@@ -321,8 +321,10 @@ func (s *Store) SetSetting(k string, v any) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.DB.Exec(setSetting, k, string(b))
-	return err
+	return Again(func() error { // 整项覆盖，做两遍结果一样
+		_, err := s.DB.Exec(setSetting, k, string(b))
+		return err
+	})
 }
 
 // SetSettings 一次存几项：要么都存上，要么都不变。
@@ -338,22 +340,26 @@ func (s *Store) SetSettings(kv map[string]any) error {
 		}
 		text[k] = string(b)
 	}
-	tx, err := s.DB.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	for _, k := range slices.Sorted(maps.Keys(text)) { // 顺序固定，PostgreSQL 上两边同时存也不会互相等
-		if _, err := tx.Exec(setSetting, k, text[k]); err != nil {
+	return Again(func() error {
+		tx, err := s.DB.Begin()
+		if err != nil {
 			return err
 		}
-	}
-	return tx.Commit()
+		defer tx.Rollback()
+		for _, k := range slices.Sorted(maps.Keys(text)) { // 顺序固定，PostgreSQL 上两边同时存也不会互相等
+			if _, err := tx.Exec(setSetting, k, text[k]); err != nil {
+				return err
+			}
+		}
+		return tx.Commit()
+	})
 }
 
 func (s *Store) DeleteSetting(k string) error {
-	_, err := s.DB.Exec(`DELETE FROM settings WHERE k=?`, k)
-	return err
+	return Again(func() error {
+		_, err := s.DB.Exec(`DELETE FROM settings WHERE k=?`, k)
+		return err
+	})
 }
 
 // ---------- groups ----------
@@ -505,23 +511,35 @@ func (s *Store) SaveServer(v *Server) error {
 	}
 	gids, _ := json.Marshal(v.GroupIDs)
 	tags, _ := json.Marshal(v.Tags)
+	// 两条路做两遍结果都一样（新节点整行写入，老节点只把改过的列改成同样的值），说不准有没有存上时再做一遍
 	if v.was != nil {
-		return s.updateServer(v, string(gids), string(tags))
+		data := v.Data // updateServer 会把别处刚改的项并进 v.Data：再做一遍之前换回原样，重新拿库里最新的来并
+		return Again(func() error {
+			v.Data = data
+			return s.updateServer(v, string(gids), string(tags))
+		})
 	}
+	return Again(func() error { return s.insertServer(v, string(gids), string(tags)) })
+}
+
+func (s *Store) insertServer(v *Server, gids, tags string) error {
 	_, err := s.DB.Exec(`INSERT INTO servers (`+serverCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 	ON CONFLICT(sid) DO UPDATE SET name=excluded.name,status=excluded.status,top=excluded.top,expire_time=excluded.expire_time,
 	group_ids=excluded.group_ids,tags=excluded.tags,location_code=excluded.location_code,api_key=excluded.api_key,
 	platform=excluded.platform,notes=excluded.notes,host=excluded.host,ipv6=excluded.ipv6,traffic_limit=excluded.traffic_limit,
 	traffic_reset_day=excluded.traffic_reset_day,agent_version=excluded.agent_version,host_info=excluded.host_info,
 	last_online=excluded.last_online,data=excluded.data`,
-		v.SID, v.Name, v.Status, v.Top, v.ExpireTime, string(gids), string(tags), v.LocationCode, v.APIKey, v.Platform,
+		v.SID, v.Name, v.Status, v.Top, v.ExpireTime, gids, tags, v.LocationCode, v.APIKey, v.Platform,
 		v.Notes, v.Host, v.IPv6, v.TrafficLimit, v.TrafficReset, v.AgentVersion, string(v.HostInfo), v.LastOnline, v.CreatedAt, string(v.Data))
 	return err
 }
 
+// DeleteServer 删掉节点这一行。提交那一刻连接断开、说不准删没删掉的，再删一遍：删成了调用的地方才会接着清理它的连接、任务和别的表。
 func (s *Store) DeleteServer(sid string) error {
-	_, err := s.DB.Exec(`DELETE FROM servers WHERE sid=?`, sid)
-	return err
+	return Again(func() error {
+		_, err := s.DB.Exec(`DELETE FROM servers WHERE sid=?`, sid)
+		return err
+	})
 }
 
 func (s *Store) TouchServer(sid string, lastOnline int64) error {

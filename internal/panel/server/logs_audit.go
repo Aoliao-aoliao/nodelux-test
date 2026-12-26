@@ -24,8 +24,26 @@ func (s *Server) SetLogs(l *logs.Store) { s.logStore = l }
 
 // ---------- 审计日志 ----------
 
-// audit 记一条审计日志。r 可以为 nil（系统内部操作）。
+// audit 记一条审计日志。r 可以为 nil（系统内部操作）。没记上只写进运行日志，不耽误这次操作。
 func (s *Server) audit(r *http.Request, eventType string, data map[string]any) {
+	_ = s.auditErr(r, eventType, data)
+}
+
+// unrecorded 查看、导出保存的密码之前先记审计（auditErr），没记上就不给看：已经回了页面，返回 true。msg 写清楚这次没给什么。
+// 不然数据库写不进去的那段时间里，谁看过密码事后查不到（「密码被查看」的通知也要先写库，同样发不出去）。
+func unrecorded(w http.ResponseWriter, err error, msg string) bool {
+	if err == nil {
+		return false
+	}
+	if explain(http.StatusInternalServerError, msg) == msg { // 知道原因（硬盘满了这类）的，fail 会自己补在后面
+		msg += "，请稍后再试"
+	}
+	fail(w, http.StatusInternalServerError, "AUDIT_FAILED", msg)
+	return true
+}
+
+// auditErr 同 audit，没记上时把错误还回来。
+func (s *Server) auditErr(r *http.Request, eventType string, data map[string]any) error {
 	if data == nil {
 		data = map[string]any{}
 	}
@@ -44,8 +62,9 @@ func (s *Server) audit(r *http.Request, eventType string, data map[string]any) {
 	_, err := s.store.DB.Exec(`INSERT INTO audit_logs(event_type,event_data,ip,user_agent,created_at) VALUES(?,?,?,?,?)`,
 		eventType, string(b), ip, truncate(ua, 300), time.Now().UnixMilli())
 	if err != nil {
-		s.log.Error("audit", "err", err)
+		s.log.Error("audit", "err", err, "event", eventType)
 	}
+	return err
 }
 
 // truncate 最多 n 个字节，不留半个汉字；非法字符去掉（PostgreSQL 存不了，会连整条记录一起丢）。

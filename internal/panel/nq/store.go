@@ -573,7 +573,10 @@ func (e *Engine) SetKV(k string, v any) error {
 		return err
 	}
 	b, _ := json.Marshal(v)
-	_, err := e.db.Exec(`INSERT INTO nq_kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, string(b))
+	err := store.Again(func() error { // 整项覆盖，做两遍结果一样：说不准有没有存上的再存一遍，存上了下面才会让调度重新读
+		_, err := e.db.Exec(`INSERT INTO nq_kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, string(b))
+		return err
+	})
 	if err == nil && k == "sched.config" {
 		e.interval.Store(0) // 下次用到时重新读
 	}
@@ -586,7 +589,10 @@ func (e *Engine) SetKV(k string, v any) error {
 // DropKV 删掉几项存着的内容。
 func (e *Engine) DropKV(ks ...string) error {
 	for _, k := range ks {
-		if _, err := e.db.Exec(`DELETE FROM nq_kv WHERE k=?`, k); err != nil {
+		if err := store.Again(func() error {
+			_, err := e.db.Exec(`DELETE FROM nq_kv WHERE k=?`, k)
+			return err
+		}); err != nil {
 			return err
 		}
 	}

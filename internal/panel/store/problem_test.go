@@ -228,3 +228,33 @@ func TestUnsureAfter(t *testing.T) {
 		t.Error("数据库的原话要取得出来")
 	}
 }
+
+// 说不准有没有存上的写入马上再做一遍：第二遍成了就是存上了；确定没存上的不多做；第二遍还不成的不改口，还是说不准。
+// 只给「做两遍结果一样」的写入用（设置整项覆盖、节点整行写入和删除），所以最多两遍。
+func TestAgain(t *testing.T) {
+	raw := errors.New("unexpected EOF")
+	var unsure error = &unsureErr{raw}
+	wrapped := fmt.Errorf("保存节点：%w", unsure)
+	for _, c := range []struct {
+		name  string
+		errs  []error // 每一遍各回什么
+		calls int     // 一共该做几遍
+		want  error
+	}{
+		{"一遍就成", []error{nil}, 1, nil},
+		{"确定没存上的不再做", []error{raw}, 1, raw},
+		{"说不准的再做一遍，成了就算存上", []error{unsure, nil}, 2, nil},
+		{"外面包了一层的也认得", []error{wrapped, nil}, 2, nil},
+		{"第二遍确定没成：第一遍存没存上还是不知道", []error{unsure, raw}, 2, unsure},
+		{"第二遍也说不准：只做两遍", []error{unsure, unsure, nil}, 2, unsure},
+	} {
+		n := 0
+		got := Again(func() error { n++; return c.errs[n-1] })
+		if n != c.calls {
+			t.Errorf("%s：做了 %d 遍，应该是 %d 遍", c.name, n, c.calls)
+		}
+		if got != c.want {
+			t.Errorf("%s：回的是 %v，应该是 %v", c.name, got, c.want)
+		}
+	}
+}

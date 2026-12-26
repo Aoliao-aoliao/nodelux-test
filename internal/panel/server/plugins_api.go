@@ -463,7 +463,8 @@ func (p *plugMgr) dropPkg(id string, data bool) error {
 	if err := p.s.store.SetSetting(settingPluginDataVer, vers); err != nil {
 		return err
 	}
-	return p.inTx(drop...)
+	// 都是按插件删，做两遍结果一样：说不准删没删掉的再删一遍。不然会按没卸载把插件重新开起来，记录其实已经没了
+	return p.inTxAgain(drop...)
 }
 
 // keptDataVer 留着的数据是第几版格式：安装记录还在看记录，卸载过的看卸载时记下的，都没有算第 1 版。0 表示数据库读不到
@@ -487,7 +488,8 @@ func (p *plugMgr) clearData(id string) error {
 	if err := p.restoreData(id); err != nil { // 升级没做完、还留着一份的，不还原的话下次启动又冒出来
 		return err
 	}
-	return p.inTx(plugStmt{`DELETE FROM plugin_kv WHERE plugin=?`, []any{id}}, plugStmt{`DELETE FROM plugin_secrets WHERE plugin=?`, []any{id}})
+	// 按插件删，做两遍结果一样
+	return p.inTxAgain(plugStmt{`DELETE FROM plugin_kv WHERE plugin=?`, []any{id}}, plugStmt{`DELETE FROM plugin_secrets WHERE plugin=?`, []any{id}})
 }
 
 // ---------- 开关与批准 ----------

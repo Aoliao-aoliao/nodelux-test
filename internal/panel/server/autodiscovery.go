@@ -137,7 +137,6 @@ func (s *Server) discoveryList(state string) []map[string]any {
 	return out
 }
 
-// dropServer 删除节点及它名下的所有数据（计划、快照、报告、分享链接等）。
 // noneDropped 一台都没删掉时的提示。平时说「节点都还在」；有哪一台是提交那一刻连接断开、说不准删没删掉的（见 store.Unsure），不能这么说。
 func noneDropped(what string, errs []error) string {
 	if slices.ContainsFunc(errs, store.Unsure) {
@@ -146,6 +145,9 @@ func noneDropped(what string, errs []error) string {
 	return what + "，节点都还在"
 }
 
+// dropServer 删除节点及它名下的所有数据（计划、快照、报告、分享链接等）。
+// 提交那一刻连接断开、说不准删没删掉的，DeleteServer 自己会再删一遍：删成了才往下踢连接、停任务、清别的表。
+// 再删也连不上数据库时才把「说不准」还回去——那时节点要是其实已经删掉，它的连接和任务要等探针重连或面板重启才清。
 func (s *Server) dropServer(sid string) error {
 	if err := s.store.DeleteServer(sid); err != nil {
 		return err
