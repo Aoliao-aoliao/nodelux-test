@@ -4,6 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       api: { description: "安卓版本（API 级别，例如 35）；空着按 36、35、34 的顺序试", required: false, default: "" }
+  push:   # 测试仓库的 fix 分支上改了这几个文件就跑一次（默认分支上没有这个流程的时候，只有跑过一次才能手动运行）
+    branches: [fix]
+    paths: [".github/workflows/check-android.yml", "scripts/check/android/**"]
 concurrency: { group: "check-android-${{ github.run_id }}", cancel-in-progress: false }   # 每次各跑各的，不取消正在跑的
 jobs:
   upload:
