@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -179,5 +180,48 @@ func TestWriteProblemScope(t *testing.T) {
 		if got := WriteProblem() != ""; got != c.want {
 			t.Errorf("%s（正在用的库 %v）：记下了 %v", c.q, c.main, got)
 		}
+	}
+}
+
+// notSent 还没发给数据库就失败的那种错（pgx 用这个办法标出来）。
+type notSent struct{}
+
+func (notSent) Error() string     { return "write failed" }
+func (notSent) SafeToRetry() bool { return true }
+
+// 写入报错以后，说不准有没有存上的只有一种：这条命令本身就是一次提交、已经发出去、连接在等回话时断了。
+// 别的都确定没存上。记下来的也只管紧跟着的那一次报错。
+func TestUnsureAfter(t *testing.T) {
+	sent := errors.New("unexpected EOF")
+	for _, c := range []struct {
+		name           string
+		err            error
+		commit, closed bool
+		want           bool
+	}{
+		{"没出错", nil, true, true, false},
+		{"发出去了，连接在等回话时断了", sent, true, true, true},
+		{"数据库正被关掉，连接被掐断", &pgconn.PgError{Code: "57P01"}, true, true, true},
+		{"数据库明确回了错，连接还在", &pgconn.PgError{Code: "23505"}, true, false, false},
+		{"事务中途断开，整个事务都不算数", sent, false, true, false},
+		{"还没发出去就失败", notSent{}, true, true, false},
+		{"连接早就断了，这一次根本没发", driver.ErrBadConn, true, true, false},
+	} {
+		if got := unsureAfter(c.err, c.commit, c.closed); got != c.want {
+			t.Errorf("%s：说不准 %v，应该是 %v", c.name, got, c.want)
+		}
+	}
+	defer lastUnsure.Store(0)
+	lastUnsure.Store(0)
+	if WriteUnsure() {
+		t.Error("从来没有过，却说说不准")
+	}
+	lastUnsure.Store(time.Now().UnixNano())
+	if !WriteUnsure() {
+		t.Error("刚发生的，要说得出来")
+	}
+	lastUnsure.Store(time.Now().Add(-2 * unsureFresh).UnixNano())
+	if WriteUnsure() {
+		t.Error("过了一会儿别的请求再失败，不该还说成说不准")
 	}
 }

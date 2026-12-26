@@ -61,12 +61,19 @@ func explain(status int, msg string) string {
 		}
 	}
 	if at != nil || msg == "保存失败" || status == http.StatusInternalServerError {
+		if store.WriteUnsure() && !strings.Contains(msg, unsureText) { // 比下面那条优先：说的就是刚才这一次
+			return msg + "：" + unsureText
+		}
 		if why := store.WriteProblem(); why != "" && !strings.Contains(msg, why) {
 			return msg + "：" + why
 		}
 	}
 	return msg
 }
+
+// unsureText 数据库在别的机器上，写入发出去了、连接却在等回话时断开：这一次存没存上，面板不知道。
+// 照实说，不一口咬定没存上：其实存上了的，再做一遍有些会变成两份（加节点、续费、记一笔账）。
+const unsureText = "和数据库的连接正好在保存时断开了，这一次不确定有没有存上。请刷新页面看一下，没存上再做一次"
 
 // saveText 给不走 fail 的回复用：没存进去时把原因补上。写文件失败的把 err 传进来：
 // 写一个大文件空间不够，不等于数据库也存不进去，所以只说这一次，不记到 WriteProblem 里（那边会发通知）。

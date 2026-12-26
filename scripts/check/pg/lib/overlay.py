@@ -41,9 +41,9 @@ patch(os.path.join(st, "driver.go"), [
 	traceSQL(c.pg, q, q2, args, err, time.Since(t0))
 """, 1),
     # 先预编译、再执行的：预编译时记下 SQL，执行时记下位置
-    ("""	return &wrapStmt{inner: st, pg: c.pg, write: c.gate && isWrite(q)}, nil
+    ("""	return &wrapStmt{inner: st, pg: c.pg, write: c.gate && isWrite(q), c: c}, nil
 """, """	traceSQL(c.pg, q, q2, nil, nil, 0)
-	return &wrapStmt{inner: st, pg: c.pg, write: c.gate && isWrite(q)}, nil
+	return &wrapStmt{inner: st, pg: c.pg, write: c.gate && isWrite(q), c: c}, nil
 """, 1),
     ("""	if e, ok := s.inner.(driver.StmtQueryContext); ok {
 """, """	traceSQL(s.pg, "（预编译）", "（预编译）", args, nil, 0)

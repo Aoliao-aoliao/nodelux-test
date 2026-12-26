@@ -28,9 +28,57 @@ const sftpMaxFile = 50 << 20
 type sftpConn struct {
 	ssh  *ssh.Client
 	sftp *sftp.Client
-	seen *atomic.Int64 // 最近一次从节点收到数据的时刻，见 seenKey
+	seen *atomic.Int64 // 最近一次从节点收到数据的时刻（整条连接），见 seenKey
+	got  *atomic.Int64 // 最近一次收到文件管理这一路数据的时刻；sshd 自己回的那句「在」不算，见 newSFTP
+	hung atomic.Bool   // 节点在线、文件管理这一路一直没动静，被 watch 断开的：报错时不能说成断网
 	used time.Time
 	busy int // 正在进行的操作，大文件传输超过 5 分钟也不能断
+}
+
+// gotReader 记下文件管理这一路最近什么时候来过数据。
+type gotReader struct {
+	io.Reader
+	at *atomic.Int64
+}
+
+func (r gotReader) Read(b []byte) (int, error) {
+	n, err := r.Reader.Read(b)
+	if n > 0 {
+		r.at.Store(sinceEpoch())
+	}
+	return n, err
+}
+
+// newSFTP 在一条 SSH 连接上开文件管理。和 sftp.NewClient 做的事一样，只多记一个 got：
+// 整条连接有没有数据（seen）分不出是文件数据还是 sshd 回的话，要分清「节点断网」和「节点在线、那一步操作卡住」得单看这一路。
+func newSFTP(cli *ssh.Client, got *atomic.Int64) (*sftp.Client, error) {
+	s, err := cli.NewSession()
+	if err != nil {
+		return nil, err
+	}
+	c, err := func() (*sftp.Client, error) {
+		pw, err := s.StdinPipe()
+		if err != nil {
+			return nil, err
+		}
+		pr, err := s.StdoutPipe()
+		if err != nil {
+			return nil, err
+		}
+		pe, err := s.StderrPipe()
+		if err != nil {
+			return nil, err
+		}
+		if err := s.RequestSubsystem("sftp"); err != nil {
+			return nil, err
+		}
+		go func() { _, _ = io.Copy(io.Discard, pe) }() // 不读走的话，节点往这里写多了会把整条连接堵住
+		return sftp.NewClientPipe(gotReader{pr, got}, pw)
+	}()
+	if err != nil {
+		s.Close()
+	}
+	return c, err
 }
 
 // close 先断 SSH 再关文件管理：反过来的话要等对方回话，节点断了网就得等到系统放弃（十几分钟）。
@@ -71,12 +119,85 @@ func (c *sftpConn) alive(wait time.Duration) bool {
 	}
 }
 
-// watch 隔一会儿问节点一句，节点一点动静都没有就把连接断开：节点断了网，卡在这条连接上的操作马上报错，不用等到系统放弃（十几分钟）。
+// sftpHang 节点在线（直接问 sshd 有回话），文件管理这一路却这么久没动静：节点上那一步操作卡死了，常见的是目录在挂死的网络盘上。
+// 比断网多等一会儿（硬盘刚唤醒、网络盘慢的，几十秒能回来）；又不能太久：前面有反向代理的，一个请求一般只等 60 秒。
+var sftpHang = 40 * time.Second
+
+const (
+	sftpFine = iota // 节点回话了
+	sftpGone        // 整条连接一点动静都没有：节点断网了
+	sftpHung        // 连接是通的，文件管理这一路一直没动静：节点上那一步操作卡住了
+)
+
+// check 问节点一句话，分清上面三种情况。和 alive 一样看的是「有没有数据过来」；整条连接快到 wait 都没动静时，
+// 再直接问 sshd 一句（它自己回，不经过节点上管文件的那个程序），给它 ask 这么久：它也不回，是断网；
+// 它回了，说明节点在线、只是那一步操作卡住了，这种多等一会儿，文件管理这一路到 hang 这么久还没动静才算卡死。
+func (c *sftpConn) check(wait, ask, hang time.Duration) int {
+	asked := sinceEpoch()
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.sftp.Getwd()
+		done <- err
+	}()
+	tick := time.NewTicker(min(max(wait/5, 10*time.Millisecond), time.Second))
+	defer tick.Stop()
+	// idle 文件管理这一路多久没动静；pong 正在等 sshd 回的那一句，nil 是没在问
+	idle := func() time.Duration { return time.Duration(sinceEpoch() - max(asked, c.got.Load())) }
+	var pong chan bool
+	var pinged int64
+	for {
+		select {
+		case err := <-done:
+			if err == nil {
+				return sftpFine
+			}
+			return sftpGone // 连接已经断了
+		case ok := <-pong:
+			pong = nil
+			if !ok {
+				return sftpGone
+			}
+			if idle() >= hang {
+				return sftpHung
+			}
+		case <-tick.C:
+			now, last := sinceEpoch(), asked
+			if c.seen != nil {
+				last = max(last, c.seen.Load())
+			}
+			quiet := time.Duration(now - last) // 整条连接多久没动静
+			switch {
+			case c.got == nil || c.ssh == nil: // 分不出是哪一路的数据：只看整条连接，和 alive 一样
+				if quiet > wait {
+					return sftpGone
+				}
+			case pong != nil:
+				if time.Duration(now-pinged) >= ask && quiet >= wait {
+					return sftpGone
+				}
+			case quiet >= wait-ask || idle() >= hang:
+				pong, pinged = make(chan bool, 1), now
+				go func(ch chan bool) {
+					_, _, err := c.ssh.SendRequest("keepalive@openssh.com", true, nil)
+					ch <- err == nil
+				}(pong)
+			}
+		}
+	}
+}
+
+// watch 隔一会儿问节点一句。节点一点动静都没有（断网）就把连接断开，卡在这条连接上的操作马上报错，不用等到系统放弃（十几分钟）；
+// 节点在线、那一步操作卡死了的，也断开（不断的话后面的操作全排在它后面），只是记下原因，报错时不说成断网。
 // 连接断开后自己结束。
-func (c *sftpConn) watch(every, wait time.Duration) {
+func (c *sftpConn) watch(every, wait, ask, hang time.Duration) {
 	for {
 		time.Sleep(every)
-		if !c.alive(wait) {
+		switch c.check(wait, ask, hang) {
+		case sftpGone:
+			c.ssh.Close()
+			return
+		case sftpHung:
+			c.hung.Store(true) // 先记下原因再断：卡在上面的操作一断开就会来看
 			c.ssh.Close()
 			return
 		}
@@ -87,6 +208,7 @@ var (
 	errWebSSHOff = errors.New("网页终端与文件管理已在系统设置里关闭")
 	errNodeFull  = errors.New("节点的硬盘满了，没有传上去，节点上的文件没有变化")
 	errNodeWrite = errors.New("写到一半失败了，没有传上去，节点上的文件没有变化。常见的是硬盘满了，或超过了账号能用的空间")
+	errNodeHung  = errors.New("节点在线，但这一步操作等了很久节点都没有回应，已经停下。常见的是这个目录在挂死的网络盘（NFS、SMB）上，或者硬盘卡住了")
 )
 
 var (
@@ -133,7 +255,7 @@ func sftpBusy(key string, n int) {
 	sftpMu.Unlock()
 }
 
-func (s *Server) sftpClient(r *http.Request, sid string) (*sftp.Client, string, error) {
+func (s *Server) sftpClient(r *http.Request, sid string) (*sftpConn, string, error) {
 	if s.misc().WebSSHOff {
 		return nil, "", errWebSSHOff
 	}
@@ -150,7 +272,7 @@ func (s *Server) sftpClient(r *http.Request, sid string) (*sftp.Client, string, 
 		sftpMu.Unlock()
 		// 正传着文件的不问：回话排在数据后面，要等到前面的数据传完，白白拖住这次操作；断没断由 watch 看着
 		if busy || c.alive(sftpAsk) {
-			return c.sftp, key, nil
+			return c, key, nil
 		}
 		dropSFTP(key)
 		wait = sftpRedial // 刚问过没回话，多半是断网了
@@ -162,19 +284,19 @@ func (s *Server) sftpClient(r *http.Request, sid string) (*sftp.Client, string, 
 	if !okA {
 		return nil, "", errNoSSHCred
 	}
-	seen := new(atomic.Int64)
+	seen, got := new(atomic.Int64), new(atomic.Int64)
 	ctx, cancel := context.WithTimeout(context.WithValue(r.Context(), seenKey{}, seen), wait)
 	defer cancel()
 	cli, err := s.dialSSH(ctx, v.SID, au)
 	if err != nil {
 		return nil, "", err
 	}
-	sc, err := sftp.NewClient(cli)
+	sc, err := newSFTP(cli, got)
 	if err != nil {
 		cli.Close()
 		return nil, "", errors.New("节点不支持 SFTP（sshd 未启用 sftp 子系统）")
 	}
-	c := &sftpConn{ssh: cli, sftp: sc, seen: seen, used: time.Now()}
+	c := &sftpConn{ssh: cli, sftp: sc, seen: seen, got: got, used: time.Now()}
 	sftpMu.Lock()
 	old := sftpPool[key]
 	if old == nil {
@@ -183,10 +305,10 @@ func (s *Server) sftpClient(r *http.Request, sid string) (*sftp.Client, string, 
 	sftpMu.Unlock()
 	if old != nil { // 同时来了两个请求，都去连了：留先连好的那条
 		c.close()
-		return old.sftp, key, nil
+		return old, key, nil
 	}
-	go c.watch(sftpPing, sftpPingWait)
-	return sc, key, nil
+	go c.watch(sftpPing, sftpPingWait, sftpAsk, sftpHang)
+	return c, key, nil
 }
 
 // cleanRemote 不去掉首尾的空格和换行：文件名里可以有，去掉就成了另一个文件。
@@ -218,6 +340,8 @@ func sftpErr(err error) (int, string, string) {
 		return 409, "ALREADY_EXISTS", "同名文件已存在"
 	case errors.Is(err, errNodeFull), errors.Is(err, errNodeWrite):
 		return 400, "SFTP_FAILED", err.Error()
+	case errors.Is(err, errNodeHung):
+		return 424, "SFTP_FAILED", err.Error()
 	case errors.Is(err, sftp.ErrSSHFxConnectionLost), errors.Is(err, io.EOF):
 		return 424, "SFTP_FAILED", "和节点的连接断了，节点可能断网了，稍后再试"
 	}
@@ -264,9 +388,12 @@ func (s *Server) sftpRoutes(a func(string, http.HandlerFunc)) {
 			}
 			sftpBusy(key, 1)
 			defer sftpBusy(key, -1)
-			if err := h(w, r, c); err != nil {
+			if err := h(w, r, c.sftp); err != nil {
 				if errors.Is(err, sftp.ErrSSHFxConnectionLost) || errors.Is(err, io.EOF) {
 					dropSFTP(key)
+					if c.hung.Load() { // 不是断网：节点在线，是那一步操作在节点上卡死了才断开的
+						err = errNodeHung
+					}
 				}
 				code, ec, msg := sftpErr(err)
 				fail(w, code, ec, msg)

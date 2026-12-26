@@ -4,6 +4,7 @@ package server
 // 还有节点页上的各种工具：没读到节点时不说成节点不存在。
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
@@ -65,13 +66,29 @@ func sftpNode(t *testing.T) (c *sftpConn, offline func()) {
 	addr, offline, _ := sshNode(t)
 	raw, err := net.DialTimeout("tcp", addr, 5*time.Second)
 	mustDo(t, err)
-	seen := new(atomic.Int64)
+	seen, got := new(atomic.Int64), new(atomic.Int64)
 	cc, chans, reqs, err := ssh.NewClientConn(seenConn{raw, seen}, addr, &ssh.ClientConfig{HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second})
 	mustDo(t, err)
 	cli := ssh.NewClient(cc, chans, reqs)
-	sc, err := sftp.NewClient(cli)
+	sc, err := newSFTP(cli, got)
 	mustDo(t, err)
-	return &sftpConn{ssh: cli, sftp: sc, seen: seen, used: time.Now()}, offline
+	return &sftpConn{ssh: cli, sftp: sc, seen: seen, got: got, used: time.Now()}, offline
+}
+
+// hangChan 模拟节点上管文件的那个程序卡死：收到带 nlx-hang 的请求（打开这个名字的目录）以后什么都不再处理、不再回话。
+// SSH 连接本身还是通的，直接问 sshd 照样有回话。
+type hangChan struct {
+	ssh.Channel
+	done chan struct{}
+}
+
+func (c hangChan) Read(b []byte) (int, error) {
+	n, err := c.Channel.Read(b)
+	if bytes.Contains(b[:n], []byte("nlx-hang")) {
+		<-c.done
+		return 0, io.EOF
+	}
+	return n, err
 }
 
 // sshNode 起那个当节点的 SSH 服务端，返回它的地址；slow(每秒字节数) 让它发出去的内容变慢，0 是不限。
@@ -106,7 +123,7 @@ func sshNode(t *testing.T) (addr string, offline func(), slow func(int)) {
 					_ = r.Reply(r.Type == "subsystem", nil)
 				}
 			}()
-			sv, err := sftp.NewServer(ch)
+			sv, err := sftp.NewServer(hangChan{ch, done})
 			if err != nil {
 				return
 			}
@@ -139,19 +156,19 @@ func TestSlowSFTPNotCut(t *testing.T) {
 	pn, err := strconv.Atoi(port)
 	mustDo(t, err)
 	// 走面板真正用的那条路去连，「最近收到数据的时刻」才是它自己记的
-	e, seen := newSecEnv(t, "public"), new(atomic.Int64)
+	e, seen, got := newSecEnv(t, "public"), new(atomic.Int64), new(atomic.Int64)
 	cli, err := e.s.dialSSH(context.WithValue(context.Background(), seenKey{}, seen), "test:slow", sshAuth{Host: host, Port: pn, Username: "root", Password: "x"})
 	mustDo(t, err)
-	sc, err := sftp.NewClient(cli)
+	sc, err := newSFTP(cli, got)
 	mustDo(t, err)
-	c := &sftpConn{ssh: cli, sftp: sc, seen: seen, used: time.Now()}
+	c := &sftpConn{ssh: cli, sftp: sc, seen: seen, got: got, used: time.Now()}
 	defer c.close()
 	before := seen.Load()
 	if before == 0 {
 		t.Fatal("连上了，却没记下收到过数据")
 	}
 	time.Sleep(5 * time.Millisecond)
-	if _, err := sc.Getwd(); err != nil || seen.Load() <= before {
+	if _, err := sc.Getwd(); err != nil || seen.Load() <= before || got.Load() <= before {
 		t.Fatalf("节点回了话，收到数据的时刻却没更新：%v", err)
 	}
 
@@ -159,7 +176,8 @@ func TestSlowSFTPNotCut(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "big")
 	mustDo(t, os.WriteFile(p, make([]byte, size), 0o600))
 	slow(200 << 10) // 每秒 200KB：这个文件要传 3 秒左右
-	go c.watch(50*time.Millisecond, time.Second)
+	// 文件数据一直在来：既不是断网，也不是卡住
+	go c.watch(50*time.Millisecond, time.Second, 200*time.Millisecond, 2*time.Second)
 	f, err := sc.Open(p)
 	mustDo(t, err)
 	defer f.Close()
@@ -276,7 +294,7 @@ func TestOfflineSFTPFast(t *testing.T) {
 
 	// 操作到一半断网：隔一会儿问一句的那边发现没回话，把连接断开，操作马上报错
 	c, offline = sftpNode(t)
-	go c.watch(sftpPing, sftpPingWait)
+	go c.watch(sftpPing, sftpPingWait, sftpAsk, time.Minute)
 	if _, err := c.sftp.ReadDir(dir); err != nil {
 		t.Fatal(err)
 	}
@@ -288,8 +306,8 @@ func TestOfflineSFTPFast(t *testing.T) {
 	}()
 	select {
 	case err := <-done:
-		if code, _, msg := sftpErr(err); err == nil || code != 424 || !strings.Contains(msg, "连接断了") {
-			t.Errorf("操作到一半断网，回的是 %d %q（%v）", code, msg, err)
+		if code, _, msg := sftpErr(err); err == nil || code != 424 || !strings.Contains(msg, "连接断了") || c.hung.Load() {
+			t.Errorf("操作到一半断网，回的是 %d %q（%v），当成卡住了 %v", code, msg, err, c.hung.Load())
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("操作到一半断网：一直卡着")
@@ -297,12 +315,52 @@ func TestOfflineSFTPFast(t *testing.T) {
 
 	// 节点好好的：问了很多句也不会把连接断开
 	c, _ = sftpNode(t)
-	go c.watch(20*time.Millisecond, 2*time.Second)
+	go c.watch(20*time.Millisecond, 2*time.Second, 200*time.Millisecond, 400*time.Millisecond)
 	time.Sleep(300 * time.Millisecond)
 	if _, err := c.sftp.ReadDir(dir); err != nil {
 		t.Errorf("节点在线，连接却被断开了：%v", err)
 	}
 	c.close()
+}
+
+// 节点在线，只是那一步操作在节点上卡死了（目录在挂死的网络盘上）：比断网多等一会儿再停；
+// 停下时说的是「节点在线、这一步没回应」，不能说成断网。
+func TestHungSFTPSaysSo(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("用的是本机的目录，Windows 的路径写法不一样")
+	}
+	e := newSecEnv(t, "public")
+	dir := t.TempDir()
+	c, _ := sftpNode(t)
+	e.useSFTP(c)
+	const wait, hang = 400 * time.Millisecond, 1500 * time.Millisecond // 断网：这么久没动静就断；节点在线：等到 hang
+	go c.watch(50*time.Millisecond, wait, 100*time.Millisecond, hang)
+	if code, body := e.sftp("GET", "list?path="+dir, nil); code != 200 {
+		t.Fatalf("节点在线时打不开：%d %s", code, body)
+	}
+	time.Sleep(2 * wait) // 好好的时候，过了「断网」的时限也不会被断开
+	if code, body := e.sftp("GET", "list?path="+dir, nil); code != 200 || c.hung.Load() {
+		t.Fatalf("节点好好的，连接却被断开了：%d %s", code, body)
+	}
+	t0 := time.Now()
+	code, body := e.sftp("GET", "list?path="+dir+"/nlx-hang", nil)
+	took := time.Since(t0).Round(time.Millisecond)
+	if code != 424 || !strings.Contains(body, "节点在线") || strings.Contains(body, "断网") {
+		t.Errorf("节点上那一步卡死了，回的是 %d %s", code, body)
+	}
+	if took < hang-300*time.Millisecond || took > 10*time.Second {
+		t.Errorf("节点在线、那一步卡住：等了 %v 就停了（断网是 %v，节点在线应该等到 %v 左右）", took, wait, hang)
+	}
+	if !c.hung.Load() {
+		t.Error("没有记下是卡住了才断开的")
+	}
+	sftpMu.Lock()
+	for _, x := range sftpPool {
+		if x == c {
+			t.Error("卡死的连接还留着，后面的操作会全排在它后面")
+		}
+	}
+	sftpMu.Unlock()
 }
 
 // 名字前后带空格、换行的是另一个文件：删的、改名的都得是点中的那个。

@@ -111,7 +111,7 @@ func (c *wrapConn) PrepareContext(ctx context.Context, q string) (driver.Stmt, e
 		}
 		return nil, err
 	}
-	return &wrapStmt{inner: st, pg: c.pg, write: c.gate && isWrite(q)}, nil
+	return &wrapStmt{inner: st, pg: c.pg, write: c.gate && isWrite(q), c: c}, nil
 }
 
 func (c *wrapConn) Close() error { return c.inner.Close() }
@@ -131,16 +131,41 @@ func (c *wrapConn) BeginTx(ctx context.Context, o driver.TxOptions) (driver.Tx, 
 	if err != nil {
 		return nil, err
 	}
-	return wrapTx{tx, c.gate}, nil
+	return wrapTx{tx, c}, nil
 }
 
 // wrapTx 硬盘满常常到提交时才报错。
 type wrapTx struct {
 	driver.Tx
-	gate bool
+	c *wrapConn
 }
 
-func (t wrapTx) Commit() error { return noteWrite(t.Tx.Commit(), t.gate) }
+func (t wrapTx) Commit() error {
+	err := t.Tx.Commit()
+	t.c.noteUnsure(err, true)
+	return noteWrite(err, t.c.gate)
+}
+
+// autoCommit 现在不在事务里：接下来这条写入自己就是一次提交。不是 PostgreSQL 时返回 false。
+func (c *wrapConn) autoCommit() bool {
+	pc := c.pgConn()
+	return pc != nil && pc.TxStatus() == 'I'
+}
+
+// noteUnsure 写入报错以后，记下「这一次说不准有没有存上」：PostgreSQL 在别的机器上，命令已经发出去，连接却在等回话时断了。
+// commit：这条命令本身就是一次提交（不在事务里的写入，或者提交事务）；事务中途断开的整个事务都不算数，不用猜。
+// 还没发出去就失败的、数据库明确回了错（连接还在）的，都确定没存上，不记。SQLite 在本机，报错就是没存上，也不记。
+func (c *wrapConn) noteUnsure(err error, commit bool) {
+	pc := c.pgConn()
+	if unsureAfter(err, commit && c.gate, pc != nil && pc.IsClosed()) {
+		lastUnsure.Store(time.Now().UnixNano())
+	}
+}
+
+// unsureAfter 见 noteUnsure。closed：报错以后这条 PostgreSQL 连接已经断了。
+func unsureAfter(err error, commit, closed bool) bool {
+	return err != nil && commit && closed && !errors.Is(err, driver.ErrBadConn) && !pgconn.SafeToRetry(err)
+}
 
 func (c *wrapConn) ExecContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Result, error) {
 	e, ok := c.inner.(driver.ExecerContext)
@@ -151,7 +176,9 @@ func (c *wrapConn) ExecContext(ctx context.Context, q string, args []driver.Name
 	if err != nil {
 		return nil, err
 	}
+	auto := c.autoCommit()
 	r, err := e.ExecContext(ctx, q2, args)
+	c.noteUnsure(err, auto)
 	return r, noteWrite(err, c.gate && !strings.EqualFold(firstWord(q), "VACUUM")) // 压缩要临时占一倍空间，它不够不等于硬盘满了
 }
 
@@ -165,7 +192,8 @@ func (c *wrapConn) QueryContext(ctx context.Context, q string, args []driver.Nam
 		return nil, err
 	}
 	pc := c.pgConn()
-	again := pc != nil && pc.TxStatus() == 'I' && strings.EqualFold(firstWord(q), "SELECT")
+	idle := pc != nil && pc.TxStatus() == 'I' // 不在事务里：这条语句自己就是一次提交
+	again := idle && strings.EqualFold(firstWord(q), "SELECT")
 	rows, err := e.QueryContext(ctx, q2, args)
 	if err != nil && again && pc.IsClosed() {
 		return nil, driver.ErrBadConn // 连接断了（数据库重启等）：只是读，换个新连接自动再查一次；写入不行，可能会做两遍
@@ -176,9 +204,10 @@ func (c *wrapConn) QueryContext(ctx context.Context, q string, args []driver.Nam
 		if c.gate && !write {
 			readFails.Add(1)
 		}
+		c.noteUnsure(err, write && idle)
 		return nil, noteWrite(err, write)
 	case write:
-		return wrapRows{rows}, nil
+		return wrapRows{rows, c, idle}, nil
 	case c.gate:
 		return readRows{rows}, nil
 	}
@@ -206,10 +235,25 @@ func (r readRows) Next(dest []driver.Value) error {
 }
 
 // wrapRows 带 RETURNING 的写入，要到取完结果、关闭时才真正存盘，写不进去的错误可能那时才报。
-type wrapRows struct{ driver.Rows }
+type wrapRows struct {
+	driver.Rows
+	c    *wrapConn
+	auto bool // 不在事务里：这条写入自己就是一次提交
+}
 
-func (r wrapRows) Next(dest []driver.Value) error { return noteWrite(r.Rows.Next(dest), true) }
-func (r wrapRows) Close() error                   { return noteWrite(r.Rows.Close(), true) }
+func (r wrapRows) Next(dest []driver.Value) error {
+	err := r.Rows.Next(dest)
+	if err != io.EOF {
+		r.c.noteUnsure(err, r.auto)
+	}
+	return noteWrite(err, true)
+}
+
+func (r wrapRows) Close() error {
+	err := r.Rows.Close()
+	r.c.noteUnsure(err, r.auto)
+	return noteWrite(err, true)
+}
 
 // pgConn 底下的 PostgreSQL 连接，不是 PostgreSQL 返回 nil。
 func (c *wrapConn) pgConn() *pgconn.PgConn {
@@ -271,6 +315,7 @@ type wrapStmt struct {
 	inner driver.Stmt
 	pg    bool
 	write bool
+	c     *wrapConn
 }
 
 func (s *wrapStmt) Close() error  { return s.inner.Close() }
@@ -279,7 +324,9 @@ func (s *wrapStmt) Exec(args []driver.Value) (driver.Result, error) {
 	if s.write && paused.Load() {
 		return nil, ErrPaused
 	}
+	auto := s.write && s.c.autoCommit()
 	r, err := s.inner.Exec(args) //nolint:staticcheck
+	s.c.noteUnsure(err, auto)
 	return r, noteWrite(err, s.write)
 }
 func (s *wrapStmt) Query(args []driver.Value) (driver.Rows, error) {
@@ -294,11 +341,13 @@ func (s *wrapStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (d
 	}
 	var r driver.Result
 	var err error
+	auto := s.write && s.c.autoCommit()
 	if e, ok := s.inner.(driver.StmtExecContext); ok {
 		r, err = e.ExecContext(ctx, args)
 	} else {
 		r, err = s.inner.Exec(namedToValues(args)) //nolint:staticcheck
 	}
+	s.c.noteUnsure(err, auto)
 	return r, noteWrite(err, s.write)
 }
 func (s *wrapStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {

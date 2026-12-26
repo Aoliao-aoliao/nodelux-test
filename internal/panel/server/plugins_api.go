@@ -136,22 +136,34 @@ func (p *plugMgr) install(files pkgFS, o installOpts) (*plugRec, string, error) 
 		return nil, "", fmt.Errorf("写入插件目录失败：%w", err)
 	}
 	dst, prev := p.pkgDir(m.ID), p.prevDir(m.ID)
-	_ = os.RemoveAll(prev)
+	// good：上一次升级的新版一次都没启动成功过，更早那个跑得好好的版本还留着等着退回去，这时又传了一个包。
+	// 这一个再起不来，该退回的还是那个跑得好好的版本，不是没启动成功过的这一版：留着的那版不动，只把没成功的这版换掉。
+	var good *plugRec
 	if old != nil {
 		p.stop(m.ID, "upgrade")
 		p.mu.Lock()
 		rec.flags, rec.DataVer = old.flags, old.DataVer // 停下来以后再抄：旧版可能刚好在这时候启动完
+		ran := old.ran
 		p.mu.Unlock()
+		if !ran {
+			good = p.pendingOld(old)
+		}
 	}
-	undo := func() { // 没装成：旧版的目录换回来，原来在跑的接着跑
+	side := prev // 现在装着的这一版先挪到哪：平时就是「留着的旧版」的位置
+	if good != nil {
+		side = stage + ".old" // 也是 . 开头的：面板中途重启的话，启动时会当成临时目录清掉
+	} else {
+		_ = os.RemoveAll(prev)
+	}
+	undo := func() { // 没装成：挪开的那一版换回来，原来在跑的接着跑
 		_ = os.RemoveAll(stage)
-		if _, err := os.Stat(prev); err == nil {
+		if _, err := os.Stat(side); err == nil {
 			_ = os.RemoveAll(dst)
-			_ = os.Rename(prev, dst)
+			_ = os.Rename(side, dst)
 		}
 		p.apply(m.ID)
 	}
-	err = os.Rename(dst, prev) // 旧版，或者损坏的插件留下的目录
+	err = os.Rename(dst, side) // 旧版，或者损坏的插件留下的目录
 	if err == nil || os.IsNotExist(err) {
 		err = os.Rename(stage, dst)
 	}
@@ -167,6 +179,9 @@ func (p *plugMgr) install(files pkgFS, o installOpts) (*plugRec, string, error) 
 		}
 		return nil, "", p.notSaved(m.ID, "没有更新成功，还是原来的 v"+old.Version, err)
 	}
+	if good != nil {
+		_ = os.RemoveAll(side) // 没启动成功过的那一版不用留
+	}
 	p.mu.Lock()
 	p.recs[m.ID] = rec
 	delete(p.broken, m.ID)
@@ -176,16 +191,19 @@ func (p *plugMgr) install(files pkgFS, o installOpts) (*plugRec, string, error) 
 	p.apply(m.ID)
 	p.waitSettled(m.ID)
 	p.s.rulesChanged()
-	if old == nil || action == "reinstalled" || !old.Enabled { // 没有能退回去的旧版
+	back := old // 新版起不来时退回去的那一版
+	if good != nil {
+		back = good
+	} else if old == nil || action == "reinstalled" || !old.Enabled { // 没有能退回去的旧版
 		_ = os.RemoveAll(prev)
 		return p.get(m.ID), action, nil
 	}
-	done, err := p.finishUpgrade(rec, old)
+	done, err := p.finishUpgrade(rec, back)
 	if err != nil {
 		return nil, "", err
 	}
 	if !done { // 迁移数据可能要几分钟，不让页面一直等
-		go p.watchUpgrade(rec, old)
+		go p.watchUpgrade(rec, back)
 	}
 	return p.get(m.ID), action, nil
 }

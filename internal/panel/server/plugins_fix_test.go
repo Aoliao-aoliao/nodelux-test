@@ -621,4 +621,53 @@ func TestPluginUpgradeKeepsOld(t *testing.T) {
 	mustDo(t, err)
 	mustDo(t, p.load())
 	enable("换目录换到一半断电", "1.0.0", "old", 1)
+
+	// 2.0.0 还没启动成功过，又传了一个 3.0.0：留着的应该还是跑得好好的 1.0.0。
+	// 3.0.0 也起不来的话，退回的是 1.0.0，不是没启动成功过的 2.0.0
+	kept := func() string { // 留着等着退回去的是哪一版
+		files, err := readDirPkg(p.prevDir(id))
+		if err != nil {
+			return "没有"
+		}
+		m, err := parseManifest(files, "", false)
+		if err != nil {
+			return err.Error()
+		}
+		return m.Version
+	}
+	again := func(what, now string, files pkgFS) error {
+		t.Helper()
+		_, _, err := p.install(files, installOpts{source: "dev"})
+		m, e := p.readInstalled(id, "dev")
+		mustDo(t, e)
+		if r := p.get(id); r == nil || p.copyRec(r).Version != now || m.Version != now || kept() != "1.0.0" {
+			t.Fatalf("%s：装着的应该是 v%s（文件 v%s），留着的旧版 %s（应该还是 1.0.0），%v", what, now, m.Version, kept(), err)
+		}
+		if left, _ := filepath.Glob(filepath.Join(p.dataDir(), ".staging-*")); len(left) != 0 {
+			t.Errorf("%s：临时目录没收拾 %v", what, left)
+		}
+		return err
+	}
+	half()
+	mustDo(t, again("又传了一个更新的包", "3.0.0", pkg("3.0.0", 2, "bad")))
+	enable("又传了一个更新的包、它也起不来", "1.0.0", "old", 1)
+
+	half()
+	mustDo(t, again("同一版又传了一次", "2.0.0", pkg("2.0.0", 2, "bad")))
+	enable("同一版又传了一次、还是起不来", "1.0.0", "old", 1)
+
+	half()
+	mustDo(t, again("又传了一个更新的包", "3.0.0", pkg("3.0.0", 2)))
+	enable("又传了一个更新的包、这个起来了", "3.0.0", "new", 2)
+
+	// 再传的那个包没存进数据库：装着的还是没启动成功过的那一版，留着的还是 1.0.0
+	rec, old = half()
+	go p.watchUpgrade(rec, old) // 平时装 2.0.0 的时候就有它在后台等结果
+	store.PauseWrites(true)
+	err = again("再传的包没存进去", "2.0.0", pkg("3.0.0", 2))
+	store.PauseWrites(false)
+	if err == nil {
+		t.Error("没存进数据库，却说装好了")
+	}
+	enable("再传的包没存进去、原来那个新版起来了", "2.0.0", "new", 2)
 }

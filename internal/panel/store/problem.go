@@ -69,6 +69,21 @@ func noteWrite(err error, main bool) error {
 	return err
 }
 
+// 写库时连接正好断开（命令发出去了，没等到数据库回话）：这一次有没有存上，面板不知道。见 driver.go 的 noteUnsure。
+// 只管紧跟着的那一次报错：别的请求过一会儿再失败，不该也说成「说不准」。
+var lastUnsure atomic.Int64 // 最近一次是什么时候（UnixNano），0 是没有过
+
+const unsureFresh = 3 * time.Second
+
+// UnsureFresh 「说不准」只对这么久以内的报错说。
+func UnsureFresh() time.Duration { return unsureFresh }
+
+// WriteUnsure 刚才那次写入是不是说不准有没有存上。
+func WriteUnsure() bool {
+	at := lastUnsure.Load()
+	return at != 0 && time.Since(time.Unix(0, at)) < unsureFresh
+}
+
 var readFails atomic.Int64
 
 // ReadFails 面板自己的数据库，查询一共失败过几次。算之前、算完各看一次，不一样就是有数据没读出来，结果可能是缺的。
