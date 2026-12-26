@@ -160,6 +160,22 @@ R=$(post -X DELETE -d "{\"path\":\"$D/up\",\"isDirectory\":true,\"recursive\":tr
 R=$(curl -s -b $J "$F/list?path=/no/such/dir"); check "不存在的目录" '[[ $R == *NOT_FOUND* ]]' "$R"
 C=$(curl -s -o /dev/null -w %{http_code} "$F/list?path=/"); check "未登录不能用 SFTP" '[[ $C == 401 ]]' "$C"
 
+echo "== 3b 节点在线，节点上处理文件的那个程序卡住（等于目录在挂死的网络盘上、硬盘卡住）"
+# sshd 给每条文件管理连接开一个专门处理文件的进程，把它暂停：sshd 自己照常回话（节点没断网），文件这一路不再有回应
+stuck() { pgrep -f 'internal-sftp' | tr '\n' ' '; }
+curl -s -o /dev/null -b $J "$F/list?path=/tmp"; SP=$(stuck); check "找得到节点上处理文件的进程" '[[ -n $SP ]]' "$(ps -eo pid,args | grep -i '[s]ftp' | head -3)"
+# 没有操作在跑的时候卡住：下一次操作先问一句，5 秒没回话就换一条新连接
+kill -STOP $SP; T1=$(date +%s); R=$(curl -s -m 60 -b $J "$F/list?path=/tmp"); T2=$(( $(date +%s) - T1 )); kill -CONT $SP 2>/dev/null
+check "空着的连接卡住了：换一条新的，二十秒内照常列出目录" '[[ $R == *'"'"'"path":"/tmp"'"'"'* && $T2 -le 20 ]]' "$T2 秒 $(echo $R | head -c 200)"
+# 有操作在跑的时候卡住：先开一个限速的下载占着连接，再暂停，这时列目录排在它后面等不到回应
+head -c 67108864 /dev/zero > $D/big.bin
+curl -s -m 150 --limit-rate 100k -o /dev/null -b $J "$F/download?path=$D/big.bin" & DL=$!
+sleep 3; SP=$(stuck); kill -STOP $SP; T1=$(date +%s); R=$(curl -s -m 110 -b $J -w ' HTTP%{http_code}' "$F/list?path=/tmp"); T2=$(( $(date +%s) - T1 )); kill -CONT $SP 2>/dev/null
+check "操作卡住：一分钟左右停下，说的是节点在线、那一步没回应，不说成断网" '[[ $R == *节点在线* && $R != *断网* && $R == *HTTP424* && $T2 -ge 30 && $T2 -le 75 ]]' "$T2 秒 $R"
+kill $DL 2>/dev/null; wait $DL 2>/dev/null
+R=$(curl -s -m 30 -b $J "$F/list?path=/tmp"); check "停下以后再打开照常能用" '[[ $R == *'"'"'"path":"/tmp"'"'"'* ]]' "$(echo $R | head -c 200)"
+rm -f $D/big.bin
+
 echo "== 4 脚本库"
 R=$(curl -s -b $J $B/api/admin/v1/ssh-scripts); check "自带常用脚本" '[[ $R == *'"'"'"status":true'"'"'* && $R == *系统概况* ]]' "$(echo $R | head -c 200)"
 R=$(post -d '{"id":"","name":"我的脚本","category":"deploy","tags":"a,b","content":"echo ${NAME}","variables":[{"name":"NAME","description":"名字","default":"x"}],"examples":[]}' $B/admin/ssh_scripts/add)
