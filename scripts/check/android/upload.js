@@ -77,19 +77,21 @@ const sha = (f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest
     };
     // 系统的文件选择器里把这几个文件选回来（一个就直接点，几个就长按第一个、再点其余的、最后点「选择」）。返回一路上点了什么
     const pick = async (names) => {
-      const did = [], left = [...names]; let last = '', down = 0, n;
+      const did = [], left = [...names]; let last = '', down = 0, pressed = false, n;
       for (let i = 0; i < 50; i++) {
         await sleep(1200); const nodes = ui(); if (!nodes) continue; const pkg = top(nodes); last = seen(nodes);
         if (!left.length && /chrome/.test(pkg)) return did;   // 选完，回到 Chrome 了
+        // 长按过、一个都没选上，选择器却关了：那一下被当成了点一下，只带回去一个文件。整个重来，见 upload
+        if (pressed && left.length === names.length && /chrome/.test(pkg)) throw Object.assign(new Error(`长按被模拟器当成了点一下，选择器只选了一个就关了，点过：${did.join('、')}`), { again: true });
         if ((n = has(nodes, /^(While using the app|Only this time|Allow|仅在使用该应用时允许|允许)$/i))) { tap(n); did.push('允许权限'); continue; }
         if (left.length && (n = nodes.find((x) => x.text === left[0]))) {
           if (left.length === names.length) shot('选择器里的文件');
           if (names.length > 1 && left.length === names.length) {
-            // 选几个要先长按第一个，进到多选。模拟器慢的时候长按会没按上：这时去点第二个，选择器当成只选它一个就关了。
-            // 所以长按以后先看屏幕上有没有「已选 1 个」，没有就再按一次
-            adb('shell', 'input', 'swipe', n.x, n.y, n.x, n.y, 1200); await sleep(1500); const now = ui();
-            if (!now || !has(now, /\bselected\b|已选/)) { did.push('长按没按上'); if (did.filter((x) => x === '长按没按上').length > 5) break; continue; }
-            did.push(`长按「${left.shift()}」`); continue;
+            // 选几个要先长按第一个，进到多选。模拟器画面慢到每秒不到一帧的时候，按下和抬起会挤在一起被处理，长按就成了点一下，
+            // 选择器当成只选这一个、关掉了。所以按久一点（4 秒），按完看屏幕：写着「已选 1 个」才算按上，没有就再看一轮
+            pressed = true; adb('shell', 'input', 'swipe', n.x, n.y, n.x, n.y, 4000); await sleep(1500); const now = ui();
+            if (now && has(now, /\bselected\b|已选/)) { did.push(`长按「${left.shift()}」`); continue; }
+            did.push('长按没按上'); if (did.filter((x) => x === '长按没按上').length > 5) break; continue;
           }
           tap(n); did.push(`点「${left.shift()}」`); continue;
         }
@@ -104,15 +106,24 @@ const sha = (f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest
       throw new Error(`在系统的文件选择器里没有选成，点过：${did.join('、') || '什么都没点'}；屏幕上最后是 ${last}`);
     };
     const upload = async (files) => {
-      const names = files.map((f) => path.basename(f)), to = names.map((n) => path.join(TO, n)); for (const f of to) fs.rmSync(f, { force: true }); await tidy();
-      const hit = await finger(s.locator('button[aria-label="上传文件"]'), '上传文件'), did = await pick(names), why = async () => `页面上写着「${await state().catch(() => '读不到')}」${errs.length ? '，页面报错：' + errs.join('；') : ''}`;
+      const names = files.map((f) => path.basename(f)), to = names.map((n) => path.join(TO, n)); let hit, did, redo = 0;
+      for (;;) {
+        for (const f of to) fs.rmSync(f, { force: true }); await tidy();
+        hit = await finger(s.locator('button[aria-label="上传文件"]'), '上传文件');
+        try { did = await pick(names); break; } catch (e) {
+          if (!e.again || ++redo > 2) throw e;
+          // 选择器只带回来第一个文件，页面已经在传它：等它传完（最多一分钟）再重来，免得两回上传搅在一起
+          log('  ' + e.message + '，重来'); await wait(() => fs.existsSync(to[0]) && fs.statSync(to[0]).size === fs.statSync(files[0]).size, '', 60000).catch(() => {}); await sleep(3000);
+        }
+      }
+      const why = async () => `页面上写着「${await state().catch(() => '读不到')}」${errs.length ? '，页面报错：' + errs.join('；') : ''}`;
       await wait(() => to.every((f, i) => fs.existsSync(f) && fs.statSync(f).size === fs.statSync(files[i]).size), async () => '文件没有传到节点上，' + await why(), 120000);
       for (const [i, f] of files.entries()) must(sha(f) === sha(to[i]), `${names[i]} 传到节点上的内容和手机里的不一样`);
       await wait(async () => (await state()).includes(`已上传 ${names.length} / ${names.length}`), async () => '文件传上去了，页面没有写已上传，' + await why()); const list = await s.innerText();
       // 从选择器回来以后页面要接着刷新画面。模拟器画得慢，屏幕上的画面会比页面晚几秒，所以「传完」这张截图可能还是传到一半的样子，最后那张「最后」才是停下来以后的
       const rate = await fps(); must(rate > 0 && await p.evaluate(() => document.visibilityState === 'visible'), `选完文件回到页面以后，页面不再刷新画面（每秒 ${rate} 帧）`); shot('传完');
       for (const n of names) must(list.includes(n), `文件列表里没有 ${n}`); must(!errs.length, '页面报错：' + errs.join('；'));
-      return `手指点到「${hit.label}」${hit.tries > 1 ? `（先点屏幕正中对位置，第 ${hit.tries} 下页面才收到）` : ''}，${did.join('、')}；${files.map((f, i) => `${names[i]}（${size(fs.statSync(f).size)}）`).join('、')} 传到节点上内容一样，页面写着「${(await state()).replace(/\s+/g, ' ')}」，回到页面后每秒刷新 ${rate} 帧`;
+      return `手指点到「${hit.label}」${hit.tries > 1 ? `（先点屏幕正中对位置，第 ${hit.tries} 下页面才收到）` : ''}，${did.join('、')}${redo ? `（之前有 ${redo} 回长按被模拟器当成了点一下，重来才选上）` : ''}；${files.map((f, i) => `${names[i]}（${size(fs.statSync(f).size)}）`).join('、')} 传到节点上内容一样，页面写着「${(await state()).replace(/\s+/g, ' ')}」，回到页面后每秒刷新 ${rate} 帧`;
     };
     if (ok) {
       await step('手指点「上传文件」，在系统的选择器里选一个名字带中文和空格的小文件', () => upload([FILES[0]]));
