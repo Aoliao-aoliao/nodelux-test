@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 在测试机上装指定版本的 PostgreSQL（5432 端口），建一个只能建库、不是超级用户的账号 nlxtest。
 # 排序规则默认 en_US.UTF-8（官方镜像也是这个）：和 SQLite 按字节排序不一样，才能测出排序、比较上的差别。
-# 用法：setup-pg.sh <版本> [排序规则] [编码]
+# 用法：setup-pg.sh <版本> [排序规则] [编码]；环境变量 PG_MAX_CONN 是最多多少条连接（默认 300）
 set -euo pipefail
 V=${1:?版本}; LOC=${2:-en_US.UTF-8}; ENC=${3:-UTF8}
 export DEBIAN_FRONTEND=noninteractive
@@ -16,7 +16,7 @@ fi
 case $LOC in *_*.UTF-8) locale -a | grep -qi "^${LOC%.*}.utf-\?8$" || locale-gen "$LOC" >/dev/null;; esac
 pg_createcluster --locale "$LOC" -e "$ENC" -p 5432 "$V" main >/dev/null
 cat >> /etc/postgresql/$V/main/postgresql.conf <<CONF
-max_connections = 300
+max_connections = ${PG_MAX_CONN:-300}
 log_line_prefix = '%m %d '
 log_min_error_statement = error
 fsync = off

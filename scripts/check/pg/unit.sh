@@ -13,11 +13,15 @@ for w in $W; do
     go test -count=1 ${RUN:+-run "$RUN"} ./internal/... > "$O/unit.log" 2>&1 && echo "== SQLite：全部通过" || { bad=1; echo "== SQLite：有失败"; }
     grep -vE '^(=== |--- PASS|PASS)|no test files' "$O/unit.log"; continue
   fi
-  bash scripts/check/pg/setup-pg.sh "$V" || { bad=1; continue; }
+  # 测试里开的库用完不关，每个库留着一条连接，空闲 5 分钟才断：整包跑下来同时有三百来条，上限要留够，不然后面的测试连不上
+  PG_MAX_CONN=600 bash scripts/check/pg/setup-pg.sh "$V" || { bad=1; continue; }
   echo 'postgresql://nlxtest:nlxtest-pw@127.0.0.1:5432/postgres' > /etc/nodelux-pgtest
   rm -rf /var/tmp/nlx-trace; mkdir -m 777 /var/tmp/nlx-trace
   O="out-$V-unit"; mkdir -p "$O/trace/unit"
+  q() { su postgres -c "psql -tAc \"$1\"" 2>/dev/null; }
+  (while sleep 3; do q "SELECT count(*) FROM pg_stat_activity WHERE usename='nlxtest'"; done > "$T/conns") & S=$!
   go test -overlay "$T/ov/overlay.json" -count=1 ${RUN:+-run "$RUN"} ./internal/panel/... > "$O/unit.log" 2>&1
+  kill $S 2>/dev/null; echo "连接：最多同时 $(sort -n "$T/conns" | tail -1) 条（上限 $(q 'SHOW max_connections')），一共建过 $(q "SELECT count(*) FROM pg_database WHERE datname LIKE 'nlx_%'") 个库"
   grep -vE '^(=== |--- PASS|PASS)|no test files' "$O/unit.log"
   cp /var/tmp/nlx-trace/*.jsonl "$O/trace/unit/" 2>/dev/null
   # 这几个测的是 SQLite 数据库文件本身（升级前备份、换文件、解压备份、读 sqlite_master），PostgreSQL 没有对应的东西
