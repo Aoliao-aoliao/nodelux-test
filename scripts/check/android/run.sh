@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 在 GitHub 的 Linux 机器上开一台安卓模拟器（真的安卓系统和它自带的 Chrome），起面板和真探针，
 # 在手机 Chrome 里打开节点的文件管理，手指点「上传文件」，在安卓自带的文件选择器里选文件，再核对传到节点上的内容（upload.js）。
-# 用法：run.sh（程序放在 bin/）。环境变量 API 指定安卓版本（API 级别），不写就按 36、35、34 的顺序试，装得上哪个用哪个；EMU_FLAGS 换模拟器的显卡参数。
+# 用法：run.sh（程序放在 bin/）。环境变量 API 指定安卓版本（API 级别），不写就按 36、35、34 的顺序试，装得上哪个用哪个；EMU_FLAGS 换模拟器的显卡参数（不写就按安卓版本选）。
 # 系统用带 Google 服务、不带商店的那一种（google_apis）：自带 Chrome，又允许用调试接口遥控它。
 set -u; cd "$(dirname "$0")/../../.."; W=$PWD; B=http://127.0.0.1:18140; D=/tmp/nlx-ui; J=$D/jar; export OUT=$W/out; mkdir -p "$OUT"; chmod -R +x bin
 T0=$(date +%s); say() { echo "[$(( $(date +%s) - T0 )) 秒] $*"; }; stop() { echo "FOUND [脚本] $*"; echo "结果：对 0，不对 1"; exit 0; }; exec > >(tee -a "$OUT/log.txt") 2>&1
@@ -18,8 +18,9 @@ IMG=; for a in ${API:-36 35 34}; do i="system-images;android-$a;google_apis;x86_
 [[ -n $IMG ]] || stop "安卓系统没装上"; say "系统装好：$IMG"
 for d in pixel_6 pixel_5 pixel; do echo no | "$T/avdmanager" create avd -n nlx -k "$IMG" -d $d --force >/tmp/avd.log 2>&1 && break; done; tr '\r' '\n' < /tmp/avd.log | grep -vE '^\[|^$' | tail -1; ls "$ANDROID_AVD_HOME" | tr '\n' ' '; echo
 # 这台机器没有显卡，画面用处理器算。试下来：安卓 16 要用 swangle_indirect（用 swiftshader_indirect 的话 Chrome 一画页面模拟器就崩，Segmentation fault）；
-# 安卓 15 用 swiftshader_indirect 可以；加 -feature -Vulkan 反而更糟（14、16 崩，15 页面不刷新）
-FLAGS=${EMU_FLAGS:--gpu swangle_indirect}; say "模拟器参数：$FLAGS"
+# 安卓 15 用 swiftshader_indirect（用 swangle_indirect 的话桌面卡到系统弹「没有响应」）；安卓 14 两种都能用；加 -feature -Vulkan 反而更糟（14、16 崩，15 页面不刷新）
+A=${IMG#*android-}; A=${A%%;*}; if (( A >= 36 )); then G=swangle_indirect; else G=swiftshader_indirect; fi
+FLAGS=${EMU_FLAGS:--gpu $G}; say "模拟器参数：$FLAGS"
 nohup emulator -avd nlx -no-window -no-audio -no-boot-anim -no-snapshot -memory 3072 -cores 3 $FLAGS > "$OUT/emulator.txt" 2>&1 & EMU=$!
 adb start-server >/dev/null 2>&1; up() { [[ $(timeout 10 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r') == 1 ]]; }
 for _ in $(seq 150); do up && break; kill -0 $EMU 2>/dev/null || break; sleep 3; done; up || stop "模拟器没开起来：$(tail -3 "$OUT/emulator.txt" | tr '\n' ' ')"; say "开机完成"
