@@ -6,7 +6,7 @@ const { _android: android } = require('playwright-core'), { execFileSync } = req
 const [,, BASE, SID, TO, ...FILES] = process.argv, OUT = process.env.OUT || '.', PASS = process.env.PASS || 'Test-Pass-123';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms)), T0 = Date.now(), log = (s) => console.log(`[${Math.round((Date.now() - T0) / 1000)} 秒] ${s}`);
 const adb = (...a) => execFileSync('adb', a.map(String), { encoding: 'utf8', timeout: 60000, maxBuffer: 1 << 26 });
-let shots = 0; const shot = (name) => { try { fs.writeFileSync(path.join(OUT, `${String(++shots).padStart(2, '0')}-${name}.png`), execFileSync('adb', ['exec-out', 'screencap', '-p'], { timeout: 30000, maxBuffer: 1 << 27 })); } catch (e) { log('截图失败：' + String(e.message).slice(0, 80)); } };
+let shots = 0; const shot = (name) => { try { fs.writeFileSync(path.join(OUT, `${String(++shots).padStart(2, '0')}-${name}.png`), execFileSync('adb', ['exec-out', 'screencap', '-p'], { timeout: 30000, maxBuffer: 1 << 27, stdio: ['ignore', 'pipe', 'pipe'] })); } catch (e) { log('截图失败：' + String(e.stderr || e.message).replace(/\s+/g, ' ').slice(0, 160)); } };
 const un = (s) => s.replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n)).replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 // 屏幕上现在有什么（系统的界面树）：每一样的字、说明、是哪个程序的、中心在哪。界面一直在动的时候系统读不出来，返回 null
 const ui = () => {
@@ -29,7 +29,8 @@ const sha = (f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest
   const s = p.locator('section[aria-label="文件管理"]'), state = () => s.locator('.sftp-status').innerText(), box = s.locator('input[aria-label="目录路径"]');
 
   await step('登录，打开文件管理，进到接收文件的目录', async () => {
-    await p.goto(BASE + '/login'); await p.fill('input[type=password]', PASS); await p.click('button[type=submit]'); await p.waitForURL((u) => !u.pathname.startsWith('/login')); await p.waitForLoadState('load'); shot('登录后');
+    await p.goto(BASE + '/login'); shot('登录页'); const live = await p.evaluate(() => new Promise((r) => { const t = setTimeout(() => r(false), 5000); requestAnimationFrame(() => { clearTimeout(t); r(true); }); }));
+    must(live, `页面不刷新画面（${await p.evaluate(() => document.visibilityState + (document.hasFocus() ? '，在最前面' : '，不在最前面'))}），屏幕上是 ${seen(ui())}`); await p.fill('input[type=password]', PASS); await p.click('button[type=submit]'); await p.waitForURL((u) => !u.pathname.startsWith('/login')); await p.waitForLoadState('load'); shot('登录后');
     await p.goto(`${BASE}/stats/${SID}/#terminal`); await p.locator('button[aria-label="文件管理"]').click(); await s.waitFor(); await wait(async () => /\d+ 项/.test(await state()), async () => '目录没有打开：' + await state().catch(() => '读不到'));
     await box.fill(TO); await box.press('Enter'); await wait(async () => (await box.inputValue()) === TO && /\d+ 项/.test(await state()), async () => `没有进到 ${TO}：` + await state()); shot('文件管理');
     const v = await p.evaluate(() => ({ w: innerWidth, h: innerHeight, k: devicePixelRatio, ua: navigator.userAgent })); return `页面 ${v.w}x${v.h}（一个点 ${v.k} 个像素），${v.ua}`;

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 在 GitHub 的 Linux 机器上开一台安卓模拟器（真的安卓系统和它自带的 Chrome），起面板和真探针，
 # 在手机 Chrome 里打开节点的文件管理，手指点「上传文件」，在安卓自带的文件选择器里选文件，再核对传到节点上的内容（upload.js）。
-# 用法：run.sh（程序放在 bin/）。环境变量 API 指定安卓版本（API 级别），不写就按 36、35、34 的顺序试，装得上哪个用哪个。
+# 用法：run.sh（程序放在 bin/）。环境变量 API 指定安卓版本（API 级别），不写就按 36、35、34 的顺序试，装得上哪个用哪个；EMU_FLAGS 换模拟器的显卡参数。
 # 系统用带 Google 服务、不带商店的那一种（google_apis）：自带 Chrome，又允许用调试接口遥控它。
 set -u; cd "$(dirname "$0")/../../.."; W=$PWD; B=http://127.0.0.1:18140; D=/tmp/nlx-ui; J=$D/jar; export OUT=$W/out; mkdir -p "$OUT"; chmod -R +x bin
 T0=$(date +%s); say() { echo "[$(( $(date +%s) - T0 )) 秒] $*"; }; stop() { echo "FOUND [脚本] $*"; echo "结果：对 0，不对 1"; exit 0; }; exec > >(tee -a "$OUT/log.txt") 2>&1
@@ -17,7 +17,9 @@ yes 2>/dev/null | "$T/sdkmanager" --licenses >/dev/null 2>&1
 IMG=; for a in ${API:-36 35 34}; do i="system-images;android-$a;google_apis;x86_64"; yes 2>/dev/null | "$T/sdkmanager" --install "$i" emulator platform-tools 2>&1 | tr '\r' '\n' | grep -vE '^\[|^$' | tail -2; [[ -d $SDK/system-images/android-$a/google_apis/x86_64 ]] && { IMG=$i; break; }; done
 [[ -n $IMG ]] || stop "安卓系统没装上"; say "系统装好：$IMG"
 for d in pixel_6 pixel_5 pixel; do echo no | "$T/avdmanager" create avd -n nlx -k "$IMG" -d $d --force >/tmp/avd.log 2>&1 && break; done; tr '\r' '\n' < /tmp/avd.log | grep -vE '^\[|^$' | tail -1; ls "$ANDROID_AVD_HOME" | tr '\n' ' '; echo
-nohup emulator -avd nlx -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 3072 -cores 3 > "$OUT/emulator.txt" 2>&1 & EMU=$!
+# 这台机器没有显卡，画面用处理器算。默认不让手机里的程序用 Vulkan：安卓 16 里的 Chrome 一用它，模拟器就崩（Segmentation fault），页面不再刷新、按钮点不了
+FLAGS=${EMU_FLAGS:--gpu swiftshader_indirect -feature -Vulkan}; say "模拟器参数：$FLAGS"
+nohup emulator -avd nlx -no-window -no-audio -no-boot-anim -no-snapshot -memory 3072 -cores 3 $FLAGS > "$OUT/emulator.txt" 2>&1 & EMU=$!
 adb start-server >/dev/null 2>&1; up() { [[ $(timeout 10 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r') == 1 ]]; }
 for _ in $(seq 150); do up && break; kill -0 $EMU 2>/dev/null || break; sleep 3; done; up || stop "模拟器没开起来：$(tail -3 "$OUT/emulator.txt" | tr '\n' ' ')"; say "开机完成"
 adb shell 'settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0; input keyevent 82; wm dismiss-keyguard' >/dev/null 2>&1
@@ -41,5 +43,6 @@ CSRF=$(curl -s -b $J $B/admin/servers | grep -oE '"csrfToken":"[0-9a-f]{64}"' | 
 R=$(curl -s -b $J -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF" -d "{\"data\":{\"ssh\":{\"host\":\"127.0.0.1\",\"port\":2222,\"username\":\"root\",\"privateKey\":$KEY}}}" $B/admin/servers/$SID/edit); [[ $R == *'"success":true'* ]] || echo "FOUND [脚本] SSH 没设上：${R:0:200}"
 say "面板、探针、SSH 都好了，开始在手机上操作"
 NODE_PATH=/tmp/pw/node_modules timeout 900 node scripts/check/android/upload.js $B "$SID" $TO "$SRC/安卓 小文件.txt" $SRC/nlx-big.bin $SRC/nlx-two-1.txt $SRC/nlx-two-2.dat || echo "FOUND [脚本] 退出码 $?"
-grep -E "panic|level=ERROR" $D/panel.log | head -5; ls -la $TO
+grep -E "panic|level=ERROR" $D/panel.log | head -5; ls -la $TO; kill -0 $EMU 2>/dev/null && say "模拟器还在跑" || say "模拟器已经退出了：$(grep -aE 'Segmentation|FATAL|ERROR ' "$OUT/emulator.txt" | tail -2 | tr '\n' ' ')"
+timeout 20 adb logcat -d -t 3000 > "$OUT/logcat.txt" 2>/dev/null
 adb emu kill >/dev/null 2>&1; pkill -x nodelux-panel; pkill -f nodelux-agent; pkill -f 18141; sudo pkill -F $S/pid 2>/dev/null; exit 0

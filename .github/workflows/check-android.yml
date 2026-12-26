@@ -4,13 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       api: { description: "安卓版本（API 级别，例如 35）；空着按 36、35、34 的顺序试", required: false, default: "" }
+      flags: { description: "模拟器的显卡参数；空着用 -gpu swiftshader_indirect -feature -Vulkan", required: false, default: "" }
   push:   # 测试仓库的 fix 分支上改了这几个文件就跑一次（默认分支上没有这个流程的时候，只有跑过一次才能手动运行）
     branches: [fix]
     paths: [".github/workflows/check-android.yml", "scripts/check/android/**"]
 concurrency: { group: "check-android-${{ github.run_id }}", cancel-in-progress: false }   # 每次各跑各的，不取消正在跑的
 jobs:
   upload:
-    name: 安卓上传
+    name: 安卓上传 ${{ inputs.api }} ${{ inputs.flags }}
     continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -25,7 +26,7 @@ jobs:
           mkdir -p bin; CGO_ENABLED=0 go build -trimpath -o bin/nodelux-agent-linux-amd64 ./cmd/agent & A=$!
           CGO_ENABLED=0 go build -trimpath -o bin/nodelux-panel ./cmd/panel && wait $A && ls -la bin
       - name: 开模拟器，在手机 Chrome 里上传
-        env: { API: "${{ inputs.api }}" }
+        env: { API: "${{ inputs.api }}", EMU_FLAGS: "${{ inputs.flags }}" }
         run: bash scripts/check/android/run.sh
       - if: always()
         uses: actions/upload-artifact@v4
