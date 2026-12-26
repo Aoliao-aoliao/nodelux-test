@@ -138,6 +138,14 @@ func (s *Server) discoveryList(state string) []map[string]any {
 }
 
 // dropServer 删除节点及它名下的所有数据（计划、快照、报告、分享链接等）。
+// noneDropped 一台都没删掉时的提示。平时说「节点都还在」；有哪一台是提交那一刻连接断开、说不准删没删掉的（见 store.Unsure），不能这么说。
+func noneDropped(what string, errs []error) string {
+	if slices.ContainsFunc(errs, store.Unsure) {
+		return what
+	}
+	return what + "，节点都还在"
+}
+
 func (s *Server) dropServer(sid string) error {
 	if err := s.store.DeleteServer(sid); err != nil {
 		return err
@@ -391,18 +399,20 @@ func (s *Server) autodiscoveryRoutes(a func(string, http.HandlerFunc)) {
 			return
 		}
 		n, left := 0, 0
+		var errs []error
 		for _, v := range list {
 			if discoveryState(v) != "pending" || !in(v.SID) {
 				continue
 			}
-			if s.dropServer(v.SID) == nil {
+			if err := s.dropServer(v.SID); err == nil {
 				n++
 			} else {
 				left++
+				errs = append(errs, err)
 			}
 		}
 		if n == 0 && left > 0 {
-			fail(w, 500, "DELETE_FAILED", "拒绝失败，节点都还在")
+			fail(w, 500, "DELETE_FAILED", noneDropped("拒绝失败", errs), errs...)
 			return
 		}
 		s.audit(r, "autodiscovery_clear_pending", map[string]any{"count": n})
@@ -425,6 +435,7 @@ func (s *Server) autodiscoveryRoutes(a func(string, http.HandlerFunc)) {
 		snap := s.hub.Snapshot()
 		now := time.Now()
 		n, kept, left := 0, 0, 0
+		var errs []error
 		for _, v := range list {
 			if discoveryState(v) != "approved" || !in(v.SID) {
 				continue
@@ -438,14 +449,15 @@ func (s *Server) autodiscoveryRoutes(a func(string, http.HandlerFunc)) {
 				kept++
 				continue
 			}
-			if s.dropKeepingBill(v) == nil {
+			if err := s.dropKeepingBill(v); err == nil {
 				n++
 			} else {
 				left++
+				errs = append(errs, err)
 			}
 		}
 		if n == 0 && left > 0 {
-			fail(w, 500, "DELETE_FAILED", "删除失败，节点都还在")
+			fail(w, 500, "DELETE_FAILED", noneDropped("删除失败", errs), errs...)
 			return
 		}
 		s.audit(r, "autodiscovery_clear_offline", map[string]any{"count": n})

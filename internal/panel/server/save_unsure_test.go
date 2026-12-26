@@ -103,6 +103,13 @@ func TestSaveUnsure(t *testing.T) {
 			t.Errorf("%s：这句话只说一遍，也不带数据库的英文原话：%s", name, got)
 		}
 	}
+	// 一批节点一台都没删掉：平时说「节点都还在」；里面有说不准删没删掉的，这句就不能说
+	if got := noneDropped("删除失败", []error{fmt.Errorf("别的原因"), fmt.Errorf("账单历史没有存上：%w", err)}); got != "删除失败" {
+		t.Errorf("有说不准的，不能说节点都还在：%s", got)
+	}
+	if got := noneDropped("删除失败", []error{fmt.Errorf("别的原因")}); got != "删除失败，节点都还在" {
+		t.Errorf("都是明确没删掉的，照旧说节点都还在：%s", got)
+	}
 	// 同一时刻别的请求失败（手里没有这个错误）：不能跟着说不确定。后台自己写监控数据时断开的也是这样
 	for name, got := range map[string]string{
 		"别的请求没存上": said(500, "保存失败"),
