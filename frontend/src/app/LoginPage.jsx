@@ -101,9 +101,15 @@ function useCaptcha(e) {
     reset: () => {},
   });
   const u = useRef("");
+  // 这一轮是「没加载出来、再加载一次」：加载出来之前仍算没加载出来，点「登录」照样交给面板
+  const retrying = useRef(false);
   const [again, setAgain] = useState(0);
   useEffect(() => {
-    u.current = "";
+    const retried = retrying.current;
+    retrying.current = false;
+    if (!retried || !e.enabled || !container.current) {
+      u.current = "";
+    }
     if (!e.enabled || !container.current) {
       return;
     }
@@ -139,9 +145,13 @@ function useCaptcha(e) {
         }
       };
     }
-    // 网络抖一下就加载不出来：隔 1.5 秒、3 秒各再试一次，都不行才报错
+    // 网络抖一下就加载不出来：隔 1.5 秒、3 秒各再试一次，都不行才提示。
+    // 头一次没加载出来就先记下：这几秒里点「登录」照样交给面板，设了「跳过验证」的由面板决定放不放行，不会被拦成「请先完成人机验证」
     const load = (n) =>
       loadCaptcha(e).catch((error) => {
+        if (!abortController.signal.aborted) {
+          u.current = CAPTCHA_ERRORS.loadFailed;
+        }
         if (n >= 2 || abortController.signal.aborted) {
           throw error;
         }
@@ -155,6 +165,7 @@ function useCaptcha(e) {
     load(0)
       .then(() => {
         if (!abortController.signal.aborted) {
+          u.current = "";
           if (e.provider === "turnstile" && _window.turnstile) {
             const k = _window.turnstile;
             let b = "";
@@ -204,7 +215,10 @@ function useCaptcha(e) {
       .catch(() => {
         if (!abortController.signal.aborted) {
           u.current = CAPTCHA_ERRORS.loadFailed;
-          toast(CAPTCHA_ERRORS.loadFailed, "error");
+          // 点「登录」引起的重新加载不再提示一遍：点的时候已经说过了
+          if (!retried) {
+            toast(CAPTCHA_ERRORS.loadFailed, "error");
+          }
         }
       });
     return () => {
@@ -228,6 +242,7 @@ function useCaptcha(e) {
     // 没加载出来的再加载一次
     reload: () => {
       if (u.current === CAPTCHA_ERRORS.loadFailed) {
+        retrying.current = true;
         setAgain((n) => n + 1);
       }
     },

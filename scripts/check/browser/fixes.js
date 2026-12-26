@@ -45,6 +45,17 @@ const step = async (name, fn) => {
     const got = await until(() => p.evaluate(() => !!customElements.get('cap-widget') && !!document.querySelector('cap-widget')), 20000, '').catch(() => 0);
     must(got, `验证组件一直没出来：脚本要了 ${n} 次，页面提示「${((await text(p)).match(/人机验证[^。]{0,30}/) || ['没有提示'])[0]}」`); return `要到第 ${n} 次才下到，组件自己出来了`;
   });
+  await step('人机验证还在重试加载的那几秒里点「登录」，照样交给面板，不会被拦下', async (keep) => { // 脚本一直下不到：头一次失败后、还没提示之前就点登录
+    const p = keep(await open('')), cap = { enabled: true, provider: 'cap', endpoint: '/api/captcha/cap/', scriptSrc: '/vendor/cap/cap.min.js', wasmUrl: '/vendor/cap/cap_wasm_bg.wasm', pakoUrl: '/vendor/cap/pako_inflate.min.js' }; let set = false, posted = 0;
+    await p.context().clearCookies(); await p.route(/\/vendor\/cap\/cap\.min\.js/, (r) => r.abort());
+    await p.route((u) => u.pathname === '/login', async (r) => { if (r.request().resourceType() !== 'document') return r.continue(); const res = await r.fetch(), was = await res.text(), body = was.replace('"captcha":{"enabled":false}', '"captcha":' + JSON.stringify(cap)); set = body !== was; await r.fulfill({ response: res, body }); });
+    p.on('request', (q) => { if (q.method() === 'POST' && new URL(q.url()).pathname === '/login') posted++; });
+    await p.goto(BASE + '/login', { waitUntil: 'load' }); must(set, '登录页里没找到人机验证的设置，这一项测不了'); await p.waitForTimeout(800);
+    const pw = p.getByRole('button', { name: /^使用密码登录$/ }); if (await pw.count()) await pw.first().click();
+    await p.fill('#password', 'not-the-password-1'); await p.locator('form button[type=submit]:visible').first().click();
+    const sent = await until(async () => posted, 4000, '').catch(() => 0);
+    must(sent, `点了登录没有交给面板，页面提示「${((await text(p)).match(/(请先完成人机验证|人机验证[^。]{0,30})/) || ['没有提示'])[0]}」`); return '还在重试加载时点登录，请求照样发给了面板';
+  });
   await step('探针没说是哪一类的「其他挂载」不显示 undefined', async (keep) => { // 真探针这一项是空的：把页面收到的数据在半路加上一条
     const p = keep(await open(`/stats/${SID}/`, { wait: 5000, init: () => {
       const add = (o, d = 0) => { if (!o || typeof o !== 'object' || d > 8) return o; if (Array.isArray(o.disksDisplay)) o.disksOther = [{ mount: '/mnt/x', used: 1048576, total: 2097152 }]; for (const k in o) add(o[k], d + 1); return o; };
