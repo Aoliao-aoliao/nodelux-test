@@ -19,89 +19,110 @@ const top = (nodes) => { const c = {}; for (const n of nodes) c[n.pkg] = (c[n.pk
 const seen = (nodes) => nodes ? `${top(nodes)}：` + [...new Set(nodes.map((n) => n.text || n.desc).filter(Boolean))].join('｜').slice(0, 400) : '读不出来';
 const sha = (f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex'), size = (n) => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : n + ' 字节';
 (async () => {
-  let ok = 0, bad = 0; const prop = (k) => adb('shell', 'getprop', k).trim(), must = (c, m) => { if (!c) throw new Error(m); };
+  let ok = 0, bad = 0, gone = '', again = true; const prop = (k) => adb('shell', 'getprop', k).trim(), must = (c, m) => { if (!c) throw new Error(m); };
   const NAME = `安卓 ${prop('ro.build.version.release')}（API ${prop('ro.build.version.sdk')}）Chrome ${(adb('shell', 'dumpsys', 'package', 'com.android.chrome').match(/versionName=(\S+)/) || [])[1] || '?'}`;
-  const step = async (name, fn) => { try { const d = await fn(); ok++; console.log(`  对 ${name}：${d}`); } catch (e) { bad++; shot('不对'); console.log(`FOUND [用不了] ${NAME} ${name} | ${String(e.message).replace(/\s+/g, ' ').slice(0, 900)}`); } };
+  // gone：Chrome 整个没了（不是页面崩了）时的报错。头一回遇到不算不对，后面的步骤不做，换一个新的 Chrome 整个重来（见最后）
+  const step = async (name, fn) => {
+    if (gone) return;
+    try { const d = await fn(); ok++; console.log(`  对 ${name}：${d}`); } catch (e) {
+      const m = String(e.message).replace(/\s+/g, ' ').slice(0, 900);
+      if (again && /has been closed|Browser closed|Target closed/i.test(m)) { gone = m; console.log(`  中断 ${name}：Chrome 没了（${m.slice(0, 200)}）`); return; }
+      bad++; shot('不对'); console.log(`FOUND [用不了] ${NAME} ${name} | ${m}`);
+    }
+  };
   const wait = async (fn, what, ms = 30000) => { for (const t = Date.now(); Date.now() - t < ms;) { const v = await fn(); if (v) return v; await sleep(500); } throw new Error(typeof what === 'function' ? await what() : what); };
   const [device] = await android.devices(); if (!device) { console.log('FOUND [脚本] 没有连上安卓模拟器'); console.log('结果：对 0，不对 1'); return; }
-  device.setDefaultTimeout(90000); const ctx = await device.launchBrowser(), p = await ctx.newPage(), errs = []; p.setDefaultTimeout(30000); p.on('pageerror', (e) => errs.push(String(e.message).slice(0, 200)));
-  const [W, H] = adb('shell', 'wm', 'size').match(/(\d+)x(\d+)/).slice(1).map(Number); log(`${device.model()}，${NAME}，屏幕 ${W}x${H}`);
-  const s = p.locator('section[aria-label="文件管理"]'), state = () => s.locator('.sftp-status').innerText(), box = s.locator('input[aria-label="目录路径"]');
+  device.setDefaultTimeout(90000); const [W, H] = adb('shell', 'wm', 'size').match(/(\d+)x(\d+)/).slice(1).map(Number); log(`${device.model()}，${NAME}，屏幕 ${W}x${H}`);
+  // 整个过程做一遍
+  const once = async () => {
+    const ctx = await device.launchBrowser(), p = await ctx.newPage(), errs = []; p.setDefaultTimeout(30000); p.on('pageerror', (e) => errs.push(String(e.message).slice(0, 200)));
+    const s = p.locator('section[aria-label="文件管理"]'), state = () => s.locator('.sftp-status').innerText(), box = s.locator('input[aria-label="目录路径"]');
 
-  // 页面现在每秒刷新几帧：两秒里数一数。模拟器没有显卡，画面靠处理器算，本来就慢；一帧都没有才是页面不动了
-  const fps = () => p.evaluate(() => new Promise((r) => { let k = 0; const t0 = performance.now(), done = () => r(Math.round(k / ((performance.now() - t0) / 1000) * 10) / 10), f = () => { k++; if (performance.now() - t0 < 2000) requestAnimationFrame(f); else done(); }; requestAnimationFrame(f); setTimeout(done, 3000); }));
-  // 上一步没做完留下的选择器按返回键收掉；Chrome 自己弹的「保存密码」「翻译这个网页」往上划走（真手机上也会弹，过一会儿自己消失）；
-  // 模拟器慢的时候系统会弹「某某没有响应」，点「等待」（它挡着的时候页面不在最前面，不刷新画面）
-  const tidy = async () => {
-    for (let i = 0; i < 6; i++) {
-      const nodes = ui(); if (!nodes) { await sleep(800); continue; } let n, m;
-      if ((m = has(nodes, /isn.t responding|没有响应|无响应/)) && (n = has(nodes, /^(Wait|等待)$/))) { tap(n); log(`系统弹了「${m.text || m.desc}」，点了「${n.text || n.desc}」`); await sleep(1500); continue; }
-      if (!/chrome/.test(top(nodes))) { adb('shell', 'input', 'keyevent', 4); await sleep(1200); continue; }
-      if (!(n = has(nodes, /^(Save password\?|Translate page\?|要保存密码吗？|翻译此网页？)$/))) return;
-      adb('shell', 'input', 'swipe', Math.round(n.x), Math.round(n.y), Math.round(n.x), Math.round(n.y) - 400, 120); await sleep(1200);
-    }
-  };
-
-  await step('登录，打开文件管理，进到接收文件的目录', async () => {
-    await p.goto(BASE + '/login'); await tidy(); shot('登录页'); const live = await p.evaluate(() => new Promise((r) => { const t = setTimeout(() => r(false), 5000); requestAnimationFrame(() => { clearTimeout(t); r(true); }); }));
-    must(live, `页面不刷新画面（${await p.evaluate(() => document.visibilityState + (document.hasFocus() ? '，在最前面' : '，不在最前面'))}），屏幕上是 ${seen(ui())}`); await p.fill('input[type=password]', PASS); await p.click('button[type=submit]'); await p.waitForURL((u) => !u.pathname.startsWith('/login')); await p.waitForLoadState('load'); shot('登录后');
-    await p.goto(`${BASE}/stats/${SID}/#terminal`); await p.locator('button[aria-label="文件管理"]').click(); await s.waitFor(); await wait(async () => /\d+ 项/.test(await state()), async () => '目录没有打开：' + await state().catch(() => '读不到'));
-    await box.fill(TO); await box.press('Enter'); await wait(async () => (await box.inputValue()) === TO && /\d+ 项/.test(await state()), async () => `没有进到 ${TO}：` + await state()); shot('文件管理');
-    const v = await p.evaluate(() => ({ w: innerWidth, h: innerHeight, k: devicePixelRatio, ua: navigator.userAgent })); return `页面 ${v.w}x${v.h}（一个点 ${v.k} 个像素），每秒刷新 ${await fps()} 帧，${v.ua}`;
-  });
-
-  // 手指点页面上的一样东西。先在整个页面上盖一层看不见的东西，点一下屏幕正中，看页面说点在哪，就知道页面和屏幕差多少；撤掉那一层，再去点真正要点的地方。
-  // 返回页面收到的那一下：点到的按钮、是不是触摸、是不是真的操作（不是脚本模拟的）
-  const finger = async (loc, label) => {
-    await loc.scrollIntoViewIfNeeded(); await sleep(500); const off = () => p.evaluate(() => document.querySelectorAll('#nlx-probe').forEach((x) => x.remove())); await off();
-    await p.evaluate(() => { const d = document.createElement('div'); d.id = 'nlx-probe'; d.style.cssText = 'position:fixed;inset:0;z-index:2147483647'; window.__probe = null; d.addEventListener('pointerdown', (e) => { window.__probe = { x: e.clientX, y: e.clientY }; }); document.body.appendChild(d); });
-    // 头一下有时页面收不到（安卓 14 自带的 Chrome 113 上回回这样，第二下就好），所以最多点 3 次；点了几次写进结果里
-    let at = null, tries = 0;
-    try { while (!at && tries < 3) { tries++; adb('shell', 'input', 'tap', W / 2, H / 2); at = await wait(() => p.evaluate(() => window.__probe), '', 4000).catch(() => null); } } finally { await sleep(400); await off(); }
-    must(at, `点了 ${tries} 次屏幕正中，页面都没有收到，上面盖着别的东西：` + seen(ui()));
-    const k = await p.evaluate(() => devicePixelRatio * visualViewport.scale), r = await loc.boundingBox(), x = Math.round(W / 2 + (r.x + r.width / 2 - at.x) * k), y = Math.round(H / 2 + (r.y + r.height / 2 - at.y) * k);
-    await p.evaluate(() => { window.__hits = []; if (!window.__spy) { window.__spy = 1; addEventListener('click', (e) => window.__hits.push({ label: ((e.target.closest && e.target.closest('button')) || e.target).getAttribute('aria-label'), real: e.isTrusted, kind: e.pointerType }), true); } });
-    adb('shell', 'input', 'tap', x, y); const hit = await wait(() => p.evaluate(() => window.__hits[0]), `手指点了屏幕上的 ${x},${y}，页面没有收到点击`, 8000);
-    must(hit.label === label && hit.real && hit.kind === 'touch', `想点「${label}」，页面收到的是 ${JSON.stringify(hit)}`); return { ...hit, tries };
-  };
-  // 系统的文件选择器里把这几个文件选回来（一个就直接点，几个就长按第一个、再点其余的、最后点「选择」）。返回一路上点了什么
-  const pick = async (names) => {
-    const did = [], left = [...names]; let last = '', down = 0, n;
-    for (let i = 0; i < 50; i++) {
-      await sleep(1200); const nodes = ui(); if (!nodes) continue; const pkg = top(nodes); last = seen(nodes);
-      if (!left.length && /chrome/.test(pkg)) return did;   // 选完，回到 Chrome 了
-      if ((n = has(nodes, /^(While using the app|Only this time|Allow|仅在使用该应用时允许|允许)$/i))) { tap(n); did.push('允许权限'); continue; }
-      if (left.length && (n = nodes.find((x) => x.text === left[0]))) {
-        if (left.length === names.length) shot('选择器里的文件');
-        if (names.length > 1 && left.length === names.length) adb('shell', 'input', 'swipe', n.x, n.y, n.x, n.y, 900); else tap(n);
-        did.push(`${names.length > 1 && left.length === names.length ? '长按' : '点'}「${left.shift()}」`); continue;
+    // 页面现在每秒刷新几帧：两秒里数一数。模拟器没有显卡，画面靠处理器算，本来就慢；一帧都没有才是页面不动了
+    const fps = () => p.evaluate(() => new Promise((r) => { let k = 0; const t0 = performance.now(), done = () => r(Math.round(k / ((performance.now() - t0) / 1000) * 10) / 10), f = () => { k++; if (performance.now() - t0 < 2000) requestAnimationFrame(f); else done(); }; requestAnimationFrame(f); setTimeout(done, 3000); }));
+    // 上一步没做完留下的选择器按返回键收掉；Chrome 自己弹的「保存密码」「翻译这个网页」往上划走（真手机上也会弹，过一会儿自己消失）；
+    // 模拟器慢的时候系统会弹「某某没有响应」，点「等待」（它挡着的时候页面不在最前面，不刷新画面）
+    const tidy = async () => {
+      for (let i = 0; i < 6; i++) {
+        const nodes = ui(); if (!nodes) { await sleep(800); continue; } let n, m;
+        if ((m = has(nodes, /isn.t responding|没有响应|无响应/)) && (n = has(nodes, /^(Wait|等待)$/))) { tap(n); log(`系统弹了「${m.text || m.desc}」，点了「${n.text || n.desc}」`); await sleep(1500); continue; }
+        if (!/chrome/.test(top(nodes))) { adb('shell', 'input', 'keyevent', 4); await sleep(1200); continue; }
+        if (!(n = has(nodes, /^(Save password\?|Translate page\?|要保存密码吗？|翻译此网页？)$/))) return;
+        adb('shell', 'input', 'swipe', Math.round(n.x), Math.round(n.y), Math.round(n.x), Math.round(n.y) - 400, 120); await sleep(1200);
       }
-      if (!left.length && (n = has(nodes, /^(Select|Open|选择|打开)$/i))) { shot('选好了'); tap(n); did.push(`点「${n.text || n.desc}」`); continue; }
-      if (!left.length) continue;
-      // Chrome 先问用什么选：拍照、录像，还是从手机里选。从手机里选的那一项，各个系统叫法不一样（安卓 14 叫 Media，15 叫 Media picker，16 叫 Photos & videos）
-      if (/intentresolver|^android$/.test(pkg) && (n = has(nodes, /^(Files|Photos & videos|Media picker|Media|文件|照片和视频|媒体选择器|媒体)$/))) { shot('选择操作'); tap(n); did.push(`点「${n.text || n.desc}」`); continue; }
-      if (/chrome/.test(pkg)) continue;   // 选择器还没出来
-      if (down < 2 && (n = has(nodes, /^(Downloads?|下载|下载内容)$/))) { down++; shot('选择器'); tap(n); did.push('进「下载」'); continue; }
-      if ((n = has(nodes, /^(Show roots|显示根目录)$/))) { down = 0; shot('选择器'); tap(n); did.push('打开侧边栏'); continue; }
+    };
+
+    await step('登录，打开文件管理，进到接收文件的目录', async () => {
+      await p.goto(BASE + '/login'); await tidy(); shot('登录页'); const live = await p.evaluate(() => new Promise((r) => { const t = setTimeout(() => r(false), 5000); requestAnimationFrame(() => { clearTimeout(t); r(true); }); }));
+      must(live, `页面不刷新画面（${await p.evaluate(() => document.visibilityState + (document.hasFocus() ? '，在最前面' : '，不在最前面'))}），屏幕上是 ${seen(ui())}`); await p.fill('input[type=password]', PASS); await p.click('button[type=submit]'); await p.waitForURL((u) => !u.pathname.startsWith('/login')); await p.waitForLoadState('load'); shot('登录后');
+      await p.goto(`${BASE}/stats/${SID}/#terminal`); await p.locator('button[aria-label="文件管理"]').click(); await s.waitFor(); await wait(async () => /\d+ 项/.test(await state()), async () => '目录没有打开：' + await state().catch(() => '读不到'));
+      await box.fill(TO); await box.press('Enter'); await wait(async () => (await box.inputValue()) === TO && /\d+ 项/.test(await state()), async () => `没有进到 ${TO}：` + await state()); shot('文件管理');
+      const v = await p.evaluate(() => ({ w: innerWidth, h: innerHeight, k: devicePixelRatio, ua: navigator.userAgent })); return `页面 ${v.w}x${v.h}（一个点 ${v.k} 个像素），每秒刷新 ${await fps()} 帧，${v.ua}`;
+    });
+
+    // 手指点页面上的一样东西。先在整个页面上盖一层看不见的东西，点一下屏幕正中，看页面说点在哪，就知道页面和屏幕差多少；撤掉那一层，再去点真正要点的地方。
+    // 返回页面收到的那一下：点到的按钮、是不是触摸、是不是真的操作（不是脚本模拟的）
+    const finger = async (loc, label) => {
+      await loc.scrollIntoViewIfNeeded(); await sleep(500); const off = () => p.evaluate(() => document.querySelectorAll('#nlx-probe').forEach((x) => x.remove())); await off();
+      await p.evaluate(() => { const d = document.createElement('div'); d.id = 'nlx-probe'; d.style.cssText = 'position:fixed;inset:0;z-index:2147483647'; window.__probe = null; d.addEventListener('pointerdown', (e) => { window.__probe = { x: e.clientX, y: e.clientY }; }); document.body.appendChild(d); });
+      // 头一下有时页面收不到（安卓 14 自带的 Chrome 113 上回回这样，第二下就好），所以最多点 3 次；点了几次写进结果里
+      let at = null, tries = 0;
+      try { while (!at && tries < 3) { tries++; adb('shell', 'input', 'tap', W / 2, H / 2); at = await wait(() => p.evaluate(() => window.__probe), '', 4000).catch(() => null); } } finally { await sleep(400); await off(); }
+      must(at, `点了 ${tries} 次屏幕正中，页面都没有收到，上面盖着别的东西：` + seen(ui()));
+      const k = await p.evaluate(() => devicePixelRatio * visualViewport.scale), r = await loc.boundingBox(), x = Math.round(W / 2 + (r.x + r.width / 2 - at.x) * k), y = Math.round(H / 2 + (r.y + r.height / 2 - at.y) * k);
+      await p.evaluate(() => { window.__hits = []; if (!window.__spy) { window.__spy = 1; addEventListener('click', (e) => window.__hits.push({ label: ((e.target.closest && e.target.closest('button')) || e.target).getAttribute('aria-label'), real: e.isTrusted, kind: e.pointerType }), true); } });
+      adb('shell', 'input', 'tap', x, y); const hit = await wait(() => p.evaluate(() => window.__hits[0]), `手指点了屏幕上的 ${x},${y}，页面没有收到点击`, 8000);
+      must(hit.label === label && hit.real && hit.kind === 'touch', `想点「${label}」，页面收到的是 ${JSON.stringify(hit)}`); return { ...hit, tries };
+    };
+    // 系统的文件选择器里把这几个文件选回来（一个就直接点，几个就长按第一个、再点其余的、最后点「选择」）。返回一路上点了什么
+    const pick = async (names) => {
+      const did = [], left = [...names]; let last = '', down = 0, n;
+      for (let i = 0; i < 50; i++) {
+        await sleep(1200); const nodes = ui(); if (!nodes) continue; const pkg = top(nodes); last = seen(nodes);
+        if (!left.length && /chrome/.test(pkg)) return did;   // 选完，回到 Chrome 了
+        if ((n = has(nodes, /^(While using the app|Only this time|Allow|仅在使用该应用时允许|允许)$/i))) { tap(n); did.push('允许权限'); continue; }
+        if (left.length && (n = nodes.find((x) => x.text === left[0]))) {
+          if (left.length === names.length) shot('选择器里的文件');
+          if (names.length > 1 && left.length === names.length) adb('shell', 'input', 'swipe', n.x, n.y, n.x, n.y, 900); else tap(n);
+          did.push(`${names.length > 1 && left.length === names.length ? '长按' : '点'}「${left.shift()}」`); continue;
+        }
+        if (!left.length && (n = has(nodes, /^(Select|Open|选择|打开)$/i))) { shot('选好了'); tap(n); did.push(`点「${n.text || n.desc}」`); continue; }
+        if (!left.length) continue;
+        // Chrome 先问用什么选：拍照、录像，还是从手机里选。从手机里选的那一项，各个系统叫法不一样（安卓 14 叫 Media，15 叫 Media picker，16 叫 Photos & videos）
+        if (/intentresolver|^android$/.test(pkg) && (n = has(nodes, /^(Files|Photos & videos|Media picker|Media|文件|照片和视频|媒体选择器|媒体)$/))) { shot('选择操作'); tap(n); did.push(`点「${n.text || n.desc}」`); continue; }
+        if (/chrome/.test(pkg)) continue;   // 选择器还没出来
+        if (down < 2 && (n = has(nodes, /^(Downloads?|下载|下载内容)$/))) { down++; shot('选择器'); tap(n); did.push('进「下载」'); continue; }
+        if ((n = has(nodes, /^(Show roots|显示根目录)$/))) { down = 0; shot('选择器'); tap(n); did.push('打开侧边栏'); continue; }
+      }
+      throw new Error(`在系统的文件选择器里没有选成，点过：${did.join('、') || '什么都没点'}；屏幕上最后是 ${last}`);
+    };
+    const upload = async (files) => {
+      const names = files.map((f) => path.basename(f)), to = names.map((n) => path.join(TO, n)); for (const f of to) fs.rmSync(f, { force: true }); await tidy();
+      const hit = await finger(s.locator('button[aria-label="上传文件"]'), '上传文件'), did = await pick(names), why = async () => `页面上写着「${await state().catch(() => '读不到')}」${errs.length ? '，页面报错：' + errs.join('；') : ''}`;
+      await wait(() => to.every((f, i) => fs.existsSync(f) && fs.statSync(f).size === fs.statSync(files[i]).size), async () => '文件没有传到节点上，' + await why(), 120000);
+      for (const [i, f] of files.entries()) must(sha(f) === sha(to[i]), `${names[i]} 传到节点上的内容和手机里的不一样`);
+      await wait(async () => (await state()).includes(`已上传 ${names.length} / ${names.length}`), async () => '文件传上去了，页面没有写已上传，' + await why()); const list = await s.innerText();
+      // 从选择器回来以后页面要接着刷新画面。模拟器画得慢，屏幕上的画面会比页面晚几秒，所以「传完」这张截图可能还是传到一半的样子，最后那张「最后」才是停下来以后的
+      const rate = await fps(); must(rate > 0 && await p.evaluate(() => document.visibilityState === 'visible'), `选完文件回到页面以后，页面不再刷新画面（每秒 ${rate} 帧）`); shot('传完');
+      for (const n of names) must(list.includes(n), `文件列表里没有 ${n}`); must(!errs.length, '页面报错：' + errs.join('；'));
+      return `手指点到「${hit.label}」${hit.tries > 1 ? `（先点屏幕正中对位置，第 ${hit.tries} 下页面才收到）` : ''}，${did.join('、')}；${files.map((f, i) => `${names[i]}（${size(fs.statSync(f).size)}）`).join('、')} 传到节点上内容一样，页面写着「${(await state()).replace(/\s+/g, ' ')}」，回到页面后每秒刷新 ${rate} 帧`;
+    };
+    if (ok) {
+      await step('手指点「上传文件」，在系统的选择器里选一个名字带中文和空格的小文件', () => upload([FILES[0]]));
+      await step('再传一个几兆的大文件', () => upload([FILES[1]]));
+      await step('一次选两个文件', () => upload([FILES[2], FILES[3]]));
+      if (!gone) { await sleep(8000); shot('最后'); }   // 不碰屏幕等 8 秒再截一张：屏幕上应该已经是传完的样子（已上传 2 / 2，四个文件都在）
     }
-    throw new Error(`在系统的文件选择器里没有选成，点过：${did.join('、') || '什么都没点'}；屏幕上最后是 ${last}`);
+    await ctx.close().catch(() => {});
   };
-  const upload = async (files) => {
-    const names = files.map((f) => path.basename(f)), to = names.map((n) => path.join(TO, n)); for (const f of to) fs.rmSync(f, { force: true }); await tidy();
-    const hit = await finger(s.locator('button[aria-label="上传文件"]'), '上传文件'), did = await pick(names), why = async () => `页面上写着「${await state().catch(() => '读不到')}」${errs.length ? '，页面报错：' + errs.join('；') : ''}`;
-    await wait(() => to.every((f, i) => fs.existsSync(f) && fs.statSync(f).size === fs.statSync(files[i]).size), async () => '文件没有传到节点上，' + await why(), 120000);
-    for (const [i, f] of files.entries()) must(sha(f) === sha(to[i]), `${names[i]} 传到节点上的内容和手机里的不一样`);
-    await wait(async () => (await state()).includes(`已上传 ${names.length} / ${names.length}`), async () => '文件传上去了，页面没有写已上传，' + await why()); const list = await s.innerText();
-    // 从选择器回来以后页面要接着刷新画面。模拟器画得慢，屏幕上的画面会比页面晚几秒，所以「传完」这张截图可能还是传到一半的样子，最后那张「最后」才是停下来以后的
-    const rate = await fps(); must(rate > 0 && await p.evaluate(() => document.visibilityState === 'visible'), `选完文件回到页面以后，页面不再刷新画面（每秒 ${rate} 帧）`); shot('传完');
-    for (const n of names) must(list.includes(n), `文件列表里没有 ${n}`); must(!errs.length, '页面报错：' + errs.join('；'));
-    return `手指点到「${hit.label}」${hit.tries > 1 ? `（先点屏幕正中对位置，第 ${hit.tries} 下页面才收到）` : ''}，${did.join('、')}；${files.map((f, i) => `${names[i]}（${size(fs.statSync(f).size)}）`).join('、')} 传到节点上内容一样，页面写着「${(await state()).replace(/\s+/g, ' ')}」，回到页面后每秒刷新 ${rate} 帧`;
-  };
-  if (ok) {
-    await step('手指点「上传文件」，在系统的选择器里选一个名字带中文和空格的小文件', () => upload([FILES[0]]));
-    await step('再传一个几兆的大文件', () => upload([FILES[1]]));
-    await step('一次选两个文件', () => upload([FILES[2], FILES[3]]));
-    await sleep(8000); shot('最后');   // 不碰屏幕等 8 秒再截一张：屏幕上应该已经是传完的样子（已上传 2 / 2，四个文件都在）
+  await once();
+  // 模拟器刚开机的头几分钟，Google 服务（com.google.android.gms.persistent）会自己重启一次，系统连带把正用着它的 Chrome 关掉
+  // （日志里是 Killing …com.android.chrome…: depends on provider … in dying proc com.google.android.gms.persistent）。不是页面的问题：
+  // 等一会儿换一个新的 Chrome 整个重来，只重来这一次，上面那一遍不算；系统为什么关它，从日志里找出来写上
+  if (gone) {
+    let why = ''; try { why = (adb('logcat', '-d', '-t', '6000').match(/Killing \d+:com\.android\.chrome\/[^\n]*/g) || []).pop() || ''; } catch { }
+    log(`Chrome 中途被系统关掉了（${why.replace(/\s+/g, ' ').slice(0, 240) || '日志里没找到原因'}），等 20 秒换一个新的 Chrome 整个重来一遍`);
+    ok = 0; bad = 0; gone = ''; again = false; await sleep(20000); await once();
   }
-  console.log(`结果：对 ${ok}，不对 ${bad}`); await ctx.close().catch(() => {}); await device.close().catch(() => {});
+  console.log(`结果：对 ${ok}，不对 ${bad}`); await device.close().catch(() => {});
 })().catch((e) => { console.log(`FOUND [脚本] ${String(e.stack || e).replace(/\s+/g, ' ').slice(0, 600)}`); console.log('结果：对 0，不对 1'); process.exit(0); });
