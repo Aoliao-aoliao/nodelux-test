@@ -135,7 +135,7 @@ r = req("POST", f"/api/admin/v1/servers/{A}/tcping/diagnose", {"host": "127.0.0.
 for bad, code in (({"host": "", "port": 80, "count": 1}, "INVALID_TARGET"), ({"host": "a.com", "port": 0, "count": 1}, "INVALID_PORT"), ({"host": "a.com", "port": 80, "count": 101}, "INVALID_COUNT")):
     r = req("POST", f"/api/admin/v1/servers/{A}/tcping/diagnose", bad); check(f"TCPing：{code}", code in S(r), r)
 r = req("POST", f"/api/servers/{A}/ip-location/refresh", {}); d = r.get("data") or {}
-check("刷新 IP 信息：给出国家和 ASN，或说清楚原因", r.get("success") and re.fullmatch("[A-Z]{2}", d.get("countryCode") or "") or not r.get("success") and "更新失败" in r.get("message", ""), r)
+check("刷新 IP 信息：给出国家和 ASN，或说清楚原因", r.get("success") and re.fullmatch("[A-Z]{2}", d.get("countryCode") or "") or not r.get("success") and r.get("errorCode") == "IP_INFO_FAILED" and len(r.get("message", "")) >= 4 and "失败：" not in r.get("message", ""), r)  # 没查到时只回原因（页面自己会加「更新 IP 信息失败：」）
 c, x = pub(f"/api/servers/{A}/ip-location/refresh", {}); check("访客不能刷新 IP 信息", c in (401, 403), (c, x))
 c, x = pub(f"/api/servers/{A}/ip-info"); y = x.get("data") or x; check("访客看到的 IP 信息不带 IP、ASN、运营商", c != 200 or not re.search(r'"(asn|isp|org|as)[A-Za-z]*": "[^"]+', S(y)) and not y.get("queriedIP"), S(x)[:600])
 r = req("POST", "/api/admin/streaming-unlock/runs", {"ids": [A, OFF]}); d = {v["sid"]: v for v in r.get("data") or []}; check("流媒体立即检测：在线的下发，离线的说原因", d.get(A, {}).get("success") is True and d.get(OFF, {}).get("success") is False and d[OFF].get("error"), r)
