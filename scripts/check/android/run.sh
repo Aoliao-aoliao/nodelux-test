@@ -34,7 +34,9 @@ adb reverse tcp:18140 tcp:18140 >/dev/null || stop "手机连不到这台机器�
 # 要上传的文件：名字带中文和空格的小文件、几兆的大文件、一次选两个用的两个文件。放进手机的「下载」文件夹
 SRC=/tmp/nlx-android-src; TO=/tmp/nlx-android; mkdir -p $SRC $TO
 printf '安卓手机上传的文件\n%s\n' "$(date -u +%FT%TZ)" > "$SRC/安卓 小文件.txt"; head -c 6291456 /dev/urandom > $SRC/nlx-big.bin; echo 两个里的第一个 > $SRC/nlx-two-1.txt; head -c 300000 /dev/urandom > $SRC/nlx-two-2.dat
-for f in "$SRC"/*; do adb push "$f" "/sdcard/Download/$(basename "$f")" >/dev/null || echo "FOUND [脚本] 文件放不进手机：$f"; done
+# 刚开机的头几秒手机的存储还没准备好，往里放会说 Operation not permitted：等到能在「下载」里建文件了再放
+for _ in $(seq 40); do adb shell 'mkdir -p /sdcard/Download && touch /sdcard/Download/.nlx && rm /sdcard/Download/.nlx' >/dev/null 2>&1 && { RW=1; break; }; sleep 3; done; [[ -n ${RW:-} ]] && say "手机的存储可以写了" || say "等了两分钟，手机的存储还是不能写"
+for f in "$SRC"/*; do n=$(basename "$f"); for _ in 1 2 3; do adb push "$f" "/sdcard/Download/$n" >/dev/null 2>/tmp/push.log && break; sleep 3; done; [[ $(adb shell "stat -c %s '/sdcard/Download/$n'" 2>/dev/null | tr -d '\r') == $(stat -c %s "$f") ]] || stop "文件放不进手机：$n $(tail -1 /tmp/push.log)"; done
 adb shell content call --method scan_volume --uri content://media --arg external_primary >/dev/null 2>&1; adb shell ls -la /sdcard/Download | tr -d '\r'
 wait $SEED || echo "FOUND [脚本] 面板没起来"; tail -2 /tmp/seed.log; wait $NPM || { echo "FOUND [脚本] Playwright 没装上"; tail -3 /tmp/npm.log; }
 # 文件管理走 SSH：本机起一个临时的 sshd（一次性密钥），设到节点上
