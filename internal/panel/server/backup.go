@@ -696,9 +696,14 @@ func (s *Server) backupRoutes(a func(string, http.HandlerFunc)) {
 		if s.needReauth(w, r) {
 			return
 		}
+		path := filepath.Join(s.backupDir(), name)
+		if !fileExists(path) { // 没有这个文件：不记成下载过，也不发「数据库被下载」的通知
+			fail(w, 404, "NOT_FOUND", "备份不存在")
+			return
+		}
 		s.audit(r, "database_backup_downloaded", map[string]any{"name": name})
 		s.exported(r, "备份文件 "+name)
-		serveFileDownload(w, filepath.Join(s.backupDir(), name), name)
+		serveFileDownload(w, path, name)
 	})
 	a("GET /api/admin/database-backups/protection/download/{name}", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("name")
@@ -709,9 +714,14 @@ func (s *Server) backupRoutes(a func(string, http.HandlerFunc)) {
 		if s.needReauth(w, r) {
 			return
 		}
+		path := filepath.Join(s.protectDir(), name)
+		if !fileExists(path) {
+			fail(w, 404, "NOT_FOUND", "备份不存在")
+			return
+		}
 		s.audit(r, "database_backup_downloaded", map[string]any{"name": name, "kind": "protection"})
 		s.exported(r, "保护副本 "+name)
-		serveFileDownload(w, filepath.Join(s.protectDir(), name), name)
+		serveFileDownload(w, path, name)
 	})
 	a("DELETE /api/admin/database-backups/{name}", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("name")
