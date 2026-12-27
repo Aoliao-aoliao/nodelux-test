@@ -124,11 +124,6 @@ func (p *plugMgr) pkgDir(id string) string { return filepath.Join(p.dataDir(), i
 func (p *plugMgr) prevDir(id string) string { return filepath.Join(p.dataDir(), plugPrev+id) }
 func (p *plugMgr) devRoot() string          { return filepath.Join(p.s.cfg.DataDir, "dev-plugins") }
 
-func (p *plugMgr) devMode() bool {
-	on, _ := p.readDevMode()
-	return on
-}
-
 // readDevMode 开发者模式开没开。err 不是空就是没读到，不能当成关着
 func (p *plugMgr) readDevMode() (on bool, err error) {
 	_, err = p.s.store.GetSetting(settingPluginDevMode, &on)
@@ -136,6 +131,18 @@ func (p *plugMgr) readDevMode() (on bool, err error) {
 }
 
 const devOffText = "开发者模式已关闭，开发包不运行"
+
+// needDevMode 装、开开发包之前看开发者模式：关着的回 off 这句，没读到的照实说
+func (p *plugMgr) needDevMode(off string) error {
+	on, err := p.readDevMode()
+	if err != nil {
+		return errPlugRead
+	}
+	if !on {
+		return &pmError{Code: "PLUGIN_DEV_MODE_OFF", Message: off, Status: 409}
+	}
+	return nil
+}
 
 // load 启动时读出已装的插件；没读全就返回错误，什么都不动
 func (p *plugMgr) load() error {

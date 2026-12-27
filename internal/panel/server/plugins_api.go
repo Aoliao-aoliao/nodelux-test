@@ -72,8 +72,10 @@ func (p *plugMgr) install(files pkgFS, o installOpts) (*plugRec, string, error) 
 			return nil, "", perr("PLUGIN_DOWNGRADE", fmt.Sprintf("只接受更高版本：已装 v%s，这个包是 v%s", old.Version, m.Version))
 		}
 	}
-	if o.source == "dev" && !p.devMode() {
-		return nil, "", &pmError{Code: "PLUGIN_DEV_MODE_OFF", Message: "开发者模式关着：先在插件页打开开发者模式", Status: 409}
+	if o.source == "dev" {
+		if err := p.needDevMode("开发者模式关着：先在插件页打开开发者模式"); err != nil {
+			return nil, "", err
+		}
 	}
 	now := time.Now().UnixMilli()
 	rec := &plugRec{ID: m.ID, Version: m.Version, Source: o.source, From: o.from, DevDir: o.devDir, Digest: files.digest(), m: m,
@@ -505,8 +507,10 @@ func (p *plugMgr) setEnabled(id string, on bool) (*plugRec, error) {
 	if r == nil {
 		return nil, &pmError{Code: "PLUGIN_NOT_FOUND", Message: "插件不存在", Status: 404}
 	}
-	if on && r.dev() && !p.devMode() {
-		return nil, &pmError{Code: "PLUGIN_DEV_MODE_OFF", Message: "开发者模式关着：开发包不能运行", Status: 409}
+	if on && r.dev() {
+		if err := p.needDevMode("开发者模式关着：开发包不能运行"); err != nil {
+			return nil, err
+		}
 	}
 	next := p.copyRec(r)
 	next.Enabled, next.UpdatedAt = on, time.Now().UnixMilli()
@@ -986,7 +990,7 @@ func (p *plugMgr) reloadResult(rec *plugRec, err error) (string, string) {
 
 // scanDev data/dev-plugins/<id>/ 与从目录装的开发包：内容变了就重新安装
 func (p *plugMgr) scanDev(force bool) {
-	if !p.devMode() {
+	if on, _ := p.readDevMode(); !on { // 没读到的下一轮再看
 		return
 	}
 	root := p.devRoot()
@@ -1071,7 +1075,9 @@ func (p *plugMgr) devFolders() map[string]any {
 	if err != nil {
 		warning = "读取 data/dev-plugins 失败：" + err.Error()
 	}
-	if !p.devMode() {
+	if on, err := p.readDevMode(); err != nil {
+		warning = dbDownText
+	} else if !on {
 		warning = "开发者模式关着，不会自动安装"
 	}
 	for _, e := range ents {
@@ -1708,7 +1714,12 @@ func (s *Server) pluginExtRoutes(m *http.ServeMux, a func(string, http.HandlerFu
 		okMsg(w, "已卸载", map[string]any{"id": id})
 	})
 	a("GET /api/admin/packages/dev-mode", func(w http.ResponseWriter, r *http.Request) {
-		ok(w, map[string]any{"enabled": p.devMode()})
+		on, err := p.readDevMode()
+		if err != nil { // 不能说成关着
+			fail(w, 503, "DB_READ_FAILED", dbDownText)
+			return
+		}
+		ok(w, map[string]any{"enabled": on})
 	})
 	a("PUT /api/admin/packages/dev-mode", func(w http.ResponseWriter, r *http.Request) {
 		var b struct {
@@ -1740,8 +1751,8 @@ func (s *Server) pluginExtRoutes(m *http.ServeMux, a func(string, http.HandlerFu
 	a("GET /api/admin/packages/dev-folders", devFolders)
 	a("POST /api/admin/packages/dev-folders", devFolders)
 	a("POST /api/admin/packages/dev-install", func(w http.ResponseWriter, r *http.Request) {
-		if !p.devMode() {
-			writeJSON(w, 409, map[string]any{"success": false, "errorCode": "PLUGIN_DEV_MODE_OFF", "message": "开发者模式关着：先在插件页打开开发者模式"})
+		if err := p.needDevMode("开发者模式关着：先在插件页打开开发者模式"); err != nil {
+			failPM(w, err, "安装失败")
 			return
 		}
 		var rec *plugRec

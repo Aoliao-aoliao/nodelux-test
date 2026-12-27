@@ -997,3 +997,40 @@ func TestPluginUpgradeDBDown(t *testing.T) {
 		t.Errorf("退回的 1.0.0 应该等着批准，批准过的权限不能多出来：v%s %s %v", c.Version, c.State, c.Approved)
 	}
 }
+
+// 数据库读不到时，插件页、装开发包、开启开发包都要说没读到，不能说成开发者模式关着；真关着的还是说关着。
+func TestDevModeUnread(t *testing.T) {
+	s := plugServer(t)
+	p, h := s.plugins(), plugMux(s)
+	p.recs["x"] = &plugRec{ID: "x", Source: "dev", State: "disabled", m: &pmManifest{Name: "X"}}
+	const base = "/api/admin/packages/dev-"
+	check := func(status any, code string) {
+		t.Helper()
+		_, _, e1 := p.install(testPkg("1.0.0", 1), installOpts{source: "dev"})
+		_, e2 := p.setEnabled("x", true)
+		for _, err := range []error{e1, e2} {
+			var pe *pmError
+			if !errors.As(err, &pe) || pe.Code != code || pe.Status != status {
+				t.Errorf("应该是 %v %s：%v", status, code, err)
+			}
+		}
+		if r := do(h, "POST", base+"install", `{"dir":"x"}`); r["_status"] != status || r["errorCode"] != code {
+			t.Errorf("装开发包应该回 %v %s：%v", status, code, r)
+		}
+	}
+	set(t, s, settingPluginDevMode, false)
+	check(409, "PLUGIN_DEV_MODE_OFF")
+	set(t, s, settingPluginDevMode, true)
+	withoutTable(t, s, "settings", func() {
+		check(503, "DB_READ_FAILED")
+		if r := do(h, "GET", base+"mode", ""); r["_status"] != 503 || r["errorCode"] != "DB_READ_FAILED" {
+			t.Errorf("开关没读到，不能说成关着：%v", r)
+		}
+		if w := p.devFolders()["warning"]; w != dbDownText {
+			t.Errorf("开发目录里应该说没读到：%v", w)
+		}
+	})
+	if r := do(h, "GET", base+"mode", ""); r["_status"] != 200 || mm(r["data"])["enabled"] != true {
+		t.Errorf("读得到以后应该是开着：%v", r)
+	}
+}
