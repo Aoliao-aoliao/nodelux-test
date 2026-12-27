@@ -1267,7 +1267,7 @@ func (s *Server) emit(r map[string]any, e nEvent) string {
 			}
 			_ = s.saveDelivery(&d)
 			if d.Status == "queued" {
-				s.inTurn(d, msg, turnKey(e.RuleID, e.TargetKey))
+				s.inTurn(d, msg, turnKey(e.RuleID, e.TargetKey, e.Phase))
 			}
 		}
 	}
@@ -1365,9 +1365,11 @@ func (s *Server) sendOne(d delivery, msg outMsg) error {
 	return &sendErr{code: "NOTIFICATION_UNAVAILABLE", text: "渠道不可用"}
 }
 
-// turnKey 一条通知说的是哪件事：同一条规则的同一个对象（比如某台节点的掉线）。没有对象的不算。
-func turnKey(rule, target string) string {
-	if target == "" {
+// turnKey 一条通知说的是哪件事：同一条规则的同一个对象（比如某台节点的掉线）。
+// 只有告警、升级、恢复这种有先后的才算；一次性的通知（测试发送、安全提醒、状态汇总……）和没有对象的不算，
+// 不然前一条还在重试，后面不相干的也得跟着等。
+func turnKey(rule, target, phase string) string {
+	if target == "" || phase == "notice" {
 		return ""
 	}
 	return rule + "|" + target

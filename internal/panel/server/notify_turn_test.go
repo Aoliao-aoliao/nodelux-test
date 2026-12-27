@@ -70,6 +70,14 @@ func tgBounce(t *testing.T, bounce, until string) (url string, got func() []stri
 		}
 }
 
+// freshChat 清掉这个收件人以前的发送记录：每分钟的名额整个进程共用，同一个测试连着跑很多遍时不能被上一遍占着。
+func freshChat(id string) string {
+	sendRate.Lock()
+	delete(sendRate.at, "chat:"+id)
+	sendRate.Unlock()
+	return id
+}
+
 // accepted 等到收下 n 条，返回各条的标题。
 func accepted(t *testing.T, got func() []string, n int) []string {
 	t.Helper()
@@ -117,7 +125,7 @@ func inOrder(titles []string, want ...string) bool {
 func TestRecoveryWaitsForOffline(t *testing.T) {
 	s := testServer(t)
 	url, got, stuck := tgBounce(t, "hk 离线", "jp 离线")
-	set(t, s, keyTG, tgConfig{Enabled: true, Token: "t", ChatIDs: []string{"770011"}, BaseAPIURL: url})
+	set(t, s, keyTG, tgConfig{Enabled: true, Token: "t", ChatIDs: []string{freshChat("770011")}, BaseAPIURL: url})
 	set(t, s, keyPolicy, map[string]any{"defaultChannels": []string{"telegram"}})
 	r := offlineRule(t, s)
 	s.emit(r, nEvent{TargetKey: "sid:a", Node: "hk", Phase: "triggered", Category: "availability", Title: "hk 离线"})
@@ -137,7 +145,7 @@ func TestRecoveryWaitsForOffline(t *testing.T) {
 func TestResumeKeepsOrder(t *testing.T) {
 	s := testServer(t)
 	url, got, _ := tgBounce(t, "hk 离线", "")
-	set(t, s, keyTG, tgConfig{Enabled: true, Token: "t", ChatIDs: []string{"770012"}, BaseAPIURL: url})
+	set(t, s, keyTG, tgConfig{Enabled: true, Token: "t", ChatIDs: []string{freshChat("770012")}, BaseAPIURL: url})
 	set(t, s, keyPolicy, map[string]any{"defaultChannels": []string{"telegram"}})
 	r := offlineRule(t, s)
 	at := time.Now().Unix() - 10
@@ -164,7 +172,7 @@ func TestTurnMovesOnAfterFailure(t *testing.T) {
 	s := testServer(t)
 	for i := range 3 {
 		s.inTurn(delivery{ID: fmt.Sprintf("d%d", i), EventID: "e", Channel: "webhook", RecipientKey: "webhook:gone", Status: "queued", CreatedAt: time.Now().Unix()},
-			outMsg{Title: "x", At: time.Now()}, turnKey("r", "sid:a"))
+			outMsg{Title: "x", At: time.Now()}, turnKey("r", "sid:a", "triggered"))
 	}
 	failed, left := 0, -1
 	for range 100 {
@@ -180,7 +188,26 @@ func TestTurnMovesOnAfterFailure(t *testing.T) {
 	if failed != 3 || left != 0 {
 		t.Errorf("三条都该发过并记成失败、不再排队：失败 %d 条，还排着 %d 个", failed, left)
 	}
-	if turnKey("r", "") != "" {
-		t.Error("没有对象的通知不排队")
+	if turnKey("r", "", "triggered") != "" || turnKey("r", "test", "notice") != "" || turnKey("r", "sid:a", "recovered") == "" {
+		t.Error("没有对象的、一次性的通知不排队；恢复要排队")
 	}
+}
+
+// 一次性的通知（测试发送、安全提醒这类）没有先后：前一条被对方退回、还在等着重发，后一条照样马上发。
+func TestNoticeDoesNotWait(t *testing.T) {
+	s := testServer(t)
+	url, got, stuck := tgBounce(t, "第一条", "第二条")
+	set(t, s, keyTG, tgConfig{Enabled: true, Token: "t", ChatIDs: []string{freshChat("770013")}, BaseAPIURL: url})
+	set(t, s, keyPolicy, map[string]any{"defaultChannels": []string{"telegram"}})
+	r := offlineRule(t, s)
+	s.emit(r, nEvent{TargetKey: "test", Phase: "notice", Category: "other", Title: "第一条"})
+	time.Sleep(50 * time.Millisecond)
+	s.emit(r, nEvent{TargetKey: "test", Phase: "notice", Category: "other", Title: "第二条"})
+	if g := accepted(t, got, 2); !inOrder(g, "第二条", "第一条") {
+		t.Errorf("先后不对：%q", g)
+	}
+	if stuck() {
+		t.Error("后一条不该等前一条")
+	}
+	delivered(t, s, 2)
 }
