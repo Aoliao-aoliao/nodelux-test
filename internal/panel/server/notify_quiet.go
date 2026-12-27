@@ -214,13 +214,12 @@ type heldItem struct {
 	icon           string
 }
 
-const storedMax = 500 // storedDeliveries 一次最多读这么多条
-
-// storedDeliveries 读出还没发的投递和当时的内容，按时间从早到晚。ok 为假：没读出来，或者读到一半断了。
+// storedDeliveries 读出还没发的投递和当时的内容，按产生的先后（同一秒的看编号，见 orderedID）。ok 为假：没读出来，或者读到一半断了。
+// 有多少读多少：只读前面一些的话，后面的会落在新通知后面；前面的还不能发时，后面能发的也轮不到。
 func (s *Server) storedDeliveries(where string, args ...any) (list []heldItem, ok bool) {
 	site, siteURL := s.site2() // 必须在打开查询前读：数据库只有一个连接，查询未关闭时再读会卡死
 	rows, err := s.store.DB.Query(`SELECT d.id,d.event_id,d.channel,d.recipient_key,d.recipient_display,d.reason_code,d.created_at,e.rule_id,e.target_key,e.phase,e.category,e.title,e.body,e.node,e.mount,e.payload
-		FROM notify_deliveries d JOIN notify_events e ON e.id=d.event_id WHERE `+where+` ORDER BY d.created_at, e.rowid LIMIT `+fmt.Sprint(storedMax), args...)
+		FROM notify_deliveries d JOIN notify_events e ON e.id=d.event_id WHERE `+where+` ORDER BY d.created_at, e.id`, args...)
 	if err != nil {
 		s.log.Warn("读取待发通知失败", "err", err, "source", "notification")
 		return nil, false
@@ -274,8 +273,8 @@ func (s *Server) flushHeld(now time.Time) {
 	n.heldMu.Lock()
 	defer n.heldMu.Unlock()
 	list, ok := s.storedDeliveries(`d.status='held'`)
-	left := map[string]bool{}                                  // 这一轮没补发、还暂存着的是哪些事
-	n.heldSub, n.heldAll = left, !ok || len(list) >= storedMax // 没读出来、没读完：不知道还有哪些，都当作有
+	left := map[string]bool{} // 这一轮没补发、还暂存着的是哪些事
+	n.heldSub, n.heldAll = left, !ok
 	if len(list) == 0 {
 		return
 	}
@@ -283,22 +282,33 @@ func (s *Server) flushHeld(now time.Time) {
 	for _, r := range s.rulesCached() {
 		quiet[fmt.Sprint(r["id"])] = inQuiet(mm(mm(r["suppression_json"])["quietHours"]), now)
 	}
-	groups, order := map[string][]heldItem{}, []string{}
+	ready := []heldItem{}
 	for _, it := range list {
 		if quiet[it.rule] || dnd && !dndExempt(it.category) {
 			left[it.subject()] = true
-			continue
+		} else {
+			ready = append(ready, it)
 		}
-		it.d.Status = "queued"
-		if s.saveDelivery(&it.d) != nil { // 状态改不了（硬盘满了）：先不发，不然下一分钟又会当成没发过
-			left[it.subject()] = true
-			continue
+	}
+	groups, order := map[string][]heldItem{}, []string{}
+	for len(ready) > 0 {
+		part := ready[:min(500, len(ready))] // 一批一批改：存了几千条时一条条改太久，会耽误判断告警
+		if err := s.markQueued(part); err != nil {
+			s.log.Error("notify delivery", "err", err)
+			for _, it := range ready { // 状态改不了（硬盘满了）：这些先不发，不然下一分钟又会当成没发过；后面的也不发，先后才不会反
+				left[it.subject()] = true
+			}
+			break
 		}
-		k := it.d.Channel + "|" + it.d.RecipientKey
-		if groups[k] == nil {
-			order = append(order, k)
+		for _, it := range part {
+			it.d.Status = "queued"
+			k := it.d.Channel + "|" + it.d.RecipientKey
+			if groups[k] == nil {
+				order = append(order, k)
+			}
+			groups[k] = append(groups[k], it)
 		}
-		groups[k] = append(groups[k], it)
+		ready = ready[len(part):]
 	}
 	for _, k := range order {
 		items := groups[k]
@@ -316,6 +326,18 @@ func (s *Server) flushHeld(now time.Time) {
 			s.inTurns(k, subs, func() { s.deliverDigest(items) })
 		}
 	}
+}
+
+// markQueued 把一批暂存的改成待发。
+func (s *Server) markQueued(items []heldItem) error {
+	args := []any{time.Now().Unix()}
+	for _, it := range items {
+		args = append(args, it.d.ID)
+	}
+	return store.Again(func() error {
+		_, err := s.store.DB.Exec(`UPDATE notify_deliveries SET status='queued', reason_text='', updated_at=? WHERE id IN (?`+strings.Repeat(",?", len(items)-1)+`)`, args...)
+		return err
+	})
 }
 
 // subject 这条通知说的是哪件事（见 turnKey）。

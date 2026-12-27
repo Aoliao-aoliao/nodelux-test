@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"nodelux/internal/panel/hub"
@@ -150,7 +151,7 @@ type notifier struct {
 
 	heldMu  sync.Mutex      // 补发同一时间只能有一处在做：读出来、改成待发之间，不能有第二处读到同一批
 	heldSub map[string]bool // 哪些事（规则|对象）有暂存着、还没补发的通知，见 flushHeld、emit
-	heldAll bool            // 不知道是哪些（刚启动还没查过，或者一次没读完）：都当作有
+	heldAll bool            // 不知道是哪些（刚启动还没查过，或者没读出来）：都当作有
 }
 
 func (s *Server) nt() *notifier {
@@ -1193,7 +1194,7 @@ func (s *Server) site2() (string, string) {
 // emit 记录事件并按规则的渠道发送。
 func (s *Server) emit(r map[string]any, e nEvent) string {
 	now := time.Now()
-	e.ID = newUUID()
+	e.ID = orderedID()
 	e.At = now.Unix()
 	if r != nil {
 		e.RuleID = fmt.Sprint(r["id"])
@@ -1256,7 +1257,7 @@ func (s *Server) emit(r map[string]any, e nEvent) string {
 				rc.unavailable = "GROUP_SKIPPED" // 安全通知只发私聊，不发群和频道
 			}
 			reached = reached || rc.unavailable == ""
-			d := delivery{ID: newUUID(), EventID: e.ID, Channel: ch, RecipientKey: rc.key, RecipientDisplay: rc.display, CreatedAt: e.At}
+			d := delivery{ID: orderedID(), EventID: e.ID, Channel: ch, RecipientKey: rc.key, RecipientDisplay: rc.display, CreatedAt: e.At}
 			switch {
 			case rc.unavailable != "":
 				d.Status, d.ReasonCode = "skipped", rc.unavailable
@@ -1396,10 +1397,10 @@ func (s *Server) inTurn(d delivery, msg outMsg, subject string) {
 // 名额是一批一批放出去的，同一批里对方限速退回了「离线」、却收下了「恢复」，最后一条看着就像还在离线。
 // 要在产生通知的那个协程里调用，先后才对得上；subjects 里空的不算，一件都没有就不排队。
 func (s *Server) inTurns(to string, subjects []string, run func()) {
-	keys := make([]string, 0, len(subjects))
+	keys := map[string]bool{} // 一批补发可能有几千件事
 	for _, sub := range subjects {
-		if k := to + "|" + sub; sub != "" && !slices.Contains(keys, k) {
-			keys = append(keys, k)
+		if sub != "" {
+			keys[to+"|"+sub] = true
 		}
 	}
 	if len(keys) == 0 {
@@ -1407,14 +1408,14 @@ func (s *Server) inTurns(to string, subjects []string, run func()) {
 		return
 	}
 	n, me := s.nt(), make(chan struct{})
-	var prev []chan struct{} // 排在前面、还没发完的
+	prev := map[chan struct{}]bool{} // 排在前面、还没发完的
 	n.turnMu.Lock()
 	if n.turn == nil {
 		n.turn = map[string]chan struct{}{}
 	}
-	for _, k := range keys {
-		if p := n.turn[k]; p != nil && !slices.Contains(prev, p) {
-			prev = append(prev, p)
+	for k := range keys {
+		if p := n.turn[k]; p != nil {
+			prev[p] = true
 		}
 		n.turn[k] = me
 	}
@@ -1423,14 +1424,14 @@ func (s *Server) inTurns(to string, subjects []string, run func()) {
 		defer func() { // run 里出了错也要让后面的接着发
 			close(me)
 			n.turnMu.Lock()
-			for _, k := range keys {
+			for k := range keys {
 				if n.turn[k] == me {
 					delete(n.turn, k)
 				}
 			}
 			n.turnMu.Unlock()
 		}()
-		for _, p := range prev {
+		for p := range prev {
 			<-p
 		}
 		run()
@@ -1548,9 +1549,23 @@ func (s *Server) pruneNotify() {
 	_, _ = s.store.DB.Exec(`DELETE FROM inbound_messages WHERE received_at < ?`, now.AddDate(0, 0, -d.int("notificationLogs", "notification_event_days")).UnixMilli())
 }
 
-func newUUID() string {
-	h := randHex(16)
+func newUUID() string { return uuidOf(randHex(16)) }
+
+func uuidOf(h string) string {
 	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
+}
+
+var lastOrder atomic.Int64
+
+// orderedID 通知的编号：样子和 newUUID 一样，但越晚产生的越大（前一半是微秒时间，撞上了就加一，后一半随机）。
+// 记录里的时间只到秒，同一秒产生的几条要按编号排才是先后；在表里的位置靠不住，PostgreSQL 会把新的填到删掉的旧行那里。
+func orderedID() string {
+	for {
+		last := lastOrder.Load()
+		if n := max(time.Now().UnixMicro(), last+1); lastOrder.CompareAndSwap(last, n) {
+			return uuidOf(fmt.Sprintf("%016x", n) + randHex(8))
+		}
+	}
 }
 
 var _ = sql.ErrNoRows
