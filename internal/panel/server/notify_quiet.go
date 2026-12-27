@@ -210,13 +210,14 @@ type heldItem struct {
 	d              delivery
 	msg            outMsg
 	rule, category string
+	target         string // 事件的对象（notify_events.target_key）
 	icon           string
 }
 
 // storedDeliveries 读出还没发的投递和当时的内容，按时间从早到晚。
 func (s *Server) storedDeliveries(where string, args ...any) []heldItem {
 	site, siteURL := s.site2() // 必须在打开查询前读：数据库只有一个连接，查询未关闭时再读会卡死
-	rows, err := s.store.DB.Query(`SELECT d.id,d.event_id,d.channel,d.recipient_key,d.recipient_display,d.reason_code,d.created_at,e.rule_id,e.category,e.title,e.body,e.node,e.mount,e.payload
+	rows, err := s.store.DB.Query(`SELECT d.id,d.event_id,d.channel,d.recipient_key,d.recipient_display,d.reason_code,d.created_at,e.rule_id,e.target_key,e.category,e.title,e.body,e.node,e.mount,e.payload
 		FROM notify_deliveries d JOIN notify_events e ON e.id=d.event_id WHERE `+where+` ORDER BY d.created_at, e.rowid LIMIT 500`, args...)
 	if err != nil {
 		s.log.Warn("读取待发通知失败", "err", err, "source", "notification")
@@ -227,7 +228,7 @@ func (s *Server) storedDeliveries(where string, args ...any) []heldItem {
 	for rows.Next() {
 		var it heldItem
 		var pl string
-		if rows.Scan(&it.d.ID, &it.d.EventID, &it.d.Channel, &it.d.RecipientKey, &it.d.RecipientDisplay, &it.d.ReasonCode, &it.d.CreatedAt, &it.rule, &it.category,
+		if rows.Scan(&it.d.ID, &it.d.EventID, &it.d.Channel, &it.d.RecipientKey, &it.d.RecipientDisplay, &it.d.ReasonCode, &it.d.CreatedAt, &it.rule, &it.target, &it.category,
 			&it.msg.Title, &it.msg.Body, &it.msg.Server, &it.msg.Mount, &pl) != nil {
 			continue
 		}
@@ -324,8 +325,8 @@ func (s *Server) deliverDigest(items []heldItem) {
 func (s *Server) resumeDeliveries() {
 	start := s.nt().started.Unix()
 	_, _ = s.store.DB.Exec(`UPDATE notify_deliveries SET status='failed', reason_code='PANEL_RESTARTED', reason_text='面板重启，没有发完' WHERE status IN ('queued','retrying') AND created_at<?`, start-3600)
-	for _, it := range s.storedDeliveries(`d.status IN ('queued','retrying') AND d.created_at<?`, start) {
+	for _, it := range s.storedDeliveries(`d.status IN ('queued','retrying') AND d.created_at<?`, start) { // 从早到晚：同一台节点的「离线」排在「恢复」前面
 		it.msg.Title = strings.TrimSpace(it.icon + " " + it.msg.Title)
-		go s.deliver(it.d, it.msg)
+		s.inTurn(it.d, it.msg, turnKey(it.rule, it.target))
 	}
 }

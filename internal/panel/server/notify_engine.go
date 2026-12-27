@@ -144,6 +144,9 @@ type notifier struct {
 
 	writeTold  time.Time // 上次提醒「数据存不进去」的时间，只在 RunNotifier 里用
 	pathUnsent bool      // 上次发登录入口没发成功，管理员不用等 10 分钟就能再发
+
+	turnMu sync.Mutex
+	turn   map[string]chan struct{} // 渠道|收件人|规则|对象 → 排在最后的那条通知发完时关闭，见 inTurn
 }
 
 func (s *Server) nt() *notifier {
@@ -1264,7 +1267,7 @@ func (s *Server) emit(r map[string]any, e nEvent) string {
 			}
 			_ = s.saveDelivery(&d)
 			if d.Status == "queued" {
-				go s.deliver(d, msg)
+				s.inTurn(d, msg, turnKey(e.RuleID, e.TargetKey))
 			}
 		}
 	}
@@ -1360,6 +1363,46 @@ func (s *Server) sendOne(d delivery, msg outMsg) error {
 		return &sendErr{code: "WEBHOOK_NOT_CONFIGURED", text: "Webhook 已删除"}
 	}
 	return &sendErr{code: "NOTIFICATION_UNAVAILABLE", text: "渠道不可用"}
+}
+
+// turnKey 一条通知说的是哪件事：同一条规则的同一个对象（比如某台节点的掉线）。没有对象的不算。
+func turnKey(rule, target string) string {
+	if target == "" {
+		return ""
+	}
+	return rule + "|" + target
+}
+
+// inTurn 在新协程里发 d。同一个收件人、同一件事（subject）的通知按调用的先后一条条发：前一条发完（含重试）才发下一条。
+// 名额是一批一批放出去的，同一批里对方限速退回了「离线」、却收下了「恢复」，最后一条看着就像还在离线。
+// 要在产生通知的那个协程里调用，先后才对得上；subject 为空的不排队。
+func (s *Server) inTurn(d delivery, msg outMsg, subject string) {
+	if subject == "" {
+		go s.deliver(d, msg)
+		return
+	}
+	n, key, me := s.nt(), d.Channel+"|"+d.RecipientKey+"|"+subject, make(chan struct{})
+	n.turnMu.Lock()
+	if n.turn == nil {
+		n.turn = map[string]chan struct{}{}
+	}
+	prev := n.turn[key]
+	n.turn[key] = me
+	n.turnMu.Unlock()
+	go func() {
+		defer func() { // deliver 里出了错也要让后面的接着发
+			close(me)
+			n.turnMu.Lock()
+			if n.turn[key] == me {
+				delete(n.turn, key)
+			}
+			n.turnMu.Unlock()
+		}()
+		if prev != nil {
+			<-prev
+		}
+		s.deliver(d, msg)
+	}()
 }
 
 // deliver 发送一条投递，失败自动重试 2 次（5 秒、30 秒后）。also 是合并在同一条消息里的其它投递，结果一起记。
