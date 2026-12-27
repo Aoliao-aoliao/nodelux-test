@@ -169,6 +169,28 @@ func TestPluginRetry(t *testing.T) {
 	if left != 0 {
 		t.Error("有人处理后应该取消自动重启")
 	}
+
+	// 数据库的问题不停：几档都试过以后，一直按最后一档隔着试
+	own := pp
+	pp = &plugProc{id: "x", born: monoMs()}
+	pp.again.Store(true)
+	for i, want := range []string{"10 秒后", "1 分钟后", "5 分钟后", "5 分钟后", "5 分钟后", "5 分钟后"} {
+		if again, msg := try("start"); !again || !strings.Contains(msg, want) {
+			t.Errorf("数据库连不上，第 %d 次：%v %q，应该 %s自动重启", i+1, again, msg, want)
+		}
+	}
+	// 数据库好了，这回是插件自己起不来：前面那些不算在它头上，从头数，三次以后照样停下
+	pp = own
+	pp.born = monoMs()
+	for i, want := range []string{"10 秒后", "1 分钟后", "5 分钟后"} {
+		if again, msg := try("start"); !again || !strings.Contains(msg, want) {
+			t.Errorf("数据库好了以后插件自己起不来，第 %d 次：%v %q，应该 %s自动重启", i+1, again, msg, want)
+		}
+	}
+	if again, msg := try("start"); again || !strings.Contains(msg, "自动重启 3 次仍失败") {
+		t.Errorf("插件自己起不来，三次以后应该停下：%v %q", again, msg)
+	}
+
 	r.Enabled = false
 	if again, _ := try("exit"); again {
 		t.Error("已经停用的不自动重启")

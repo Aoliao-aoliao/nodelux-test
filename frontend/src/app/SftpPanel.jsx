@@ -224,6 +224,17 @@ async function downloadFile(sid, path, r) {
   return l;
 }
 const BAD_NAME_TEXT = "名称不能包含 /，也不能是 . 或 ..";
+// 一步操作等了这么多秒还没有结果，就在状态栏里写明等了多久，不让人对着「正在加载」猜是不是坏了
+const SLOW_SECONDS = 10;
+function waitingText(text, seconds) {
+  if (!seconds || !text.startsWith("正在")) {
+    return text;
+  }
+  // 传文件、删一整个目录本来就可能很久，只写过了多久；别的几步节点都该马上回话
+  return /^正在(上传|下载|删除|取消)/.test(text)
+    ? `${text}，已经 ${seconds} 秒`
+    : `${text}，已经等了 ${seconds} 秒还没有回应。节点卡住的话，40 秒左右会自动停下`;
+}
 const abortError = () => new DOMException("Aborted", "AbortError");
 function actionError(e, t, r = {}) {
   if (
@@ -247,10 +258,13 @@ function useSftp(e) {
   const [listed, setListed] = useState(false); // 列表读到过，才能说是空目录
   const [selected, S] = useState(new Set());
   const [status, setStatus] = useState("");
+  const [turn, setTurn] = useState(0); // 状态栏每写一句加一：等了多久从这一句写上去算起
+  const [waited, setWaited] = useState(0); // 等了多少秒，没到 SLOW_SECONDS 是 0
   const said = useRef(""); // 状态栏上最后一句，重新读列表时接着显示
   const h = (text) => {
     said.current = text;
     setStatus(text);
+    setTurn((o) => o + 1);
   };
   const [loading, L] = useState(false);
   const [busy, p] = useState(false);
@@ -613,16 +627,32 @@ function useSftp(e) {
         read: true,
       },
       async (i) => {
+        h("正在读取文件信息");
         const c = await N(i, () => statPath(e.sid, o.path, i));
         if (m(i)) {
           A({
             ...o,
             ...c,
           });
+          h(`${g.length} 项`);
+          said.current = ""; // 没有要接着显示的结果
         }
       },
     );
   }
+  const working = loading || busy;
+  useEffect(() => {
+    setWaited(0);
+    if (!working) {
+      return;
+    }
+    const began = Date.now();
+    const timer = setInterval(() => {
+      const s = Math.floor((Date.now() - began) / 5000) * 5; // 五秒变一次：读屏软件会把状态栏的每次变化都念出来
+      setWaited(s >= SLOW_SECONDS ? s : 0);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [working, turn]);
   useEffect(() => {
     d.current = e.active;
     p(false);
@@ -668,7 +698,7 @@ function useSftp(e) {
     listed,
     selected,
     setSelected: S,
-    status,
+    status: waitingText(status, waited),
     loading,
     busy,
     uploading,

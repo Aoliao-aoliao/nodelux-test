@@ -171,7 +171,7 @@ check "空着的连接卡住了：换一条新的，二十秒内照常列出目�
 head -c 67108864 /dev/zero > $D/big.bin
 curl -s -m 150 --limit-rate 100k -o /dev/null -b $J "$F/download?path=$D/big.bin" & DL=$!
 sleep 3; SP=$(stuck); kill -STOP $SP; T1=$(date +%s); R=$(curl -s -m 110 -b $J -w ' HTTP%{http_code}' "$F/list?path=/tmp"); T2=$(( $(date +%s) - T1 )); kill -CONT $SP 2>/dev/null
-check "操作卡住：一分钟左右停下，说的是节点在线、那一步没回应，不说成断网" '[[ $R == *节点在线* && $R != *断网* && $R == *HTTP424* && $T2 -ge 30 && $T2 -le 75 ]]' "$T2 秒 $R"
+check "操作卡住：四十秒出头停下，说的是节点在线、那一步没回应，不说成断网" '[[ $R == *节点在线* && $R != *断网* && $R == *HTTP424* && $T2 -ge 35 && $T2 -le 50 ]]' "$T2 秒 $R"
 kill $DL 2>/dev/null; wait $DL 2>/dev/null
 R=$(curl -s -m 30 -b $J "$F/list?path=/tmp"); check "停下以后再打开照常能用" '[[ $R == *'"'"'"path":"/tmp"'"'"'* ]]' "$(echo $R | head -c 200)"
 rm -f $D/big.bin

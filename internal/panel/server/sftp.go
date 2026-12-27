@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,44 +30,106 @@ type sftpConn struct {
 	ssh  *ssh.Client
 	sftp *sftp.Client
 	seen *atomic.Int64 // 最近一次从节点收到数据的时刻（整条连接），见 seenKey
-	got  *atomic.Int64 // 最近一次收到文件管理这一路数据的时刻；sshd 自己回的那句「在」不算，见 newSFTP
-	put  *atomic.Int64 // 上次收到文件管理这一路的数据以后，头一个请求是什么时候发出去的；0 是之后还没发过。卡住的那一步从这里算起，见 check
+	turn *sftpTurn     // 文件管理这一路上，排在最前面的请求等了多久；sshd 自己回的那句「在」不算，见 newSFTP
 	hung atomic.Bool   // 节点在线、文件管理这一路一直没动静，被 watch 断开的：报错时不能说成断网
 	once sync.Once     // close 只断一次：watch 和卡在这条连接上的操作都会来断
 	used time.Time
 	busy int // 正在进行的操作，大文件传输超过 5 分钟也不能断
 }
 
-// gotReader 记下文件管理这一路最近什么时候来过数据。来了数据就是节点在处理请求，「头一个还没等到回话的请求」重新算（put 清零）。
+// sftpFrames 在字节流里数 SFTP 的包：每个包开头 4 个字节写着后面还有多长。一次读写可能只过去半个包，也可能不止一个。
+type sftpFrames struct {
+	head [4]byte
+	n    int    // 开头那 4 个字节过去几个了
+	left uint32 // 这个包后面还差多少字节
+}
+
+// add 又过去了一段，回这一段里凑完整了几个包。
+func (f *sftpFrames) add(b []byte) (full int) {
+	for len(b) > 0 {
+		if f.left > 0 {
+			k := min(int64(len(b)), int64(f.left))
+			f.left, b = f.left-uint32(k), b[k:]
+		} else {
+			k := copy(f.head[f.n:], b)
+			f.n, b = f.n+k, b[k:]
+			if f.n < len(f.head) {
+				return
+			}
+			f.n, f.left = 0, binary.BigEndian.Uint32(f.head[:])
+		}
+		if f.left == 0 {
+			full++
+		}
+	}
+	return
+}
+
+// sftpTurn 数着文件管理这一路有几个请求还没等到回话，记下排在最前面的那个等了多久。
+// 节点上管文件的程序按先后一个个做，每个请求回一个包：来了数据，就是前面的有了动静，排在最前面的从这一刻重新算起。
+// 要数着才分得清「没有请求在等」和「后面的请求卡住了」：几个操作叠在一起时，常常是前一个的回话刚到、后一个就卡住了。
+type sftpTurn struct {
+	mu      sync.Mutex
+	out, in sftpFrames
+	n       int   // 还没等到回话的请求
+	from    int64 // 排在最前面的那个从什么时候开始等
+}
+
+// sent 要发出去一段。先记再发：回话可能比「发完了」还早到。
+// 记的是「发出去」不是「这次操作开始」：上传要先把文件从浏览器收完才发第一个请求，收文件的那段时间不能算成节点没回应。
+func (q *sftpTurn) sent(b []byte) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if k := q.out.add(b); k > 0 {
+		if q.n == 0 {
+			q.from = sinceEpoch()
+		}
+		q.n += k
+	}
+}
+
+func (q *sftpTurn) got(b []byte) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.n, q.from = max(q.n-q.in.add(b), 0), sinceEpoch()
+}
+
+// waited 排在最前面的请求等了多久；没有在等的是 0。
+func (q *sftpTurn) waited() time.Duration {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.n == 0 {
+		return 0
+	}
+	return time.Duration(sinceEpoch() - q.from)
+}
+
 type gotReader struct {
 	io.Reader
-	at, put *atomic.Int64
+	turn *sftpTurn
 }
 
 func (r gotReader) Read(b []byte) (int, error) {
 	n, err := r.Reader.Read(b)
 	if n > 0 {
-		r.at.Store(sinceEpoch())
-		r.put.Store(0)
+		r.turn.got(b[:n])
 	}
 	return n, err
 }
 
-// putWriter 记下上次收到数据以后头一个请求是什么时候发出去的：这个请求在节点上卡住的话，就是从这一刻开始没回应的。
-// 记的是「发出去」不是「这次操作开始」：上传要先把文件从浏览器收完才发第一个请求，收文件的那段时间不能算成节点没回应。
 type putWriter struct {
 	io.WriteCloser
-	put *atomic.Int64
+	turn *sftpTurn
 }
 
 func (w putWriter) Write(b []byte) (int, error) {
-	w.put.CompareAndSwap(0, sinceEpoch())
+	w.turn.sent(b)
 	return w.WriteCloser.Write(b)
 }
 
-// newSFTP 在一条 SSH 连接上开文件管理。和 sftp.NewClient 做的事一样，只多记 got 和 put：
+// newSFTP 在一条 SSH 连接上开文件管理。和 sftp.NewClient 做的事一样，只多记一个 turn：
 // 整条连接有没有数据（seen）分不出是文件数据还是 sshd 回的话，要分清「节点断网」和「节点在线、那一步操作卡住」得单看这一路。
-func newSFTP(cli *ssh.Client, got, put *atomic.Int64) (*sftp.Client, error) {
+func newSFTP(cli *ssh.Client, turn *sftpTurn) (*sftp.Client, error) {
 	s, err := cli.NewSession()
 	if err != nil {
 		return nil, err
@@ -88,7 +151,7 @@ func newSFTP(cli *ssh.Client, got, put *atomic.Int64) (*sftp.Client, error) {
 			return nil, err
 		}
 		go func() { _, _ = io.Copy(io.Discard, pe) }() // 不读走的话，节点往这里写多了会把整条连接堵住
-		return sftp.NewClientPipe(gotReader{pr, got, put}, putWriter{pw, put})
+		return sftp.NewClientPipe(gotReader{pr, turn}, putWriter{pw, turn})
 	}()
 	if err != nil {
 		s.Close()
@@ -103,7 +166,7 @@ var sftpOpen = 20 * time.Second
 // openSFTP 在连好的 SSH 上打开文件管理，最多等 sftpOpen；浏览器那头不等了（ctx 取消）也停。
 // 到时限就把 SSH 断开：newSFTP 不管卡在哪一步都会马上出错返回，不会留下一个一直等着的协程（done 留了位置，没人收它也能交了结果结束）。
 // 没打开时 SSH 已经在这里断开，调用的人不用再断。
-func openSFTP(ctx context.Context, cli *ssh.Client, got, put *atomic.Int64) (*sftp.Client, error) {
+func openSFTP(ctx context.Context, cli *ssh.Client, turn *sftpTurn) (*sftp.Client, error) {
 	type opened struct {
 		c   *sftp.Client
 		err error
@@ -114,7 +177,7 @@ func openSFTP(ctx context.Context, cli *ssh.Client, got, put *atomic.Int64) (*sf
 	}
 	done := make(chan opened, 1)
 	go func() {
-		c, err := newSFTP(cli, got, put)
+		c, err := newSFTP(cli, turn)
 		done <- opened{c, err}
 	}()
 	t := time.NewTimer(sftpOpen)
@@ -197,7 +260,7 @@ func (c *sftpConn) alive(wait time.Duration) bool {
 
 // sftpHang 节点在线（直接问 sshd 有回话），文件管理这一路却这么久没动静：节点上那一步操作卡死了，常见的是目录在挂死的网络盘上。
 // 比断网多等一会儿（硬盘刚唤醒、网络盘慢的，几十秒能回来）；又不能太久：前面有反向代理的，一个请求一般只等 60 秒。
-// 从卡住的那一步发出去算起（见 check），所以那一步发出去 40 秒出头就停，不会再多等出一次问话的间隔、拖到快 60 秒。
+// 从卡住的那一步轮到它算起（见 sftpTurn），不管前后还叠着几个操作，都是 40 秒出头就停，不会再多等出一次问话的间隔、拖到快 60 秒。
 var sftpHang = 40 * time.Second
 
 const (
@@ -208,7 +271,8 @@ const (
 
 // check 问节点一句话，分清上面三种情况。和 alive 一样看的是「有没有数据过来」；整条连接快到 wait 都没动静时，
 // 再直接问 sshd 一句（它自己回，不经过节点上管文件的那个程序），给它 ask 这么久：它也不回，是断网；
-// 它回了，说明节点在线、只是那一步操作卡住了，这种多等一会儿，文件管理这一路到 hang 这么久还没动静才算卡死。
+// 它回了，说明节点在线、只是那一步操作卡住了，这种多等一会儿，排在最前面的请求等到 hang 这么久才算卡死。
+// 问的那句话也排在队里：前面有卡住的，等了多久从卡住的那个算，不从问话算（问话隔 15 秒才有一次，从它算会白白多等最多 15 秒）。
 func (c *sftpConn) check(wait, ask, hang time.Duration) int {
 	asked := sinceEpoch()
 	done := make(chan error, 1)
@@ -218,18 +282,6 @@ func (c *sftpConn) check(wait, ask, hang time.Duration) int {
 	}()
 	tick := time.NewTicker(min(max(wait/5, 10*time.Millisecond), time.Second))
 	defer tick.Stop()
-	// idle 文件管理这一路多久没动静，从哪一刻算起：
-	// 问话之前就发出去了请求、之后一直没来过数据的（put 不是 0 且比问话早）：那一步早就在等回话了，从它发出去算起，
-	// 卡够 hang 就停。从问话算的话，问话隔 15 秒才有一次，会白白多等最多 15 秒。
-	// 其余的从问话算起：上次来数据以后没再发过请求的，分不出是没有请求在等、还是更早发的请求还没回完，只能当成没有；
-	// 问话以后才发的请求都排在这句问话后面，不拿它们算。来过数据就从最后一次来数据算起。
-	idle := func() time.Duration {
-		from := c.put.Load()
-		if from == 0 || from > asked {
-			from = asked
-		}
-		return time.Duration(sinceEpoch() - max(from, c.got.Load()))
-	}
 	// pong 正在等 sshd 回的那一句，nil 是没在问
 	var pong chan bool
 	var pinged int64
@@ -245,7 +297,7 @@ func (c *sftpConn) check(wait, ask, hang time.Duration) int {
 			if !ok {
 				return sftpGone
 			}
-			if idle() >= hang {
+			if c.turn.waited() >= hang {
 				return sftpHung
 			}
 		case <-tick.C:
@@ -255,7 +307,7 @@ func (c *sftpConn) check(wait, ask, hang time.Duration) int {
 			}
 			quiet := time.Duration(now - last) // 整条连接多久没动静
 			switch {
-			case c.got == nil || c.put == nil || c.ssh == nil: // 分不出是哪一路的数据：只看整条连接，和 alive 一样
+			case c.turn == nil || c.ssh == nil: // 分不出是哪一路的数据：只看整条连接，和 alive 一样
 				if quiet > wait {
 					return sftpGone
 				}
@@ -263,7 +315,7 @@ func (c *sftpConn) check(wait, ask, hang time.Duration) int {
 				if time.Duration(now-pinged) >= ask && quiet >= wait {
 					return sftpGone
 				}
-			case quiet >= wait-ask || idle() >= hang:
+			case quiet >= wait-ask || c.turn.waited() >= hang:
 				pong, pinged = make(chan bool, 1), now
 				go func(ch chan bool) {
 					_, _, err := c.ssh.SendRequest("keepalive@openssh.com", true, nil)
@@ -373,18 +425,18 @@ func (s *Server) sftpClient(r *http.Request, sid string) (*sftpConn, error) {
 	if !okA {
 		return nil, errNoSSHCred
 	}
-	seen, got, put := new(atomic.Int64), new(atomic.Int64), new(atomic.Int64)
+	seen, turn := new(atomic.Int64), new(sftpTurn)
 	ctx, cancel := context.WithTimeout(context.WithValue(r.Context(), seenKey{}, seen), wait)
 	defer cancel()
 	cli, err := s.dialSSH(ctx, v.SID, au)
 	if err != nil {
 		return nil, err
 	}
-	sc, err := openSFTP(r.Context(), cli, got, put)
+	sc, err := openSFTP(r.Context(), cli, turn)
 	if err != nil {
 		return nil, err
 	}
-	c := &sftpConn{ssh: cli, sftp: sc, seen: seen, got: got, put: put, used: time.Now()}
+	c := &sftpConn{ssh: cli, sftp: sc, seen: seen, turn: turn, used: time.Now()}
 	sftpMu.Lock()
 	old := sftpPool[key]
 	if old == nil {

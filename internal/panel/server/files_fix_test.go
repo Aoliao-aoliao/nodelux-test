@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/binary"
 	"encoding/json"
 	"io"
 	"net"
@@ -67,13 +68,20 @@ func sftpNode(t *testing.T) (c *sftpConn, offline func()) {
 	addr, offline, _ := sshNode(t)
 	raw, err := net.DialTimeout("tcp", addr, 5*time.Second)
 	mustDo(t, err)
-	seen, got, put := new(atomic.Int64), new(atomic.Int64), new(atomic.Int64)
+	seen, turn := new(atomic.Int64), new(sftpTurn)
 	cc, chans, reqs, err := ssh.NewClientConn(seenConn{raw, seen}, addr, &ssh.ClientConfig{HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second})
 	mustDo(t, err)
 	cli := ssh.NewClient(cc, chans, reqs)
-	sc, err := newSFTP(cli, got, put)
+	sc, err := newSFTP(cli, turn)
 	mustDo(t, err)
-	return &sftpConn{ssh: cli, sftp: sc, seen: seen, got: got, put: put, used: time.Now()}, offline
+	return &sftpConn{ssh: cli, sftp: sc, seen: seen, turn: turn, used: time.Now()}, offline
+}
+
+// asking 文件管理这一路还有几个请求没等到回话。
+func asking(c *sftpConn) int {
+	c.turn.mu.Lock()
+	defer c.turn.mu.Unlock()
+	return c.turn.n
 }
 
 // hangChan 模拟节点上管文件的那个程序卡死：收到带 nlx-hang 的请求（打开这个名字的目录）以后什么都不再处理、不再回话。
@@ -226,20 +234,20 @@ func TestSlowSFTPNotCut(t *testing.T) {
 	pn, err := strconv.Atoi(port)
 	mustDo(t, err)
 	// 走面板真正用的那条路去连，「最近收到数据的时刻」才是它自己记的
-	e, seen, got, put := newSecEnv(t, "public"), new(atomic.Int64), new(atomic.Int64), new(atomic.Int64)
+	e, seen, turn := newSecEnv(t, "public"), new(atomic.Int64), new(sftpTurn)
 	cli, err := e.s.dialSSH(context.WithValue(context.Background(), seenKey{}, seen), "test:slow", sshAuth{Host: host, Port: pn, Username: "root", Password: "x"})
 	mustDo(t, err)
-	sc, err := newSFTP(cli, got, put)
+	sc, err := newSFTP(cli, turn)
 	mustDo(t, err)
-	c := &sftpConn{ssh: cli, sftp: sc, seen: seen, got: got, put: put, used: time.Now()}
+	c := &sftpConn{ssh: cli, sftp: sc, seen: seen, turn: turn, used: time.Now()}
 	defer c.close()
 	before := seen.Load()
 	if before == 0 {
 		t.Fatal("连上了，却没记下收到过数据")
 	}
 	time.Sleep(5 * time.Millisecond)
-	if _, err := sc.Getwd(); err != nil || seen.Load() <= before || got.Load() <= before {
-		t.Fatalf("节点回了话，收到数据的时刻却没更新：%v", err)
+	if _, err := sc.Getwd(); err != nil || seen.Load() <= before || asking(c) != 0 {
+		t.Fatalf("节点回了话，收到数据的时刻却没更新，或者还记着有 %d 个请求在等：%v", asking(c), err)
 	}
 
 	const size = 600 << 10
@@ -274,6 +282,61 @@ func TestSlowSFTPNotCut(t *testing.T) {
 	slow(0)
 	if _, err := sc.ReadDir(filepath.Dir(p)); err != nil {
 		t.Errorf("传完以后连接被断开了：%v", err)
+	}
+	// 几十个请求叠着发、回话切成一小段一小段地来，数到最后不多不少（watch 隔一会儿问一句，正问着的时候是 1，所以要等一下）
+	for t0 := time.Now(); asking(c) != 0; time.Sleep(time.Millisecond) {
+		if time.Since(t0) > 5*time.Second {
+			t.Fatalf("都回完了，还记着有 %d 个请求在等", asking(c))
+		}
+	}
+}
+
+// 数请求和回话：一次读写可能只过去半个包，也可能不止一个，怎么切数出来都一样；
+// 前一个的回话到了，排在最前面的换成后一个，等了多久从这一刻算。
+func TestSFTPTurn(t *testing.T) {
+	pack := func(sizes ...int) (b []byte) {
+		for _, n := range sizes {
+			b = append(binary.BigEndian.AppendUint32(b, uint32(n)), make([]byte, n)...)
+		}
+		return
+	}
+	all := pack(5, 1, 300, 70000)
+	for _, step := range []int{1, 3, 4, 7, 1000, len(all)} {
+		q := new(sftpTurn)
+		for b := range slices.Chunk(all, step) {
+			q.sent(b)
+		}
+		if q.n != 4 {
+			t.Errorf("每次 %d 个字节：发了 4 个，数出来 %d 个", step, q.n)
+		}
+		for b := range slices.Chunk(all, step) {
+			q.got(b)
+		}
+		if q.n != 0 || q.waited() != 0 {
+			t.Errorf("每次 %d 个字节：都回了，还记着 %d 个在等，等了 %v", step, q.n, q.waited())
+		}
+	}
+
+	const gap = 50 * time.Millisecond
+	q := new(sftpTurn)
+	q.sent(pack(10, 20))
+	time.Sleep(gap)
+	if d := q.waited(); d < gap {
+		t.Errorf("等了 %v，记成 %v", gap, d)
+	}
+	t0 := time.Now()
+	q.got(pack(10))
+	time.Sleep(time.Millisecond)
+	if d := q.waited(); q.n != 1 || d == 0 || d > time.Since(t0) {
+		t.Errorf("前一个回了、后一个还在等：记着 %d 个，等了 %v", q.n, d)
+	}
+	q.got(pack(20)[:9]) // 回话才来了一半
+	if q.n != 1 {
+		t.Errorf("回话还没来全，就记成 %d 个在等", q.n)
+	}
+	q.got(pack(20)[9:])
+	if q.n != 0 || q.waited() != 0 {
+		t.Errorf("都回了，还记着 %d 个在等", q.n)
 	}
 }
 
@@ -493,42 +556,65 @@ func TestHungSFTPSaysSo(t *testing.T) {
 	}
 }
 
-// 卡住的那一步从它发出去那一刻算起，不从问话算起：问话隔一阵才有一次，从问话算会多等出一整个间隔。
+// 卡住的那一步从轮到它那一刻算起，不从问话算起：问话隔一阵才有一次，从问话算会多等出一整个间隔。
+// 前面还叠着别的操作、那个的回话刚到的也一样：不能因为来过数据，就当成没有请求在等。
 func TestHungCountsFromStep(t *testing.T) {
-	c, _ := sftpNode(t)
-	defer c.close()
 	const early, hang = 2 * time.Second, 2300 * time.Millisecond
-	t0 := time.Now()
-	done := make(chan error, 1)
-	go func() {
-		_, err := c.sftp.ReadDir("/nlx-hang")
-		done <- err
-	}()
-	for c.put.Load() == 0 { // 等那一步的请求发出去
-		if time.Since(t0) > 5*time.Second {
-			t.Fatal("卡住的那一步一直没发出去")
+	for name, stacked := range map[string]bool{"只有这一个操作": false, "前面还有一个操作": true} {
+		c, _ := sftpNode(t)
+		defer c.close()
+		sent := func(n int) { // 等到有 n 个请求发出去了、还没等到回话
+			t.Helper()
+			for t0 := time.Now(); asking(c) < n; time.Sleep(time.Millisecond) {
+				if time.Since(t0) > 5*time.Second {
+					t.Fatalf("%s：第 %d 个请求一直没发出去", name, n)
+				}
+			}
 		}
-		time.Sleep(time.Millisecond)
-	}
-	time.Sleep(early) // 那一步已经卡了这么久，才轮到问话
-	t1 := time.Now()
-	res := c.check(2*time.Second, time.Second, hang)
-	whole, after := time.Since(t0), time.Since(t1)
-	if res != sftpHung {
-		t.Fatalf("节点在线、那一步卡死了，问出来的却是 %d", res)
-	}
-	if whole < hang {
-		t.Errorf("那一步才卡了 %v 就当成卡死了，应该等够 %v", whole.Round(time.Millisecond), hang)
-	}
-	// 从那一步算：问了以后再等 hang-early（0.3 秒）出头就够了。从问话算：问了以后要再等满 hang。中间留了一秒多给慢的机器
-	if after > hang-700*time.Millisecond {
-		t.Errorf("问了以后又等了 %v 才当成卡死：是从问话算起的，不是从卡住的那一步", after.Round(time.Millisecond))
-	}
-	c.close()
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("连接断开以后，卡在上面的操作还卡着")
+		front := make(chan struct{})
+		if stacked { // 一个请求就做完的一步，慢一点才回；这期间卡住的那一步已经排在它后面了
+			go func() {
+				_, _ = c.sftp.Stat("/nlx-slow")
+				close(front)
+			}()
+			sent(1)
+		} else {
+			close(front)
+		}
+		t0, done := time.Now(), make(chan error, 1)
+		go func() {
+			_, err := c.sftp.ReadDir("/nlx-hang")
+			done <- err
+		}()
+		if stacked {
+			sent(2)
+		} else {
+			sent(1)
+		}
+		<-front
+		if stacked { // 前一个的回话到了，轮到卡住的那一步
+			t0 = time.Now()
+		}
+		time.Sleep(early) // 那一步已经卡了这么久，才轮到问话
+		t1 := time.Now()
+		res := c.check(2*time.Second, time.Second, hang)
+		whole, after := time.Since(t0), time.Since(t1)
+		if res != sftpHung {
+			t.Fatalf("%s：节点在线、那一步卡死了，问出来的却是 %d", name, res)
+		}
+		if whole < hang-100*time.Millisecond { // 轮到它的那一刻，这边要晚一点点才知道
+			t.Errorf("%s：那一步才卡了 %v 就当成卡死了，应该等够 %v", name, whole.Round(time.Millisecond), hang)
+		}
+		// 从那一步算：问了以后再等 hang-early（0.3 秒）出头就够了。从问话算：问了以后要再等满 hang。中间留了一秒多给慢的机器
+		if after > hang-700*time.Millisecond {
+			t.Errorf("%s：问了以后又等了 %v 才当成卡死：是从问话算起的，不是从卡住的那一步", name, after.Round(time.Millisecond))
+		}
+		c.close()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s：连接断开以后，卡在上面的操作还卡着", name)
+		}
 	}
 }
 

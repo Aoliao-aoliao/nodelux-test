@@ -1157,10 +1157,11 @@ func (p *plugMgr) onExit(pp *plugProc, err error) {
 	if st == "failed" {
 		again := p.retryLater(pp, r)
 		p.mu.Lock()
-		msg := r.Err
+		msg, rt := r.Err, p.retries[pp.id]
+		tell := !again || rt != nil && rt.n == len(plugRetryWaits)+1 // 数据库的问题会一直试下去：几档都试过还不行时也说一声，只说一次
 		p.mu.Unlock()
 		p.s.log.Warn("插件运行失败："+msg, "source", "plugin:"+pp.id)
-		if !again {
+		if tell {
 			p.s.pluginStatusAlert(r.ID, r.m.Name, p.unavailable(r))
 		}
 	}
@@ -1169,15 +1170,17 @@ func (p *plugMgr) onExit(pp *plugProc, err error) {
 
 // plugRetry 插件异常退出后的自动重启
 type plugRetry struct {
-	n int // 连着重启了几次
-	t *time.Timer
+	n  int  // 连着重启了几次
+	db bool // 上一次没启动成是数据库的问题
+	t  *time.Timer
 }
 
-// plugRetryWaits 每次自动重启前等多久；都试过还不行就停下，等人来处理
+// plugRetryWaits 每次自动重启前等多久；都试过还不行就停下，等人来处理。
+// 数据库的问题不停：什么时候好说不准，好了插件就该自己起来，不用人再去开关一次。一直按最后一档隔着试
 var plugRetryWaits = []time.Duration{10 * time.Second, time.Minute, 5 * time.Minute}
 
 // plugRetryNote retryLater 加在失败原因后面的那句「，10 秒后自动重启」。升级退回旧版时不会再重启这一版，原因里要去掉这句
-var plugRetryNote = regexp.MustCompile(`，\d+ (秒|分钟)后自动重启$`)
+var plugRetryNote = regexp.MustCompile(`，(\d+ (秒|分钟)|数据库恢复)后自动重启$`)
 
 // retryLater 运行中异常退出的插件，过一会儿自动重启。返回 false 表示不会再自动重启
 func (p *plugMgr) retryLater(pp *plugProc, r *plugRec) bool {
@@ -1186,20 +1189,21 @@ func (p *plugMgr) retryLater(pp *plugProc, r *plugRec) bool {
 	if p.stopAll.Load() {
 		return true // 面板正在关停
 	}
-	rt := p.retries[pp.id]
-	if !r.Enabled || rt == nil && r.Failure == "start" && !pp.again.Load() { // 刚开启就起不来，多半是插件或设置有问题，重启没用
+	rt, db := p.retries[pp.id], pp.again.Load()
+	if !r.Enabled || rt == nil && r.Failure == "start" && !db { // 刚开启就起不来，多半是插件或设置有问题，重启没用
 		return false
 	}
-	if rt == nil || monoMs()-pp.born > 10*60_000 { // 好好跑过十分钟的，重新从头数
+	if rt == nil || rt.db && !db || monoMs()-pp.born > 10*60_000 { // 好好跑过十分钟的、数据库好了这回是插件自己起不来的，重新从头数
 		rt = &plugRetry{}
 		p.retries[pp.id] = rt
 	}
-	if rt.n >= len(plugRetryWaits) {
+	rt.db = db
+	if rt.n >= len(plugRetryWaits) && !db {
 		delete(p.retries, pp.id)
 		r.Err += fmt.Sprintf("（自动重启 %d 次仍失败）", rt.n)
 		return false
 	}
-	wait := plugRetryWaits[rt.n]
+	wait := plugRetryWaits[min(rt.n, len(plugRetryWaits)-1)]
 	rt.n++
 	txt := fmt.Sprintf("%d 秒", int(wait.Seconds()))
 	if wait >= time.Minute {
@@ -1212,9 +1216,21 @@ func (p *plugMgr) retryLater(pp *plugProc, r *plugRec) bool {
 		cur := p.recs[pp.id]
 		due := p.retries[pp.id] == rt && cur != nil && cur.State == "failed"
 		p.mu.Unlock()
-		if due {
-			p.apply(pp.id)
+		if !due {
+			return
 		}
+		if db && p.s.store.DB.QueryRow(`SELECT COUNT(*) FROM settings WHERE k=''`).Scan(new(int)) != nil {
+			// 数据库还是读不了：不去起进程，隔一会儿看一眼，好了马上起。这时候去起的话，开发者模式开没开也读不到，
+			// 开发包会被当成该停的停掉，数据库好了也不再试
+			p.mu.Lock()
+			if p.retries[pp.id] == rt {
+				cur.Err = plugRetryNote.ReplaceAllString(cur.Err, "") + "，数据库恢复后自动重启"
+				rt.t.Reset(plugRetryWaits[0])
+			}
+			p.mu.Unlock()
+			return
+		}
+		p.apply(pp.id)
 	})
 	return true
 }

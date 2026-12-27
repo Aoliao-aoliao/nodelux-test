@@ -65,4 +65,15 @@ require('./lib')(async (t) => {
     let free, asked = 0; const gate = new Promise((r) => { free = r; }); await p.route(url, async (r) => { asked++; await gate; await r.continue().catch(() => {}); }); await t.hide(p, true); await t.hide(p, false); await t.wait(() => asked, '切回这个标签页没有重新读列表');
     try { await s.locator('input[type=file][aria-label="上传文件"]').setInputFiles({ name: '手机里选的.txt', mimeType: 'text/plain', buffer: Buffer.from('照片') }); await t.wait(() => fs.existsSync(f) && fs.readFileSync(f, 'utf8') === '照片', async () => '选好的文件没有传上去，状态写的是 ' + await s.locator('.sftp-status').innerText()); } finally { free(); await p.unroute(url); }
   });
+  await t.step('新 节点一直没有回应：等了十秒就写明等了多久、什么时候会停，有结果了照常显示', async () => {
+    const to = '/tmp/nlx-wait', url = /\/sftp\/servers\/[^/]+\/(list|stat)/, slow = (what) => new RegExp(`^${what}，已经等了 1[05] 秒还没有回应。节点卡住的话，40 秒左右会自动停下$`); fs.rmSync(to, { recursive: true, force: true }); fs.mkdirSync(to, { recursive: true }); fs.writeFileSync(to + '/一个文件.txt', 'x');
+    const s = await files(to), state = async () => (await s.locator('.sftp-status').innerText()).trim();
+    const held = async (what, click) => { // 点了以后一直不给结果：五秒时还是原来那句，十秒以后写明等了多久；放行以后照常
+      let free, asked = 0; const gate = new Promise((r) => { free = r; }); await p.route(url, async (r) => { asked++; await gate; await r.continue().catch(() => {}); });
+      try { await click(); await t.wait(() => asked, what + '：没有去读'); await p.waitForTimeout(5000); const early = await state(); t.must(early === what, `才等了五秒，状态写的是 ${early}`); await t.wait(async () => slow(what).test(await state()), async () => `等了十几秒，状态写的是 ${await state()}`, 14000); } finally { free(); await p.unroute(url); }
+      await t.wait(async () => (await state()) === '1 项', async () => `${what}有结果以后，状态写的是 ${await state()}`);
+    };
+    await held('正在刷新', () => s.locator('button[aria-label="刷新"]').click());
+    await s.locator('.sftp-file-row').first().locator('.sftp-size').click(); await held('正在读取文件信息', () => s.locator('button[aria-label="文件信息"]').click());
+  });
 });
