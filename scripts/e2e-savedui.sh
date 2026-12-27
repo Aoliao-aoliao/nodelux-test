@@ -13,6 +13,7 @@ post() { curl -s -b $J -c $J -H "Content-Type: application/json" -H "X-CSRF-Toke
 get()  { curl -s -b $J "$@"; }
 gcode(){ curl -s -o /dev/null -w "%{http_code} %{redirect_url}" "$@"; }
 J1()   { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)" 2>/dev/null; }
+sq()   { python3 -c "import sqlite3,sys; c=sqlite3.connect('$D/data/nodelux.db',timeout=10); r=c.execute(sys.argv[1],sys.argv[2:]).fetchone(); c.commit(); c.close(); print(r[0] if r else '')" "$@"; }
 if ! { command -v google-chrome && command -v npm; } >/dev/null; then echo "  跳过：这台机器没有 Chrome"; echo "结果：通过 0，失败 0"; exit 0; fi
 
 stop() { pkill -f "nlx-sui" 2>/dev/null; pkill -f "listen 127.0.0.1:18290" 2>/dev/null; sleep 0.5; }
@@ -63,11 +64,13 @@ echo "== 3 之后再配 WebDAV"
 ui webdav http://127.0.0.1:18291 u DAV_ok; check "页面上配好 WebDAV" '[[ $R == *全部正常* ]]' "见上面的「不对」"
 sleep 1; R=$(runtask); N=$(newest); check "原来的任务不用改，自动开始上传" '[[ $R == *completed* && -n $N && -s $D/dav/$N ]]' "$N / $(ls $D/dav) / $R"
 ui storage; check "数据与存储页写明会同步 WebDAV" '[[ $R == *"· 同步 WebDAV"* && $R != *未启用自动备份* && $R != *只存在本机* ]]' "$R"
-echo "== 4 本期校准过，再改流量统计方向"
-G=1073741824; SID=$(post -d '{"name":"node-a","status":1}' $B/admin/servers/add | J1 "d['data']['sid']")
+echo "== 4 本期校准过，再改流量统计方向；自动识别到的 IPv6 看得见、存完还在"
+G=1073741824; V6=2606:4700:4700::1111; SID=$(post -d '{"name":"node-a","status":1}' $B/admin/servers/add | J1 "d['data']['sid']")
 post -d "{\"traffic_limit\":$((1000*G)),\"traffic_calibration_value\":$((340*G))}" $B/admin/servers/$SID/edit >/dev/null
-ui direction $SID; check "改方向时提醒本期已用不会重算" '[[ $R == *全部正常* ]]' "见上面的「不对」"
+sq "UPDATE servers SET host='8.8.8.8', ipv6=? WHERE sid=?" $V6 $SID >/dev/null   # 探针连上时识别到的地址就是这样直接写进数据库的，编辑页没填过
+ui direction $SID $V6; check "改方向时提醒本期已用不会重算；编辑页和列表都看得到 IPv6" '[[ $R == *全部正常* ]]' "见上面的「不对」"
 R=$(get $B/api/admin/v1/servers/$SID/detail | J1 "d['data']['server']['traffic_direction'], d['data']['server']['traffic_calibration_value']//$G"); check "方向存下来了，已用还是校准的数" '[[ $R == "out 340" ]]' "$R"
+R=$(sq "SELECT ipv6 FROM servers WHERE sid=?" $SID); check "只改了方向，自动识别到的 IPv6 没有被清掉" '[[ $R == "$V6" ]]' "存完变成：${R:-空的}"
 check "面板日志没有报错" '! grep -qE "level=ERROR|panic" $D/panel.log' "$(grep -E 'level=ERROR|panic' $D/panel.log | head -3)"
 stop; rm -rf $D
 echo "结果：通过 $PASS，失败 $FAILN"

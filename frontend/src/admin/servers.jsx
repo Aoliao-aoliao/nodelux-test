@@ -2549,10 +2549,18 @@ function protocolLabel(protocolBadge) {
       return "";
   }
 }
+// 列表里太长的 IPv6 只留前两段和最后一段（2a03:4000:…:d3c4），免得把那一列撑宽；短的原样显示
+function shortIpv6(address) {
+  if (address.length <= 24) {
+    return address;
+  }
+  return address.replace(/^([^:]*:[^:]*:).+(:[^:]+|::)$/, "$1…$2");
+}
 function serverInfoText(server, a = "默认分组") {
   return [
     `名称：${server.name || ""}`,
     `主机：${server.host || ""}`,
+    ...(server.ipv6 ? [`IPv6：${server.ipv6}`] : []),
     `SID：${server.sid || ""}`,
     `协议：${protocolLabel(server.protocolBadge) || "未标记"}`,
     `所属分组：${server.group_names.length > 0 ? server.group_names.join("、") : a}`,
@@ -21822,6 +21830,14 @@ function ServersListPage() {
     const Ne = `${p}:${r.sid}`;
     const ue = We === Ne;
     const Re = protocolLabel(r.protocolBadge);
+    const rowIpv6 = !Ge && r.ipv6 && r.ipv6 !== r.host ? r.ipv6 : ""; // 隐藏地址时，上面那行「主机地址已隐藏」就够了
+    const copyIpv6 = async () => {
+      const copied = await copyText(r.ipv6);
+      n_2(
+        copied ? "已复制 IPv6 地址" : "复制失败",
+        copied ? "success" : "warning",
+      );
+    };
     const xe = Ie === "resource" ? ut.get(r.sid) : undefined;
     const St = groupIdsOf(r);
     const ze =
@@ -22043,6 +22059,20 @@ function ServersListPage() {
                 </span>
               ) : null}
             </div>
+            {rowIpv6 ? (
+              <div className="srv-sub-text flex items-center gap-1.5">
+                <button
+                  type="button"
+                  className="srv-host-copy"
+                  data-row-ipv6
+                  data-tooltip={`点击复制 ${rowIpv6}`}
+                  aria-label={`复制 ${r.name} IPv6 地址`}
+                  onClick={copyIpv6}
+                >
+                  {shortIpv6(rowIpv6)}
+                </button>
+              </div>
+            ) : null}
             {r.reportSwitch ? (
               <div
                 className="srv-muted-note flex flex-wrap items-center gap-1.5"
@@ -22434,6 +22464,24 @@ function ServersListPage() {
                       ) : null}
                     </div>
                   </div>
+                  {r.ipv6 ? (
+                    <div className="srv-peek-kv">
+                      <span className="srv-fact-label">IPv6</span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="srv-mono-text break-all">
+                          {Ge ? "IPv6 地址已隐藏" : r.ipv6}
+                        </span>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          icon="copy"
+                          onClick={copyIpv6}
+                        >
+                          复制 IPv6
+                        </Button>
+                      </div>
+                    </div>
+                  ) : null}
                   <div className="srv-peek-kv">
                     <span className="srv-fact-label">协议</span>
                     <span>

@@ -9,6 +9,10 @@ on:
       suites:
         description: "要跑的测试（空格分开，如 e2e e2e-docs）；填 all 跑全部；留空只跑核心 5 套"
         required: false
+      unit:
+        description: "只跑这几个单元测试（go test -run 的写法，如 TestEditNode|TestNodeIPv6）；留空跑全部"
+        required: false
+        default: ""
       cover:
         description: "填 1：用带记录的版本跑，跑完存下哪些代码跑到过（汇总用 scripts/check/cover/report.py）"
         required: false
@@ -19,6 +23,7 @@ on:
         default: ""
 
 env:
+  UNIT: ${{ github.event.inputs.unit }}
   COVER: ${{ github.event.inputs.cover }}
   RACE: ${{ github.event.inputs.race }}
 
@@ -43,7 +48,11 @@ jobs:
       - name: 单元测试
         run: |
           go vet ./...
-          if [ -n "$RACE" ]; then sudo env "PATH=$PATH" HOME=/root go test -race ./...
+          if [ -n "$UNIT" ]; then   # 小改动只跑有关的几个；一个都没跑到（名字写错了）也算没过
+            set -o pipefail
+            sudo env "PATH=$PATH" HOME=/root go test -v -run "$UNIT" ./... 2>&1 | grep -vE 'no test files|no tests to run' | tee unit.log
+            grep -q '^--- PASS' unit.log
+          elif [ -n "$RACE" ]; then sudo env "PATH=$PATH" HOME=/root go test -race ./...
           elif [ -z "$COVER" ]; then sudo env "PATH=$PATH" HOME=/root go test ./...
           else mkdir -p cov && sudo env "PATH=$PATH" HOME=/root go test -covermode=atomic -coverpkg=./... ./... -args -test.gocoverdir="$PWD/cov" >/dev/null; sudo chmod -R a+rX cov; fi
       - uses: actions/upload-artifact@v4

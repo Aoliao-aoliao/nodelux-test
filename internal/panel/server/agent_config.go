@@ -455,6 +455,9 @@ func (s *Server) agentConfRoutes(a func(string, http.HandlerFunc)) {
 
 // ---------- 公网 IP 变化时改写地址 ----------
 
+// autoIPv6 「自动更新 IPv6」开着没有（api 是 data.api）；没设过的算开着。
+func autoIPv6(api map[string]any) bool { return api["autoUpdateIpv6OnReport"] != false }
+
 // syncHostIP 按节点上的两个开关，把新的公网地址写进 SSH 主机和 IPv6；主机填的是域名就不动。
 func (s *Server) syncHostIP(sid, v4, v6 string) {
 	v, err := s.store.Server(sid)
@@ -467,7 +470,7 @@ func (s *Server) syncHostIP(sid, v4, v6 string) {
 	if ip := net.ParseIP(v.Host); a["autoUpdateHostOnReport"] == true && v4 != "" && v4 != v.Host && (v.Host == "" || ip != nil && ip.To4() != nil) {
 		v.Host, ssh["host"], changed = v4, v4, true
 	}
-	if a["autoUpdateIpv6OnReport"] != false && v6 != "" && v6 != v.IPv6 && (v.IPv6 == "" || net.ParseIP(v.IPv6) != nil) {
+	if autoIPv6(a) && v6 != "" && v6 != v.IPv6 && (v.IPv6 == "" || net.ParseIP(v.IPv6) != nil) {
 		v.IPv6, ssh["ipv6"], changed = v6, v6, true
 	}
 	if !changed {

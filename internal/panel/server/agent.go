@@ -217,6 +217,21 @@ func (s *Server) agentWS(w http.ResponseWriter, r *http.Request) {
 	s.agentSession(r.Context(), c, v, clientIP(r), origin(r), "active", 0)
 }
 
+// saveHello 记下探针连上时报的版本和机器资料。
+func (s *Server) saveHello(sid string, h protocol.Hello, hostInfo json.RawMessage) {
+	v6 := h.IPv6
+	if v, err := s.store.Server(sid); err == nil {
+		if !autoIPv6(apiData(v)) { // 关了「自动更新 IPv6」：清空以后就一直空着，不再补回来
+			v6 = ""
+		}
+		if h.OS == "windows" && v.Platform != "windows" { // 以前在编辑页点一次保存就会变成 Linux，连上时改回来
+			v.Platform = "windows"
+			_ = s.store.SaveServer(v)
+		}
+	}
+	_ = s.store.SetAgentInfo(sid, h.Version, hostInfo, h.IPv4, v6)
+}
+
 // agentSession 一条探针连接上的完整会话。mode：active = 探针连面板，passive = 面板连探针（port 为探针监听端口）。
 func (s *Server) agentSession(ctx context.Context, c protocol.Conn, v *store.Server, ip, from, mode string, port int) {
 	c.SetReadLimit(4 << 20)
@@ -277,7 +292,7 @@ func (s *Server) agentSession(ctx context.Context, c protocol.Conn, v *store.Ser
 					"os": h.OS, "arch": h.Arch, "features": h.Features, "kernel": h.Kernel, "virtualization": h.Virtualization, "cpuModel": h.CPUModel, "cpuCores": h.CPUCores,
 					"autoUpgrade": h.AutoUpgrade,  // 节点上用 nlxa 设过才有，见 autoUpLocked
 					"panel":       ac.panelURL()}) // 离线后也知道它连着哪个地址，见 panelOf
-				_ = s.store.SetAgentInfo(sid, h.Version, hi, h.IPv4, h.IPv6)
+				s.saveHello(sid, h, hi)
 				s.recordHelloIP(sid, h, ip)
 				s.rolloutHello(sid, h)
 				s.setAgentFeatures(sid, h.Features)

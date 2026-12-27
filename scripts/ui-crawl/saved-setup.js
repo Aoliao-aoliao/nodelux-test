@@ -3,7 +3,7 @@
 //                                                 | task                       新建定时备份，什么都不改直接保存
 //                                                 | webdav <地址> <用户名> <密码>  不动启用开关，填好点「保存并检测」
 //                                                 | storage                    看「数据与存储」页怎么写
-//                                                 | direction <节点编号>        改这台的流量统计方向（本期校准过的）
+//                                                 | direction <节点编号> <IPv6>  改这台的流量统计方向（本期校准过的），顺便看自动识别到的 IPv6 显示了没有
 const { launch, context } = require('./browser');
 const [B, PASS, MODE, ...ARG] = process.argv.slice(2);
 let bad = 0, page; const must = (ok, name, got) => { if (!ok) bad++; console.log(`  ${ok ? '对' : '不对'} ${name}${ok || got === undefined ? '' : '：' + String(got).replace(/\s+/g, ' ').slice(0, 300)}`); };
@@ -42,12 +42,20 @@ let bad = 0, page; const must = (ok, name, got) => { if (!ok) bad++; console.log
     must(await seen('WebDAV 连接正常'), '提示 WebDAV 连接正常', await p.locator('body').innerText());
   } else if (MODE === 'direction') {
     const dir = (name) => p.getByRole('radiogroup', { name: '流量统计方向' }).getByRole('radio', { name, exact: true }), note = p.locator('[data-traffic-direction-notice]');
-    const open = async () => { await p.goto(`${B}/admin/servers/${ARG[0]}/edit`); await p.getByRole('tab', { name: /账单与流量/ }).first().click(); await dir('双向').waitFor(); await p.waitForTimeout(2000); };
+    const edit = async (name) => { await p.goto(`${B}/admin/servers/${ARG[0]}`); await p.getByRole('tab', { name }).first().click(); }; // 编辑页就是这个地址，后面没有 /edit
+    const open = async () => { await edit(/账单与流量/); await dir('双向').waitFor(); await p.waitForTimeout(2000); };
+    await edit(/基本信息/); const v6 = p.locator('#srv-ipv6'); await v6.waitFor();
+    must(await v6.inputValue() === ARG[1], '编辑页的「IPv6 地址」显示自动识别到的地址', await v6.inputValue() || '是空的');
     await open(); must(!await note.count(), '没改方向时不提醒');
     await dir('仅出站').click(); must(await note.waitFor({ timeout: 8000 }).then(() => true, () => false), '改了方向，提醒本期已用不会重算', await p.locator('main').innerText());
     await dir('双向').click(); await p.waitForTimeout(600); must(!await note.count(), '改回原来的就不提醒了');
-    await dir('仅出站').click(); await btn('保存修改').locator('visible=true').first().click(); await p.waitForTimeout(3000);
+    await dir('仅出站').click(); await btn('保存修改').locator('visible=true').first().click(); // 顶上和底下各有一个，点哪个都一样；提示弹出来才是真的存好了
+    must(await p.locator('.ds-toast[data-type=success]', { hasText: '已保存' }).first().waitFor().then(() => true, () => false), '点「保存修改」，提示已保存', (await p.locator('.ds-toast').allInnerTexts()).join('；') || '什么提示都没有');
     await open(); must(await dir('仅出站').getAttribute('aria-checked') === 'true' && !await note.count(), '存好以后按新方向显示，不再提醒', await p.locator('main').innerText());
+    await p.goto(B + '/admin/servers'); const row = p.locator(`tr[data-server-sid="${ARG[0]}"]`).first(); await row.waitFor();
+    const text = async (sel) => (await row.locator(sel).allInnerTexts()).join('；').trim(), all = await row.innerText();
+    must(await text('[data-protocol-badge]') === '双栈', '服务器列表里标着「双栈」', all);
+    must(await text('[data-row-ipv6]') === ARG[1], '服务器列表里 IPv4 下面写着 IPv6 地址', all);
   } else {
     await tab('数据与存储'); console.log('页面：' + (await p.locator('main').innerText()).replace(/\s+/g, ' ').slice(0, 1500));
   }
