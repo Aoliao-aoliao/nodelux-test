@@ -99,12 +99,12 @@ func TestSecRetargetKeepsFingerprint(t *testing.T) {
 		_ = s.store.DB.QueryRow(`SELECT key FROM ssh_host_keys WHERE sid='a' AND addr='203.0.113.6:2222'`).Scan(&k)
 		return
 	}
-	s.syncHostIP("a", "203.0.113.6", "")
+	s.syncHostIP("a", "203.0.113.6", "", false)
 	if got := getNode(t, s, "a"); got.Host != "203.0.113.6" || fp() != "SHA256:old" {
 		t.Errorf("换地址后：地址 %s，记着的指纹 %q", got.Host, fp())
 	}
-	s.syncHostIP("a", "203.0.113.5", "")
-	s.syncHostIP("a", "203.0.113.6", "") // 来回换几次也不出错
+	s.syncHostIP("a", "203.0.113.5", "", false)
+	s.syncHostIP("a", "203.0.113.6", "", false) // 来回换几次也不出错
 	if fp() != "SHA256:old" || count(t, s, `SELECT count(*) FROM ssh_host_keys`) != 2 {
 		t.Errorf("来回换地址后指纹不对：%q", fp())
 	}

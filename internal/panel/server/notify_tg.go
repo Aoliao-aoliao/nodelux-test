@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -51,8 +52,8 @@ func (s *Server) tgMessage(m outMsg, sourceDisplay string, private bool) tgMsg {
 			if rest, ok := strings.CutPrefix(body, "服务器「"+m.Server+"」"); ok && !m.OwnBody {
 				body, gap = "状态："+rest, "\n"
 			}
-			if home != "" {
-				out.keys = append(out.keys, map[string]string{"text": "🌐 服务器详情", "url": home + "/stats/" + url.PathEscape(m.SID) + "/"})
+			if u := s.statURL(v, home, private); u != "" {
+				out.keys = append(out.keys, map[string]string{"text": "🌐 服务器详情", "url": u})
 			}
 		}
 	}
@@ -115,7 +116,7 @@ func (s *Server) tgInfo(v *store.Server, ip bool) string {
 	if c := s.tgSpec(v); c != "" {
 		out = append(out, "配置："+c)
 	}
-	if p, ok := s.nodePublicIP(v.SID); ok && ip {
+	if p := s.knownIP(v); ip && p.V4+p.V6 != "" {
 		out = append(out, "IPv4："+cmp.Or(p.V4, "无"), "IPv6："+cmp.Or(p.V6, "无"))
 	}
 	limit := "不限"
@@ -203,13 +204,25 @@ func tgTypeIcon(m outMsg) string {
 		return "✅"
 	case "storageCapacity", "storageGrowth", "backupFailed", "pluginStatus":
 		return "⚠️"
+	case "hostAddressChange":
+		return "🔄"
 	}
 	return map[string]string{"billing": "💰", "security": "🔐", "summary": "📊", "alert": "🚨"}[m.Category]
 }
 
 // ---------- 按钮打开的地址 ----------
 
-const keySeenURL = "site.seen_url"
+const (
+	keySeenURL = "site.seen_url"
+	keySeenAt  = "site.seen_at"   // 最近一次用这个地址是什么时候
+	seenKeep   = 7 * 24 * 60 * 60 // 秒
+)
+
+// seenAddr 记过的地址，和记的时间。
+type seenAddr struct {
+	url string
+	at  int64
+}
 
 // homeURL 面板地址：填了「站点网址」用它，前后台分开的用前台域名；都没有就用站长平时打开后台的地址，
 // 那个没说过能公开，只在私聊里用。
@@ -228,8 +241,26 @@ func (s *Server) homeURL(private bool) string {
 	return u
 }
 
-// sawAdmin 记下站长用哪个地址打开后台，见 homeURL：登录、保存时才记，只是查看的请求不写数据。
-// 平时用域名、偶尔用 IP 打开一次的，记的还是域名。
+// statURL 服务器详情页的地址；打不开的返回空：停用的、等审核的没有这一页。
+// 私有的要登录才能看，前后台域名分开时只有后台域名能登录，那个地址只在私聊里用。
+func (s *Server) statURL(v *store.Server, home string, private bool) string {
+	if v.Status == 0 {
+		return ""
+	}
+	if c := s.splitConf(); v.Status == 2 && c.Enabled && c.AdminDomain != "" {
+		home = ""
+		if private {
+			home = "https://" + c.AdminDomain
+		}
+	}
+	if home == "" {
+		return ""
+	}
+	return home + "/stats/" + url.PathEscape(v.SID) + "/"
+}
+
+// sawAdmin 记下站长用哪个地址打开后台，见 homeURL：登录、提交时才记，打开页面的请求不写数据。
+// 平时用域名、偶尔用 IP 打开一次的，记的还是域名；一个星期都没再用过的（域名可能已经不要了）才换掉。
 func (s *Server) sawAdmin(r *http.Request) {
 	u := origin(r)
 	for _, h := range []string{r.Header.Get("Origin"), r.Referer()} {
@@ -237,20 +268,28 @@ func (s *Server) sawAdmin(r *http.Request) {
 			u = "https://" + p.Host // 反向代理没告诉面板外面是 https，浏览器知道
 		}
 	}
-	if last := s.seenURL.Load(); last != nil && *last == u {
+	now := time.Now().Unix()
+	if last := s.seenURL.Load(); last != nil && last.url == u && now-last.at < 24*60*60 { // 一直用着同一个：一天更新一次时间
 		return
 	}
 	if !validHTTPURL(u) || loopbackURL(u) {
 		return
 	}
-	old := ""
+	old, at := "", now // 以前没记时间的，从现在算起
 	if _, err := s.store.GetSetting(keySeenURL, &old); err != nil {
 		return
 	}
-	if old != u && urlRank(u) >= urlRank(old) && s.store.SetSetting(keySeenURL, u) != nil {
+	if _, err := s.store.GetSetting(keySeenAt, &at); err != nil {
 		return
 	}
-	s.seenURL.Store(&u)
+	use := old
+	if u == old || urlRank(u) >= urlRank(old) || now-at >= seenKeep {
+		use, at = u, now
+	}
+	if use != old && s.store.SetSetting(keySeenURL, use) != nil || s.store.SetSetting(keySeenAt, at) != nil {
+		return
+	}
+	s.seenURL.Store(&seenAddr{u, now})
 }
 
 // urlRank 哪个地址更像对外用的：https 的好过 http 的，域名好过 IP。

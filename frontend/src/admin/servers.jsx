@@ -2549,9 +2549,10 @@ function protocolLabel(protocolBadge) {
       return "";
   }
 }
-// 列表里太长的 IPv6 只留前两段和最后一段（2a03:4000:…:d3c4），免得把那一列撑宽；短的原样显示
+// 列表里太长的 IPv6 只留前两段和最后一段（2a03:4000:…:d3c4），免得把那一列撑宽；短的原样显示。
+// 夹着别的字的也原样显示：点一下复制的是全文，不能有看不见的内容
 function shortIpv6(address) {
-  if (address.length <= 24) {
+  if (address.length <= 24 || /[^0-9a-f:.]/i.test(address)) {
     return address;
   }
   return address.replace(/^([^:]*:[^:]*:).+(:[^:]+|::)$/, "$1…$2");
@@ -11779,15 +11780,26 @@ function ServerFormPage({ mode, sid = "" }) {
       );
     } catch {}
   }, []);
-  // 保存、清除校准以后重新取一次详情，页面上「本期已校准」「适用的通知规则」才是新的
-  const reloadSaved = useCallback(async () => {
-    try {
-      const d = await fetchServerDetail(sid);
-      if (et.current && d?.server?.sid === sid) {
-        ke(d);
-      }
-    } catch {}
-  }, [sid]);
+  // 保存、清除校准以后重新取一次详情，页面上「本期已校准」「适用的通知规则」才是新的。
+  // sentIpv6 是刚提交的 IPv6：留空时面板可能填上了探针报的，输入框跟着换成存下来的（这时又在改的就不动）
+  const reloadSaved = useCallback(
+    async (sentIpv6) => {
+      try {
+        const d = await fetchServerDetail(sid);
+        if (et.current && d?.server?.sid === sid) {
+          ke(d);
+          const ipv6 = String(d.server.data?.ssh?.ipv6 || "");
+          const fill = (C) =>
+            C && C.ipv6 === sentIpv6 ? { ...C, ipv6 } : C;
+          if (typeof sentIpv6 === "string" && ipv6 !== sentIpv6) {
+            Ve(fill);
+            Pe(fill);
+          }
+        }
+      } catch {}
+    },
+    [sid],
+  );
   const Sa = useCallback(
     (i, d) => {
       sa.current += 1;
@@ -11895,7 +11907,7 @@ function ServerFormPage({ mode, sid = "" }) {
         sid: d,
       });
       if (isEdit) {
-        void reloadSaved();
+        void reloadSaved(w.ipv6);
       }
     },
     [Ga, isEdit, localVaultEnabled, reloadSaved],

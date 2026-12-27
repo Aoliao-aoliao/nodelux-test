@@ -46,10 +46,15 @@ let bad = 0, page; const must = (ok, name, got) => { if (!ok) bad++; console.log
     const open = async () => { await edit(/账单与流量/); await dir('双向').waitFor(); await p.waitForTimeout(2000); };
     await edit(/基本信息/); const v6 = p.locator('#srv-ipv6'); await v6.waitFor();
     must(await v6.inputValue() === ARG[1], '编辑页的「IPv6 地址」显示自动识别到的地址', await v6.inputValue() || '是空的');
+    const save = () => btn('保存修改').locator('visible=true').first().click(); // 顶上和底下各有一个，点哪个都一样
+    await v6.fill(` ${ARG[1]} `); await save(); // 面板存的和填的不完全一样（留空时会填上探针报的，这里是去掉空格）：输入框要跟着换
+    for (let i = 0; i < 40 && await v6.inputValue() !== ARG[1]; i++) await p.waitForTimeout(250);
+    must(await v6.inputValue() === ARG[1], '存完以后，输入框里是面板存下来的地址', JSON.stringify(await v6.inputValue()));
+    must(!await p.locator('[data-tab-dirty]').count(), '存完以后不再提示有没保存的修改');
     await open(); must(!await note.count(), '没改方向时不提醒');
     await dir('仅出站').click(); must(await note.waitFor({ timeout: 8000 }).then(() => true, () => false), '改了方向，提醒本期已用不会重算', await p.locator('main').innerText());
     await dir('双向').click(); await p.waitForTimeout(600); must(!await note.count(), '改回原来的就不提醒了');
-    await dir('仅出站').click(); await btn('保存修改').locator('visible=true').first().click(); // 顶上和底下各有一个，点哪个都一样；提示弹出来才是真的存好了
+    await dir('仅出站').click(); await save(); // 提示弹出来才是真的存好了
     must(await p.locator('.ds-toast[data-type=success]', { hasText: '已保存' }).first().waitFor().then(() => true, () => false), '点「保存修改」，提示已保存', (await p.locator('.ds-toast').allInnerTexts()).join('；') || '什么提示都没有');
     await open(); must(await dir('仅出站').getAttribute('aria-checked') === 'true' && !await note.count(), '存好以后按新方向显示，不再提醒', await p.locator('main').innerText());
     await p.goto(B + '/admin/servers'); const row = p.locator(`tr[data-server-sid="${ARG[0]}"]`).first(); await row.waitFor();

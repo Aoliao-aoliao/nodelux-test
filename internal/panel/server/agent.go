@@ -37,7 +37,7 @@ func (s *Server) agentRegister(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "BAD_REQUEST", "请求格式错误")
 		return
 	}
-	protocol.Clean(&req.Hello)
+	req.Hello.Clean()
 	limKey := "agent:" + clientIP(r)
 	if !s.loginLimit.take(limKey, loginMax) {
 		fail(w, 429, "TOO_MANY_ATTEMPTS", "尝试次数过多")
@@ -115,7 +115,7 @@ func (s *Server) agentRegister(w http.ResponseWriter, r *http.Request) {
 			v.Host = ip.String()
 		}
 	}
-	if v.IPv6 == "" {
+	if v.IPv6 == "" && autoIPv6(apiData(v)) { // 关了「自动更新 IPv6」又清空的，重装也不补回来
 		v.IPv6 = req.Hello.IPv6
 	}
 	if v.LocationCode == "" {
@@ -244,12 +244,15 @@ func (s *Server) agentSession(ctx context.Context, c protocol.Conn, v *store.Ser
 	s.setAgent(sid, ac)
 	s.setEffMode(sid, mode, port)
 	s.log.Info("agent online", "sid", sid, "ip", ip, "mode", mode)
+	var lastHello, lastTouch time.Time
 	defer func() {
 		s.hub.AgentDisconnected(sid, ac)
 		if s.dropAgent(sid, ac) { // 已经被新连接顶替时，新连接的数据不能动
 			s.metrics.Disconnect(sid)
 		}
-		_ = s.store.TouchServer(sid, time.Now().Unix())
+		if !lastTouch.IsZero() { // 连上了、还没发来数据就断开的，不算上线过
+			_ = s.store.TouchServer(sid, time.Now().Unix())
+		}
 		s.clearEffMode(sid, ac)
 		ac.Kick("bye")
 		s.log.Info("agent offline", "sid", sid)
@@ -267,7 +270,6 @@ func (s *Server) agentSession(ctx context.Context, c protocol.Conn, v *store.Ser
 		return
 	}
 
-	lastTouch := time.Time{}
 	oldNoV6 := false
 	for {
 		rctx, cancel := context.WithTimeout(ctx, 90*time.Second) // 90 秒没有任何消息就断开
@@ -282,9 +284,11 @@ func (s *Server) agentSession(ctx context.Context, c protocol.Conn, v *store.Ser
 		}
 		switch env.T {
 		case "hello":
+			time.Sleep(time.Until(lastHello.Add(time.Second))) // 正常的几分钟才报一次；被人控制了连着刷的，一秒只处理一条
+			lastHello = time.Now()
 			var h protocol.Hello
 			if json.Unmarshal(env.D, &h) == nil {
-				protocol.Clean(&h)
+				h.Clean()
 				ac.hostname.Store(h.Hostname)
 				ac.panel.Store(strings.TrimRight(h.Panel, "/"))
 				oldNoV6 = !verGE(h.Version, "0.3.7") && h.IPv6 == ""

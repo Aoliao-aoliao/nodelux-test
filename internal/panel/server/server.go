@@ -89,7 +89,7 @@ type Server struct {
 
 	ntOnce  sync.Once
 	ntf     *notifier
-	seenURL atomic.Pointer[string] // 站长上一次打开后台用的地址，见 sawAdmin
+	seenURL atomic.Pointer[seenAddr] // 站长上一次打开后台用的地址，见 sawAdmin
 
 	wsMu    sync.Mutex
 	wsTotal int

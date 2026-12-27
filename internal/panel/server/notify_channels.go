@@ -160,8 +160,21 @@ type outMsg struct {
 	OwnBody  bool
 }
 
-// headline 带上图标的标题。
-func (m outMsg) headline() string { return strings.TrimSpace(m.Icon + " " + m.Tag + m.Title) }
+// headline 带上图标的标题。补发的一直是「[免打扰补发]」开头、没有图标，Webhook 那头可能就按这个开头认。
+func (m outMsg) headline() string {
+	if m.Tag != "" {
+		return m.Tag + m.Title
+	}
+	return strings.TrimSpace(m.Icon + " " + m.Title)
+}
+
+// forGroup 发到群和频道的样子：别人也看得到，正文里写着服务器地址的打码。
+func (m outMsg) forGroup() outMsg {
+	if m.Type == "hostAddressChange" || m.Type == "newServerDiscovered" {
+		m.Body = hideIPs(m.Body)
+	}
+	return m
+}
 
 // text 纯文字的样子（邮件）；Telegram 另外排版，见 tgMessage。
 func (m outMsg) text(sourceDisplay string) string {

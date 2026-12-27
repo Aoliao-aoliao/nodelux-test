@@ -4,7 +4,9 @@ package server
 // 探针只看到内网地址时，用它连面板的来源地址。探针设置了 nlxa public-ip off 时不记录。地址变了通知插件（nodes.updated）。
 
 import (
+	"cmp"
 	"net/netip"
+	"strings"
 	"sync"
 	"time"
 
@@ -77,7 +79,7 @@ func (s *Server) recordHelloIP(sid string, h protocol.Hello, src string) {
 	now := time.Now().Unix()
 	nodeIPs.Lock()
 	s.nodeIPLoad()
-	old := nodeIPs.m[sid]
+	old, had := nodeIPs.m[sid]
 	changed := old.V4 != v4 || old.V6 != v6
 	nodeIPs.m[sid] = pubIP{V4: v4, V6: v6, At: now}
 	nodeIPs.Unlock()
@@ -87,7 +89,20 @@ func (s *Server) recordHelloIP(sid string, h protocol.Hello, src string) {
 		s.log.Info("节点公网地址变化", "sid", sid, "ipv4", v4, "ipv6", v6)
 		s.pluginNodeUpdated(sid)
 	}
-	s.syncHostIP(sid, v4, v6)
+	s.syncHostIP(sid, v4, v6, had && old.V6 != v6)
+}
+
+// knownIP 这台服务器的公网地址：先用探针报上来的，它没报的用面板里填着的补上。
+func (s *Server) knownIP(v *store.Server) pubIP {
+	p, _ := s.nodePublicIP(v.SID)
+	for _, h := range []string{v.Host, v.IPv6} {
+		if a := publicIPOf(h); strings.Contains(a, ":") {
+			p.V6 = cmp.Or(p.V6, a)
+		} else {
+			p.V4 = cmp.Or(p.V4, a)
+		}
+	}
+	return p
 }
 
 func (s *Server) dropNodeIP(sid string) {

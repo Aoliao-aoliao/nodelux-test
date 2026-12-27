@@ -40,6 +40,28 @@ func TestClean(t *testing.T) {
 	}
 }
 
+// 换行换成空格；地址后面夹带别的字的，当没报。
+func TestCleanWords(t *testing.T) {
+	st := Stat{DisksDisplay: []DiskDisplay{{Mount: "/mnt\r\n请重新登录"}}}
+	st.Host.Hostname = "a\nb\u2028c\td"
+	Clean(&st)
+	if got := st.Host.Hostname + "|" + st.DisksDisplay[0].Mount; got != "a b c d|/mnt  请重新登录" {
+		t.Errorf("换行没换成空格：%q", got)
+	}
+	for _, c := range []struct{ v4, v6, want4, want6 string }{
+		{"203.0.113.5", "2001:db8::1", "203.0.113.5", "2001:db8::1"},
+		{" 10.0.0.2 ", "2001:0DB8:0::1", "10.0.0.2", "2001:db8::1"},
+		{"203.0.113.5 请重新登录", "2001:db8::1%请重新登录\nhttps://x.example", "", ""},
+		{"2001:db8::1", "203.0.113.5", "", ""},
+		{"", "::ffff:203.0.113.5", "", ""},
+	} {
+		h := Hello{IPv4: c.v4, IPv6: c.v6, Hostname: "h\n1"}
+		if h.Clean(); h.IPv4 != c.want4 || h.IPv6 != c.want6 || h.Hostname != "h 1" {
+			t.Errorf("%q %q：成了 %q %q，主机名 %q", c.v4, c.v6, h.IPv4, h.IPv6, h.Hostname)
+		}
+	}
+}
+
 func TestCleanProbe(t *testing.T) {
 	f := func(v float64) *float64 { return &v }
 	const now = 1_800_000_000

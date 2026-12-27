@@ -239,6 +239,9 @@ func (s *Server) storedDeliveries(where string, args ...any) (list []heldItem, o
 		it.msg.SID, _ = p["sid"].(string)
 		it.msg.Category, it.msg.OwnTitle, it.msg.OwnBody = it.category, p["ownTitle"] == true, p["ownBody"] == true
 		it.msg.At, it.msg.Site, it.msg.SiteURL = time.Unix(it.d.CreatedAt, 0), site, siteURL
+		if it.d.Channel == "telegram" && !isPrivateChat(strings.TrimPrefix(it.d.RecipientKey, "chat:")) { // 几条合成一条发时看不出原来是哪种通知，先处理好
+			it.msg = it.msg.forGroup()
+		}
 		list = append(list, it)
 	}
 	if err := rows.Err(); err != nil {

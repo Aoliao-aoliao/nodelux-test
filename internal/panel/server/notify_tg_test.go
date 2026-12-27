@@ -130,6 +130,90 @@ func TestTelegramOwnWords(t *testing.T) {
 	}
 }
 
+// 探针没报的地址用面板里填着的补上；详情页打不开的不放那个按钮：停用的没有这一页，私有的要登录，前后台域名分开时只有后台域名能登录。
+func TestTelegramNodeLinks(t *testing.T) {
+	s := testServer(t)
+	splitCache.Store(nil)
+	t.Cleanup(func() { splitCache.Store(nil) })
+	set(t, s, "site.url", "https://p.example")
+	tgNode(t, s, "tg3", "hk") // 探针只报了 IPv4：203.0.113.5
+	v := getNode(t, s, "tg3")
+	for _, c := range []struct{ host, v6, want string }{
+		{"198.51.100.7", "2001:db8::7", "IPv4：203.0.113.5\nIPv6：2001:db8::7\n"},
+		{"2001:db8::8", "", "IPv4：203.0.113.5\nIPv6：2001:db8::8\n"},
+		{"hk.example", "", "IPv4：203.0.113.5\nIPv6：无\n"},
+	} {
+		if v.Host, v.IPv6 = c.host, c.v6; !strings.Contains(s.tgInfo(v, true), c.want) || strings.Contains(s.tgInfo(v, false), "IPv") {
+			t.Errorf("主机 %q、IPv6 %q：%q", c.host, c.v6, s.tgInfo(v, true))
+		}
+	}
+	link := func(private bool) string {
+		for _, k := range s.tgMessage(outMsg{SID: "tg3", Server: "hk", Title: "hk 离线", At: time.Now()}, "", private).keys {
+			if strings.Contains(k["text"], "服务器详情") {
+				return k["url"]
+			}
+		}
+		return ""
+	}
+	const page = "/stats/tg3/"
+	for _, c := range []struct {
+		name           string
+		split          bool
+		status         int
+		private, group string
+	}{
+		{"公开", false, 1, "https://p.example" + page, "https://p.example" + page}, {"停用", false, 0, "", ""}, {"私有", false, 2, "https://p.example" + page, "https://p.example" + page},
+		{"域名分开，公开", true, 1, "https://p.example" + page, "https://p.example" + page}, {"域名分开，私有", true, 2, "https://a.example" + page, ""},
+	} {
+		set(t, s, settingDomainSplit, domainSplit{Enabled: c.split, PublicDomain: "p.example", AdminDomain: "a.example"})
+		splitCache.Store(nil)
+		n := getNode(t, s, "tg3")
+		n.Status = c.status
+		mustDo(t, s.store.SaveServer(n))
+		if a, b := link(true), link(false); a != c.private || b != c.group {
+			t.Errorf("%s：私聊 %q，群 %q", c.name, a, b)
+		}
+	}
+}
+
+// 正文里写着服务器地址的，发到群里要打码，几条合成一条补发时也一样。
+func TestTelegramGroupNoAddress(t *testing.T) {
+	s := testServer(t)
+	url, wait := recorder(t, `{"ok":true}`)
+	tgNode(t, s, "tg4", "hk")
+	me, group := freshChat("770023"), freshChat("-770023")
+	set(t, s, keyTG, tgConfig{Enabled: true, Token: "t", ChatIDs: []string{me, group}, BaseAPIURL: url})
+	now := time.Now()
+	dnd := func(on bool) {
+		set(t, s, keyPolicy, map[string]any{"defaultChannels": []string{"telegram"}, "doNotDisturb": map[string]any{"enabled": on,
+			"start": now.Add(-time.Hour).In(cst).Format("15:04"), "end": now.Add(time.Hour).In(cst).Format("15:04"), "days": []int{}}})
+	}
+	r := newRule("系统提醒", "builtin", "", map[string]any{"mode": "all"}, map[string]any{"builtin": "system-notice"}, map[string]any{}, map[string]any{}, defActions(), true)
+	mustDo(t, s.saveRule(r))
+	say := func() {
+		s.emit(r, nEvent{TargetKey: "sid:tg4", SID: "tg4", Phase: "notice", Category: "other", Node: "hk", Type: "hostAddressChange", Title: "hk：主机地址已自动更新", Body: "公网 IP 变化，已改为 198.51.100.9 / 2001:db8::9"})
+	}
+	check := func(name, head string, got map[string]tgGot) {
+		t.Helper()
+		if g := got[me].Text; !strings.HasPrefix(g, "<b>"+head+"</b>") || !strings.Contains(g, "已改为 198.51.100.9 / 2001:db8::9") {
+			t.Errorf("%s，私聊：%q", name, g)
+		}
+		if g := got[group].Text; !strings.Contains(g, "已改为 *** / ***") || strings.Contains(g, "198.51.100") || strings.Contains(g, "2001:db8") {
+			t.Errorf("%s，群里：%q", name, g)
+		}
+	}
+	dnd(false)
+	say()
+	check("平时", "🔄 🔄 🔄 主机地址已自动更新", tgGots(t, wait(2)))
+	dnd(true)
+	say()
+	say()
+	s.flushHeld(now)
+	dnd(false)
+	s.flushHeld(now)
+	check("合成一条补发", "🔔 🔔 🔔 [免打扰补发] 2 条通知", tgGots(t, wait(4)[2:]))
+}
+
 // Telegram 不认按钮的地址就去掉按钮，不认排版就发纯文字；收件人不对的不用再试。
 func TestTelegramFallback(t *testing.T) {
 	var reqs []tgGot
@@ -190,6 +274,12 @@ func TestTelegramWords(t *testing.T) {
 	if got := tgTitle("磁盘快满", ""); got != "磁盘快满" {
 		t.Errorf("不知道是哪台的照原样：%s", got)
 	}
+	if got := (outMsg{Icon: "🔴", Title: "hk 离线"}).headline(); got != "🔴 hk 离线" {
+		t.Errorf("邮件和 Webhook 的标题：%q", got)
+	}
+	if got := (outMsg{Icon: "🔴", Tag: "[免打扰补发] ", Title: "hk 离线"}).headline(); got != "[免打扰补发] hk 离线" {
+		t.Errorf("补发的要以「[免打扰补发]」开头：%q", got)
+	}
 	for in, want := range map[string]string{"🔴": "🔴 🔴 🔴", "⚠️": "⚠️ ⚠️ ⚠️", "急": "急", "🔥🔥": "🔥🔥", "": ""} {
 		if got := tgIcons(in); got != want {
 			t.Errorf("图标 %q：%q，应该是 %q", in, got, want)
@@ -236,6 +326,20 @@ func TestAdminAddressSeen(t *testing.T) {
 	}
 	if got := s.homeURL(false); got != "" {
 		t.Errorf("没说过能公开的地址不能发到群里：%q", got)
+	}
+	for _, c := range []struct {
+		days int64
+		want string
+	}{{0, "https://new.example"}, {6, "https://new.example"}, {8, "http://203.0.113.9:5555"}} { // 域名一个星期没再用过，换成现在用的；以前没记时间的从现在算起
+		s.seenURL.Store(nil)
+		_, _ = s.store.DB.Exec(`DELETE FROM settings WHERE k=?`, keySeenAt)
+		if c.days > 0 {
+			set(t, s, keySeenAt, time.Now().Unix()-c.days*86400)
+		}
+		s.sawAdmin(httptest.NewRequest("POST", "http://203.0.113.9:5555/api/admin/v1/x", nil))
+		if got := s.homeURL(true); got != c.want {
+			t.Errorf("域名 %d 天没用，改用 IP 打开：%q，应该是 %q", c.days, got, c.want)
+		}
 	}
 }
 

@@ -263,6 +263,14 @@ func TestRegisterNode(t *testing.T) {
 	if d, _ := v.Data2("discovery"); v.Host != "" || d["ip"] != "" {
 		t.Errorf("关了公网 IP 上报，不该记地址：%q %v", v.Host, d)
 	}
+	for sid, auto := range map[string]string{"re-on": "true", "re-off": "false"} { // 关了「自动更新 IPv6」、清空了地址的，重装也不补回来
+		saveNode(t, s, &store.Server{SID: sid, Status: 1, TrafficReset: 1, Data: json.RawMessage(`{"api":{"autoUpdateIpv6OnReport":` + auto + `}}`)})
+		mustDo(t, s.store.CreateEnrollment(store.Enrollment{ID: sid, Token: "tok-" + sid, TargetSID: sid, CreatedAt: 1}))
+		do(s.agentRegister, "POST", "/", `{"registrationKey":"tok-`+sid+`","hello":{"hostname":"`+sid+`","ipv4":"8.8.8.8","ipv6":"2606:4700:4700::1111"}}`)
+		if v := getNode(t, s, sid); v.Host != "8.8.8.8" || (v.IPv6 != "") != (auto == "true") {
+			t.Errorf("%s 重装以后：%q %q", sid, v.Host, v.IPv6)
+		}
+	}
 }
 
 // 自动发现：离线满一天、没停用的才能批量删，且只删确认框里列出的；停用、刚离线、面板刚启动都不删。

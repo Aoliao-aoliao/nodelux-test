@@ -459,30 +459,32 @@ func (s *Server) agentConfRoutes(a func(string, http.HandlerFunc)) {
 func autoIPv6(api map[string]any) bool { return api["autoUpdateIpv6OnReport"] != false }
 
 // syncHostIP 按节点上的两个开关，把新的公网地址写进 SSH 主机和 IPv6；主机填的是域名就不动。
-func (s *Server) syncHostIP(sid, v4, v6 string) {
+// moved6：这次报的 IPv6 和上次不一样。没变过的话，面板里写着别的就是站长自己填的，也不动。
+func (s *Server) syncHostIP(sid, v4, v6 string, moved6 bool) {
 	v, err := s.store.Server(sid)
 	if err != nil {
 		return
 	}
 	a, _ := v.Data2("api")
 	ssh, _ := v.Data2("ssh")
-	changed := false
+	var now []string // 改成了哪个
 	if ip := net.ParseIP(v.Host); a["autoUpdateHostOnReport"] == true && v4 != "" && v4 != v.Host && (v.Host == "" || ip != nil && ip.To4() != nil) {
-		v.Host, ssh["host"], changed = v4, v4, true
+		v.Host, ssh["host"], now = v4, v4, append(now, v4)
 	}
-	if autoIPv6(a) && v6 != "" && v6 != v.IPv6 && (v.IPv6 == "" || net.ParseIP(v.IPv6) != nil) {
-		v.IPv6, ssh["ipv6"], changed = v6, v6, true
+	if autoIPv6(a) && v6 != "" && v6 != v.IPv6 && (v.IPv6 == "" || moved6 && net.ParseIP(v.IPv6) != nil) {
+		v.IPv6, ssh["ipv6"], now = v6, v6, append(now, v6)
 	}
-	if !changed {
+	if len(now) == 0 {
 		return
 	}
 	v.SetData("ssh", ssh)
 	if s.store.SaveServer(v) == nil {
 		s.retargetCred(v)
 		s.log.Info("公网 IP 变化，已更新节点地址", "sid", sid)
-		if r := s.systemRule("hostAddressChange"); r != nil && inScope(mm(r["scope_json"]), v) {
+		// 一台十分钟最多提醒三次：被人控制了来回换地址的，不能把别的告警挤到后面
+		if r := s.systemRule("hostAddressChange"); r != nil && inScope(mm(r["scope_json"]), v) && s.loginLimit.take("addr:"+sid, 3) {
 			s.emit(r, nEvent{TargetKey: "sid:" + sid, SID: sid, Phase: "notice", Category: "other", Node: v.Name, Type: "hostAddressChange",
-				Title: v.Name + "：主机地址已自动更新", Body: "公网 IP 变化，已改为 " + strings.Trim(v.Host+" / "+v.IPv6, " /")})
+				Title: v.Name + "：主机地址已自动更新", Body: "公网 IP 变化，已改为 " + strings.Join(now, " / ")})
 		}
 	}
 }

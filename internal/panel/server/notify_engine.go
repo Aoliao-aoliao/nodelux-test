@@ -1367,7 +1367,7 @@ func (s *Server) sendOne(d delivery, msg outMsg) error {
 		chat, perMin := strings.TrimPrefix(d.RecipientKey, "chat:"), 40 // Telegram 的限制：一个私聊大约每秒 1 条，一个群每分钟 20 条
 		private := isPrivateChat(chat)
 		if !private {
-			perMin = 18
+			perMin, msg = 18, msg.forGroup()
 		}
 		waitSendSlot(d.RecipientKey, perMin, push, msg.At)
 		return s.sendTelegram(s.tgConf(), chat, s.tgMessage(msg, source, private))

@@ -1,8 +1,11 @@
 package protocol
 
 import (
+	"net/netip"
 	"reflect"
 	"strconv"
+	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -17,7 +20,7 @@ const (
 	maxMs    = 1e6  // 一次探测的耗时（毫秒）
 )
 
-// Clean 把 v（指针）里过长的文字和列表截短，离谱的小数归零。
+// Clean 把 v（指针）里过长的文字和列表截短，换行换成空格，离谱的小数归零。
 func Clean(v any) { clean(reflect.ValueOf(v).Elem()) }
 
 func clean(v reflect.Value) {
@@ -77,16 +80,38 @@ func clean(v reflect.Value) {
 	}
 }
 
-// cut 文字超过 n 字节的截短，不留下半个字。
+// cut 文字超过 n 字节的截短，不留下半个字。换行这类字符换成空格：硬盘名、主机名会写进通知，不能让它另起一段冒充别的内容。
 func cut(v reflect.Value, n int) {
 	s := v.String()
-	if len(s) <= n {
-		return
+	if len(s) > n {
+		for n > 0 && !utf8.RuneStart(s[n]) {
+			n--
+		}
+		s = s[:n]
 	}
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
+	s = strings.Map(func(r rune) rune {
+		if unicode.In(r, unicode.Cc, unicode.Zl, unicode.Zp) {
+			return ' '
+		}
+		return r
+	}, s)
+	if s != v.String() {
+		v.SetString(s)
 	}
-	v.SetString(s[:n])
+}
+
+// Clean 收拾探针连上时报的资料。IP 不对的当没报：IPv6 后面可以用 % 带任意文字，混进通知和后台能拿来骗人。
+func (h *Hello) Clean() {
+	Clean(h)
+	h.IPv4, h.IPv6 = pureIP(h.IPv4, true), pureIP(h.IPv6, false)
+}
+
+func pureIP(s string, v4 bool) string {
+	a, err := netip.ParseAddr(strings.TrimSpace(s))
+	if err != nil || a.Is4() != v4 || a.Is4In6() || a.Zone() != "" {
+		return ""
+	}
+	return a.String()
 }
 
 // Clean 收拾一份探测结果。时间离谱的整份不要（返回 false）：写进去会一直留在库里。算不出延迟的当没测到。

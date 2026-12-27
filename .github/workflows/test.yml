@@ -28,7 +28,7 @@ env:
   RACE: ${{ github.event.inputs.race }}
 
 concurrency:
-  group: test-${{ github.ref }}-${{ github.event.inputs.suites }}-${{ github.event.inputs.race }}   # 跑不同的测试时互不打断
+  group: test-${{ github.ref }}-${{ github.event.inputs.suites }}-${{ github.event.inputs.unit }}-${{ github.event.inputs.race }}   # 跑不同的测试时互不打断
   cancel-in-progress: true
 
 jobs:

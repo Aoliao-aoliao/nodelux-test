@@ -547,7 +547,7 @@ func (p *plugMgr) secretCall(id, op string, a map[string]any) (any, error) {
 
 func publicIPOf(s string) string {
 	a, err := netip.ParseAddr(strings.TrimSpace(s))
-	if err != nil || a.IsPrivate() || a.IsLoopback() || a.IsLinkLocalUnicast() || a.IsUnspecified() || a.IsMulticast() {
+	if err != nil || a.Zone() != "" || a.IsPrivate() || a.IsLoopback() || a.IsLinkLocalUnicast() || a.IsUnspecified() || a.IsMulticast() {
 		return ""
 	}
 	if a.Is4() {
