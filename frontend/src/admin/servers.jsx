@@ -2549,7 +2549,7 @@ function protocolLabel(protocolBadge) {
       return "";
   }
 }
-// 列表里太长的 IPv6 只留前两段和最后一段（2a03:4000:…:d3c4），免得把那一列撑宽；短的原样显示。
+// 列表里太长的 IPv6 只留前两段和最后一段（2001:db8:…:1a2b），免得把那一列撑宽；短的原样显示。
 // 夹着别的字的也原样显示：点一下复制的是全文，不能有看不见的内容
 function shortIpv6(address) {
   if (address.length <= 24 || /[^0-9a-f:.]/i.test(address)) {

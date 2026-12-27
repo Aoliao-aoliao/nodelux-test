@@ -96,11 +96,12 @@ class Cur:
             return r
         return Row2([d[0] for d in self.c.description], r)
 
+    # 改数据的语句没有结果：和自带的 sqlite3 一样给空的，不报错（报错的话后面的 commit 也跑不到，等于没改）
     def fetchone(self):
-        return self._wrap(self.c.fetchone())
+        return self._wrap(self.c.fetchone()) if self.c.description else None
 
     def fetchall(self):
-        return [self._wrap(r) for r in self.c.fetchall()]
+        return [self._wrap(r) for r in self.c.fetchall()] if self.c.description else []
 
     def __iter__(self):
         return iter(self.fetchall())
