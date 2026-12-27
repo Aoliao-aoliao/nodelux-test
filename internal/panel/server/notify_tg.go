@@ -228,11 +228,14 @@ func (s *Server) homeURL(private bool) string {
 	return u
 }
 
-// sawAdmin 记下站长用哪个地址打开后台，见 homeURL。平时用域名、偶尔用 IP 打开一次的，记的还是域名。
+// sawAdmin 记下站长用哪个地址打开后台，见 homeURL：登录、保存时才记，只是查看的请求不写数据。
+// 平时用域名、偶尔用 IP 打开一次的，记的还是域名。
 func (s *Server) sawAdmin(r *http.Request) {
 	u := origin(r)
-	if p, err := url.Parse(r.Referer()); err == nil && p.Scheme == "https" && strings.EqualFold(p.Host, reqHost(r)) {
-		u = "https://" + p.Host // 反向代理没告诉面板外面是 https，浏览器知道
+	for _, h := range []string{r.Header.Get("Origin"), r.Referer()} {
+		if p, err := url.Parse(h); err == nil && p.Scheme == "https" && strings.EqualFold(p.Host, reqHost(r)) {
+			u = "https://" + p.Host // 反向代理没告诉面板外面是 https，浏览器知道
+		}
 	}
 	if last := s.seenURL.Load(); last != nil && *last == u {
 		return

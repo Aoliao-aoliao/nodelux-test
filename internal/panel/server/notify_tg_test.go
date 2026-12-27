@@ -216,18 +216,18 @@ func TestTelegramWords(t *testing.T) {
 func TestAdminAddressSeen(t *testing.T) {
 	s := testServer(t)
 	splitCache.Store(nil) // 别的测试可能刚开过前后台分开
-	for _, c := range []struct{ host, referer, want string }{
+	for _, c := range []struct{ host, origin, want string }{
 		{"127.0.0.1:5555", "", ""},
 		{"203.0.113.9:5555", "", "http://203.0.113.9:5555"},
 		{"p.example", "", "http://p.example"},
-		{"p.example", "https://evil.example/admin", "http://p.example"},
-		{"p.example", "https://p.example/admin", "https://p.example"},
+		{"p.example", "https://evil.example", "http://p.example"},
+		{"p.example", "https://p.example", "https://p.example"},
 		{"203.0.113.9:5555", "", "https://p.example"},
-		{"new.example", "https://new.example/admin", "https://new.example"},
+		{"new.example", "https://new.example", "https://new.example"},
 	} {
-		r := httptest.NewRequest("GET", "http://"+c.host+"/api/admin/v1/x", nil)
-		if c.referer != "" {
-			r.Header.Set("Referer", c.referer)
+		r := httptest.NewRequest("POST", "http://"+c.host+"/api/admin/v1/x", nil)
+		if c.origin != "" {
+			r.Header.Set("Origin", c.origin)
 		}
 		s.sawAdmin(r)
 		if got := s.homeURL(true); got != c.want {

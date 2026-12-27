@@ -435,9 +435,9 @@ func (s *Server) requireAdmin(h http.Handler) http.Handler {
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			defer s.resp.clear()
-		}
-		if !sess.Demo {
-			s.sawAdmin(r)
+			if !sess.Demo {
+				s.sawAdmin(r)
+			}
 		}
 		h.ServeHTTP(w, r)
 	})

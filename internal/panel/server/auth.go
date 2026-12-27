@@ -189,6 +189,7 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request, remember b
 	}
 	if !sess.Demo { // 演示访客不算管理员登录
 		s.loginSucceeded(clientIP(r))
+		s.sawAdmin(r)
 	}
 	c := &http.Cookie{Name: sessionCookie, Value: sess.ID, Path: "/", HttpOnly: true, Secure: cookieSecure(r), SameSite: http.SameSiteLaxMode}
 	if remember {
