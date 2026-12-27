@@ -3988,6 +3988,7 @@ function BillingFields({
   savedCalibrationValue = 0,
   savedCalibrationDate = 0,
   savedTrafficUnitBase,
+  savedTrafficDirection = "both",
   autoRenewRuntime = null,
   onChange,
   onServerChanged,
@@ -5939,11 +5940,12 @@ function BillingFields({
                   <p className="srv-muted-note">
                     {TRAFFIC_DIR_DESCS[values.trafficDirection]}
                   </p>
-                  {values.trafficDirection === "max" &&
-                  savedCalibrationValue !== 0 ? (
-                    <div data-traffic-max-calibration-notice>
+                  {$n &&
+                  values.trafficDirection !== savedTrafficDirection &&
+                  !values.trafficCalibrationGb.trim() ? (
+                    <div data-traffic-direction-notice>
                       <Banner tone="warning">
-                        「取较大」已改为按整个周期上下行各自合计后取较大，本期的校准建议按商家读数重新填一次
+                        本期已用校准过，改方向后旧数不会重算，只有之后的流量按新方向加。要改旧数，点下面的「与商家对账」重新填
                       </Banner>
                     </div>
                   ) : null}
@@ -15885,6 +15887,7 @@ ${tt.message}`
                     ? 1000
                     : 1024
                 }
+                savedTrafficDirection={H?.server?.traffic_direction || "both"}
                 autoRenewRuntime={H?.server?.data?.billing ?? null}
                 onServerChanged={reloadSaved}
                 onChange={(i) =>
