@@ -82,7 +82,7 @@ orbit true; R=$(card /theme/orbit); H=$(curl -s $B/theme/orbit)
 check "大屏：也有封面，浏览器标签上的图标跟着 Logo 换" '[[ $R == "$W" && $H == *"<link rel=\"icon\" href=\"/media/big.png\" />"* && $H != *"<link rel=\"icon\" href=\"/_nlx/"* ]]' "$R"
 orbit false
 R=$(curl -s -b $J $B/api/admin/personalization); check "只改封面，Logo 不受影响" '[[ $R == *"\"logo\":\"/media/big.png\""* && $R == *"\"cover\":\"/media/big.png\""* ]]' "$(grep -o '"branding":{[^}]*' <<<"$R" | head -c 300)"
-set_brand '{"cover":""}' >/dev/null; R=$(card /); check "清空封面：又什么都不加" '[[ $R == "||||" ]]' "$R"
+set_brand '{"cover":""}' >/dev/null; R=$(card /); check "清空封面：只剩标题和说明" '[[ $R == "草地探针|服务器状态监控|||" ]]' "$R"
 
 echo "== 3 手机上打开"
 if command -v google-chrome >/dev/null && command -v xvfb-run >/dev/null && command -v npm >/dev/null; then
