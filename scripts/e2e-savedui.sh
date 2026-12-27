@@ -63,6 +63,11 @@ echo "== 3 之后再配 WebDAV"
 ui webdav http://127.0.0.1:18291 u DAV_ok; check "页面上配好 WebDAV" '[[ $R == *全部正常* ]]' "见上面的「不对」"
 sleep 1; R=$(runtask); N=$(newest); check "原来的任务不用改，自动开始上传" '[[ $R == *completed* && -n $N && -s $D/dav/$N ]]' "$N / $(ls $D/dav) / $R"
 ui storage; check "数据与存储页写明会同步 WebDAV" '[[ $R == *"· 同步 WebDAV"* && $R != *未启用自动备份* && $R != *只存在本机* ]]' "$R"
+echo "== 4 本期校准过，再改流量统计方向"
+G=1073741824; SID=$(post -d '{"name":"node-a","status":1}' $B/admin/servers/add | J1 "d['data']['sid']")
+post -d "{\"traffic_limit\":$((1000*G)),\"traffic_calibration_value\":$((340*G))}" $B/admin/servers/$SID/edit >/dev/null
+ui direction $SID; check "改方向时提醒本期已用不会重算" '[[ $R == *全部正常* ]]' "见上面的「不对」"
+R=$(get $B/api/admin/v1/servers/$SID/detail | J1 "d['data']['server']['traffic_direction'], d['data']['server']['traffic_calibration_value']//$G"); check "方向存下来了，已用还是校准的数" '[[ $R == "out 340" ]]' "$R"
 check "面板日志没有报错" '! grep -qE "level=ERROR|panic" $D/panel.log' "$(grep -E 'level=ERROR|panic' $D/panel.log | head -3)"
 stop; rm -rf $D
 echo "结果：通过 $PASS，失败 $FAILN"
