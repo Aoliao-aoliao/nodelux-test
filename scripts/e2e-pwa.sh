@@ -66,7 +66,7 @@ PY
 }
 set_brand() { post -d "{\"personalization\":{\"branding\":$1}}" $B/api/admin/personalization; }
 echo "== 2 分享封面"
-R=$(card /); check "没设封面：页面里什么都不加" '[[ $R == "||||" ]]' "$R"
+R=$(card /); check "没设封面：有标题和说明，没有图片" '[[ $R == "草地探针|服务器状态监控|||" ]]' "$R"
 R=$(set_brand '{"cover":"javascript:alert(1)"}'); check "不正常的地址存不进去" '[[ $R == *不允许的地址* ]]' "$R"
 set_brand '{"cover":"/media/big.png"}' >/dev/null
 W="草地探针|服务器状态监控|$B/media/big.png|summary_large_image|image/png"

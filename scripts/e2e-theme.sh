@@ -110,7 +110,7 @@ check "关了访客看详情：凭分享链接打开的那台，启动数据说�
 check "首页不算分享访问；仅管理员的页面在启动数据里列出，管理员的是空" '[[ $(curl -s -b $D/jar2 $B/ | boot "d[\"viewer\"][\"access\"][\"kind\"]") == public && $(curl -s $B/ | boot "d[\"app\"][\"deniedPages\"]") == "['"'"'network-quality'"'"']" && $(curl -s -b $J $B/ | boot "d[\"app\"][\"deniedPages\"]") == "[]" ]]' "$(curl -s $B/ | boot "d[\"app\"].get(\"deniedPages\")")"
 pers '{"nodeDetail":{"guestVisible":true},"navigation":{"public":{"items":{"network-quality":"all"}}}}'
 pers '{"branding":{"cover":"/media/c.jpg"}}'; R=$(curl -s $B/)
-check "设了分享封面：主题接管的首页也带上，没设时不带" '[[ $R == *"<meta property=\"og:image\" content=\"$B/media/c.jpg\" />"* && $H != *og:image* ]]' "${R:0:700}"
+check "设了分享封面：主题接管的首页也带上，没设时只带标题和说明" '[[ $R == *"<meta property=\"og:image\" content=\"$B/media/c.jpg\" />"* && $H != *og:image* && $H == *"<meta property=\"og:title\""* ]]' "${R:0:700}"
 check "?nlx_theme=off 看官方页面" '[[ $(curl -s "$B/?nlx_theme=off") != *ds-theme* ]]' ""
 check "节点详情（声明了 node）由主题接管" '[[ $(curl -s $B/stats/$SID/) == *id=\"ds-theme\"* ]]' ""
 check "不存在的节点不交给主题：访客跳登录页" '[[ $(curl -s -o /dev/null -w "%{http_code} %{redirect_url}" $B/stats/nosuchnode/) == "302 "*/login ]]' ""
