@@ -483,9 +483,9 @@ func (s *Server) notifyRoutes(m *http.ServeMux) {
 			return
 		}
 		site, u := s.site2()
-		msg := outMsg{Title: "🔔 测试通知", Body: "这是一条来自 " + site + " 的测试消息", At: time.Now(), Site: site, SiteURL: u}
+		msg := outMsg{Icon: "🔔", Title: "测试通知", Body: "这是一条来自 " + site + " 的测试消息", At: time.Now(), Site: site, SiteURL: u}
 		for _, id := range ids {
-			if err := s.sendTelegram(c, id, msg.text(s.policy().SourceDisplay)); err != nil {
+			if err := s.sendTelegram(c, id, s.tgMessage(msg, s.policy().SourceDisplay, isPrivateChat(id))); err != nil {
 				fail(w, 424, "SEND_FAILED", "发送到 "+id+" 失败："+classify(err).text)
 				return
 			}

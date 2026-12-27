@@ -10374,7 +10374,7 @@ function RuleDrawer({
                                 <div className="flex flex-col gap-1" data-content-preview="true">
                                   <div className="notif-rule-name">{$t.headline}</div>
                                   <div className="notif-rule-cond-primary whitespace-pre-wrap">{$t.body}</div>
-                                  <div className="notif-muted-text">发送时间、来源由系统追加</div>
+                                  <div className="notif-muted-text">发送时间、来源由系统追加；Telegram 里还有服务器资料和按钮</div>
                                 </div>
                               ) : null}
                               {ne === "batch" && slot.batch ? (

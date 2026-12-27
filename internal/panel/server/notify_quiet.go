@@ -211,7 +211,6 @@ type heldItem struct {
 	msg            outMsg
 	rule, category string
 	target, phase  string // 事件的对象和阶段（notify_events 的 target_key、phase）
-	icon           string
 }
 
 // storedDeliveries 读出还没发的投递和当时的内容，按产生的先后（同一秒的看编号，见 orderedID）。ok 为假：没读出来，或者读到一半断了。
@@ -236,7 +235,9 @@ func (s *Server) storedDeliveries(where string, args ...any) (list []heldItem, o
 		_ = json.Unmarshal([]byte(pl), &p)
 		it.msg.Type, _ = p["eventType"].(string)
 		it.msg.Status, _ = p["statusText"].(string)
-		it.icon, _ = p["icon"].(string)
+		it.msg.Icon, _ = p["icon"].(string)
+		it.msg.SID, _ = p["sid"].(string)
+		it.msg.Category, it.msg.OwnTitle, it.msg.OwnBody = it.category, p["ownTitle"] == true, p["ownBody"] == true
 		it.msg.At, it.msg.Site, it.msg.SiteURL = time.Unix(it.d.CreatedAt, 0), site, siteURL
 		list = append(list, it)
 	}
@@ -345,11 +346,11 @@ func (it heldItem) subject() string { return turnKey(it.rule, it.target, it.phas
 
 // late 单独补发一条时的内容。
 func (it heldItem) late() outMsg {
-	m, tag := it.msg, "[免打扰补发] "
+	m := it.msg
+	m.Tag = "[免打扰补发] "
 	if it.d.ReasonCode == "QUIET_HOURS" {
-		tag = "[静默后补发] "
+		m.Tag = "[静默后补发] "
 	}
-	m.Title = tag + m.Title
 	return m
 }
 
@@ -359,7 +360,7 @@ func (s *Server) deliverDigest(items []heldItem) {
 		n, body := 0, ""
 		for n < len(items) && n < 50 {
 			it := items[n]
-			part := it.msg.At.In(cst).Format("01-02 15:04") + " " + strings.TrimSpace(it.icon+" "+it.msg.Title)
+			part := it.msg.At.In(cst).Format("01-02 15:04") + " " + it.msg.headline()
 			if it.msg.Body != "" {
 				part += "\n" + it.msg.Body
 			}
@@ -390,7 +391,6 @@ func (s *Server) resumeDeliveries() {
 	_, _ = s.store.DB.Exec(`UPDATE notify_deliveries SET status='failed', reason_code='PANEL_RESTARTED', reason_text='面板重启，没有发完' WHERE status IN ('queued','retrying') AND updated_at<?`, start-3600)
 	list, _ := s.storedDeliveries(`d.status IN ('queued','retrying') AND d.created_at<?`, start)
 	for _, it := range list { // 从早到晚：同一台节点的「离线」排在「恢复」前面
-		it.msg.Title = strings.TrimSpace(it.icon + " " + it.msg.Title)
 		s.inTurn(it.d, it.msg, it.subject())
 	}
 }

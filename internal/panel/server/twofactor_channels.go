@@ -69,14 +69,14 @@ func (s *Server) sendChanCode(ch, code, purpose string) error {
 		return fmt.Errorf("%s 通知渠道未就绪", map[string]string{"telegram": "Telegram", "email": "邮件"}[ch])
 	}
 	site, siteURL := s.site2()
-	msg := outMsg{Title: "🔐 " + purpose + "验证码", Body: "验证码：" + code + "\n5 分钟内有效。\n\n如果不是你本人操作，请立即修改后台密码。",
+	msg := outMsg{Icon: "🔐", Title: purpose + "验证码", Body: "验证码：" + code + "\n5 分钟内有效。\n\n如果不是你本人操作，请立即修改后台密码。",
 		At: time.Now(), Site: site, SiteURL: siteURL}
 	if ch == "telegram" {
 		c := s.tgConf()
 		var last error
 		sent := 0
 		for _, id := range privateChats(c.ChatIDs) {
-			if err := s.sendTelegram(c, id, msg.text("none")); err != nil {
+			if err := s.sendTelegram(c, id, s.tgMessage(msg, "none", true).noKeys()); err != nil {
 				last = err
 			} else {
 				sent++

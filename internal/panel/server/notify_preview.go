@@ -117,7 +117,7 @@ func (s *Server) testEvent(rule map[string]any, sid, stage string) nEvent {
 	}
 	if sid != "" {
 		if v, err := s.store.Server(sid); err == nil {
-			ev.Node = v.Name
+			ev.Node, ev.SID = v.Name, sid
 			ev.Body = "这是规则「" + name + "」对服务器「" + v.Name + "」的测试消息"
 		}
 	}

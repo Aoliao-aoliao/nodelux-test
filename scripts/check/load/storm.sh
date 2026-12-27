@@ -13,8 +13,8 @@ rows=[json.loads(l) for l in open(sys.argv[1])]; want=int(sys.argv[2])
 ok=[r for r in rows if r.get('code')==200]; lim=[r for r in rows if r.get('code')==429]
 seq=collections.defaultdict(list); lag=[]
 for r in ok:
-    t=r['text'].split('\n')[0]; m=re.search(r'(\S+-\d{3}) (离线|恢复在线|仍然离线)',t)
-    if m: seq[m[1]].append(m[2])
+    n=re.search(r'服务器：(\S+-\d{3})',r['text']); m=re.search(r'服务器(离线|上线|仍然离线)',r['text'].split('\n')[0])
+    if n and m: seq[n[1]].append('恢复在线' if m[1]=='上线' else m[1])
 down=sum('离线' in v for v in seq.values()); up=sum('恢复在线' in v for v in seq.values())
 bad=[k for k,v in seq.items() if v and v[-1]=='离线' and '恢复在线' in v]
 dup=[k for k,v in seq.items() if len(v)!=len(set(v))]

@@ -24,7 +24,8 @@ class H(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
-        if self.path.endswith("/sendMessage"): open(sys.argv[1], "a", encoding="utf-8").write(body.get("text", "").replace("\n", " ") + "\n")
+        keys = [k["text"] + "=" + k["url"] for row in body.get("reply_markup", {}).get("inline_keyboard", []) for k in row]
+        if self.path.endswith("/sendMessage"): open(sys.argv[1], "a", encoding="utf-8").write(" ".join([body.get("text", "").replace("\n", " ")] + keys) + "\n")
         b = json.dumps({"ok": True, "result": {"message_id": 1}}).encode()
         self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
     def log_message(self, *a): pass
@@ -45,6 +46,7 @@ agent(){ (exec -a nlx-aui-agent $A run --config $D/agent.json > $D/agent.log 2>&
 agent; sleep 3
 BID=$(get "$N/alert-rules" | J1 "[r['id'] for r in d['data'] if r['name']=='掉线与恢复'][0]")
 post -X PUT -d '{"condition":{"events":{"serverOffline":true},"params":{"offlineDelaySec":5}}}' $N/alert-rules/$BID >/dev/null
+post -d '{"site":{"url":"https://status.example.com"}}' $B/admin/setting >/dev/null
 HERE=$(cd "$(dirname "$0")" && pwd); mkdir -p $D/pw; (cd $D/pw && npm init -y >/dev/null 2>&1; npm i -s playwright-core@1.49 >/dev/null 2>&1)
 ui() { R=$(NODE_PATH=$D/pw/node_modules node $HERE/ui-crawl/notify-setup.js $B Test-Pass-123 http://127.0.0.1:18271 $1 2>&1); echo "$R"; }
 
@@ -55,6 +57,9 @@ check "测试消息收到了" 'waitfor 测试通知 5' "$(cat $D/tg.log)"
 W=$(( 90 - ($(date +%s) - STARTED) )); [[ $W -gt 0 ]] && sleep $W
 pkill -f nlx-aui-agent; check "节点掉线，Telegram 真的收到提醒" 'waitfor "离线" 70' "$(cat $D/tg.log)"
 check "通知里的时间写明是北京时间" '[[ $(cat $D/tg.log) == *离线*时间：20*（北京时间）* ]]' "$(cat $D/tg.log)"
+R=$(grep 服务器离线通知 $D/tg.log | tail -1); echo "  收到的是：$R"
+check "掉线通知带服务器的名字、配置、流量限额和状态" '[[ $R == *"<b>🔴 🔴 🔴 服务器离线通知</b>"*服务器：*配置：*C\ /\ *G*流量限额：不限*状态：已离线* ]]' "$R"
+check "下面有打开面板和这台服务器的按钮" '[[ $R == *"进入面板=https://status.example.com "*"服务器详情=https://status.example.com/stats/"* ]]' "$R"
 
 echo "== 2 关掉启用"
 ui off; check "页面说清楚告警发不出去" '[[ $R == *全部正常* ]]' "见上面的「不对」"

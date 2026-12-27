@@ -75,8 +75,8 @@ func TestMuteThenStillDown(t *testing.T) {
 	s := testServer(t)
 	wait := hookTo(t, s)
 	r := offlineRule(t, s)
-	list := []*store.Server{{SID: "a", Name: "hk", Status: 1, AgentVersion: "0.3.6"}}
 	t0 := time.Now()
+	list := []*store.Server{{SID: "a", Name: "hk", Status: 1, AgentVersion: "0.3.6", LastOnline: t0.Unix()}}
 	s.nt().started = t0.Add(-time.Hour)
 	s.nt().watchNodes(list, t0.Unix())
 	mute := func(on bool) { set(t, s, keyNodeMute, map[string]any{"a": map[string]any{"muteForever": on}}) }
@@ -349,8 +349,8 @@ func TestAlertWhenDBUnwritable(t *testing.T) {
 	s := testServer(t)
 	wait := hookTo(t, s)
 	r := offlineRule(t, s)
-	list := []*store.Server{{SID: "a", Name: "hk", Status: 1, AgentVersion: "0.3.6"}}
 	t0 := time.Now()
+	list := []*store.Server{{SID: "a", Name: "hk", Status: 1, AgentVersion: "0.3.6", LastOnline: t0.Unix()}}
 	s.nt().started = t0.Add(-time.Hour)
 	s.nt().watchNodes(list, t0.Unix())
 	store.PauseWrites(true)

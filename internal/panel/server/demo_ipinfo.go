@@ -54,14 +54,10 @@ func demoIPInfo(name, ip string) map[string]any {
 			break
 		}
 	}
-	flag := ""
-	for _, r := range c.cc {
-		flag += string(rune(0x1F1E6 + r - 'A'))
-	}
 	return map[string]any{
 		"success": true, "geoStatus": "resolved", "cityConfidence": "normal", "geoSources": []string{"演示数据"}, "attributions": []any{},
 		"country": c.country, "countryCode": c.cc, "countryNameZh": countryZh[c.cc], "continent": c.continent, "continentCode": c.contCode,
-		"emojiFlag": flag, "flag": nil, "city": c.city, "region": c.region, "isEu": c.contCode == "EU" && c.cc != "GB",
+		"emojiFlag": flagOf(c.cc), "flag": nil, "city": c.city, "region": c.region, "isEu": c.contCode == "EU" && c.cc != "GB",
 		"latitude": c.lat, "longitude": c.lon, "postalCode": nil,
 		"asn":     map[string]any{"asn": c.asn, "name": c.org, "route": ip, "domain": "", "type": "hosting"},
 		"asnName": c.org, "organization": c.org, "timezone": tzInfo(c.tz), "currency": nil, "callingCode": nil,

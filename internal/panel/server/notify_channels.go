@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"net"
 	"net/http"
@@ -142,20 +143,30 @@ func (s *Server) channelReady(ch string) (bool, string) {
 
 // outMsg 一条要发出去的通知。
 type outMsg struct {
-	Title   string
-	Body    string
-	Type    string // serverOffline / serverOnline / trafficAlert / test …
-	Server  string
-	Status  string
-	Mount   string // 硬盘告警的挂载点
-	At      time.Time
-	Site    string
-	SiteURL string
+	Icon     string // 标题前的图标
+	Tag      string // 补发时标题前加的说明
+	Title    string
+	Body     string
+	Type     string // serverOffline / serverOnline / trafficAlert / test …
+	Category string
+	SID      string // 说的是哪台服务器
+	Server   string
+	Status   string
+	Mount    string // 硬盘告警的挂载点
+	At       time.Time
+	Site     string
+	SiteURL  string
+	OwnTitle bool // 标题是站长自己写的，Telegram 里也照原样
+	OwnBody  bool
 }
 
+// headline 带上图标的标题。
+func (m outMsg) headline() string { return strings.TrimSpace(m.Icon + " " + m.Tag + m.Title) }
+
+// text 纯文字的样子（邮件）；Telegram 另外排版，见 tgMessage。
 func (m outMsg) text(sourceDisplay string) string {
 	var b strings.Builder
-	b.WriteString(m.Title)
+	b.WriteString(m.headline())
 	if m.Body != "" {
 		b.WriteString("\n\n" + m.Body)
 	}
@@ -184,6 +195,7 @@ var notifyClient = &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*
 type sendErr struct {
 	code, text string
 	after      time.Duration // 对方限速时要求等多久再发
+	layout     bool          // Telegram 不认排版或按钮，换个样子还能发
 }
 
 func (e *sendErr) Error() string { return e.text }
@@ -210,12 +222,33 @@ func trimErr(s string) string {
 	return s
 }
 
-func (s *Server) sendTelegram(c tgConfig, chatID, text string) error {
+// tgLayoutErr 是排版或按钮的问题，不是收件人的问题。
+var tgLayoutErr = regexp.MustCompile(`(?i)entit|parse|button|keyboard|markup|url`)
+
+// sendTelegram 发一条排好版的消息。按钮的地址它不认（比如只有内网能打开的）就去掉按钮，排版也不认就发纯文字：通知总要送到。
+func (s *Server) sendTelegram(c tgConfig, chatID string, m tgMsg) error {
+	rich := map[string]any{"chat_id": chatID, "text": m.rich, "parse_mode": "HTML", "disable_web_page_preview": true}
+	bad := func(err error) bool { return err != nil && classify(err).layout }
+	var err error
+	if len(m.keys) > 0 {
+		with := maps.Clone(rich)
+		with["reply_markup"] = map[string]any{"inline_keyboard": [][]map[string]string{m.keys}}
+		if err = s.postTelegram(c, with); !bad(err) {
+			return err
+		}
+	}
+	if err = s.postTelegram(c, rich); !bad(err) {
+		return err
+	}
+	return s.postTelegram(c, map[string]any{"chat_id": chatID, "text": m.plain, "disable_web_page_preview": true})
+}
+
+func (s *Server) postTelegram(c tgConfig, msg map[string]any) error {
 	base := strings.TrimRight(strings.TrimSpace(c.BaseAPIURL), "/")
 	if base == "" {
 		base = "https://api.telegram.org"
 	}
-	body, _ := json.Marshal(map[string]any{"chat_id": chatID, "text": cutTelegram(text), "disable_web_page_preview": true})
+	body, _ := json.Marshal(msg)
 	resp, err := notifyClient.Post(base+"/bot"+c.Token+"/sendMessage", "application/json", bytes.NewReader(body))
 	if err != nil {
 		// 错误信息里带有完整地址（含 Token），不能原样记录
@@ -238,7 +271,7 @@ func (s *Server) sendTelegram(c tgConfig, chatID, text string) error {
 		if msg == "" {
 			msg = fmt.Sprintf("HTTP %d", resp.StatusCode)
 		}
-		e := &sendErr{code: "PROVIDER_ERROR", text: "Telegram：" + trimErr(msg)}
+		e := &sendErr{code: "PROVIDER_ERROR", text: "Telegram：" + trimErr(msg), layout: resp.StatusCode == http.StatusBadRequest && tgLayoutErr.MatchString(msg)}
 		if resp.StatusCode == http.StatusTooManyRequests { // 短时间发得太多，按它要求的时间再发
 			e.after = time.Duration(min(max(r.Parameters.RetryAfter, 1), 300)) * time.Second
 		}
@@ -247,9 +280,11 @@ func (s *Server) sendTelegram(c tgConfig, chatID, text string) error {
 	return nil
 }
 
-// cutTelegram Telegram 一条消息最多 4096 个字符（按 UTF-16 算，多数表情占 2 个），超出的截掉，否则整条都发不出去。
-func cutTelegram(s string) string {
-	const limit = 4000
+// tgMax Telegram 一条消息最多 4096 个字符（按 UTF-16 算，多数表情占 2 个），超出的要截掉，否则整条都发不出去。
+const tgMax = 4000
+
+// cutTelegram 截到 limit 个字符。
+func cutTelegram(s string, limit int) string {
 	n := 0
 	for i, r := range s {
 		if n += max(1, utf16.RuneLen(r)); n > limit {
@@ -486,7 +521,7 @@ func renderTemplate(tpl string, vars map[string]string, contentType string) stri
 
 func webhookVars(m outMsg) map[string]string {
 	return map[string]string{
-		"title": m.Title, "message": m.Body, "content": m.Title + "\n\n" + m.Body, "time": m.At.In(cst).Format("2006-01-02 15:04:05"),
+		"title": m.headline(), "message": m.Body, "content": m.headline() + "\n\n" + m.Body, "time": m.At.In(cst).Format("2006-01-02 15:04:05"),
 		"type": m.Type, "server": m.Server, "serverName": m.Server, "status": m.Status, "mount": m.Mount,
 		"site.name": m.Site, "site.url": m.SiteURL,
 	}

@@ -409,6 +409,9 @@ func (s *Server) evalOffline(r map[string]any, servers []*store.Server, live map
 				seen = max(seen, at)
 			}
 		}
+		if v.LastOnline == 0 && l.UpdatedAt == 0 { // 刚装好探针、第一次的数据还没到：没上线过就谈不上掉线，不然会先报离线、马上又报恢复
+			continue
+		}
 		off := now.Unix() - max(s.nt().watchedSince(v.SID), seen) // 用来判断：面板自己没在运行的时间不算
 		phase, st := s.step(r, "sid:"+v.SID, !online && off >= delay, 1, float64(off), online, now)
 		if seen > 0 { // 通知里写的：从最后一次上报算起
@@ -1206,7 +1209,9 @@ func (s *Server) emit(r map[string]any, e nEvent) string {
 	if e.SID != "" {
 		e.Payload["sid"] = e.SID
 	}
+	title, body := e.Title, e.Body
 	custom := customMessage(r, &e)
+	ownTitle, ownBody := e.Test || e.Title != title, e.Test || e.Body != body
 	icon := defaultIcons[e.Phase]
 	if e.Category == "availability" && e.Phase == "triggered" {
 		icon = "🔴"
@@ -1217,7 +1222,12 @@ func (s *Server) emit(r map[string]any, e nEvent) string {
 	if custom != "" {
 		icon = custom
 	}
-	e.Payload["eventType"], e.Payload["statusText"], e.Payload["icon"] = e.Type, e.Status, icon // 补发时要用
+	e.Payload["eventType"], e.Payload["statusText"], e.Payload["icon"] = e.Type, e.Status, icon // 补发时要用，下面两项也是
+	for k, own := range map[string]bool{"ownTitle": ownTitle, "ownBody": ownBody} {
+		if own {
+			e.Payload[k] = true
+		}
+	}
 	pl, _ := json.Marshal(e.Payload)
 	_, err := s.store.DB.Exec(`INSERT INTO notify_events(id,rule_id,target_key,phase,severity,category,title,body,node,mount,payload,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
 		e.ID, e.RuleID, e.TargetKey, e.Phase, e.Severity, e.Category, e.Title, e.Body, e.Node, e.Mount, string(pl), e.At)
@@ -1228,7 +1238,8 @@ func (s *Server) emit(r map[string]any, e nEvent) string {
 		}
 	}
 	site, siteURL := s.site2()
-	msg := outMsg{Title: strings.TrimSpace(icon + " " + e.Title), Body: e.Body, Type: e.Type, Server: e.Node, Status: e.Status, Mount: e.Mount, At: now, Site: site, SiteURL: siteURL}
+	msg := outMsg{Icon: icon, Title: e.Title, Body: e.Body, Type: e.Type, Category: e.Category, SID: e.SID, Server: e.Node, Status: e.Status, Mount: e.Mount, At: now,
+		Site: site, SiteURL: siteURL, OwnTitle: ownTitle, OwnBody: ownBody}
 
 	chans := e.ForceChannels
 	if chans == nil {
@@ -1350,19 +1361,20 @@ func (s *Server) saveDelivery(d *delivery) error {
 
 // sendOne 发一次，返回错误。
 func (s *Server) sendOne(d delivery, msg outMsg) error {
-	text, push := msg.text(s.policy().SourceDisplay), msg.Type == "inboundMessage"
+	source, push := s.policy().SourceDisplay, msg.Type == "inboundMessage"
 	switch d.Channel {
 	case "telegram":
 		chat, perMin := strings.TrimPrefix(d.RecipientKey, "chat:"), 40 // Telegram 的限制：一个私聊大约每秒 1 条，一个群每分钟 20 条
-		if len(privateChats([]string{chat})) == 0 {
+		private := isPrivateChat(chat)
+		if !private {
 			perMin = 18
 		}
 		waitSendSlot(d.RecipientKey, perMin, push, msg.At)
-		return s.sendTelegram(s.tgConf(), chat, text)
+		return s.sendTelegram(s.tgConf(), chat, s.tgMessage(msg, source, private))
 	case "email":
 		c := s.emailConf()
 		waitSendSlot("email", c.RatePerMin, push, msg.At)
-		return s.sendEmail(c, c.DefaultTo, "["+msg.Site+"] "+strings.TrimSpace(msg.Title), text)
+		return s.sendEmail(c, c.DefaultTo, "["+msg.Site+"] "+msg.headline(), msg.text(source))
 	case "webhook":
 		id := strings.TrimPrefix(d.RecipientKey, "webhook:")
 		for _, w := range s.webhooks() {
@@ -1668,12 +1680,12 @@ func (s *Server) pushLoginPath(base, path string) int {
 	if base == "" {
 		body = "登录入口：" + path + "\n（接在面板地址后面打开；在后台「系统设置 → 常规设置」填好站点网址，以后会直接给出完整地址）"
 	}
-	msg := outMsg{Title: "🔑 后台登录入口", Body: body + "\n\n如果不是你本人操作，请忽略。", At: time.Now(), Site: site, SiteURL: siteURL}
+	msg := outMsg{Icon: "🔑", Title: "后台登录入口", Body: body + "\n\n如果不是你本人操作，请忽略。", At: time.Now(), Site: site, SiteURL: siteURL}
 	sent := 0
 	if s.tgPrivateReady() {
 		c := s.tgConf()
 		for _, id := range privateChats(c.ChatIDs) {
-			if s.sendTelegram(c, id, msg.text("none")) == nil {
+			if s.sendTelegram(c, id, s.tgMessage(msg, "none", true).noKeys()) == nil {
 				sent++
 			}
 		}

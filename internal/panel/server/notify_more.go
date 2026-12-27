@@ -468,7 +468,7 @@ func (s *Server) logModes() map[string]any {
 // logFull 开着「记录全文」时，把这条通知的内容写进面板日志。
 func (s *Server) logFull(d delivery, msg outMsg) {
 	if s.logFullUntil()[d.Channel] > 0 {
-		s.log.Info("通知全文", "source", "notification", "channel", d.Channel, "status", d.Status, "title", msg.Title, "body", redactSecrets(msg.Body))
+		s.log.Info("通知全文", "source", "notification", "channel", d.Channel, "status", d.Status, "title", msg.headline(), "body", redactSecrets(msg.Body))
 	}
 }
 
@@ -482,9 +482,12 @@ func (s *Server) tgPrivateReady() bool {
 func privateChats(ids []string) []string {
 	out := []string{}
 	for _, id := range ids {
-		if !strings.HasPrefix(id, "-") && !strings.HasPrefix(id, "@") {
+		if isPrivateChat(id) {
 			out = append(out, id)
 		}
 	}
 	return out
 }
+
+// isPrivateChat 群的编号以 - 开头，频道可以写成 @名字。
+func isPrivateChat(id string) bool { return !strings.HasPrefix(id, "-") && !strings.HasPrefix(id, "@") }
