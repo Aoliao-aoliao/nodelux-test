@@ -146,12 +146,16 @@ type notifier struct {
 	pathUnsent bool      // 上次发登录入口没发成功，管理员不用等 10 分钟就能再发
 
 	turnMu sync.Mutex
-	turn   map[string]chan struct{} // 渠道|收件人|规则|对象 → 排在最后的那条通知发完时关闭，见 inTurn
+	turn   map[string]chan struct{} // 渠道|收件人|规则|对象 → 排在最后的那条通知发完时关闭，见 inTurns
+
+	heldMu  sync.Mutex      // 补发同一时间只能有一处在做：读出来、改成待发之间，不能有第二处读到同一批
+	heldSub map[string]bool // 哪些事（规则|对象）有暂存着、还没补发的通知，见 flushHeld、emit
+	heldAll bool            // 不知道是哪些（刚启动还没查过，或者一次没读完）：都当作有
 }
 
 func (s *Server) nt() *notifier {
 	s.ntOnce.Do(func() {
-		s.ntf = &notifier{started: time.Now(), state: map[string]*alertState{}, failIP: map[string][]int64{}, failAt: map[string]int64{}, watch: map[string]int64{}}
+		s.ntf = &notifier{started: time.Now(), state: map[string]*alertState{}, failIP: map[string][]int64{}, failAt: map[string]int64{}, watch: map[string]int64{}, heldAll: true}
 	})
 	return s.ntf
 }
@@ -1237,6 +1241,10 @@ func (s *Server) emit(r map[string]any, e nEvent) string {
 	held := !e.Test && !dndExempt(e.Category) && s.inDND(now)
 	quiet := !e.Test && r != nil && inQuiet(mm(mm(r["suppression_json"])["quietHours"]), now)
 	mutedNode := !e.Test && e.SID != "" && e.Category != "billing" && s.muted(e.SID, now)
+	sub := turnKey(e.RuleID, e.TargetKey, e.Phase)
+	if sub != "" && !e.Test && !held && !quiet && s.nt().heldFor(sub) {
+		s.flushHeld(now) // 这件事还有暂存着没补发的（免打扰、静默刚结束）：先补发，这一条排在它后面
+	}
 	reached := false // 至少有一个渠道能用
 	for _, ch := range chans {
 		if !slices.Contains(notifyChannels, ch) {
@@ -1266,8 +1274,11 @@ func (s *Server) emit(r map[string]any, e nEvent) string {
 				d.Status = "queued"
 			}
 			_ = s.saveDelivery(&d)
-			if d.Status == "queued" {
-				s.inTurn(d, msg, turnKey(e.RuleID, e.TargetKey, e.Phase))
+			switch d.Status {
+			case "queued":
+				s.inTurn(d, msg, sub)
+			case "held":
+				s.nt().markHeld(sub) // 存进去以后再记，见 markHeld
 			}
 		}
 	}
@@ -1375,35 +1386,54 @@ func turnKey(rule, target, phase string) string {
 	return rule + "|" + target
 }
 
-// inTurn 在新协程里发 d。同一个收件人、同一件事（subject）的通知按调用的先后一条条发：前一条发完（含重试）才发下一条。
-// 名额是一批一批放出去的，同一批里对方限速退回了「离线」、却收下了「恢复」，最后一条看着就像还在离线。
-// 要在产生通知的那个协程里调用，先后才对得上；subject 为空的不排队。
+// inTurn 在新协程里发 d。同一个收件人、同一件事（subject）的通知按调用的先后一条条发，见 inTurns。
 func (s *Server) inTurn(d delivery, msg outMsg, subject string) {
-	if subject == "" {
-		go s.deliver(d, msg)
+	s.inTurns(d.Channel+"|"+d.RecipientKey, []string{subject}, func() { s.deliver(d, msg) })
+}
+
+// inTurns 在新协程里跑 run（发一条通知，或者一批合在一起补发的）。to 是「渠道|收件人」，subjects 是它说到的每一件事。
+// 同一个收件人、说到同一件事的，按调用的先后一个个来：前面的发完（含重试）才轮到后面的。
+// 名额是一批一批放出去的，同一批里对方限速退回了「离线」、却收下了「恢复」，最后一条看着就像还在离线。
+// 要在产生通知的那个协程里调用，先后才对得上；subjects 里空的不算，一件都没有就不排队。
+func (s *Server) inTurns(to string, subjects []string, run func()) {
+	keys := make([]string, 0, len(subjects))
+	for _, sub := range subjects {
+		if k := to + "|" + sub; sub != "" && !slices.Contains(keys, k) {
+			keys = append(keys, k)
+		}
+	}
+	if len(keys) == 0 {
+		go run()
 		return
 	}
-	n, key, me := s.nt(), d.Channel+"|"+d.RecipientKey+"|"+subject, make(chan struct{})
+	n, me := s.nt(), make(chan struct{})
+	var prev []chan struct{} // 排在前面、还没发完的
 	n.turnMu.Lock()
 	if n.turn == nil {
 		n.turn = map[string]chan struct{}{}
 	}
-	prev := n.turn[key]
-	n.turn[key] = me
+	for _, k := range keys {
+		if p := n.turn[k]; p != nil && !slices.Contains(prev, p) {
+			prev = append(prev, p)
+		}
+		n.turn[k] = me
+	}
 	n.turnMu.Unlock()
 	go func() {
-		defer func() { // deliver 里出了错也要让后面的接着发
+		defer func() { // run 里出了错也要让后面的接着发
 			close(me)
 			n.turnMu.Lock()
-			if n.turn[key] == me {
-				delete(n.turn, key)
+			for _, k := range keys {
+				if n.turn[k] == me {
+					delete(n.turn, k)
+				}
 			}
 			n.turnMu.Unlock()
 		}()
-		if prev != nil {
-			<-prev
+		for _, p := range prev {
+			<-p
 		}
-		s.deliver(d, msg)
+		run()
 	}()
 }
 

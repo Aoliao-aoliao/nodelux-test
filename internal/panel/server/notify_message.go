@@ -235,11 +235,18 @@ func holdSend(key string, d time.Duration) {
 	}
 }
 
+// sendWaitMax 排到第一个以后最多再等多久，见 waitSlot。
 const sendWaitMax = time.Hour
 
-// waitSendSlot 一分钟内最多发 n 条，超出的按通知产生的先后（at）排队，不能让后来的「恢复」跑到「离线」前面；最多等一小时。
+// waitSendSlot 一分钟内最多发 n 条，超出的按通知产生的先后（at）排队，不能让后来的「恢复」跑到「离线」前面。
 // 外部推送（push）只用四分之三的名额，单独排队：推送刷屏时，掉线这类告警不用排在后面。
 func waitSendSlot(key string, n int, push bool, at time.Time) {
+	waitSlot(key, n, push, at, sendWaitMax)
+}
+
+// waitSlot 只有排第一个的才计时：等满 most 还没有名额（对方说要停很久），就先发出去试一次，后面的接着排。
+// 不能每条各算各的时间：积压得多时，时间一到会不管限速全部一起发出去，对方只会全退回来。
+func waitSlot(key string, n int, push bool, at time.Time, most time.Duration) {
 	if n <= 0 { // 没设限速：不限条数，对方说发得太快时照样要等
 		n = math.MaxInt32
 	}
@@ -259,24 +266,24 @@ func waitSendSlot(key string, n int, push bool, at time.Time) {
 	}
 	*q = slices.Insert(*q, i, w)
 	sendRate.Unlock()
-	leave := func() { // 调用方已加锁
-		*q = slices.DeleteFunc(*q, func(x *sendWaiter) bool { return x == w })
-		if len(*q) > 0 {
-			select {
-			case (*q)[0].turn <- struct{}{}:
-			default:
-			}
-		}
-	}
-	limit := time.NewTimer(sendWaitMax)
-	defer limit.Stop()
+	var first time.Time // 什么时候排到第一个的
 	for {
 		sendRate.Lock()
-		d := time.Duration(-1) // 没排到第一个：等前面的人叫
-		if (*q)[0] == w {
-			if d = l.next(n, time.Now()); d <= 0 {
-				l.sent = append(l.sent, time.Now())
-				leave()
+		now, d := time.Now(), time.Duration(-1) // -1：没排到第一个，等前面的人叫
+		if (*q)[0] != w {
+			first = time.Time{} // 重发的那条更早，排到了前面：轮回来时重新计时
+		} else {
+			if first.IsZero() {
+				first = now
+			}
+			if d = min(l.next(n, now), first.Add(most).Sub(now)); d <= 0 {
+				l.sent = append(l.sent, now)
+				if *q = slices.Delete(*q, 0, 1); len(*q) > 0 {
+					select {
+					case (*q)[0].turn <- struct{}{}:
+					default:
+					}
+				}
 				sendRate.Unlock()
 				return
 			}
@@ -289,11 +296,6 @@ func waitSendSlot(key string, n int, push bool, at time.Time) {
 		select {
 		case <-w.turn:
 		case <-tick:
-		case <-limit.C:
-			sendRate.Lock()
-			leave()
-			sendRate.Unlock()
-			return
 		}
 	}
 }
