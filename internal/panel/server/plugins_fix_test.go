@@ -733,8 +733,6 @@ func TestPluginWaitsForDB(t *testing.T) {
 	mustDo(t, os.WriteFile(p.nodeBin, []byte(fakeNode), 0o755))
 	t.Cleanup(p.shutdown)
 	set(t, s, settingPluginDevMode, true)
-	mustDo(t, s.saveRule(newRule("系统提醒", "builtin", "", map[string]any{"mode": "all"}, map[string]any{"builtin": "system-notice"},
-		map[string]any{"events": map[string]any{"storageCapacity": true}}, map[string]any{}, defActions(), true)))
 	const id = "nlx-t"
 	files := testPkg("1.0.0", 1)
 	files["manifest.json"] = []byte(strings.Replace(string(files["manifest.json"]), `"fresh":false`, `"fresh":true`, 1))
@@ -761,6 +759,26 @@ func TestPluginWaitsForDB(t *testing.T) {
 	}
 	running := func(c plugRec, _ int) bool { return c.State == "enabled" }
 	until("装好以后", running)
+
+	// 开发者模式确实关着：插件自己的代码跑起来之前要拦住
+	p.stop(id, "retry")
+	set(t, s, settingPluginDevMode, false)
+	p.start(id)
+	if c := p.copyRec(p.waitSettled(id)); c.State != "failed" || c.Err != devOffText {
+		t.Errorf("开发者模式关着，开发包应该停下：%s %s", c.State, c.Err)
+	}
+	p.stop(id, "retry") // 等它的进程退干净
+	set(t, s, settingPluginDevMode, true)
+	p.apply(id)
+	until("开发者模式打开以后", running)
+	// 没读到开没开：不能当成关着，跑着的接着跑
+	withoutTable(t, s, "settings", func() {
+		if c := p.copyRec(p.apply(id)); c.State != "enabled" {
+			t.Errorf("没读到开发者模式开没开，就把跑着的开发包停了：%s %s", c.State, c.Err)
+		}
+	})
+	mustDo(t, s.saveRule(newRule("系统提醒", "builtin", "", map[string]any{"mode": "all"}, map[string]any{"builtin": "system-notice"},
+		map[string]any{"events": map[string]any{"storageCapacity": true}}, map[string]any{}, defActions(), true)))
 
 	// 插件自己的表读不到：每次都要起了进程才知道，隔着试，比原来的三次多得多也不停
 	withoutTable(t, s, "plugin_settings", func() {

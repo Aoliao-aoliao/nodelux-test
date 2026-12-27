@@ -125,10 +125,17 @@ func (p *plugMgr) prevDir(id string) string { return filepath.Join(p.dataDir(), 
 func (p *plugMgr) devRoot() string          { return filepath.Join(p.s.cfg.DataDir, "dev-plugins") }
 
 func (p *plugMgr) devMode() bool {
-	on := false
-	_, _ = p.s.store.GetSetting(settingPluginDevMode, &on)
+	on, _ := p.readDevMode()
 	return on
 }
+
+// readDevMode 开发者模式开没开。err 不是空就是没读到，不能当成关着
+func (p *plugMgr) readDevMode() (on bool, err error) {
+	_, err = p.s.store.GetSetting(settingPluginDevMode, &on)
+	return
+}
+
+const devOffText = "开发者模式已关闭，开发包不运行"
 
 // load 启动时读出已装的插件；没读全就返回错误，什么都不动
 func (p *plugMgr) load() error {
@@ -315,8 +322,10 @@ func (p *plugMgr) blockReason(r *plugRec) (state, msg string) {
 	if r.Revoked != "" {
 		return "disabled", "插件已被官方撤回：" + r.Revoked
 	}
-	if r.dev() && !p.devMode() {
-		return "disabled", "开发者模式已关闭，开发包不运行"
+	if r.dev() { // 没读到的先放过去：当成关着就停了，数据库好了也不会自己起来。插件自己的代码跑起来之前，boot 里还会再看一次
+		if on, err := p.readDevMode(); err == nil && !on {
+			return "disabled", devOffText
+		}
 	}
 	if !r.approved() {
 		return "pending-approval", ""
@@ -703,6 +712,17 @@ func (p *plugMgr) boot(r *plugRec, pp *plugProc) {
 	if err != nil {
 		dbFail("没有启动", err)
 		return
+	}
+	if r.dev() { // 前面没读到开发者模式开没开也放过来了（见 blockReason）；到这里插件自己的代码还没跑
+		on, err := p.readDevMode()
+		if err != nil {
+			dbFail("没有启动", err)
+			return
+		}
+		if !on {
+			fail(devOffText)
+			return
+		}
 	}
 	p.mu.Lock()
 	if saved > 0 {
@@ -1220,8 +1240,7 @@ func (p *plugMgr) retryLater(pp *plugProc, r *plugRec) bool {
 			return
 		}
 		if db && p.s.store.DB.QueryRow(`SELECT COUNT(*) FROM settings WHERE k=''`).Scan(new(int)) != nil {
-			// 数据库还是读不了：不去起进程，隔一会儿看一眼，好了马上起。这时候去起的话，开发者模式开没开也读不到，
-			// 开发包会被当成该停的停掉，数据库好了也不再试
+			// 数据库还是读不了：不去起进程，隔一会儿看一眼，好了马上起
 			p.mu.Lock()
 			if p.retries[pp.id] == rt {
 				cur.Err = plugRetryNote.ReplaceAllString(cur.Err, "") + "，数据库恢复后自动重启"
