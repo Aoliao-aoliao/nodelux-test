@@ -118,8 +118,13 @@ func readThemeZip(zr *zip.Reader, root string, maxFile int64) (map[string][]byte
 		}
 		rel := strings.TrimPrefix(n, root)
 		clean := path.Clean("/" + rel)[1:]
-		if clean == "" || clean != rel || strings.HasPrefix(clean, "../") || strings.Contains(clean, "/../") {
-			return nil, errors.New("主题包里有不安全的路径：" + cutUTF8(n, 80))
+		if clean == "" || clean != rel || strings.HasPrefix(clean, "../") || strings.Contains(clean, "/../") || oddName(clean) {
+			return nil, errors.New("主题包里有不安全的路径：" + cutUTF8(strings.Map(func(r rune) rune {
+				if r < 0x20 || r == 0x7f {
+					return '?'
+				}
+				return r
+			}, n), 80))
 		}
 		if hiddenPath(clean) {
 			continue

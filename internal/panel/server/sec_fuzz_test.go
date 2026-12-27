@@ -81,6 +81,7 @@ func FuzzThemePkg(f *testing.F) {
 	html := `<html><head><!--nlx:inject--></head><body></body></html>`
 	f.Add(fuzzZip(f, map[string]string{"manifest.json": man, "dist/index.html": html, "s.json": `{"type":"object","properties":{"a":{"type":"string","maxLength":5}}}`}))
 	f.Add(fuzzZip(f, map[string]string{"t/manifest.json": man, "t/dist/index.html": html, "t/../../x": "1"}))
+	f.Add(fuzzZip(f, map[string]string{"manifest.json": man, "dist/index.html": html, "dist/a\x00b": "1"}))
 	f.Add([]byte(man))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		files := map[string][]byte{"dist/index.html": []byte(html), "s.json": data}

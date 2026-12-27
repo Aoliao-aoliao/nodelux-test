@@ -27,6 +27,33 @@ func plugMux(s *Server) http.HandlerFunc {
 	return mux.ServeHTTP
 }
 
+// 主题包里的文件名带控制字符（\x00、换行这类）：新格式的包直接拒绝并说明原因，旧格式的包跳过这个文件。
+// 以前要到写文件那一步才出错，或者真的装进来一个名字带换行的文件。
+func TestPackageOddNames(t *testing.T) {
+	s := plugServer(t)
+	set(t, s, settingPluginDevMode, true)
+	for _, bad := range []string{"dist/a\x00b.js", "dist/a\nb.js", "\x7fx"} {
+		_, _, err := s.installTheme(zipOf(t, "manifest.json", themeManifestJSON(">=0.1.0"), "s.json", `{"type":"object","properties":{}}`,
+			"dist/index.html", themeHTML, bad, "1"), "")
+		if err == nil || !strings.Contains(err.Error(), "不安全的路径") || oddName(err.Error()) {
+			t.Errorf("%q 应该被拒绝，提示里不带控制字符：%v", bad, err)
+		}
+	}
+	_, _, err := s.installTheme(zipOf(t, "theme.json", `{"id":"nlx-old","name":"O"}`, "index.html", "<html></html>", "a\x00b", "1", "c\nd.js", "1", "ok.js", "1"), "")
+	mustDo(t, err)
+	dir := filepath.Join(s.themeDir(), "nlx-old")
+	list, err := os.ReadDir(dir)
+	mustDo(t, err)
+	for _, e := range list {
+		if oddName(e.Name()) {
+			t.Errorf("不该装进来：%q", e.Name())
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "ok.js")); err != nil {
+		t.Errorf("正常的文件要装进来：%v", err)
+	}
+}
+
 // .git、.vscode 这类隐藏文件夹：装主题时不带进来，以前装进来的也不给下载；子文件夹里的 index.html 要能直接打开。
 func TestPackageHiddenFiles(t *testing.T) {
 	s := plugServer(t)

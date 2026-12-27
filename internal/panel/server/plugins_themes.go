@@ -189,6 +189,11 @@ func hiddenPath(p string) bool {
 	return strings.HasPrefix(p, ".") || strings.Contains(p, "/.") || strings.Contains(p, "\\.")
 }
 
+// oddName 文件名里有控制字符（\x00、换行这类）：正常的主题包不会有，写到硬盘上要么失败、要么留下名字很怪的文件。
+func oddName(p string) bool {
+	return strings.ContainsFunc(p, func(r rune) bool { return r < 0x20 || r == 0x7f })
+}
+
 // serveThemeFile 发主题包里的一个文件。不用 http.ServeFile：碰到 index.html 它会跳转到所在的文件夹，子目录里的页面就打不开了。
 func serveThemeFile(w http.ResponseWriter, r *http.Request, p, cache string) {
 	fi, err := os.Lstat(p)
@@ -262,7 +267,7 @@ func (s *Server) installTheme(data []byte, replaceActive string) (themeMeta, str
 		}
 		rel := strings.TrimPrefix(n, root)
 		clean := path.Clean("/" + rel)[1:]
-		if clean == "" || clean != rel || hiddenPath(clean) {
+		if clean == "" || clean != rel || hiddenPath(clean) || oddName(clean) {
 			continue // 跳过隐藏的文件、文件夹和可疑路径
 		}
 		if f.Mode()&os.ModeSymlink != 0 || !f.Mode().IsRegular() {
