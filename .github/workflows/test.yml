@@ -2,12 +2,12 @@
 # 每台机器按 /opt/nodelux/... 的样子摆好程序。
 name: test
 
-# suites 填 all 跑全部测试（可加 e2e-upgrade：all e2e-upgrade）；留空跑核心 5 套。
+# suites 填 all 跑全部测试（可加 e2e-upgrade：all e2e-upgrade）；留空跑核心 5 套；填 quick 不跑测试，只编网页和面板程序（附件 quick，两分钟左右）。
 on:
   workflow_dispatch:
     inputs:
       suites:
-        description: "要跑的测试（空格分开，如 e2e e2e-docs）；填 all 跑全部；留空只跑核心 5 套"
+        description: "要跑的测试（空格分开，如 e2e e2e-docs）；填 all 跑全部；留空只跑核心 5 套；填 quick 只编译不测试"
         required: false
       unit:
         description: "只跑这几个单元测试（go test -run 的写法，如 TestEditNode|TestNodeIPv6）；留空跑全部"
@@ -33,6 +33,7 @@ concurrency:
 
 jobs:
   build:
+    if: github.event.inputs.suites != 'quick'
     continue-on-error: true
     runs-on: ubuntu-latest
     outputs:
@@ -110,11 +111,19 @@ jobs:
           N=$(grep -c web/dist/ "$RUNNER_TEMP/changed.txt" || true)
           echo "不一样的文件：$N"; grep web/dist/ "$RUNNER_TEMP/changed.txt" | head -40 || true
           tar czf web-dist.tgz -C web dist; echo "n=$N" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@v5   # quick：用刚编好的网页接着编面板程序，和正式发布同一种编法
+        if: github.event.inputs.suites == 'quick'
+        with: { go-version: "1.27", check-latest: true }
+      - if: github.event.inputs.suites == 'quick'
+        run: make panel && mkdir quick && mv bin/nodelux-panel web-dist.tgz quick/
       - uses: actions/upload-artifact@v4
-        if: steps.cmp.outputs.n != '0'
+        if: github.event.inputs.suites == 'quick'
+        with: { name: quick, path: quick, retention-days: 3 }
+      - uses: actions/upload-artifact@v4
+        if: steps.cmp.outputs.n != '0' && github.event.inputs.suites != 'quick'
         with: { name: web-dist, path: web-dist.tgz, retention-days: 3 }
       - name: 不一样就算没过
-        if: steps.cmp.outputs.n != '0'
+        if: steps.cmp.outputs.n != '0' && github.event.inputs.suites != 'quick'
         run: |
           echo "::error title=web::web/dist 不是用现在的源码编的"
           exit 1
