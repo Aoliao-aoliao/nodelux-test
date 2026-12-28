@@ -534,6 +534,14 @@ function splitSpentNodes(t) {
 function missingRate(t) {
   return t.costs.currentPeriodCNY == null;
 }
+// 每期要付的钱（一次性付款的就是那一次）
+function payCost(t) {
+  return Number(t.isOneTime ? t.costs.currentPeriodCNY : t.costs.recurringCNY) || 0;
+}
+// 要花钱续的才需要填到期时间；免费的、一次性付款的，没填就是长期有效
+function lacksExpiry(t) {
+  return !t.expireTime && !t.isOneTime && (missingRate(t) || payCost(t) > 0);
+}
 // 比谁花得多：年付的摊到每个月再比。一次性付款的摊不了，不参加；全是一次性付款的，才按付的钱比
 function rankNodes(spent) {
   const pick = (key) =>
@@ -595,7 +603,7 @@ function payTotals(nodes) {
     }
     const step = cycleStep(node.isOneTime ? "one_time" : node.billing?.cycle, node.billing?.periodDays);
     const once = step.type === "one_time";
-    const cost = Number(once ? node.costs.currentPeriodCNY : node.costs.recurringCNY) || 0;
+    const cost = payCost(node);
     if (!(cost > 0)) {
       totals.free += 1;
       continue;
@@ -710,13 +718,14 @@ function buildOverview(t, nowSec) {
 }
 function dataQuality(t) {
   const n = t.quality || {};
-  const missingExpire = Number(n.missing_expire_time ?? n.missingExpireTime) || 0;
+  const { spent } = splitSpentNodes(t); // 台数只算填了价格的，举的例子也只从这些里挑
+  const noExpiry = spent.filter(lacksExpiry);
+  const missingExpire = noExpiry.length;
   const missingStart = Number(n.missing_start_time ?? n.missingStartTime) || 0;
   const spentNodes = Number(n.spent_nodes ?? n.billedNodes) || 0;
   const d = Number(n.forecast_nodes) || 0;
   const oneTime = Math.max(0, spentNodes - d);
   const missingForecast = oneTime + missingExpire; // 没填到期时间的，续费预计里也没有它
-  const { spent } = splitSpentNodes(t); // 台数只算填了价格的，举的例子也只从这些里挑
   const noRate = spent.filter(missingRate);
   const l = [];
   if (noRate.length > 0) {
@@ -746,7 +755,7 @@ function dataQuality(t) {
     gapSummary: l.length ? `数据缺口：${l.join(" · ")}` : "数据缺口：无",
     hasGaps: l.length > 0,
     rateSample: c(noRate),
-    expireSample: c(spent.filter((m) => !m.expireTime && !m.isOneTime)),
+    expireSample: c(noExpiry),
     startSample: c(spent.filter((m) => !m.historyStartTime)),
   };
 }
@@ -1021,7 +1030,7 @@ function matchesStructureFilter(t, structureFilter) {
 }
 function statusCounts(spentNodes, n) {
   const r = spentNodes.filter((c) => matchesStructureFilter(c, n.structureFilter));
-  const a = (c) => (c.expireTime ? c.expireTime <= n.nowSec + 30 * DAY_SEC : !c.isOneTime);
+  const a = (c) => (c.expireTime ? c.expireTime <= n.nowSec + 30 * DAY_SEC : lacksExpiry(c));
   const counts = {
     all: r.length,
     online: r.filter((c) => c.online).length,
@@ -1523,17 +1532,19 @@ const SORT_KEYS = [
     label: "到期时间",
   },
 ];
-function expiryBadge(expireTime, nowSec, isOneTime) {
+function expiryBadge(node, nowSec) {
+  const { expireTime } = node;
   if (!expireTime) {
-    if (isOneTime) {
+    if (lacksExpiry(node)) {
       return {
-        label: "长期有效",
-        tone: "success",
+        label: "没填到期时间",
+        tone: "warning",
+        hint: "点右边的「编辑账单」填上，才会提醒续费、算进续费预计",
       };
     }
     return {
-      label: "缺数据",
-      tone: "neutral",
+      label: "长期有效",
+      tone: "success",
     };
   }
   const day = (t) => Math.floor((t + 28800) / 86400); // 按北京时间的日历日算
@@ -1859,11 +1870,13 @@ function NodeBillingTable({
         width: "136px",
         nowrap: true,
         render: (s) => {
-          const v = expiryBadge(s.expireTime, nowSec, s.isOneTime);
+          const v = expiryBadge(s, nowSec);
           return (
             <div className="flex flex-col items-start gap-1">
               <span className="tabular-nums whitespace-nowrap">{formatSecDate(s.expireTime)}</span>
-              <Badge tone={v.tone}>{v.label}</Badge>
+              <Badge tone={v.tone} tooltip={v.hint}>
+                {v.label}
+              </Badge>
             </div>
           );
         },

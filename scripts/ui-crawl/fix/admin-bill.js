@@ -26,8 +26,9 @@ require('./lib')(async (t) => {
     const row = (s) => p.locator('tr[data-merchant-row]', { hasText: s }).first(); await row('示例商家').scrollIntoViewIfNeeded(); await sees(row('示例商家'), '¥50.00', '示例商家'); await sees(row('示例商家'), '31.06%', '示例商家'); await sees(row('未关联商家'), '¥111.00', '未关联商家'); return l.join(' / ');
   });
 
-  await k.step('「未纳入预测」：没填到期时间的 2 台、一次性付款的 1 台；以前停在「年化对照」的，打开也是真要付的钱', async () => {
-    const out = Number((await t.until(p, /(\d+) 未纳入预测/))[1]); t.must(out === 3, `应该是 3 台，写的是 ${out}`); await sees(p.locator('.br-quality-bar'), '缺到期 2', '数据缺口');
+  await k.step('「未纳入预测」：没填到期时间的 1 台、一次性付款的 1 台，免费的不算；以前停在「年化对照」的，打开也是真要付的钱', async () => {
+    const out = Number((await t.until(p, /(\d+) 未纳入预测/))[1]); t.must(out === 2, `应该是 2 台，写的是 ${out}`); await sees(p.locator('.br-quality-bar'), '缺到期 1', '数据缺口');
+    for (const [n, w] of [['没填到期机', '没填到期时间'], ['免费机', '长期有效'], ['一次付机', '长期有效'], ['月付机', '剩 9 天']]) await sees(p.locator('tr[data-billing-node-row]', { hasText: n }).first(), w, n + ' 的到期时间');
     await p.evaluate(() => sessionStorage.setItem('ds:admin:billing-report:view-state:v1', JSON.stringify({ forecastMode: 'annualized', sortKey: 'monthly', sortDir: 'desc' })));
     await open(); await sees(card('30 天续费预计（CNY）'), '¥170.00', '30 天');
   });
@@ -36,8 +37,8 @@ require('./lib')(async (t) => {
   await k.step('明细最下面：月付、90 天付、年付、一次性付款、合计各占一格；筛选以后只加剩下的', async () => {
     const all = async (l, why) => { for (const w of l) await sees(total(), w, why); };
     await total().scrollIntoViewIfNeeded(); await all(['月付 ¥80.00 / 月 1 台', '每 90 天付 ¥90.00 / 90 天 1 台', '年付 ¥612.00 / 年 2 台', '一次性付款 ¥5,000.00 1 台', '合计 ¥1,932.00 / 年 每月平均 ¥161.00 · 共 6 台，免费 1 台 · 不含一次性付款'], '全部'); const s = await flat(total());
-    await t.btn(p.locator('#billing-node-workspace'), /^有风险/).click(); await k.wait(async () => /共 4 台/.test(await flat(total())), 5000, async () => '有风险的应该是 4 台：' + await flat(total()));
-    await all(['月付 ¥80.00 / 月 1 台', '每 90 天付 ¥90.00 / 90 天 1 台', '年付 ¥12.00 / 年 1 台', '合计 ¥1,332.00 / 年 每月平均 ¥111.00 · 共 4 台，免费 1 台'], '只看有风险的'); t.must(!/一次性/.test(await flat(total())), '筛掉的还在合计里');
+    await t.btn(p.locator('#billing-node-workspace'), /^有风险/).click(); await k.wait(async () => /共 3 台/.test(await flat(total())), 5000, async () => '有风险的应该是 3 台（9 天、20 天到期的，没填到期时间的）：' + await flat(total()));
+    await all(['月付 ¥80.00 / 月 1 台', '每 90 天付 ¥90.00 / 90 天 1 台', '年付 ¥12.00 / 年 1 台', '合计 ¥1,332.00 / 年 每月平均 ¥111.00 · 共 3 台'], '只看有风险的'); t.must(!/一次性/.test(await flat(total())), '筛掉的还在合计里');
     await t.btn(p.locator('#billing-node-workspace'), /^全部/).click(); await k.wait(async () => /共 6 台/.test(await flat(total())), 5000, '点「全部」没有变回来'); return s;
   });
 
