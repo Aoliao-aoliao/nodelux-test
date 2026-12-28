@@ -27,7 +27,7 @@ const DATE = /\d{4}\s*[-/年.]\s*\d{1,2}|\d{1,2}\s*[-/月]\s*\d{1,2}|\d+\s*(天|
     try {
       await p.goto(B + path, { waitUntil: 'load' }); await p.waitForTimeout(3500);
       for (let y = 0; y < 4; y++) { await p.mouse.wheel(0, 900); await p.waitForTimeout(250); }
-      if (name === '账单报告') for (const t of ['30 天续费预计（CNY）', '12 个月续费预计（CNY）']) out('数', t, await p.getByText(t, { exact: true }).first().evaluate((e) => {
+      if (name === '账单报告') for (const t of ['30 天续费预计（CNY）']) out('数', t, await p.getByText(t, { exact: true }).first().evaluate((e) => {
         while (e.parentElement && !/[¥￥]\s*[\d,.]+/.test(e.innerText)) e = e.parentElement;
         return e.innerText.match(/[¥￥]\s*[\d,.]+/)[0];
       }));

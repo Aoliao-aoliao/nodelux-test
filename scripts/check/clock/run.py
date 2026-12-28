@@ -612,7 +612,7 @@ def browser(p, i):
     bad = ["：".join(x[1:]) for x in rows if x[0] == "错"] + ["钟点写成 24 点：" + "：".join(x[1:]) for x in rows if x[0] == "字" and lib.re.search(r"\b24:\d\d", x[2])]
     check(f"{p.name} 浏览器：各页面没有报错", not bad and r.returncode == 0, "；".join(bad) + r.stderr[-300:])
     money = [float(lib.re.sub(r"[^\d.]", "", x[2]) or 0) for x in rows if x[0] == "数"]
-    same(f"{p.name} 账单报告页：30 天、12 个月续费预计", money, [float(n) for n in PLAN["forecast"]])
+    same(f"{p.name} 账单报告页：30 天续费预计", money, [float(PLAN["forecast"][0])])
     e = p.sql("SELECT expire_time FROM servers WHERE name='页面新加'")
     same(f"{p.name} 添加页：填了价格没填到期时间的，自动填成一个月后那天的最后一秒", cn(e[0][0], "%Y-%m-%d %H:%M:%S") if e else "没加上", PLAN["added"] + " 23:59:59")
     same(f"{p.name} 编辑页写的流量周期", {x[1]: x[2] for x in rows if x[0] == "期"}, {n: "流量周期 " + w for n, w in PLAN["range"].items()})

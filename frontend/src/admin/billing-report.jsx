@@ -572,12 +572,12 @@ function forecastForRange(t, nowSec, horizonEndSec) {
   return (Number(t.costs.recurringCNY) || 0) * renewalCount(t, nowSec, horizonEndSec);
 }
 const PAY_LABELS = {
-  1: ["月付", "每月"],
-  3: ["季付", "每季"],
-  6: ["半年付", "每半年"],
-  12: ["年付", "每年"],
-  24: ["两年付", "每两年"],
-  36: ["三年付", "每三年"],
+  1: ["月付", "月"],
+  3: ["季付", "季"],
+  6: ["半年付", "半年"],
+  12: ["年付", "年"],
+  24: ["两年付", "两年"],
+  36: ["三年付", "三年"],
 };
 // 按怎么付分开加：月付的每月多少，年付的每年多少。各付一次混在一起加，看不出是多久的钱
 function payTotals(nodes) {
@@ -609,7 +609,7 @@ function payTotals(nodes) {
     const [label, unit] = once
       ? ["一次性付款", ""]
       : step.type === "days"
-        ? [`每 ${step.value} 天付`, "每次"]
+        ? [`每 ${step.value} 天付`, `${step.value} 天`]
         : PAY_LABELS[step.value];
     const group = groups.get(key) || {
       key,
@@ -628,21 +628,50 @@ function payTotals(nodes) {
     groups: Array.from(groups.values()).sort((a, i) => a.order - i.order),
   };
 }
-// 全是一次性付款的没有「一年约」，写一共付了多少
-function yearText(totals) {
-  if (totals.monthly > 0 || !(totals.oneTime > 0)) {
-    return `一年约 ${formatCny(totals.monthly * 12)}`;
-  }
-  return `一次性付款共 ${formatCny(totals.oneTime)}`;
+// 明细最下面的合计：怎么付的各占一格，和上面的指标一个样子
+function PayTotals({ rows }) {
+  const totals = useMemo(() => payTotals(rows), [rows]);
+  const money = (cost, unit) => (
+    <>
+      {formatCny(cost)}
+      {unit ? <span className="br-pay-unit">{` / ${unit}`}</span> : null}
+    </>
+  );
+  const notes = [
+    `每月平均 ${formatCny(totals.monthly)}`,
+    `共 ${rows.length} 台${totals.free > 0 ? `，免费 ${totals.free} 台` : ""}`,
+    totals.oneTime > 0 ? "不含一次性付款" : "",
+    totals.noRate > 0 ? `${totals.noRate} 台没有汇率，没算进来` : "",
+  ];
+  return (
+    <div className="br-total-grid mt-2" data-billing-total="true">
+      {totals.groups.map((s) => (
+        <StatCard
+          key={s.key}
+          surface="tile"
+          label={s.label}
+          value={money(s.cost, s.unit)}
+          meta={`${s.count} 台`}
+        />
+      ))}
+      {totals.monthly > 0 || totals.groups.length === 0 ? (
+        <StatCard
+          surface="tile"
+          tone="accent"
+          label="合计"
+          value={money(totals.monthly * 12, "年")}
+          meta={notes.filter(Boolean).join(" · ")}
+        />
+      ) : null}
+    </div>
+  );
 }
 function buildOverview(t, nowSec) {
   const { spent, forecast } = splitSpentNodes(t);
   const d = toPositiveSec(nowSec) ?? t.nowSec;
   const o = d + 30 * DAY_SEC;
-  const l = addMonthsSec(d, 12); // 明年的今天。按 360 天算，会漏掉最后几天到期的年付节点
   const totals = payTotals(spent);
   const forecast30d = forecast.reduce((acc, item) => acc + forecastForRange(item, d, o), 0);
-  const forecast12m = forecast.reduce((acc, item) => acc + forecastForRange(item, d, l), 0);
   const due30dCount = forecast.filter((f) => renewalCount(f, d, o) > 0).length;
   const counted = spent.filter((f) => !missingRate(f));
   const ranked = rankNodes(spent);
@@ -660,11 +689,10 @@ function buildOverview(t, nowSec) {
   return {
     updatedAtText: formatDateTime(d * 1000, true),
     monthlyTotal: totals.monthly,
-    yearText: yearText(totals),
+    oneTimeTotal: totals.oneTime,
     spentCount: counted.length,
     noRateCount: spent.length - counted.length,
     forecast30d,
-    forecast12m,
     due30dCount,
     highestNode: _
       ? {
@@ -1630,7 +1658,6 @@ function NodeBillingTable({
     activeSelector: 'button[aria-pressed="true"]',
     deps: [sortKey_1, sortDir_1],
   });
-  const totals = useMemo(() => payTotals(rows), [rows]);
   const Q = (key) => {
     const v = sortKey_1 === key ? (sortDir_1 === "desc" ? "asc" : "desc") : key === "expire" ? "asc" : "desc";
     if (onSortChange) {
@@ -2060,28 +2087,7 @@ function NodeBillingTable({
               })}
               ariaLabel="节点费用明细"
             />
-            <div
-              className="surface-tile px-3.5 py-2.5 flex flex-col gap-1.5 tabular-nums"
-              data-billing-total="true"
-            >
-              <div className="flex items-center justify-between flex-wrap gap-x-4 gap-y-1 text-13 font-semibold text-theme-main">
-                <span>{`合计 · ${rows.length} 节点`}</span>
-                <span>
-                  {totals.monthly > 0 ? `每月平均 ${formatCny(totals.monthly)} · ` : ""}
-                  {yearText(totals)}
-                </span>
-              </div>
-              <div className="flex items-center flex-wrap gap-x-4 gap-y-1 text-xs text-theme-secondary">
-                {totals.groups.map((s) => (
-                  <span key={s.key}>
-                    {`${s.label} ${s.count} 台${s.unit ? ` · ${s.unit}` : ""} `}
-                    <strong className="text-theme-main">{formatCny(s.cost)}</strong>
-                  </span>
-                ))}
-                {totals.free > 0 ? <span>{`免费 ${totals.free} 台`}</span> : null}
-                {totals.noRate > 0 ? <span>{`没有汇率 ${totals.noRate} 台，没算进来`}</span> : null}
-              </div>
-            </div>
+            <PayTotals rows={rows} />
           </div>
         ) : null}
         {deletedHistory.length > 0 || deletedHistoryError ? (
@@ -2512,7 +2518,20 @@ function BillingReportPage(t) {
                 value={p ? formatCny(p.monthlyTotal) : undefined}
                 meta={
                   p
-                    ? `${p.spentCount} 个节点 · ${p.yearText}${p.noRateCount > 0 ? ` · ${p.noRateCount} 个没有汇率，没算进来` : ""}`
+                    ? `${p.spentCount} 个节点${p.noRateCount > 0 ? ` · ${p.noRateCount} 个没有汇率，没算进来` : ""}`
+                    : undefined
+                }
+              />
+              <StatCard
+                surface="tile"
+                loading={y}
+                reserveMeta
+                label="一年花费（CNY）"
+                icon="calendar-dollar"
+                value={p ? formatCny(p.monthlyTotal * 12) : undefined}
+                meta={
+                  p
+                    ? `每月平均 × 12${p.oneTimeTotal > 0 ? ` · 另有一次性付款 ${formatCny(p.oneTimeTotal)}` : ""}`
                     : undefined
                 }
               />
@@ -2525,15 +2544,6 @@ function BillingReportPage(t) {
                 tone={p && p.due30dCount > 0 ? "warning" : "neutral"}
                 value={p ? formatCny(p.forecast30d) : undefined}
                 meta={p ? `${p.due30dCount} 台要续费` : undefined}
-              />
-              <StatCard
-                surface="tile"
-                loading={y}
-                reserveMeta
-                label="12 个月续费预计（CNY）"
-                icon="calendar-dollar"
-                value={p ? formatCny(p.forecast12m) : undefined}
-                meta={p ? "只算到期要付的，付过的不算" : undefined}
               />
               <StatCard
                 surface="tile"
