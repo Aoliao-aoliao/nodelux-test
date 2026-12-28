@@ -112,6 +112,11 @@ func TestTypedIPv6(t *testing.T) {
 			t.Fatalf("自己填的被换成了 %s，或者误报地址变化", got)
 		}
 	}
+	report("") // IPv6 断了一会儿又回来，还是原来那个：不算变了
+	if got := report(seen); got != typed || count(t, s, `SELECT count(*) `+notices) != 0 {
+		t.Fatalf("IPv6 断一下再回来，自己填的被换成了 %s，或者误报地址变化", got)
+	}
+	report("")
 	body := ""
 	if got := report(moved); got != moved {
 		t.Errorf("地址真的变了要跟着换：%s", got)

@@ -513,7 +513,7 @@ func (s *Server) evalStat(r map[string]any, v *store.Server, l *hub.Live, key st
 		var met, rec bool
 		var level, val float64
 		var detail string
-		mount := disk.Mount
+		mount := showMount(disk.Mount)
 		if metric == "combo" {
 			items := []any{}
 			if a, ok := cond["items"].([]any); ok {
@@ -582,6 +582,9 @@ func (s *Server) evalStat(r map[string]any, v *store.Server, l *hub.Live, key st
 			return
 		}
 		if phase == "recovered" && metric == "bandwidth" && cond["notifyRecovery"] == false {
+			return
+		}
+		if metric == "disk" && !s.loginLimit.take("disk:"+phase+":"+v.SID, maxDiskNotices) { // 被人控制的机器一直报新的假硬盘，不能刷屏、挡住别的服务器的通知
 			return
 		}
 		sev := "warning"

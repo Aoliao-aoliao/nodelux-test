@@ -15,15 +15,15 @@ require('./lib')(async (t) => {
   await set('年付机', 363, cny(600, 'yearly'), { merchant_id: shop }); await set('月付机', 9, cny(80, 'monthly')); await set('九十天机', 20, cny(90, 'custom', { periodDays: 90 }));
   await set('没填到期机', null, cny(12, 'yearly')); await set('一次付机', null, cny(5000, 'one_time'), { merchant_id: shop }); await set('免费机', null, cny(0, 'monthly'));
 
-  await k.step('上面几格：每月平均（年付的除以 12，90 天的除以 3，一次性付款的不算）、一年花费是它乘 12、30 天内要续的两台', async () => {
-    await open(); const c = card('每月平均（CNY）'), y = card('一年花费（CNY）'), m = card('30 天续费预计（CNY）'); await sees(c, '¥161.00 6 个节点', '每月平均（50+80+30+1）'); await sees(y, '¥1,932.00 每月平均 × 12 · 另有一次性付款 ¥5,000.00', '一年花费（161×12）'); await sees(m, '¥170.00 2 台要续费', '30 天（80+90）'); return `${await flat(c)}；${await flat(y)}；${await flat(m)}`;
+  await k.step('上面几格：每月平均（年付的除以 12，90 天的按一年 365 天摊，一次性付款的不算）、一年花费是它乘 12、30 天内要续的两台', async () => {
+    await open(); const c = card('每月平均（CNY）'), y = card('一年花费（CNY）'), m = card('30 天续费预计（CNY）'); await sees(c, '¥161.42 6 个节点', '每月平均（50+80+30.42+1）'); await sees(y, '¥1,937.00 每月平均 × 12 · 另有一次性付款 ¥5,000.00', '一年花费（600+960+365+12）'); await sees(m, '¥170.00 2 台要续费', '30 天（80+90）'); return `${await flat(c)}；${await flat(y)}；${await flat(m)}`;
   });
 
   await k.step('最高花费、Top 5、成本结构、商家对比都按每月平均比：每月 80 的排在每年 600 的前面', async () => {
-    const c = card('最高花费节点'); await sees(c, '月付机', '最高花费'); await sees(c, '每月平均 ¥80.00 · 占比 49.69%', '最高花费'); const l = await five();
-    t.must(l.length === 4 && [['月付机', '¥80.00', '49.69%'], ['年付机', '¥50.00', '31.06%'], ['九十天机', '¥30.00', '18.63%'], ['没填到期机', '¥1.00', '0.62%']].every((w, i) => w.every((x) => l[i].includes(x))), 'Top 5 写的是 ' + l.join(' / '));
-    await sees(p.locator('.br-page'), 'Top 5 节点每月平均', '标题'); await sees(block('成本结构'), '按每月平均', '成本结构'); await sees(block('成本结构'), '¥161.00', '成本结构');
-    const row = (s) => p.locator('tr[data-merchant-row]', { hasText: s }).first(); await row('示例商家').scrollIntoViewIfNeeded(); await sees(row('示例商家'), '¥50.00', '示例商家'); await sees(row('示例商家'), '31.06%', '示例商家'); await sees(row('未关联商家'), '¥111.00', '未关联商家'); return l.join(' / ');
+    const c = card('最高花费节点'); await sees(c, '月付机', '最高花费'); await sees(c, '每月平均 ¥80.00 · 占比 49.56%', '最高花费'); const l = await five();
+    t.must(l.length === 4 && [['月付机', '¥80.00', '49.56%'], ['年付机', '¥50.00', '30.98%'], ['九十天机', '¥30.42', '18.84%'], ['没填到期机', '¥1.00', '0.62%']].every((w, i) => w.every((x) => l[i].includes(x))), 'Top 5 写的是 ' + l.join(' / '));
+    await sees(p.locator('.br-page'), 'Top 5 节点每月平均', '标题'); await sees(block('成本结构'), '按每月平均', '成本结构'); await sees(block('成本结构'), '¥161.42', '成本结构');
+    const row = (s) => p.locator('tr[data-merchant-row]', { hasText: s }).first(); await row('示例商家').scrollIntoViewIfNeeded(); await sees(row('示例商家'), '¥50.00', '示例商家'); await sees(row('示例商家'), '30.98%', '示例商家'); await sees(row('未关联商家'), '¥111.42', '未关联商家'); return l.join(' / ');
   });
 
   await k.step('「未纳入预测」：没填到期时间的 1 台、一次性付款的 1 台，免费的不算；以前停在「年化对照」的，打开也是真要付的钱', async () => {
@@ -36,9 +36,9 @@ require('./lib')(async (t) => {
   const total = () => p.locator('[data-billing-total]');
   await k.step('明细最下面：月付、90 天付、年付、一次性付款、合计各占一格；筛选以后只加剩下的', async () => {
     const all = async (l, why) => { for (const w of l) await sees(total(), w, why); };
-    await total().scrollIntoViewIfNeeded(); await all(['月付 ¥80.00 / 月 1 台', '每 90 天付 ¥90.00 / 90 天 1 台', '年付 ¥612.00 / 年 2 台', '一次性付款 ¥5,000.00 1 台', '合计 ¥1,932.00 / 年 每月平均 ¥161.00 · 共 6 台，免费 1 台 · 不含一次性付款'], '全部'); const s = await flat(total());
+    await total().scrollIntoViewIfNeeded(); await all(['月付 ¥80.00 / 月 1 台', '每 90 天付 ¥90.00 / 90 天 1 台', '年付 ¥612.00 / 年 2 台', '一次性付款 ¥5,000.00 1 台', '合计 ¥1,937.00 / 年 每月平均 ¥161.42 · 共 6 台，免费 1 台 · 不含一次性付款'], '全部'); const s = await flat(total());
     await t.btn(p.locator('#billing-node-workspace'), /^有风险/).click(); await k.wait(async () => /共 3 台/.test(await flat(total())), 5000, async () => '有风险的应该是 3 台（9 天、20 天到期的，没填到期时间的）：' + await flat(total()));
-    await all(['月付 ¥80.00 / 月 1 台', '每 90 天付 ¥90.00 / 90 天 1 台', '年付 ¥12.00 / 年 1 台', '合计 ¥1,332.00 / 年 每月平均 ¥111.00 · 共 3 台'], '只看有风险的'); t.must(!/一次性/.test(await flat(total())), '筛掉的还在合计里');
+    await all(['月付 ¥80.00 / 月 1 台', '每 90 天付 ¥90.00 / 90 天 1 台', '年付 ¥12.00 / 年 1 台', '合计 ¥1,337.00 / 年 每月平均 ¥111.42 · 共 3 台'], '只看有风险的'); t.must(!/一次性/.test(await flat(total())), '筛掉的还在合计里');
     await t.btn(p.locator('#billing-node-workspace'), /^全部/).click(); await k.wait(async () => /共 6 台/.test(await flat(total())), 5000, '点「全部」没有变回来'); return s;
   });
 

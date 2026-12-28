@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"math"
 	"net"
 	"net/http"
 	"nodelux/internal/agentinstall"
@@ -232,6 +233,27 @@ func (s *Server) saveHello(sid string, h protocol.Hello, hostInfo json.RawMessag
 	_ = s.store.SetAgentInfo(sid, h.Version, hostInfo, h.IPv4, v6)
 }
 
+// sameDiskPercent 分区列表和合计的占用百分比也按 df 的算法（已用 ÷ 已用加可用），和告警、历史图一样；探针这两处没扣掉系统预留的。
+func sameDiskPercent(st *protocol.Stat) {
+	for i := range st.DisksDisplay {
+		if d := &st.DisksDisplay[i]; i < len(st.Disks) && st.Disks[i].Mount == d.Mount && st.Disks[i].Percent > 0 {
+			d.Percent = st.Disks[i].Percent
+			d.IsAlert = d.Percent >= 90
+		}
+	}
+	fix := func(used, free, total uint64, pct *float64) {
+		if used > 0 && (free > 0 || used >= total/10*9) { // 没报可用空间的不动
+			*pct = math.Round(float64(used)/(float64(used)+float64(free))*10000) / 100
+		}
+	}
+	if d := st.DiskSummary; d != nil {
+		fix(d.Used, d.Free, d.Total, &d.UsedPercent)
+	}
+	if d := st.Disk; d != nil {
+		fix(d.Used, d.Free, d.Total, &d.UsedPercent)
+	}
+}
+
 // agentSession 一条探针连接上的完整会话。mode：active = 探针连面板，passive = 面板连探针（port 为探针监听端口）。
 func (s *Server) agentSession(ctx context.Context, c protocol.Conn, v *store.Server, ip, from, mode string, port int) {
 	c.SetReadLimit(4 << 20)
@@ -244,14 +266,14 @@ func (s *Server) agentSession(ctx context.Context, c protocol.Conn, v *store.Ser
 	s.setAgent(sid, ac)
 	s.setEffMode(sid, mode, port)
 	s.log.Info("agent online", "sid", sid, "ip", ip, "mode", mode)
-	var lastHello, lastTouch time.Time
+	var lastTouch, lastStat time.Time
 	defer func() {
 		s.hub.AgentDisconnected(sid, ac)
 		if s.dropAgent(sid, ac) { // 已经被新连接顶替时，新连接的数据不能动
 			s.metrics.Disconnect(sid)
 		}
-		if !lastTouch.IsZero() { // 连上了、还没发来数据就断开的，不算上线过
-			_ = s.store.TouchServer(sid, time.Now().Unix())
+		if !lastStat.IsZero() { // 连上了、还没发来数据就断开的，不算上线过；断电的要等一会儿才发现断开，按最后一次收到数据算
+			_ = s.store.TouchServer(sid, lastStat.Unix())
 		}
 		s.clearEffMode(sid, ac)
 		ac.Kick("bye")
@@ -284,8 +306,10 @@ func (s *Server) agentSession(ctx context.Context, c protocol.Conn, v *store.Ser
 		}
 		switch env.T {
 		case "hello":
-			time.Sleep(time.Until(lastHello.Add(time.Second))) // 正常的几分钟才报一次；被人控制了连着刷的，一秒只处理一条
-			lastHello = time.Now()
+			if t, ok := s.helloAt.Load(sid); ok {
+				time.Sleep(time.Until(t.(time.Time).Add(time.Second))) // 正常的几分钟才报一次；被人控制了连着刷的，断开重连也一样，一秒只处理一条
+			}
+			s.helloAt.Store(sid, time.Now())
 			var h protocol.Hello
 			if json.Unmarshal(env.D, &h) == nil {
 				h.Clean()
@@ -312,6 +336,8 @@ func (s *Server) agentSession(ctx context.Context, c protocol.Conn, v *store.Ser
 			if json.Unmarshal(env.D, &st) == nil {
 				st.Offline = false
 				protocol.Clean(&st)
+				sameDiskPercent(&st)
+				lastStat = time.Now()
 				s.hub.Update(sid, st, int(ac.intervalMs.Load()))
 				s.metrics.Add(sid, &st, time.Now())
 				if time.Since(lastTouch) > time.Minute {

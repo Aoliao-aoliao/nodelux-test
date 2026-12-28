@@ -69,6 +69,9 @@ func (s *Server) apiDashboardCost(w http.ResponseWriter, r *http.Request) {
 		cycle := firstNonEmpty(fmtStr(b["cycle"]), "monthly")
 		price, hasPrice := bnum(b, "price")
 		oneTime := cycle == "one_time" || cycle == "once"
+		if sum := mm(s.billingSummary(v)["summary"]); !oneTime && sum["total_fee_cents"] != nil { // 按流量收的也算进来，和账单报告一样
+			price, hasPrice = recurringCents(sum)/100, true
+		}
 		if !hasPrice {
 			missingPrice++
 		}

@@ -201,16 +201,20 @@ func (m money) view() map[string]any {
 // yearAhead 「12 个月续费预计」和「续费日历」算到什么时候：明年的今天这一刻。按 360 天算，会漏掉最后几天到期的年付节点。
 func yearAhead(now time.Time) time.Time { return addMonths(now, 12) }
 
-// cycleLen 一个付款周期合几个月，用来把一期的钱摊到每个月。自定义天数的按 30 天算一个月，没填天数按 30 天；一次性付款的摊不了，不要用它。
+// cycleLen 一个付款周期合几个月，用来把一期的钱摊到每个月。自定义天数的按一年 365 天折算（365 天的正好 12 个月），没填天数按 30 天；一次性付款的摊不了，不要用它。
 func cycleLen(b map[string]any) float64 {
 	cycle, _ := b["cycle"].(string)
 	if mo := cycleMonths[cycle]; mo > 0 {
 		return float64(mo)
 	}
-	if d, _ := bnum(b, "periodDays"); cycle != "" && d >= 1 {
-		return d / 30
+	if cycle == "" {
+		return 1
 	}
-	return 1
+	d, _ := bnum(b, "periodDays")
+	if d < 1 {
+		d = 30
+	}
+	return d * 12 / 365
 }
 
 // renewals 从 now 到 end 的续费日期（按周期往后推），刚好在 end 的不算。

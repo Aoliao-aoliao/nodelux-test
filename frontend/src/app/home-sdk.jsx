@@ -2885,7 +2885,7 @@ function monthShare(e) {
     return 0;
   }
   if (r === "custom") {
-    return 30 / (Number(e.periodDays) > 0 ? Number(e.periodDays) : 30);
+    return 365 / 12 / (Number(e.periodDays) > 0 ? Number(e.periodDays) : 30); // 和账单报告一样，一年 365 天
   }
   return 1 / (CYCLE_MONTHS[r] ?? 1);
 }
@@ -2934,6 +2934,7 @@ function convertTotals(e, t, r) {
     created: 0,
     billingNodes: 0,
     monthlyCost: 0,
+    monthlyNodes: 0,
     expiringSoon: 0,
     expired: 0,
     ratePerSecond: 0,
@@ -2941,6 +2942,11 @@ function convertTotals(e, t, r) {
   for (const m of e) {
     const f = m?.data?.billing;
     const g = Number(m?.expire_time) || 0;
+    const share = f && f.price ? Number(f.price) * toCny(f, t) * monthShare(f) : 0;
+    if (share > 0) {
+      stats.monthlyCost += share; // 每月花多少和哪天到期没关系，没填到期时间的也算
+      stats.monthlyNodes++;
+    }
     if (f && f.price && g) {
       stats.billingNodes++;
       const c = toCny(f, t);
@@ -2953,7 +2959,6 @@ function convertTotals(e, t, r) {
           const y = d * Math.max(0, g - r);
           stats.remain += y;
           stats.created += Math.max(0, p - y); // 预付了好几期的，已用掉的最少是 0
-          stats.monthlyCost += p * monthShare(f);
           if (g > r) {
             stats.ratePerSecond += d;
           }
@@ -2994,7 +2999,7 @@ function convertTotals(e, t, r) {
       ...readState(l ? "ok" : "no_data"),
       remaining: o(stats.remain),
       created: o(stats.created),
-      monthlyCost30d: o(stats.monthlyCost),
+      monthlyCost30d: stats.monthlyNodes > 0 ? stats.monthlyCost : o(stats.monthlyCost),
       purchasePremium: summarizePremium(e, t),
       currency: "CNY",
       billingNodeCount: stats.billingNodes,

@@ -21,6 +21,7 @@ func init() { store.RegisterSchema(nodeIPDDL) }
 type pubIP struct {
 	V4, V6 string
 	At     int64
+	last6  string // 最近一次报过的 IPv6：断了一会儿没报，回来还是它就不算变了
 }
 
 var nodeIPs struct {
@@ -44,6 +45,7 @@ func (s *Server) nodeIPLoad() {
 		var sid string
 		var v pubIP
 		if rows.Scan(&sid, &v.V4, &v.V6, &v.At) == nil {
+			v.last6 = v.V6
 			nodeIPs.m[sid] = v
 		}
 	}
@@ -79,9 +81,9 @@ func (s *Server) recordHelloIP(sid string, h protocol.Hello, src string) {
 	now := time.Now().Unix()
 	nodeIPs.Lock()
 	s.nodeIPLoad()
-	old, had := nodeIPs.m[sid]
+	old := nodeIPs.m[sid]
 	changed := old.V4 != v4 || old.V6 != v6
-	nodeIPs.m[sid] = pubIP{V4: v4, V6: v6, At: now}
+	nodeIPs.m[sid] = pubIP{V4: v4, V6: v6, At: now, last6: cmp.Or(v6, old.last6)}
 	nodeIPs.Unlock()
 	_, _ = s.store.DB.Exec(`INSERT INTO node_public_ip(sid, ipv4, ipv6, updated_at) VALUES(?,?,?,?)
 		ON CONFLICT(sid) DO UPDATE SET ipv4=excluded.ipv4, ipv6=excluded.ipv6, updated_at=excluded.updated_at`, sid, v4, v6, now)
@@ -89,7 +91,7 @@ func (s *Server) recordHelloIP(sid string, h protocol.Hello, src string) {
 		s.log.Info("节点公网地址变化", "sid", sid, "ipv4", v4, "ipv6", v6)
 		s.pluginNodeUpdated(sid)
 	}
-	s.syncHostIP(sid, v4, v6, had && old.V6 != v6)
+	s.syncHostIP(sid, v4, v6, old.last6 != "" && v6 != "" && old.last6 != v6)
 }
 
 // knownIP 写进通知的公网地址：先用探针报上来的，它没报的用面板里填着的补上。

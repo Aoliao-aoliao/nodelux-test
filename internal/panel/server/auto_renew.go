@@ -125,6 +125,26 @@ func (s *Server) autoRenew(servers []*store.Server, now time.Time) {
 	}
 }
 
+// recheckRenew 改了自动续期的几项设置：之前记下的「失败」「宽限中」不算了，按新设置重新判断。
+func recheckRenew(was, b map[string]any) {
+	if st, _ := b["status"].(string); st != "failed" && st != "observing" {
+		return
+	}
+	same := was["autoRenew"] == true == (b["autoRenew"] == true) && was["offlineAsNoRenew"] == true == (b["offlineAsNoRenew"] == true)
+	days := func(m map[string]any) float64 {
+		if d, ok := bnum(m, "graceDays"); ok {
+			return d
+		}
+		return 3
+	}
+	if same && days(was) == days(b) {
+		return
+	}
+	for _, k := range []string{"status", "nextDecisionAt", "lastFailureReason"} {
+		delete(b, k)
+	}
+}
+
 func (s *Server) renewOnce(sid string, now time.Time) {
 	v, err := s.store.Server(sid) // 重新读一次，避免盖掉刚保存的修改
 	if err != nil || v.ExpireTime <= 0 || expireSec(v) > now.Unix() {

@@ -727,6 +727,7 @@ func mergeFormData(v *store.Server, data map[string]any) map[string]any {
 					delete(m, rk)
 				}
 			}
+			recheckRenew(cur, m)
 		}
 		old[k] = val
 	}

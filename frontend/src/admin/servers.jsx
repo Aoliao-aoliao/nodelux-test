@@ -15030,7 +15030,7 @@ ${tt.message}`
                         labelAction={
                           <span className="srv-label-meta">可选</span>
                         }
-                        hint="仅用于记录和展示，不用于 SSH 或 Agent 连接；开启「自动更新 IPv6」后自动同步"
+                        hint="用于记录和展示；被动模式没填主机时，也用它连探针；开启「自动更新 IPv6」后自动同步"
                       >
                         <Input
                           id="srv-ipv6"

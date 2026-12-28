@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -30,6 +31,19 @@ func systemMount(m string) bool {
 	n := normMount(m)
 	return n == "/" || n == "c:" || n == "/system/volumes/data"
 }
+
+// maxDiskNotices 一台服务器 10 分钟内同一种硬盘通知最多发几条。
+const maxDiskNotices = 20
+
+// showMount 通知里写的硬盘名：探针报什么都行，太长的截短；像网址的断开，Telegram 不会变成能点的链接。
+func showMount(m string) string {
+	if r := []rune(m); len(r) > 64 {
+		m = string(r[:64]) + "…"
+	}
+	return linkLike.ReplaceAllString(m, "$1\u2060$2") // \u2060：看不见、不占位置
+}
+
+var linkLike = regexp.MustCompile(`([.:@])([\pL\pN/])`)
 
 // scopedDisks 规则范围内的硬盘：只看系统盘 / 所有硬盘，再去掉排除的挂载点。
 func scopedDisks(l *hub.Live, cond map[string]any, sid string) []diskUse {

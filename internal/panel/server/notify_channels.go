@@ -170,7 +170,7 @@ func (m outMsg) headline() string {
 
 // forGroup 发到群和频道的样子：别人也看得到，正文里写着服务器地址的打码。
 func (m outMsg) forGroup() outMsg {
-	if m.Type == "hostAddressChange" || m.Type == "newServerDiscovered" {
+	if m.Type == "hostAddressChange" || m.Type == "newServerDiscovered" || strings.HasPrefix(m.Type, "ddns") { // ddns：DDNS 插件的切换、恢复、出错
 		m.Body = hideIPs(m.Body)
 	}
 	return m

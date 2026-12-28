@@ -412,7 +412,7 @@ func TestBillingReportMerchants(t *testing.T) {
 		}
 		cny := func(k string) any { return mm(m[k])["cny"] }
 		got := fmt.Sprint(cny("current_period"), cny("monthly"), cny("renewal_30d"), cny("renewal_12m"))
-		if want := fmt.Sprint(529.0, 160.0, 310.0, 1920.0); got != want { // 70+120+240+99；70+10+80；70+240；70×12+120+240×4
+		if want := fmt.Sprint(529.0, 161.11, 310.0, 1920.0); got != want { // 70+120+240+99；70+10+240×365÷12÷90；70+240；70×12+120+240×4
 			t.Errorf("本期、每月平均、30 天、12 个月：%s，应该是 %s", got, want)
 		}
 		return

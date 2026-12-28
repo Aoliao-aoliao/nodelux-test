@@ -75,15 +75,7 @@ func (s *Server) dashboardRoutes(a func(string, http.HandlerFunc)) {
 			cur := fmtCur(sum["currency"])
 			it["currency"] = cur
 			if sum["total_fee_cents"] != nil && sum["period_type"] != "one_time" {
-				cm := float64(cycleMonths[firstNonEmpty(fmtStr(b["cycle"]), "monthly")])
-				if cm == 0 { // 自定义天数
-					pd, _ := bnum(b, "periodDays")
-					if pd <= 0 {
-						pd = 30
-					}
-					cm = pd / 30
-				}
-				monthly := recurringCents(sum) / cm
+				monthly := recurringCents(sum) / cycleLen(b)
 				it["monthlyCostCents"] = int64(math.Round(monthly))
 				if rate, okR := rateCNY(b, cur, rates); okR {
 					it["monthlyCostCnyCents"] = int64(math.Round(monthly * rate))

@@ -354,6 +354,7 @@ func (s *Server) applyBulkPatch(v *store.Server, p map[string]any) string {
 		v.SetData("traffic", t)
 	}
 	if changed {
+		recheckRenew(old.Billing(), b)
 		v.SetData("billing", b)
 	}
 	if !s.moveBaseline(&old, v) {

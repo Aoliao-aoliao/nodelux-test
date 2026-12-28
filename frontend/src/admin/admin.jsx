@@ -2932,7 +2932,7 @@ function Topbar({
           ) : (
             <span className="admin-topbar-current">{pageTitle}</span>
           )}
-          {zone ? <Badge tooltip={zone}>北京时间</Badge> : null}
+          {zone ? <Badge className="admin-topbar-zone" tooltip={zone}>北京时间</Badge> : null}
         </div>
       </div>
       <div className="admin-topbar-right">

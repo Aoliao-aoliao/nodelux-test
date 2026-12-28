@@ -373,6 +373,7 @@ function renewalsInRange({ expireTime, cycle, periodDays, renewDay, nowSec, hori
   }
   return count;
 }
+const MONTH_DAYS = 365 / 12; // 按天数付的摊到每个月：一年 365 天，乘 12 正好是一年的钱
 function computeNodes(t) {
   const groupsMap = new Map();
   for (const o of t.groups || []) {
@@ -385,7 +386,6 @@ function computeNodes(t) {
   const i = {
     billedNodes: 0,
     one_time_nodes: 0,
-    missingExpireTime: 0,
     missingStartTime: 0,
   };
   const computedNodes = [];
@@ -414,9 +414,6 @@ function computeNodes(t) {
     let recurringCNY = null; // 每期都要付的：基础 + 流量，不含一次性的调整
     if (y && M) {
       i.billedNodes = (i.billedNodes || 0) + 1;
-      if (!expireTime) {
-        i.missingExpireTime = (i.missingExpireTime || 0) + 1;
-      }
       if (c && !S && !isOneTime) {
         i.missingStartTime = (i.missingStartTime || 0) + 1;
       }
@@ -447,10 +444,10 @@ function computeNodes(t) {
         excludedFromMonthly = true;
       } else if ($.type === "months") {
         monthlyCNY = recurringCNY / ($.value || 1);
-        dailyCNY = monthlyCNY / 30;
+        dailyCNY = monthlyCNY / MONTH_DAYS;
       } else if ($.type === "days" && $.value > 0) {
-        monthlyCNY = recurringCNY * (30 / $.value);
-        dailyCNY = monthlyCNY / 30;
+        monthlyCNY = recurringCNY * (MONTH_DAYS / $.value);
+        dailyCNY = monthlyCNY / MONTH_DAYS;
       } else {
         excludedFromMonthly = true;
       }
@@ -532,7 +529,15 @@ function splitSpentNodes(t) {
 }
 // 外币又没有汇率，折算不出人民币，各项合计里都没有它
 function missingRate(t) {
-  return t.costs.currentPeriodCNY == null;
+  if (t.costs.currentPeriodCNY != null) {
+    return false;
+  }
+  const n = t.billingSummary;
+  return !n || [n.base_fee_cents, n.traffic_fee_cents, n.total_fee_cents].some((i) => Number(i)); // 0 元的不用汇率
+}
+// 按流量收钱的，这期还没用到流量也不算免费
+function isMetered(t) {
+  return ["paygo", "tiered", "package"].includes(t.billingSummary?.billing_mode);
 }
 // 每期要付的钱（一次性付款的就是那一次）
 function payCost(t) {
@@ -540,7 +545,7 @@ function payCost(t) {
 }
 // 要花钱续的才需要填到期时间；免费的、一次性付款的，没填就是长期有效
 function lacksExpiry(t) {
-  return !t.expireTime && !t.isOneTime && (missingRate(t) || payCost(t) > 0);
+  return !t.expireTime && !t.isOneTime && (missingRate(t) || isMetered(t) || payCost(t) > 0);
 }
 // 比谁花得多：年付的摊到每个月再比。一次性付款的摊不了，不参加；全是一次性付款的，才按付的钱比
 function rankNodes(spent) {
@@ -605,7 +610,7 @@ function payTotals(nodes) {
     const once = step.type === "one_time";
     const cost = payCost(node);
     if (!(cost > 0)) {
-      totals.free += 1;
+      totals.free += isMetered(node) ? 0 : 1;
       continue;
     }
     if (once) {
@@ -651,6 +656,7 @@ function PayTotals({ rows }) {
     totals.oneTime > 0 ? "不含一次性付款" : "",
     totals.noRate > 0 ? `${totals.noRate} 台没有汇率，没算进来` : "",
   ];
+  const withTotal = totals.monthly > 0 || totals.groups.length === 0;
   return (
     <div className="br-total-grid mt-2" data-billing-total="true">
       {totals.groups.map((s) => (
@@ -662,7 +668,7 @@ function PayTotals({ rows }) {
           meta={`${s.count} 台`}
         />
       ))}
-      {totals.monthly > 0 || totals.groups.length === 0 ? (
+      {withTotal ? (
         <StatCard
           surface="tile"
           tone="accent"
@@ -670,7 +676,9 @@ function PayTotals({ rows }) {
           value={money(totals.monthly * 12, "年")}
           meta={notes.filter(Boolean).join(" · ")}
         />
-      ) : null}
+      ) : (
+        <div className="br-pay-unit">{[notes[1], notes[3]].filter(Boolean).join(" · ")}</div>
+      )}
     </div>
   );
 }
@@ -966,10 +974,7 @@ function networkQualityBadge({ network_quality }) {
 }
 function hasMoney(t) {
   if (t) {
-    if (t.cny != null && Number.isFinite(Number(t.cny))) {
-      return true;
-    }
-    return Array.isArray(t.currencies) && t.currencies.some((n) => Number.isFinite(Number(n.amount)));
+    return Number(t.cny) > 0 || (Array.isArray(t.currencies) && t.currencies.some((n) => Number(n.amount) > 0));
   }
   return false;
 }
@@ -1539,7 +1544,7 @@ function expiryBadge(node, nowSec) {
       return {
         label: "没填到期时间",
         tone: "warning",
-        hint: "点右边的「编辑账单」填上，才会提醒续费、算进续费预计",
+        hint: "点「编辑账单」填上，才会提醒续费、算进续费预计",
       };
     }
     return {
