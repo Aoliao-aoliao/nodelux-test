@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -26,6 +27,14 @@ func editData(t *testing.T, s *Server, sid string) map[string]any {
 		t.Fatalf("编辑页打不开：%v", r)
 	}
 	return mm(mm(mm(r["data"])["server"])["data"])
+}
+
+// noticeV6 通知里写的 IPv6，应该和服务器列表里的一样。
+func noticeV6(t *testing.T, s *Server, v *store.Server) {
+	t.Helper()
+	if got, want := s.tgInfo(v, true), "\nIPv6："+cmp.Or(v.IPv6, "无")+"\n"; !strings.Contains(got, want) {
+		t.Errorf("通知里的 IPv6 和列表里的（%q）不一样：%q", v.IPv6, got)
+	}
 }
 
 // 装探针时自动认到的 IPv6 只记在列里：编辑页要带出来，保存别的设置不能把它冲掉、双栈变成 IPv4。
@@ -57,6 +66,7 @@ func TestNodeIPv6(t *testing.T) {
 		if msg != "" || v.IPv6 != c.ipv6 || ssh["ipv6"] != c.ipv6 || nodeBadge(v) != c.badge {
 			t.Errorf("%s：%q，列里 %q，data 里 %v，徽标 %s", c.name, msg, v.IPv6, ssh["ipv6"], nodeBadge(v))
 		}
+		noticeV6(t, s, v)
 	}
 	for _, c := range []struct{ name, auto, ipv6 string }{{"关掉以后清空，再连上也不补", "false", ""}, {"开着，连上时补回来", "true", seen}} {
 		v, _ := editForm(t, s, sid, `{"data":{"ssh":{"ipv6":""},"api":{"autoUpdateIpv6OnReport":`+c.auto+`}}}`)
@@ -93,6 +103,7 @@ func TestTypedIPv6(t *testing.T) {
 		h := protocol.Hello{Version: "0.3.8", IPv4: "8.8.8.8", IPv6: v6}
 		s.saveHello(sid, h, []byte(`{}`))
 		s.recordHelloIP(sid, h, "")
+		noticeV6(t, s, getNode(t, s, sid))
 		return getNode(t, s, sid).IPv6
 	}
 	const notices = `FROM notify_events WHERE title LIKE '%主机地址已自动更新'`

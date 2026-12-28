@@ -92,9 +92,13 @@ func (s *Server) recordHelloIP(sid string, h protocol.Hello, src string) {
 	s.syncHostIP(sid, v4, v6, had && old.V6 != v6)
 }
 
-// knownIP 这台服务器的公网地址：先用探针报上来的，它没报的用面板里填着的补上。
+// knownIP 写进通知的公网地址：先用探针报上来的，它没报的用面板里填着的补上。
+// IPv6 要和服务器列表一样：手填了别的就用填的；关了「自动更新 IPv6」又清空的，也不拿报上来的补。
 func (s *Server) knownIP(v *store.Server) pubIP {
 	p, _ := s.nodePublicIP(v.SID)
+	if a := publicIPOf(v.IPv6); strings.Contains(a, ":") || v.IPv6 == "" && !autoIPv6(apiData(v)) {
+		p.V6 = a
+	}
 	for _, h := range []string{v.Host, v.IPv6} {
 		if a := publicIPOf(h); strings.Contains(a, ":") {
 			p.V6 = cmp.Or(p.V6, a)
