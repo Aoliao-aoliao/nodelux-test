@@ -571,55 +571,78 @@ function renewalCount(t, nowSec, horizonEndSec) {
 function forecastForRange(t, nowSec, horizonEndSec) {
   return (Number(t.costs.recurringCNY) || 0) * renewalCount(t, nowSec, horizonEndSec);
 }
-function renewalCost(t, n) {
-  const t_billing = t.billing;
-  if (!t_billing || !t.forecastEligible || t_billing.cycle === "one_time") {
-    return 0;
-  }
-  if (n.days && n.days > 0) {
-    const a = Number(t.costs.dailyCNY) || 0;
-    if (Number.isFinite(a) && a > 0) {
-      return a * n.days;
+const PAY_LABELS = {
+  1: ["月付", "每月"],
+  3: ["季付", "每季"],
+  6: ["半年付", "每半年"],
+  12: ["年付", "每年"],
+  24: ["两年付", "每两年"],
+  36: ["三年付", "每三年"],
+};
+// 按怎么付分开加：月付的每月多少，年付的每年多少。各付一次混在一起加，看不出是多久的钱
+function payTotals(nodes) {
+  const groups = new Map();
+  const totals = {
+    monthly: 0,
+    oneTime: 0,
+    free: 0,
+    noRate: 0,
+  };
+  for (const node of nodes) {
+    if (missingRate(node)) {
+      totals.noRate += 1;
+      continue;
     }
-    return 0;
-  }
-  if (n.months && n.months > 0) {
-    const a = Number(t.costs.monthlyCNY) || 0;
-    if (Number.isFinite(a) && a > 0) {
-      return a * n.months;
+    const step = cycleStep(node.isOneTime ? "one_time" : node.billing?.cycle, node.billing?.periodDays);
+    const once = step.type === "one_time";
+    const cost = Number(once ? node.costs.currentPeriodCNY : node.costs.recurringCNY) || 0;
+    if (!(cost > 0)) {
+      totals.free += 1;
+      continue;
     }
-    return 0;
+    if (once) {
+      totals.oneTime += cost;
+    } else {
+      totals.monthly += Number(node.costs.monthlyCNY) || 0;
+    }
+    const key = `${step.type}-${step.value}`;
+    const [label, unit] = once
+      ? ["一次性付款", ""]
+      : step.type === "days"
+        ? [`每 ${step.value} 天付`, "每次"]
+        : PAY_LABELS[step.value];
+    const group = groups.get(key) || {
+      key,
+      label,
+      unit,
+      count: 0,
+      cost: 0,
+      order: once ? Infinity : step.type === "days" ? step.value / 30 : step.value,
+    };
+    group.count += 1;
+    group.cost += cost;
+    groups.set(key, group);
   }
-  return 0;
+  return {
+    ...totals,
+    groups: Array.from(groups.values()).sort((a, i) => a.order - i.order),
+  };
 }
-function buildOverview(t, forecastMode, nowSec) {
+// 全是一次性付款的没有「一年约」，写一共付了多少
+function yearText(totals) {
+  if (totals.monthly > 0 || !(totals.oneTime > 0)) {
+    return `一年约 ${formatCny(totals.monthly * 12)}`;
+  }
+  return `一次性付款共 ${formatCny(totals.oneTime)}`;
+}
+function buildOverview(t, nowSec) {
   const { spent, forecast } = splitSpentNodes(t);
   const d = toPositiveSec(nowSec) ?? t.nowSec;
   const o = d + 30 * DAY_SEC;
   const l = addMonthsSec(d, 12); // 明年的今天。按 360 天算，会漏掉最后几天到期的年付节点
-  const c = forecastMode === "renewal";
-  const currentPeriodTotal = spent.reduce((acc, item) => acc + (item.costs.currentPeriodCNY || 0), 0);
-  const monthlyTotal = spent.reduce((acc, item) => acc + (item.costs.monthlyCNY || 0), 0);
-  const forecast30d = forecast.reduce(
-    (acc, item) =>
-      acc +
-      (c
-        ? forecastForRange(item, d, o)
-        : renewalCost(item, {
-            days: 30,
-          })),
-    0,
-  );
-  const forecast12m = forecast.reduce(
-    (acc, item) =>
-      acc +
-      (c
-        ? forecastForRange(item, d, l)
-        : renewalCost(item, {
-            months: 12,
-          })),
-    0,
-  );
+  const totals = payTotals(spent);
+  const forecast30d = forecast.reduce((acc, item) => acc + forecastForRange(item, d, o), 0);
+  const forecast12m = forecast.reduce((acc, item) => acc + forecastForRange(item, d, l), 0);
   const due30dCount = forecast.filter((f) => renewalCount(f, d, o) > 0).length;
   const counted = spent.filter((f) => !missingRate(f));
   const ranked = rankNodes(spent);
@@ -636,8 +659,8 @@ function buildOverview(t, forecastMode, nowSec) {
     : "";
   return {
     updatedAtText: formatDateTime(d * 1000, true),
-    monthlyTotal,
-    currentPeriodTotal,
+    monthlyTotal: totals.monthly,
+    yearText: yearText(totals),
     spentCount: counted.length,
     noRateCount: spent.length - counted.length,
     forecast30d,
@@ -657,14 +680,14 @@ function buildOverview(t, forecastMode, nowSec) {
     riskTone: overdue.length > 0 ? "danger" : "warning",
   };
 }
-function dataQuality(t, forecastMode) {
+function dataQuality(t) {
   const n = t.quality || {};
   const missingExpire = Number(n.missing_expire_time ?? n.missingExpireTime) || 0;
   const missingStart = Number(n.missing_start_time ?? n.missingStartTime) || 0;
   const spentNodes = Number(n.spent_nodes ?? n.billedNodes) || 0;
   const d = Number(n.forecast_nodes) || 0;
   const oneTime = Math.max(0, spentNodes - d);
-  const missingForecast = oneTime + (forecastMode === "renewal" ? missingExpire : 0); // 没填到期时间的，续费预计里也没有它
+  const missingForecast = oneTime + missingExpire; // 没填到期时间的，续费预计里也没有它
   const { spent } = splitSpentNodes(t); // 台数只算填了价格的，举的例子也只从这些里挑
   const noRate = spent.filter(missingRate);
   const l = [];
@@ -1607,10 +1630,7 @@ function NodeBillingTable({
     activeSelector: 'button[aria-pressed="true"]',
     deps: [sortKey_1, sortDir_1],
   });
-  const ne = useMemo(
-    () => rows.reduce((acc, row) => acc + (Number(row.costs.currentPeriodCNY) || 0), 0),
-    [rows],
-  );
+  const totals = useMemo(() => payTotals(rows), [rows]);
   const Q = (key) => {
     const v = sortKey_1 === key ? (sortDir_1 === "desc" ? "asc" : "desc") : key === "expire" ? "asc" : "desc";
     if (onSortChange) {
@@ -2040,13 +2060,27 @@ function NodeBillingTable({
               })}
               ariaLabel="节点费用明细"
             />
-            <div className="surface-tile px-3.5 py-2 flex items-center justify-between text-13 font-semibold text-theme-main tabular-nums">
-              <span>
-                {"合计 · "}
-                {rows.length}
-                {" 节点"}
-              </span>
-              <span>{formatCny(ne)}</span>
+            <div
+              className="surface-tile px-3.5 py-2.5 flex flex-col gap-1.5 tabular-nums"
+              data-billing-total="true"
+            >
+              <div className="flex items-center justify-between flex-wrap gap-x-4 gap-y-1 text-13 font-semibold text-theme-main">
+                <span>{`合计 · ${rows.length} 节点`}</span>
+                <span>
+                  {totals.monthly > 0 ? `每月平均 ${formatCny(totals.monthly)} · ` : ""}
+                  {yearText(totals)}
+                </span>
+              </div>
+              <div className="flex items-center flex-wrap gap-x-4 gap-y-1 text-xs text-theme-secondary">
+                {totals.groups.map((s) => (
+                  <span key={s.key}>
+                    {`${s.label} ${s.count} 台${s.unit ? ` · ${s.unit}` : ""} `}
+                    <strong className="text-theme-main">{formatCny(s.cost)}</strong>
+                  </span>
+                ))}
+                {totals.free > 0 ? <span>{`免费 ${totals.free} 台`}</span> : null}
+                {totals.noRate > 0 ? <span>{`没有汇率 ${totals.noRate} 台，没算进来`}</span> : null}
+              </div>
             </div>
           </div>
         ) : null}
@@ -2111,16 +2145,6 @@ function NodeBillingTable({
   );
 }
 const VIEW_STATE_KEY = "ds:admin:billing-report:view-state:v1";
-const FORECAST_MODES = [
-  {
-    value: "renewal",
-    label: "续费口径",
-  },
-  {
-    value: "annualized",
-    label: "年化对照",
-  },
-];
 const HISTORY_RANGES = [
   {
     value: "year",
@@ -2221,7 +2245,6 @@ function GlideSegmented({ ariaLabel, role = "group", activeValue, children }) {
 }
 function loadViewState() {
   const t = {
-    forecastMode: "renewal",
     historyRange: "year",
     structureDimension: "group",
     structureFilter: null,
@@ -2244,8 +2267,6 @@ function loadViewState() {
     const a = r.structureFilter;
     const i = (d) => d === "group" || d === "region" || d === "currency";
     return {
-      forecastMode:
-        r.forecastMode === "renewal" || r.forecastMode === "annualized" ? r.forecastMode : t.forecastMode,
       historyRange:
         r.historyRange === "year" || r.historyRange === "quarter" || r.historyRange === "30d"
           ? r.historyRange
@@ -2381,16 +2402,16 @@ function BillingReportPage(t) {
   }, [b]);
   const p = useMemo(() => {
     if (b) {
-      return buildOverview(b, i.forecastMode, b.nowSec);
+      return buildOverview(b, b.nowSec);
     }
     return null;
-  }, [b, i.forecastMode]);
+  }, [b]);
   const f = useMemo(() => {
     if (b) {
-      return dataQuality(b, i.forecastMode);
+      return dataQuality(b);
     }
     return null;
-  }, [b, i.forecastMode]);
+  }, [b]);
   const S = useMemo(() => {
     if (b && M.history.length > 0) {
       return buildHistory(b, i.historyRange, b.nowSec);
@@ -2407,7 +2428,6 @@ function BillingReportPage(t) {
   const A = useMemo(() => buildStructure(q.items, i.structureDimension), [q, i.structureDimension]);
   const $ = q.total;
   const note = C ? "updating" : error && h ? "failed" : null;
-  const P = i.forecastMode === "renewal";
   const W = S?.values.length ? S.values[S.values.length - 1] : null;
   const ne = A.slice(0, 6);
   const Q = A.slice(6);
@@ -2444,23 +2464,6 @@ function BillingReportPage(t) {
         actions={
           <div className="flex items-center flex-wrap gap-2">
             <CB_3 note={note} subject="账单报告" failedText={r(error)} onRetry={x} />
-            <GlideSegmented ariaLabel="预估口径" activeValue={i.forecastMode}>
-              {FORECAST_MODES.map((u) => (
-                <button
-                  type="button"
-                  data-forecast-mode={u.value}
-                  aria-pressed={i.forecastMode === u.value}
-                  onClick={() =>
-                    c({
-                      forecastMode: u.value,
-                    })
-                  }
-                  key={u.value}
-                >
-                  {u.label}
-                </button>
-              ))}
-            </GlideSegmented>
             <Button size="sm" icon="refresh" loading={C} disabled={disabled} onClick={x}>
               刷新
             </Button>
@@ -2509,7 +2512,7 @@ function BillingReportPage(t) {
                 value={p ? formatCny(p.monthlyTotal) : undefined}
                 meta={
                   p
-                    ? `${p.spentCount} 个节点 · 各付一次共 ${formatCny(p.currentPeriodTotal)}${p.noRateCount > 0 ? ` · ${p.noRateCount} 个没有汇率，没算进来` : ""}`
+                    ? `${p.spentCount} 个节点 · ${p.yearText}${p.noRateCount > 0 ? ` · ${p.noRateCount} 个没有汇率，没算进来` : ""}`
                     : undefined
                 }
               />
@@ -2517,20 +2520,20 @@ function BillingReportPage(t) {
                 surface="tile"
                 loading={y}
                 reserveMeta
-                label={P ? "30 天续费预计（CNY）" : "30 天年化对照（CNY）"}
+                label="30 天续费预计（CNY）"
                 icon="calendar"
                 tone={p && p.due30dCount > 0 ? "warning" : "neutral"}
                 value={p ? formatCny(p.forecast30d) : undefined}
-                meta={p ? (P ? `${p.due30dCount} 台要续费` : "按每月平均算") : undefined}
+                meta={p ? `${p.due30dCount} 台要续费` : undefined}
               />
               <StatCard
                 surface="tile"
                 loading={y}
                 reserveMeta
-                label={P ? "12 个月续费预计（CNY）" : "12 个月年化对照（CNY）"}
+                label="12 个月续费预计（CNY）"
                 icon="calendar-dollar"
                 value={p ? formatCny(p.forecast12m) : undefined}
-                meta={p ? (P ? "每到期一次加一次" : "每月平均 × 12") : undefined}
+                meta={p ? "只算到期要付的，付过的不算" : undefined}
               />
               <StatCard
                 surface="tile"
