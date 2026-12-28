@@ -80,8 +80,28 @@ func TestRenewals(t *testing.T) {
 		{"范围外", "2026-06-20 23:59", map[string]any{"cycle": "monthly"}, 30, "[]"},
 	} {
 		v := &store.Server{SID: "a", ExpireTime: cn(c.exp).Unix() + 59}
-		if got := fmt.Sprint(day(renewals(v, c.b, now, c.days))); got != c.want {
+		if got := fmt.Sprint(day(renewals(v, c.b, now, now+int64(c.days)*86400))); got != c.want {
 			t.Errorf("%s：%s，应该是 %s", c.name, got, c.want)
+		}
+	}
+	// 「12 个月」是整整一年：年付的正好一次，月付的正好十二次，哪天看都一样
+	for _, c := range []struct {
+		now, exp, cycle string
+		want            int
+	}{
+		{"2026-12-28 11:40", "2027-12-23 23:59", "yearly", 1}, // 再过 360 天半到期，以前漏掉了
+		{"2026-12-28 11:40", "2027-12-27 23:59", "yearly", 1},
+		{"2026-12-28 11:40", "2026-12-28 23:59", "yearly", 1},
+		{"2026-12-28 11:40", "2027-12-28 23:59", "yearly", 0},
+		{"2026-12-28 11:40", "2026-12-28 23:59", "monthly", 12},
+		{"2026-12-28 11:40", "2027-01-27 23:59", "monthly", 12},
+		{"2027-02-28 11:40", "2028-02-27 23:59", "yearly", 1},
+		{"2028-02-29 11:40", "2028-02-29 23:59", "monthly", 12},
+	} {
+		at := cn(c.now)
+		v := &store.Server{SID: "a", ExpireTime: cn(c.exp).Unix() + 59}
+		if got := renewals(v, map[string]any{"cycle": c.cycle}, at.Unix(), yearAhead(at).Unix()); len(got) != c.want {
+			t.Errorf("%s 看 %s 到期的 %s：一年里续 %d 次 %v，应该是 %d 次", c.now, c.exp, c.cycle, len(got), day(got), c.want)
 		}
 	}
 }

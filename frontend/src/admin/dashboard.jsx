@@ -2419,7 +2419,7 @@ function CostCalendar({ refreshToken, onOpenDayDrawer }) {
     <div ref={s} data-dashboard-block="renewalCalendar" data-dashboard-region="renewal-calendar">
       <Card
         title="续费日历"
-        subtitle="未来 360 天续费现金流（参考）"
+        subtitle="未来 12 个月续费现金流（参考）"
         icon="calendar-dollar"
         className="h-full flex flex-col"
         actions={
@@ -2427,7 +2427,7 @@ function CostCalendar({ refreshToken, onOpenDayDrawer }) {
             <span className="ds-skel-inline dash-cal-overview-skel" data-shape="pill" aria-hidden="true" />
           ) : S && p.totalEvents > 0 ? (
             <Badge tone="accent" className={g ? "ds-value-emerge" : undefined}>
-              {"360 天 "}
+              {"12 个月 "}
               {p.totalEvents}
               {" 笔 · ¥"}
               {gapLabel(p.totalCny, p.hasMissingFx)}
@@ -2593,7 +2593,7 @@ function CostCalendar({ refreshToken, onOpenDayDrawer }) {
               )}
             </div>
             {p.totalEvents === 0 ? (
-              <p className="m-0 text-center text-xs text-theme-tertiary">未来 360 天无续费事件</p>
+              <p className="m-0 text-center text-xs text-theme-tertiary">未来 12 个月无续费事件</p>
             ) : _.days.length === 0 ? (
               <p className="m-0 text-center text-xs text-theme-tertiary">本月无续费事件</p>
             ) : null}

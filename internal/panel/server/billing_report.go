@@ -198,17 +198,31 @@ func (m money) view() map[string]any {
 	return map[string]any{"cny": cny, "currencies": cs}
 }
 
-// renewals 未来 days 天内的续费日期（按周期往后推）。
-func renewals(v *store.Server, b map[string]any, now int64, days int) []int64 {
+// yearAhead 「12 个月续费预计」和「续费日历」算到什么时候：明年的今天这一刻。按 360 天算，会漏掉最后几天到期的年付节点。
+func yearAhead(now time.Time) time.Time { return addMonths(now, 12) }
+
+// cycleLen 一个付款周期合几个月，用来把一期的钱摊到每个月。自定义天数的按 30 天算一个月，没填天数按 30 天；一次性付款的摊不了，不要用它。
+func cycleLen(b map[string]any) float64 {
+	cycle, _ := b["cycle"].(string)
+	if mo := cycleMonths[cycle]; mo > 0 {
+		return float64(mo)
+	}
+	if d, _ := bnum(b, "periodDays"); cycle != "" && d >= 1 {
+		return d / 30
+	}
+	return 1
+}
+
+// renewals 从 now 到 end 的续费日期（按周期往后推），刚好在 end 的不算。
+func renewals(v *store.Server, b map[string]any, now, end int64) []int64 {
 	exp := expireSec(v)
 	cycle, _ := b["cycle"].(string)
 	if exp <= 0 || cycle == "one_time" || cycle == "once" {
 		return nil
 	}
-	end := now + int64(days)*86400
 	var out []int64
 	if exp >= now {
-		if exp > end {
+		if exp >= end {
 			return nil
 		}
 		out = append(out, exp)
@@ -222,7 +236,7 @@ func renewals(v *store.Server, b map[string]any, now int64, days int) []int64 {
 	}
 	for t := max(exp, now-1); len(out) < 400; {
 		next, _, ok := nextExpire(b, exp, time.Unix(t, 0))
-		if !ok || next > end {
+		if !ok || next >= end {
 			break
 		}
 		out, t = append(out, next), next
@@ -309,9 +323,9 @@ func (s *Server) billingReportRoutes(m *http.ServeMux) {
 		gnames := s.groupNames()
 		mmap := s.merchantMap()
 		type magg struct {
-			cur, r30, r360 money
-			nodes          int
-			events         []any
+			cur, mon, r30, r12 money
+			nodes              int
+			events             []any
 		}
 		maggs := map[int64]*magg{}
 		usedCur := map[string]bool{}
@@ -404,12 +418,15 @@ func (s *Server) billingReportRoutes(m *http.ServeMux) {
 				if tf := sum["total_fee_cents"]; tf != nil {
 					g.cur.add(cur, fnum(tf, 0)/100, rate, okR)
 				}
-				price, due := recurringCents(sum)/100, renewals(v, b, now.Unix(), 360)
+				price, due := recurringCents(sum)/100, renewals(v, b, now.Unix(), yearAhead(now).Unix())
+				if !oneTime {
+					g.mon.add(cur, price/cycleLen(b), rate, okR)
+				}
 				if exp := expireSec(v); !oneTime && exp > 0 && exp < now.Unix() { // 过期没续的欠一期
 					due = append([]int64{exp}, due...)
 				}
 				for i, t := range due {
-					g.r360.add(cur, price, rate, okR)
+					g.r12.add(cur, price, rate, okR)
 					if t <= now.Unix()+30*86400 {
 						g.r30.add(cur, price, rate, okR)
 					}
@@ -433,7 +450,7 @@ func (s *Server) billingReportRoutes(m *http.ServeMux) {
 				g.events = []any{}
 			}
 			merchants = append(merchants, map[string]any{"id": id, "key": key, "name": name, "admin_url": nilIfEmpty(adminURL), "node_count": g.nodes,
-				"current_period": g.cur.view(), "renewal_30d": g.r30.view(), "renewal_360d": g.r360.view(), "events": g.events,
+				"current_period": g.cur.view(), "monthly": g.mon.view(), "renewal_30d": g.r30.view(), "renewal_12m": g.r12.view(), "events": g.events,
 				"aff_clicks":      map[string]any{"total": s.merchantClicks(id), "last_clicked_at": nil},
 				"network_quality": quality(sidsOf[id], true)})
 		}

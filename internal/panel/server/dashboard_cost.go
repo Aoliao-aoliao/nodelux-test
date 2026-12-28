@@ -15,6 +15,7 @@ import (
 func (s *Server) apiDashboardCost(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	loc := cnLoc()
+	end := yearAhead(now).In(loc)
 	servers, _ := s.store.Servers()
 	rates, _, _ := s.cnyRates(r.Context())
 	mmap := s.merchantMap()
@@ -91,13 +92,7 @@ func (s *Server) apiDashboardCost(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// 按币种汇总：月均、未来 30 天、年化
-		months := float64(cycleMonths[cycle])
-		if months == 0 {
-			if pd <= 0 {
-				pd = 30
-			}
-			months = pd / 30
-		}
+		months := cycleLen(b)
 		bk := buckets[cur]
 		if bk == nil {
 			bk = &bucket{}
@@ -111,7 +106,7 @@ func (s *Server) apiDashboardCost(w http.ResponseWriter, r *http.Request) {
 			addEvent(v, b, cur, price, now.Unix(), v.ExpireTime, true)
 			bk.next30 += price
 		}
-		for _, t := range renewals(v, b, now.Unix(), 360) {
+		for _, t := range renewals(v, b, now.Unix(), end.Unix()) {
 			addEvent(v, b, cur, price, t, t, false)
 			if t <= now.Unix()+30*86400 {
 				bk.next30 += price
@@ -119,10 +114,9 @@ func (s *Server) apiDashboardCost(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 月份：从本月到 360 天后，每月一项（没有续费的月份 days 为空）
+	// 月份：从本月到明年这个月，每月一项（没有续费的月份 days 为空）
 	monthsOut := []any{}
 	start := time.Date(now.In(loc).Year(), now.In(loc).Month(), 1, 0, 0, 0, 0, loc)
-	end := now.Add(360 * 24 * time.Hour).In(loc)
 	for m := start; !m.After(end); m = m.AddDate(0, 1, 0) {
 		key := m.Format("2006-01")
 		dl := []any{}
@@ -178,7 +172,7 @@ func (s *Server) apiDashboardCost(w http.ResponseWriter, r *http.Request) {
 		"currency": currency, "monthlyDueCents": monthly, "next30dExpiringCents": next30, "annualizedCents": annual,
 		"nodes":           nodes,
 		"quality":         map[string]any{"overall": overall, "missingPrice": missingPrice, "missingExpire": missingExpire, "multiCurrency": len(cs) > 1},
-		"renewalCalendar": map[string]any{"timezone": "Etc/GMT-8", "horizon_days": 360, "today": now.In(loc).Format("2006-01-02"), "months": monthsOut},
+		"renewalCalendar": map[string]any{"timezone": "Etc/GMT-8", "horizon_months": 12, "today": now.In(loc).Format("2006-01-02"), "months": monthsOut},
 		"currencyBuckets": cb,
 	})
 }

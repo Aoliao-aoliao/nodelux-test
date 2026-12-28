@@ -324,7 +324,7 @@ function cycleStep(cycle, periodDays) {
     case "custom":
       return {
         type: "days",
-        value: Number(periodDays) || 0,
+        value: Number(periodDays) >= 1 ? Number(periodDays) : 30, // 没填天数的按 30 天，和续期一样
       };
     case "one_time":
       return {
@@ -382,7 +382,6 @@ function computeNodes(t) {
     groupsMap.set("default", "默认分组");
   }
   const nowSec = toPositiveSec(t.nowSec) ?? Math.floor(Date.now() / 1000);
-  const a = nowSec + 30 * DAY_SEC;
   const i = {
     billedNodes: 0,
     one_time_nodes: 0,
@@ -504,7 +503,6 @@ function computeNodes(t) {
         currentPeriodCNY: A,
         recurringCNY,
       },
-      expireIn30Days: !!(expireTime && expireTime >= nowSec && expireTime <= a),
     });
   }
   return {
@@ -536,22 +534,42 @@ function splitSpentNodes(t) {
 function missingRate(t) {
   return t.costs.currentPeriodCNY == null;
 }
-function forecastForRange(t, nowSec, horizonEndSec) {
+// 比谁花得多：年付的摊到每个月再比。一次性付款的摊不了，不参加；全是一次性付款的，才按付的钱比
+function rankNodes(spent) {
+  const pick = (key) =>
+    spent
+      .map((node) => ({
+        node,
+        cost: Number(node.costs[key]) || 0,
+      }))
+      .filter((item) => item.cost > 0)
+      .sort((a, i) => i.cost - a.cost);
+  const byMonth = pick("monthlyCNY");
+  const monthly = byMonth.length > 0;
+  const items = monthly ? byMonth : pick("currentPeriodCNY");
+  return {
+    monthly,
+    items,
+    total: items.reduce((acc, item) => acc + item.cost, 0),
+  };
+}
+// 从现在到 horizonEndSec 这台要续几次
+function renewalCount(t, nowSec, horizonEndSec) {
   const t_billing = t.billing;
   if (!t_billing || !t.forecastEligible || t_billing.cycle === "one_time") {
     return 0;
   }
-  return (
-    (Number(t.costs.recurringCNY) || 0) *
-    renewalsInRange({
-      expireTime: t.expireTime,
-      cycle: t_billing.cycle,
-      periodDays: t_billing.periodDays,
-      renewDay: t_billing.renewDay,
-      nowSec,
-      horizonEndSec,
-    })
-  );
+  return renewalsInRange({
+    expireTime: t.expireTime,
+    cycle: t_billing.cycle,
+    periodDays: t_billing.periodDays,
+    renewDay: t_billing.renewDay,
+    nowSec,
+    horizonEndSec,
+  });
+}
+function forecastForRange(t, nowSec, horizonEndSec) {
+  return (Number(t.costs.recurringCNY) || 0) * renewalCount(t, nowSec, horizonEndSec);
 }
 function renewalCost(t, n) {
   const t_billing = t.billing;
@@ -578,9 +596,10 @@ function buildOverview(t, forecastMode, nowSec) {
   const { spent, forecast } = splitSpentNodes(t);
   const d = toPositiveSec(nowSec) ?? t.nowSec;
   const o = d + 30 * DAY_SEC;
-  const l = d + 360 * DAY_SEC;
+  const l = addMonthsSec(d, 12); // 明年的今天。按 360 天算，会漏掉最后几天到期的年付节点
   const c = forecastMode === "renewal";
   const currentPeriodTotal = spent.reduce((acc, item) => acc + (item.costs.currentPeriodCNY || 0), 0);
+  const monthlyTotal = spent.reduce((acc, item) => acc + (item.costs.monthlyCNY || 0), 0);
   const forecast30d = forecast.reduce(
     (acc, item) =>
       acc +
@@ -601,9 +620,10 @@ function buildOverview(t, forecastMode, nowSec) {
           })),
     0,
   );
-  const length = forecast.filter((f) => f.expireIn30Days).length;
+  const due30dCount = forecast.filter((f) => renewalCount(f, d, o) > 0).length;
   const counted = spent.filter((f) => !missingRate(f));
-  const _ = [...counted].sort((f, S) => (S.costs.currentPeriodCNY || 0) - (f.costs.currentPeriodCNY || 0))[0];
+  const ranked = rankNodes(spent);
+  const _ = ranked.items[0];
   const overdue = forecast.filter((f) => !!(f.expireTime && f.expireTime < d));
   const upcoming = forecast.filter((f) => !!(f.expireTime && f.expireTime >= d && f.expireTime <= o));
   const y = overdue.length ? overdue : upcoming;
@@ -616,18 +636,19 @@ function buildOverview(t, forecastMode, nowSec) {
     : "";
   return {
     updatedAtText: formatDateTime(d * 1000, true),
+    monthlyTotal,
     currentPeriodTotal,
     spentCount: counted.length,
     noRateCount: spent.length - counted.length,
     forecast30d,
     forecast12m,
-    expire30dCount: length,
+    due30dCount,
     highestNode: _
       ? {
-          sid: _.sid,
-          name: _.name || _.sid,
-          cost: _.costs.currentPeriodCNY || 0,
-          sharePct: currentPeriodTotal > 0 ? ((_.costs.currentPeriodCNY || 0) / currentPeriodTotal) * 100 : 0,
+          name: _.node.name || _.node.sid,
+          cost: _.cost,
+          sharePct: (_.cost / ranked.total) * 100,
+          monthly: ranked.monthly,
         }
       : null,
     overdue,
@@ -636,13 +657,14 @@ function buildOverview(t, forecastMode, nowSec) {
     riskTone: overdue.length > 0 ? "danger" : "warning",
   };
 }
-function dataQuality(t) {
+function dataQuality(t, forecastMode) {
   const n = t.quality || {};
   const missingExpire = Number(n.missing_expire_time ?? n.missingExpireTime) || 0;
   const missingStart = Number(n.missing_start_time ?? n.missingStartTime) || 0;
   const spentNodes = Number(n.spent_nodes ?? n.billedNodes) || 0;
   const d = Number(n.forecast_nodes) || 0;
-  const missingForecast = Math.max(0, spentNodes - d);
+  const oneTime = Math.max(0, spentNodes - d);
+  const missingForecast = oneTime + (forecastMode === "renewal" ? missingExpire : 0); // 没填到期时间的，续费预计里也没有它
   const { spent } = splitSpentNodes(t); // 台数只算填了价格的，举的例子也只从这些里挑
   const noRate = spent.filter(missingRate);
   const l = [];
@@ -655,8 +677,8 @@ function dataQuality(t) {
   if (missingStart > 0) {
     l.push(`缺开始日 ${missingStart}`);
   }
-  if (missingForecast > 0) {
-    l.push(`未入续费 ${missingForecast}`);
+  if (oneTime > 0) {
+    l.push(`未入续费 ${oneTime}`);
   }
   const c = (m) =>
     m
@@ -677,13 +699,9 @@ function dataQuality(t) {
     startSample: c(spent.filter((m) => !m.historyStartTime)),
   };
 }
-function buildStructure(spent, structureDimension) {
+function buildStructure(items, structureDimension) {
   const map = new Map();
-  for (const a of spent) {
-    const i = a.costs.currentPeriodCNY;
-    if (i == null || !Number.isFinite(i) || i <= 0) {
-      continue;
-    }
+  for (const { node: a, cost: i } of items) {
     const d =
       structureDimension === "region"
         ? String(a.regionCode || "UNKNOWN")
@@ -896,26 +914,31 @@ function hasMoney(t) {
   return false;
 }
 function merchantRanking(merchants) {
-  const n = [...merchants].sort((d, o) => {
-    const l = Number(d.current_period?.cny);
-    const c = Number(o.current_period?.cny);
-    const m = d.current_period?.cny != null && Number.isFinite(l);
-    const N = o.current_period?.cny != null && Number.isFinite(c);
-    if (m !== N) {
-      if (m) {
-        return -1;
+  const monthly = merchants.some((d) => hasMoney(d.monthly)); // 和上面的节点一样按每月平均比；全是一次性付款的，才按付的钱比
+  const n = merchants
+    .map((d) => ({
+      ...d,
+      spend: monthly ? d.monthly : d.current_period,
+    }))
+    .sort((d, o) => {
+      const l = Number(d.spend?.cny);
+      const c = Number(o.spend?.cny);
+      const m = d.spend?.cny != null && Number.isFinite(l);
+      const N = o.spend?.cny != null && Number.isFinite(c);
+      if (m !== N) {
+        if (m) {
+          return -1;
+        }
+        return 1;
       }
-      return 1;
-    }
-    if (m && l !== c) {
-      return c - l;
-    }
-    return String(d.name || "").localeCompare(String(o.name || ""), "zh");
-  });
+      if (m && l !== c) {
+        return c - l;
+      }
+      return String(d.name || "").localeCompare(String(o.name || ""), "zh");
+    });
   const visible = n.filter((d) => hasMoney(d.current_period) || hasMoney(d.renewal_30d));
-  const totalCurrent = visible.reduce(
-    (acc, item) =>
-      acc + (Number.isFinite(Number(item.current_period?.cny)) ? Number(item.current_period?.cny) : 0),
+  const totalSpend = visible.reduce(
+    (acc, item) => acc + (Number.isFinite(Number(item.spend?.cny)) ? Number(item.spend?.cny) : 0),
     0,
   );
   const totalRenewal30d = visible.reduce(
@@ -925,7 +948,8 @@ function merchantRanking(merchants) {
   return {
     allCount: n.length,
     visible,
-    totalCurrent,
+    spendLabel: monthly ? "每月平均" : "本期费用",
+    totalSpend,
     totalRenewal30d,
   };
 }
@@ -1109,7 +1133,7 @@ function historyChartOption(labels, values) {
     };
   };
 }
-function merchantChartOption(visible, totalCurrent) {
+function merchantChartOption(visible, totalSpend, spendLabel) {
   const r = visible.slice(0, 10);
   return (a) => {
     const i = a.color("--chart-text-secondary");
@@ -1186,11 +1210,11 @@ function merchantChartOption(visible, totalCurrent) {
         },
         series: [
           {
-            name: "本期费用",
+            name: spendLabel,
             type: "bar",
             barMaxWidth: 28,
             data: r.map((c) => {
-              const m = Number(c.current_period?.cny);
+              const m = Number(c.spend?.cny);
               if (Number.isFinite(m)) {
                 return Number(m.toFixed(2));
               }
@@ -1209,17 +1233,16 @@ function merchantChartOption(visible, totalCurrent) {
           return null;
         }
         const N = m.key === "ungrouped" ? "未关联商家" : m.name || "未关联商家";
-        const h = moneyTexts(m.current_period);
+        const h = moneyTexts(m.spend);
         const w = moneyTexts(m.renewal_30d);
         const _ = networkQualityBadge(m);
-        const C = Number(m.current_period?.cny);
-        const value =
-          totalCurrent > 0 && Number.isFinite(C) ? `${formatAmount((C / totalCurrent) * 100)}%` : "—";
+        const C = Number(m.spend?.cny ?? Number.NaN); // 只有一次性付款的商家没有每月平均，不写 0%
+        const value = totalSpend > 0 && Number.isFinite(C) ? `${formatAmount((C / totalSpend) * 100)}%` : "—";
         return createElement(a_1, {
           title: `${N} · ${m.node_count} 台`,
           rows: [
             {
-              name: "本期费用",
+              name: spendLabel,
               value: h.cnyText !== "—" ? h.cnyText : h.origText || "—",
               token: "--accent-color",
             },
@@ -1257,16 +1280,16 @@ function levelTone(level) {
   }
 }
 function MerchantSpendCard({ merchants }) {
-  const { allCount, visible, totalCurrent, totalRenewal30d } = useMemo(
+  const { allCount, visible, spendLabel, totalSpend, totalRenewal30d } = useMemo(
     () => merchantRanking(merchants),
     [merchants],
   );
   const d = useMemo(() => {
-    if (visible.length > 0 && totalCurrent > 0) {
-      return merchantChartOption(visible, totalCurrent);
+    if (visible.length > 0 && totalSpend > 0) {
+      return merchantChartOption(visible, totalSpend, spendLabel);
     }
     return null;
-  }, [visible, totalCurrent]);
+  }, [visible, totalSpend, spendLabel]);
   const o = useMemo(
     () => [
       {
@@ -1275,8 +1298,8 @@ function MerchantSpendCard({ merchants }) {
         mobilePrimary: true,
         render: (l) => {
           const c = l.key === "ungrouped" ? "未关联商家" : l.name || "未关联商家";
-          const m = moneyTexts(l.current_period);
-          const N = Array.isArray(l.current_period?.currencies) ? l.current_period.currencies : [];
+          const m = moneyTexts(l.spend);
+          const N = Array.isArray(l.spend?.currencies) ? l.spend.currencies : [];
           const h =
             N.length === 1 &&
             String(N[0]?.currency || "")
@@ -1302,13 +1325,13 @@ function MerchantSpendCard({ merchants }) {
       },
       {
         key: "current",
-        title: "本期费用",
+        title: spendLabel,
         width: "120px",
         align: "right",
         nowrap: true,
         cellClassName: "font-semibold tabular-nums",
         render: (l) => {
-          const c = moneyTexts(l.current_period);
+          const c = moneyTexts(l.spend);
           if (c.cnyText !== "—") {
             return c.cnyText;
           }
@@ -1323,9 +1346,9 @@ function MerchantSpendCard({ merchants }) {
         nowrap: true,
         cellClassName: "tabular-nums",
         render: (l) => {
-          const c = Number(l.current_period?.cny);
-          if (totalCurrent > 0 && Number.isFinite(c)) {
-            return `${formatAmount((c / totalCurrent) * 100)}%`;
+          const c = Number(l.spend?.cny ?? Number.NaN);
+          if (totalSpend > 0 && Number.isFinite(c)) {
+            return `${formatAmount((c / totalSpend) * 100)}%`;
           }
           return "—";
         },
@@ -1360,7 +1383,7 @@ function MerchantSpendCard({ merchants }) {
         },
       },
     ],
-    [totalCurrent],
+    [totalSpend, spendLabel],
   );
   if (allCount === 0) {
     return null;
@@ -1387,7 +1410,7 @@ function MerchantSpendCard({ merchants }) {
         />
       ) : (
         <div className="flex flex-col gap-4">
-          {d ? <C_1 active build={d} className="br-chart-box" label="各商家本期费用对比" /> : null}
+          {d ? <C_1 active build={d} className="br-chart-box" label={`各商家${spendLabel}对比`} /> : null}
           <DataTable
             layout="fixed"
             rows={visible}
@@ -2364,10 +2387,10 @@ function BillingReportPage(t) {
   }, [b, i.forecastMode]);
   const f = useMemo(() => {
     if (b) {
-      return dataQuality(b);
+      return dataQuality(b, i.forecastMode);
     }
     return null;
-  }, [b]);
+  }, [b, i.forecastMode]);
   const S = useMemo(() => {
     if (b && M.history.length > 0) {
       return buildHistory(b, i.historyRange, b.nowSec);
@@ -2380,28 +2403,9 @@ function BillingReportPage(t) {
     }
     return null;
   }, [S]);
-  const q = useMemo(() => {
-    const u = M.spent
-      .map((node) => ({
-        node,
-        cost: Number(node.costs.currentPeriodCNY) || 0,
-      }))
-      .filter((g) => Number.isFinite(g.cost) && g.cost > 0);
-    return {
-      total: u.reduce((acc, item) => acc + item.cost, 0),
-      items: u.sort((g, s) => s.cost - g.cost).slice(0, 5),
-    };
-  }, [M.spent]);
-  const A = useMemo(() => {
-    if (M.spent.length > 0) {
-      return buildStructure(M.spent, i.structureDimension);
-    }
-    return [];
-  }, [M.spent, i.structureDimension]);
-  const $ = useMemo(
-    () => M.spent.reduce((acc, item) => acc + (Number(item.costs.currentPeriodCNY) || 0), 0),
-    [M.spent],
-  );
+  const q = useMemo(() => rankNodes(M.spent), [M.spent]);
+  const A = useMemo(() => buildStructure(q.items, i.structureDimension), [q, i.structureDimension]);
+  const $ = q.total;
   const note = C ? "updating" : error && h ? "failed" : null;
   const P = i.forecastMode === "renewal";
   const W = S?.values.length ? S.values[S.values.length - 1] : null;
@@ -2483,7 +2487,7 @@ function BillingReportPage(t) {
                 <span className="ds-skel-inline br-meta-skel" aria-hidden="true" />
               ) : p ? (
                 <span className={`text-xs text-theme-secondary tabular-nums${k ? " ds-value-emerge" : ""}`}>
-                  {"按各节点当前账期合计 · 统一折算 CNY · 更新于 "}
+                  {"统一折算 CNY · 更新于 "}
                   {p.updatedAtText}
                   {" · 非正式参考"}
                 </span>
@@ -2499,13 +2503,13 @@ function BillingReportPage(t) {
                 surface="tile"
                 loading={y}
                 reserveMeta
-                label="本期参考费用（CNY）"
+                label="每月平均（CNY）"
                 icon="asset-value"
                 tone="accent"
-                value={p ? formatCny(p.currentPeriodTotal) : undefined}
+                value={p ? formatCny(p.monthlyTotal) : undefined}
                 meta={
                   p
-                    ? `已纳入 ${p.spentCount} 个节点${p.noRateCount > 0 ? ` · ${p.noRateCount} 个没有汇率，没算进来` : ""}`
+                    ? `${p.spentCount} 个节点 · 各付一次共 ${formatCny(p.currentPeriodTotal)}${p.noRateCount > 0 ? ` · ${p.noRateCount} 个没有汇率，没算进来` : ""}`
                     : undefined
                 }
               />
@@ -2515,9 +2519,9 @@ function BillingReportPage(t) {
                 reserveMeta
                 label={P ? "30 天续费预计（CNY）" : "30 天年化对照（CNY）"}
                 icon="calendar"
-                tone={p && p.expire30dCount > 0 ? "warning" : "neutral"}
+                tone={p && p.due30dCount > 0 ? "warning" : "neutral"}
                 value={p ? formatCny(p.forecast30d) : undefined}
-                meta={p ? `${p.expire30dCount} 台 · ${P ? "按到期事件累计" : "按当前费用折算"}` : undefined}
+                meta={p ? (P ? `${p.due30dCount} 台要续费` : "按每月平均算") : undefined}
               />
               <StatCard
                 surface="tile"
@@ -2526,7 +2530,7 @@ function BillingReportPage(t) {
                 label={P ? "12 个月续费预计（CNY）" : "12 个月年化对照（CNY）"}
                 icon="calendar-dollar"
                 value={p ? formatCny(p.forecast12m) : undefined}
-                meta={p ? (P ? "按未来 12 个月续费事件累计" : "按当前费用折算未来 12 个月") : undefined}
+                meta={p ? (P ? "每到期一次加一次" : "每月平均 × 12") : undefined}
               />
               <StatCard
                 surface="tile"
@@ -2538,7 +2542,7 @@ function BillingReportPage(t) {
                 meta={
                   p
                     ? p.highestNode
-                      ? `本期 ${formatCny(p.highestNode.cost)} · 占比 ${formatAmount(p.highestNode.sharePct)}%`
+                      ? `${p.highestNode.monthly ? "每月平均" : "一次付"} ${formatCny(p.highestNode.cost)} · 占比 ${formatAmount(p.highestNode.sharePct)}%`
                       : "暂无可用费用记录"
                     : undefined
                 }
@@ -2664,9 +2668,9 @@ function BillingReportPage(t) {
                 </div>
               </Card>
               <Card
-                title="Top 5 节点本期参考"
+                title="Top 5 节点每月平均"
                 icon="chart-bar"
-                actions={<span className="text-xs text-theme-secondary">本期占比</span>}
+                actions={<span className="text-xs text-theme-secondary">占比</span>}
               >
                 <div className="flex flex-col gap-2" aria-hidden="true">
                   {SKELETON_RANK_ROWS.map((u) => (
@@ -2764,12 +2768,12 @@ function BillingReportPage(t) {
                   ) : null}
                   {q.items.length > 0 ? (
                     <Card
-                      title="Top 5 节点本期参考"
+                      title={q.monthly ? "Top 5 节点每月平均" : "Top 5 节点费用"}
                       icon="chart-bar"
-                      actions={<span className="text-xs text-theme-secondary">本期占比</span>}
+                      actions={<span className="text-xs text-theme-secondary">占比</span>}
                     >
                       <div className="flex flex-col gap-2">
-                        {q.items.map(({ node, cost }, s) => {
+                        {q.items.slice(0, 5).map(({ node, cost }, s) => {
                           const v = q.total > 0 ? (cost / q.total) * 100 : 0;
                           return (
                             <a
@@ -2807,7 +2811,9 @@ function BillingReportPage(t) {
                   icon="chart-pie"
                   actions={
                     <div className="flex items-center flex-wrap gap-2">
-                      <span className="text-xs text-theme-secondary">按当前周期参考金额</span>
+                      <span className="text-xs text-theme-secondary">
+                        {q.monthly ? "按每月平均" : "按付的钱"}
+                      </span>
                       <GlideSegmented
                         ariaLabel="成本结构维度"
                         role="tablist"

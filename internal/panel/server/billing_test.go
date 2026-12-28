@@ -374,3 +374,48 @@ func TestDeleteSameNodeTwice(t *testing.T) {
 		t.Errorf("节点已经删掉，账单历史里有 %d 条，应该是 1 条", n)
 	}
 }
+
+// 账单报告按商家汇总的几项：「每月平均」把年付、自定义天数的都摊到每个月，一次性付款不算；「12 个月」算到明年的今天。
+func TestBillingReportMerchants(t *testing.T) {
+	e := newSecEnv(t, "public")
+	fx.Lock()
+	old, oldLoaded := fx.cur, fx.loaded
+	fx.loaded, fx.cur = true, fxTable{TS: time.Now().Unix(), Rates: map[string]float64{"USD": 7, "EUR": 8}}
+	fx.Unlock()
+	defer func() { fx.Lock(); fx.cur, fx.loaded = old, oldLoaded; fx.Unlock() }()
+	mid, err := e.s.store.AddMerchant(store.Merchant{Name: "比价"})
+	mustDo(t, err)
+	for i, x := range []struct {
+		days int
+		b    map[string]any
+	}{
+		{10, map[string]any{"price": 10.0, "currency": "USD", "cycle": "monthly"}},
+		{363, map[string]any{"price": 120.0, "currency": "CNY", "cycle": "yearly"}},
+		{10, map[string]any{"price": 30.0, "currency": "EUR", "cycle": "custom", "periodDays": 90.0}},
+		{0, map[string]any{"price": 99.0, "currency": "CNY", "cycle": "one_time"}},
+	} {
+		v := &store.Server{SID: fmt.Sprintf("bill-%d", i), Status: 1, TrafficReset: 1}
+		if x.days > 0 {
+			v.ExpireTime = time.Now().AddDate(0, 0, x.days).Unix()
+		}
+		v.SetData("billing", x.b)
+		v.SetData("merchant_id", mid)
+		saveNode(t, e.s, v)
+	}
+	var r map[string]any
+	mustDo(t, json.Unmarshal(e.do("GET", "/api/admin/billing-report/summary", "", e.asAdmin).Body.Bytes(), &r))
+	list, _ := mm(r["data"])["merchants"].([]any)
+	for _, x := range list {
+		m := mm(x)
+		if m["name"] != "比价" {
+			continue
+		}
+		cny := func(k string) any { return mm(m[k])["cny"] }
+		got := fmt.Sprint(cny("current_period"), cny("monthly"), cny("renewal_30d"), cny("renewal_12m"))
+		if want := fmt.Sprint(529.0, 160.0, 310.0, 1920.0); got != want { // 70+120+240+99；70+10+80；70+240；70×12+120+240×4
+			t.Errorf("本期、每月平均、30 天、12 个月：%s，应该是 %s", got, want)
+		}
+		return
+	}
+	t.Fatalf("没有这个商家：%v", r)
+}

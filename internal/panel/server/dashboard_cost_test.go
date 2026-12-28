@@ -30,7 +30,8 @@ func TestDashboardCost(t *testing.T) {
 	}
 	node("month", 1, 10, map[string]any{"price": 10.0, "currency": "USD", "cycle": "monthly"})
 	node("year", 1, 200, map[string]any{"price": 120.0, "currency": "USD", "cycle": "yearly"})
-	node("ninety", 1, 5, map[string]any{"price": 30.0, "currency": "EUR", "cycle": "custom", "periodDays": 90.0})
+	node("ninety", 1, 10, map[string]any{"price": 30.0, "currency": "EUR", "cycle": "custom", "periodDays": 90.0})
+	node("lastdays", 1, 363, map[string]any{"price": 12.0, "currency": "CNY", "cycle": "yearly"}) // 一年里最后几天才到期的，也要算进去
 	node("once", 1, 0, map[string]any{"price": 99.0, "currency": "CNY", "cycle": "one_time"})
 	node("late", 1, -5, map[string]any{"price": 20.0, "currency": "CNY", "cycle": "monthly"})
 	node("blank", 1, 0, nil)
@@ -49,8 +50,8 @@ func TestDashboardCost(t *testing.T) {
 	}
 	for cur, want := range map[string]string{ // 月均 / 30 天内要付 / 一年（分）
 		"USD": "2000/1000/24000", // 每月 10 + 每年 120 摊到每月 10；30 天内只有月付那次
-		"EUR": "1000/3000/12000", // 90 天 30，摊到每月 10；5 天后付一次
-		"CNY": "2000/4000/24000", // 逾期的那次，加上 30 天内的下一次；一次性付款不算
+		"EUR": "1000/3000/12000", // 90 天 30，摊到每月 10；10 天后付一次
+		"CNY": "2100/4000/25200", // 逾期的那次，加上 30 天内的下一次；每年 12 摊到每月 1；一次性付款不算
 	} {
 		if got[cur] != want {
 			t.Errorf("%s：%s，应该是 %s", cur, got[cur], want)
@@ -63,7 +64,7 @@ func TestDashboardCost(t *testing.T) {
 	for _, x := range d["nodes"].([]any) {
 		nodes[mm(x)["sid"].(string)] = mm(x)
 	}
-	if len(nodes) != 6 || nodes["month"]["totalFeeCents"] != 1000.0 || nodes["month"]["totalFeeCnyCents"] != 7000.0 || nodes["once"]["includeInForecast"] != false || nodes["blank"]["totalFeeCents"] != nil {
+	if len(nodes) != 7 || nodes["month"]["totalFeeCents"] != 1000.0 || nodes["month"]["totalFeeCnyCents"] != 7000.0 || nodes["once"]["includeInForecast"] != false || nodes["blank"]["totalFeeCents"] != nil {
 		t.Errorf("节点：%v", nodes)
 	}
 	if q := mm(d["quality"]); q["missingPrice"] != 1.0 || q["missingExpire"] != 1.0 || q["overall"] != "partial" || q["multiCurrency"] != true {
@@ -90,7 +91,7 @@ func TestDashboardCost(t *testing.T) {
 			}
 		}
 	}
-	if overdue != 1 || events["month"] != 12 || events["year"] != 1 || events["ninety"] != 4 || events["once"] != 0 || events["stopped"] != 0 {
+	if overdue != 1 || events["month"] != 12 || events["year"] != 1 || events["ninety"] != 4 || events["lastdays"] != 1 || events["once"] != 0 || events["stopped"] != 0 {
 		t.Errorf("续费次数：%v，逾期 %d", events, overdue)
 	}
 }
