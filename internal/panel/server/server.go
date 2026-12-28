@@ -26,7 +26,7 @@ import (
 	"nodelux/web"
 )
 
-const AppVersion = "0.1.10"
+const AppVersion = "0.1.11"
 
 type Config struct {
 	Listen  string
