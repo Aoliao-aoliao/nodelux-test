@@ -729,7 +729,6 @@ function dataQuality(t) {
   const { spent } = splitSpentNodes(t); // 台数只算填了价格的，举的例子也只从这些里挑
   const noExpiry = spent.filter(lacksExpiry);
   const missingExpire = noExpiry.length;
-  const missingStart = Number(n.missing_start_time ?? n.missingStartTime) || 0;
   const spentNodes = Number(n.spent_nodes ?? n.billedNodes) || 0;
   const d = Number(n.forecast_nodes) || 0;
   const oneTime = Math.max(0, spentNodes - d);
@@ -741,9 +740,6 @@ function dataQuality(t) {
   }
   if (missingExpire > 0) {
     l.push(`缺到期 ${missingExpire}`);
-  }
-  if (missingStart > 0) {
-    l.push(`缺开始日 ${missingStart}`);
   }
   if (oneTime > 0) {
     l.push(`未入续费 ${oneTime}`);
@@ -758,13 +754,11 @@ function dataQuality(t) {
     spentNodes: Math.max(0, spentNodes - noRate.length),
     noRate: noRate.length,
     missingExpire,
-    missingStart,
     missingForecast,
     gapSummary: l.length ? `数据缺口：${l.join(" · ")}` : "数据缺口：无",
     hasGaps: l.length > 0,
     rateSample: c(noRate),
     expireSample: c(noExpiry),
-    startSample: c(spent.filter((m) => !m.historyStartTime)),
   };
 }
 function buildStructure(items, structureDimension) {
@@ -2638,14 +2632,6 @@ function BillingReportPage(t) {
                       <span className="admin-dot" data-tone="warning" aria-hidden="true" />
                       <strong className="text-theme-main tabular-nums">{f.missingExpire}</strong>
                       <span>缺到期时间</span>
-                    </span>
-                    <span
-                      className="inline-flex items-center gap-1.5"
-                      data-tooltip={f.startSample ? `缺账单开始日：${f.startSample}` : undefined}
-                    >
-                      <span className="admin-dot" data-tone="warning" aria-hidden="true" />
-                      <strong className="text-theme-main tabular-nums">{f.missingStart}</strong>
-                      <span>缺账单开始日</span>
                     </span>
                     <span className="inline-flex items-center gap-1.5">
                       <span className="admin-dot" aria-hidden="true" />

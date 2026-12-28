@@ -72,10 +72,10 @@ require('./lib')(async (t) => {
     agent('-STOP'); try { await k.wait(async () => (await t.api(p, '/api/admin/v1/servers/overview')).data.servers.find((x) => x.sid === t.SID).isOnline === false, 120000, '两分钟了面板还认为它在线'); await open(); const s = await flat(row); t.must(/离线/.test(s), '停掉以后写的是 ' + s); t.must(await count() === n0 + 1, `离线数原来 ${n0}，现在 ${await count()}`); await off.click(); await row.waitFor(); } finally { agent('-CONT'); }
   });
 
-  await k.step('账单报告的「缺到期时间」「缺账单开始日」：没填价格的节点不算进去', async () => {
-    const l = t.rows('select name,expire_time e,data from servers where status<>0').map((x) => ({ ...x, b: JSON.parse(x.data).billing || {} })), paid = l.filter((x) => x.b.price != null && x.b.price !== ''), exp = paid.filter((x) => !(x.e > 0) && Number(x.b.price) > 0 && !/^one_time|once$/.test(x.b.cycle || '')).length, start = paid.filter((x) => !(Number(x.b.startTime) > 0)).length;
-    t.must(l.some((x) => !paid.includes(x) && !(x.e > 0)), '没有「没填价格也没填到期」的节点，测不出来'); await k.go(p, '/admin/billing-report'); const m = await t.until(p, /(\d+) 缺到期时间 (\d+) 缺账单开始日/); t.must(Number(m[1]) === exp && Number(m[2]) === start, `页面写着缺到期时间 ${m[1]}、缺账单开始日 ${m[2]}，填了价格的 ${paid.length} 台里其实是 ${exp}、${start}`);
-    const free = l.filter((x) => !paid.includes(x)).map((x) => x.name), tips = await p.locator('[data-tooltip^="缺到期时间："],[data-tooltip^="缺账单开始日："]').evaluateAll((e) => e.map((x) => x.dataset.tooltip));
+  await k.step('账单报告的「缺到期时间」：没填价格的节点不算进去', async () => {
+    const l = t.rows('select name,expire_time e,data from servers where status<>0').map((x) => ({ ...x, b: JSON.parse(x.data).billing || {} })), paid = l.filter((x) => x.b.price != null && x.b.price !== ''), exp = paid.filter((x) => !(x.e > 0) && Number(x.b.price) > 0 && !/^one_time|once$/.test(x.b.cycle || '')).length;
+    t.must(l.some((x) => !paid.includes(x) && !(x.e > 0)), '没有「没填价格也没填到期」的节点，测不出来'); await k.go(p, '/admin/billing-report'); const m = await t.until(p, /(\d+) 缺到期时间/); t.must(Number(m[1]) === exp, `页面写着缺到期时间 ${m[1]}，填了价格的 ${paid.length} 台里其实是 ${exp}`);
+    const free = l.filter((x) => !paid.includes(x)).map((x) => x.name), tips = await p.locator('[data-tooltip^="缺到期时间："]').evaluateAll((e) => e.map((x) => x.dataset.tooltip));
     for (const s of tips) for (const n of s.split('：')[1].split('、')) t.must(!free.includes(n), `「${s}」里的「${n}」没填价格，不在这个数字里`);
     return m[0] + '；' + tips.join('；');
   });
