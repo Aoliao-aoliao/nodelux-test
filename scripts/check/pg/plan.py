@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """把 workflow 的 what 参数拆成各任务要跑的清单（JSON，写给 GitHub Actions 的 matrix 用）。"""
-import json, sys
+import json, os, sys
 
 # 每一组放一台机器依次跑：总时长差不多，用同一个端口的几套分开放
 BINS = {
@@ -17,6 +17,9 @@ BINS = {
     "k": "e2e-mcpsdk",
 }   # 没列的：e2e-route 要用 ICMP，GitHub 不放行；e2e-docker、e2e-dockerinstall 测的是镜像和安装，PostgreSQL 的由 docker:pg 测；e2e-clock* 自己就两种数据库一起测
 REAL = ("compare", "outage", "pgconn", "mail", "webdav", "proxy", "docker")
+NAMES = {"webdav": "apache nginx rclone nextcloud", "docker": "iperf install bind pg v6only", "suites": " ".join(BINS),
+         "proxy": "nginx caddy openresty 1panel baota traefik npm split-nginx split-1panel split-caddy inner"}   # 冒号后面能写的名字
+E2E = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 what = sys.argv[1].split() if len(sys.argv) > 1 else []
 suites, real = [], []
 if not what:
@@ -26,6 +29,9 @@ for w in what:
     head, _, names = w.partition(":")
     kind, _, ver = head.partition("@")
     ver = ver or "16"
+    lost = [n for n in names.split(",") if n and (n not in NAMES[kind].split() if kind in NAMES else kind == "one" and not os.path.exists(os.path.join(E2E, n + ".sh")))]
+    if lost:
+        sys.exit(f"不认识的名字：{'、'.join(lost)}（{w}）")   # 不报错的话这一项不会跑，还显示成功
     if kind == "suites":
         suites += [{"db": ver, "name": k, "list": v} for k, v in BINS.items() if not names or k in names.split(",")]
     elif kind == "one":

@@ -19,8 +19,8 @@ const out = {};
 for (const k of ['unit', 'race-unit']) out[k] = want(k);
 
 // 镜像里是 musl，带竞态检测的程序跑不了；路由追踪在 GitHub 上收不到 ICMP
-const skip = ['e2e-docker', 'e2e-dockerinstall', 'e2e-route', 'e2e-clock-unit']; // e2e-clock-unit 跑的是源码的单元测试，用不到带竞态检测的程序，和 test.yml 里那一项是同一回事（带竞态检测的单元测试是 race-unit）
-out.race = pick('race', fs.readdirSync('scripts').filter((f) => /^e2e.*\.sh$/.test(f)).map((f) => f.slice(0, -3)).filter((s) => !skip.includes(s)));
+const skip = ['e2e-docker', 'e2e-dockerinstall', 'e2e-route'], unitOnly = /^e2e-clock-unit/; // e2e-clock-unit 那几套跑的是源码的单元测试，用不到带竞态检测的程序，和 test.yml 里那一项是同一回事（带竞态检测的单元测试是 race-unit）
+out.race = pick('race', fs.readdirSync('scripts').filter((f) => /^e2e.*\.sh$/.test(f)).map((f) => f.slice(0, -3)).filter((s) => !skip.includes(s) && !unitOnly.test(s)));
 out.scan = pick('scan', ['govulncheck', 'npm', 'trivy', 'gosec', 'semgrep', 'staticcheck', 'shellcheck']);
 
 // 从代码里找出所有 FuzzXxx，分到几台机器上
