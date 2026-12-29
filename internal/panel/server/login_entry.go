@@ -135,7 +135,7 @@ func (s *Server) loginEntryRoutes(m *http.ServeMux) {
 		// 把登录入口发到已配置的 Telegram 私聊 / 邮件，全站 10 分钟内只发一次。
 		sess := s.currentSession(r)
 		admin := sess != nil && !sess.Demo
-		why := s.sendLoginPath(admin)
+		why := s.sendLoginPath(admin, clientIP(r))
 		if why == "" {
 			s.audit(r, "send_login_path", nil)
 		}
@@ -248,7 +248,7 @@ func (s *Server) switchEntry(w http.ResponseWriter, r *http.Request, path string
 		fail(w, 400, "NOTIFICATION_UNAVAILABLE", "请先在「通知管理」配好 Telegram 私聊或邮件：新入口要先发给你才会生效")
 		return false
 	}
-	if s.pushLoginPath(origin(r), path) == 0 {
+	if s.pushLoginPath(origin(r), path, clientIP(r)) == 0 {
 		fail(w, 424, "NOTIFICATION_FAILED", "新入口没能发到 Telegram 或邮件，登录入口保持不变，请先到「通知管理」点「发送测试」检查")
 		return false
 	}

@@ -1636,7 +1636,7 @@ func (s *Server) loginPathReady() bool {
 // sendLoginPath 把当前登录入口发到 Telegram 私聊和邮箱（不经过规则，全站 10 分钟一次），返回没发的原因，发了返回空。
 // 管理员点的要等结果，没发成功可以马上再试；别人点的只管发，不等。
 // 谁都能触发，所以不能用请求里带的域名拼地址，不然会把管理员引到假网站。
-func (s *Server) sendLoginPath(admin bool) string {
+func (s *Server) sendLoginPath(admin bool, ip string) string {
 	e := GetLoginEntry(s.store)
 	if !e.Enabled || e.Path == "" { // 地址就是 /login，不用发
 		return "请先启用动态登录入口"
@@ -1654,7 +1654,7 @@ func (s *Server) sendLoginPath(admin bool) string {
 	n.failIP["sendpath"], n.pathUnsent = []int64{now}, false
 	n.mu.Unlock()
 	push := func() bool {
-		sent := s.pushLoginPath("", e.Path) > 0
+		sent := s.pushLoginPath("", e.Path, ip) > 0
 		n.mu.Lock()
 		n.pathUnsent = !sent
 		n.mu.Unlock()
@@ -1670,8 +1670,8 @@ func (s *Server) sendLoginPath(admin bool) string {
 	return ""
 }
 
-// pushLoginPath 把登录入口发到已配置的 Telegram 私聊和邮箱，返回发成功了几个。
-func (s *Server) pushLoginPath(base, path string) int {
+// pushLoginPath 把登录入口发到已配置的 Telegram 私聊和邮箱，并写明是哪个 IP 触发的，返回发成功了几个。
+func (s *Server) pushLoginPath(base, path, ip string) int {
 	site, siteURL := s.site2()
 	if siteURL != "" {
 		base = strings.TrimRight(siteURL, "/")
@@ -1683,7 +1683,7 @@ func (s *Server) pushLoginPath(base, path string) int {
 	if base == "" {
 		body = "登录入口：" + path + "\n（接在面板地址后面打开；在后台「系统设置 → 常规设置」填好站点网址，以后会直接给出完整地址）"
 	}
-	msg := outMsg{Icon: "🔑", Title: "后台登录入口", Body: body + "\n\n如果不是你本人操作，请忽略。", At: time.Now(), Site: site, SiteURL: siteURL}
+	msg := outMsg{Icon: "🔑", Title: "后台登录入口", Body: body + "\n\n来源 IP：" + ip + "\n如果不是你本人操作，请忽略。", At: time.Now(), Site: site, SiteURL: siteURL}
 	sent := 0
 	if s.tgPrivateReady() {
 		c := s.tgConf()
