@@ -87,6 +87,7 @@ R=$(curl -s -b $EJ -c $EJ -H "Content-Type: application/json" -H "Origin: $B" -d
 check "新入口发到了私聊、没发到群" 'grep -q "$EP" $D/tg.log && ! grep -q "100200" $D/tg.log' "$(tail -2 $D/tg.log)"
 R=$(post -H "X-CSRF-Token: $CSRF" -d '{}' $B/send-login-path); R2=$(post -H "X-CSRF-Token: $CSRF" -d '{}' $B/send-login-path)
 check "发送入口：真发了才说已发送，10 分钟内再点说明原因" '[[ $R == *登录入口已发送，请查看* && $R2 == *分钟内已经发过一次* ]]' "$R $R2"
+check "登录入口通知写明来源 IP" '[[ $(tail -1 $D/tg.log) == *"$EP"*"来源 IP：127.0.0.1"* ]]' "$(tail -1 $D/tg.log)"
 OUT=$(/opt/nodelux/nodelux-panel login-path --data $D/data); check "命令行能查看入口" '[[ $OUT == *"$EP"* ]]' "$OUT"
 R=$(post -H "X-CSRF-Token: $CSRF" -d '{"newPath":"/admin"}' $B/admin/login-path); check "占用路径被拒" '[[ $R == *INVALID_PATH* ]]' "$R"
 R=$(post -H "X-CSRF-Token: $CSRF" -d '{"allowRandomize":false}' $B/admin/login-path/config); C=$(curl -s $B/login | grep -c '"mode":"form"'); check "关闭后恢复 /login" '[[ $C -ge 1 ]]' "$R"
